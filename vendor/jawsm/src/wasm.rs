@@ -35761,14 +35761,8 @@ pub fn generate_module() -> WatModule {
                     let inner: anyref = object.value;
                     // A DataView's or typed array's methods: the site records
                     // their holder as for a primitive (fs_view_holder).
-                    // A DataView's other names are ordinary (fs_plain_object_value)
-                    // and take the plain-object records below; its accessors
-                    // take the view path's accessor table.
-                    // (One test: DataViewRecord and Uint8ArrayRecord are one Wasm type.)
-                    if ref_test!(inner, Uint8ArrayRecord) && name != data!("length") && object.size == 0 {
-                        if ((inner as Uint8ArrayRecord).length_tracking & 8) == 0 || name == data!("byteLength") || name == data!("byteOffset") || name == data!("buffer") {
-                            return fs_read_view_named_at(object, name, site);
-                        }
+                    if (ref_test!(inner, DataViewRecord) || ref_test!(inner, Uint8ArrayRecord)) && name != data!("length") && object.size == 0 {
+                        return fs_read_view_named_at(object, name, site);
                     }
                     // A typed array's `length` while the read reaches the
                     // intrinsic getter (fs_typedarray_length_fast, then the
@@ -36274,7 +36268,9 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(parent, Object) { return null; }
             let kind_prototype: Object = parent as Object;
             if !ref_test!(kind_prototype.value, null) { return null; }
-            if fs_map_may_hold(kind_prototype, fs_view_read_name) { return null; }
+            if fs_map_may_hold(kind_prototype, fs_view_read_name) {
+                if fs_view_kind_holds(kind_prototype, fs_view_read_name) { return null; }
+            }
             return kind_prototype.own_prototype;
         }
 
@@ -36346,8 +36342,25 @@ pub fn generate_module() -> WatModule {
             if mark != -6 || (flags & 8) != 0 || !ref_test!(parent, Object) { return fs_inherited_miss; }
             let kind_prototype: Object = parent as Object;
             if !ref_test!(kind_prototype.value, null) { return fs_inherited_miss; }
-            if fs_map_may_hold(kind_prototype, name) { return fs_inherited_miss; }
+            // The kind prototype's shape when the record was made, which
+            // lacked the name (fs_read_primitive_holder_fill): the same shape
+            // has the same keys. Replaces a key-filter test, whose false
+            // positives (Uint8Array.prototype's base64 and hex methods gave
+            // `slice` one) sent every such read to the general lookup.
+            let kind_shape: Nullable<PropertyShape> = kind_prototype.shape;
+            if ref_test!(kind_shape, null) { return fs_inherited_miss; }
+            if (kind_shape as PropertyShape).id + 1 != memory::<i32>[site + 12] { return fs_inherited_miss; }
             return fs_read_holder_at(kind_prototype.own_prototype, name, site);
+        }
+        // Whether a typed array's kind prototype, whose key filter has
+        // `name`'s bit (the callers test it first, in line), holds `name`:
+        // confirmed in a compact map (the filter has false positives:
+        // Uint8Array.prototype's base64 and hex methods gave `slice` one, so
+        // every Uint8Array slice read took the general lookup).
+        fn fs_view_kind_holds(kind_prototype: Object, name: i32) -> i32 {
+            let map: PropertyMap = kind_prototype;
+            if ref_test!(map.shape, null) { return 1; }
+            return fs_compact_slot(map, name) >= 0;
         }
 
         // The miss path's read of a typed array's or DataView's inherited
@@ -36430,10 +36443,8 @@ pub fn generate_module() -> WatModule {
                 let direct: Object = holder as Object;
                 if !ref_test!(direct.value, null) { return fs_inherited_miss; }
                 let direct_map: PropertyMap = direct;
-                // A key-filter hit is confirmed (filters have false
-                // positives); an entries map's takes the general lookup.
                 if fs_map_may_hold(direct_map, name) {
-                    if ref_test!(direct_map.shape, null) || fs_compact_slot(direct_map, name) >= 0 { return fs_inherited_miss; }
+                    if fs_view_kind_holds(direct, name) { return fs_inherited_miss; }
                 }
                 holder = direct.own_prototype;
                 if !ref_test!(holder, Object) { return fs_inherited_miss; }
@@ -36458,24 +36469,56 @@ pub fn generate_module() -> WatModule {
             if id == 1 { return new_number((length * fs_uint8array_element_size(view)) as f64); }
             return new_number(length as f64);
         }
-        // fs_read_method_at's receivers with a non-plain internal value: a
-        // typed array's or DataView's method through the site's holder record
-        // (fs_read_view_method_at) without the miss path's frame and tests;
-        // others (a Proxy, a String wrapper) and misses take the miss path.
-        // Each call layer costs a read about 40 instructions, so the hit
-        // makes one call here.
-        fn fs_read_method_value_at(target: anyref, name: i32, site: i32) -> anyref {
-            if fs_lookup_cache_enabled && name > 0 {
-                let object: Object = target as Object;
-                if ref_test!(object.value, Uint8ArrayRecord) {
-                    let view_hit: anyref = fs_read_view_method_at(object, name, site);
-                    if !ref_test!(view_hit, Number) { return view_hit; }
-                    if !((view_hit as Number) == fs_inherited_miss) { return view_hit; }
+        // A DataView's named read in the miss path, as for a plain object
+        // without own properties (a DataView is one, fs_plain_object_value):
+        // the site's depth-1 record of a data property, then the intrinsic
+        // accessors (fs_view_accessor_read), then the record's general read
+        // or a new record (fs_read_inherited_fill), which the method read
+        // entry (fs_read_method_at) also hits in line.
+        fn fs_read_dataview_named_at(view: Object, name: i32, site: i32) -> anyref {
+            let map: PropertyMap = view;
+            if ref_test!(map.shape, null) { return fs_read_named_property_slow(view, name); }
+            let shape_mark: i32 = (map.shape as PropertyShape).id + 1;
+            if memory::<i32>[site + 8] == shape_mark {
+                // The miss path's depth-1 hit: DataView.prototype's compact
+                // slot at the hint, its shape as recorded.
+                if memory::<i32>[site + 20] == 1 {
+                    let parent: anyref = view.own_prototype;
+                    if ref_test!(parent, Object) {
+                        let holder: Object = parent as Object;
+                        let held: PropertyMap = holder;
+                        let hint: i32 = memory::<i32>[site + 4];
+                        if ref_test!(holder.value, null) && hint < held.size && !ref_test!(held.shape, null) {
+                            let held_shape: PropertyShape = held.shape as PropertyShape;
+                            let values: PropertyValuesArray = held.values;
+                            if memory::<i32>[site + 16] == held_shape.id + 1 { return values[hint]; }
+                            let keys: I32Array = held_shape.keys;
+                            if keys[hint] == name {
+                                let value: anyref = values[hint];
+                                if !ref_test!(value, AccessorMethod) {
+                                    memory::<i32>[site + 16] = held_shape.id + 1;
+                                    return value;
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            return fs_read_named_property_miss(target, name, site);
+            // An accessor (whose record the general read would follow with a
+            // getter call), then the record's general read or a new record.
+            let accessor_hit: anyref = fs_view_accessor_read(view, view.value, name);
+            if !ref_test!(accessor_hit, Number) { return accessor_hit; }
+            if !((accessor_hit as Number) == fs_inherited_miss) { return accessor_hit; }
+            if memory::<i32>[site + 8] == shape_mark {
+                let found: anyref = fs_read_inherited_at(view, name, site);
+                if !ref_test!(found, Number) { return found; }
+                if !((found as Number) == fs_inherited_miss) { return found; }
+                if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(view, name); }
+            }
+            return fs_read_inherited_fill(view, shape_mark, name, site);
         }
         fn fs_read_view_named_at(view: Object, name: i32, site: i32) -> anyref {
+            if ((view.value as Uint8ArrayRecord).length_tracking & 8) != 0 { return fs_read_dataview_named_at(view, name, site); }
             // The site's holder record (a method), then the intrinsic
             // accessors. Measured: testing the accessors first saved them
             // about 50 instructions and cost a named method read (an
@@ -36636,6 +36679,14 @@ pub fn generate_module() -> WatModule {
                         if slot >= 0 {
                             memory::<i32>[site + 4] = slot;
                             memory::<i32>[site + 8] = mark;
+                            // A typed array's: its kind prototype's shape,
+                            // which fs_view_holder found without the name
+                            // (fs_read_view_method_at).
+                            if mark == -6 {
+                                let kind_shape: Nullable<PropertyShape> = ((target as Object).own_prototype as Object).shape;
+                                memory::<i32>[site + 12] = 0;
+                                if !ref_test!(kind_shape, null) { memory::<i32>[site + 12] = (kind_shape as PropertyShape).id + 1; }
+                            }
                             let found: anyref = fs_read_holder_at(holder, name, site);
                             if !ref_test!(found, Number) { return found; }
                             if !((found as Number) == fs_inherited_miss) { return found; }

@@ -1709,8 +1709,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
             "fs_read_method_at",
             false,
             format!(
-                "(block $value_object
-                 (block $miss
+                "(block $miss
                    (block $object_case (result (ref $Object))
                      local.get $target
                      br_on_cast $object_case anyref (ref $Object)
@@ -1728,10 +1727,8 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    local.tee $object struct.get $Object $value ref.is_null i32.eqz
                    if
                      local.get $object struct.get $PropertyMap $shape ref.is_null br_if $miss
-                     ;; Others (a typed array's or DataView's method, a
-                     ;; Proxy): fs_read_method_value_at.
                      local.get $object struct.get $Object $value call $fs_plain_object_value
-                     i32.eqz br_if $value_object
+                     i32.eqz br_if $miss
                    end
                    {dictionary}
                    {direct_holder}
@@ -1747,9 +1744,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    return_call $fs_read_method_hint_at
                  )
                  local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss)
-                 local.get $target local.get $name local.get $site
-                 return_call $fs_read_method_value_at",
+                 return_call $fs_read_named_property_miss",
                 own("local.get $map struct.get $PropertyMap $values local.get $slot
                      array.get $PropertyValuesArray return").replace("br_if $miss", "br_if $inherited"),
                 // A shape the cell did not record: fs_read_method_other_shape.
