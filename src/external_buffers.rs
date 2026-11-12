@@ -385,7 +385,7 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
     /// A read or write loop over a view (instructions per element are
     /// measured from outside, N passes against none):
     /// FERROSCRIPT_PROBE=external|ordinary,Uint8Array|Float64Array,read|write,N,
-    /// or external|ordinary,DataView,getle|getbe|setle|setbe,N.
+    /// or external|ordinary,DataView,getle|getbe|setle|setbe|getInt32|setInt32|getFloat64|setFloat64,N.
     #[test]
     #[ignore = "measurement probe; set FERROSCRIPT_PROBE"]
     fn external_buffer_loop_probe() {
@@ -400,10 +400,20 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
             "getbe" => ("sum += v.getUint32(i << 2);", "(v.byteLength >> 2)"),
             "setle" => ("v.setUint32(i << 2, i, true);", "(v.byteLength >> 2)"),
             "setbe" => ("v.setUint32(i << 2, i);", "(v.byteLength >> 2)"),
+            // The same accessors with the count read once.
+            "getInt32" => ("sum += v.getInt32(i << 2, true);", "n"),
+            "setInt32" => ("v.setInt32(i << 2, i, true);", "n"),
+            "getFloat64" => ("sum += v.getFloat64(i << 3, true);", "n"),
+            "setFloat64" => ("v.setFloat64(i << 3, i, true);", "n"),
             _ => (body, "v.length"),
         };
+        let initial = match operation {
+            "getFloat64" | "setFloat64" => "v.byteLength >> 3",
+            "getInt32" | "setInt32" => "v.byteLength >> 2",
+            _ => count,
+        };
         let mut fixture = Fixture::with_initial(&format!("globalThis.probe = function (buffer, passes) {{\
-            var v = new {kind}(buffer), sum = 0, n = {count};\
+            var v = new {kind}(buffer), sum = 0, n = {initial};\
             for (var pass = 0; pass < passes; pass++) for (var i = 0; i < {count}; i++) {body}\
             return n * passes + ' ' + sum; }};"));
         let buffer = fixture.buffer();
