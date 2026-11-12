@@ -248,6 +248,10 @@ no-swap systemd scope, and a generous timeout. Builds used only
 | `test --test cli` | `1ac1a773` | 21 passed |
 | threshold 2, encoding checks, ignored `tier0_js_corpus` | `1ac1a773` | 1,504 cases, 128,141 interpreter entries, 7,913 compilations, zero failures |
 | `python3 scripts/agents.py check --path .` | `1ac1a773` | passed |
+| release CLI rebuild | `3dbbdb20` | passed |
+| `test --test cli`, after merge | `3dbbdb20` | 21 passed |
+| `test --lib`, after merge | `3dbbdb20` | 503 passed, 23 ignored |
+| `python3 scripts/agents.py check --path .`, after merge | `3dbbdb20` | passed |
 
 The full corpus finished within the 3,000-second timeout (789 seconds).
 Earlier corpus attempts were explicitly stopped by exact PID when the two
@@ -255,6 +259,14 @@ correctness bugs were found; those partial runs are not counted as passes.
 The class fix's first build exposed a private-field access, corrected before
 the successful checks. Both `legacy_adapter_modules_keep_working` and
 `module_scripts_run_through_the_hosts_loader` passed in the library target.
+`git fetch origin; git merge origin/main` merged upstream `9f80384f` cleanly
+as `3dbbdb20`. The merged release CLI was rebuilt, and both CLI and library
+targets passed; both browser embedder module tests passed again. Upstream adds
+allocator and Wasmtime changes, so the performance tables remain explicitly
+pre-merge measurements of `1ac1a773`. JavaScript regressions and the full
+threshold corpus were not repeated after that merge. Test262 and the full
+performance gate were not run, and no branch was pushed.
+
 Logs, source copies, raw counters, cache records, and build details remain in
 this worktree's ignored `target/module-final/` directory.
 
