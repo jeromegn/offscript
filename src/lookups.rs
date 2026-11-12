@@ -491,6 +491,8 @@ fn length_name(module: &WatModule) -> Option<i32> {
 /// read entry with the same cell.
 pub(crate) const LENGTH_READ_AT: &str = "$fs_length_read_at";
 pub(crate) const LENGTH_SPLIT_AT: &str = "$fs_length_split_at";
+const LENGTH_TYPED_READ: &str = "$fs_length_typed_read";
+const LENGTH_TYPED_SPLIT: &str = "$fs_length_typed_split";
 
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
     while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
@@ -1451,14 +1453,29 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     // Whole modules install the paths twice (the runtime's, then their own);
     // the helper is the same in both.
     // `o.length` (LENGTH_READ_AT, LENGTH_SPLIT_AT): Arrays, then strings
-    // (an own, nonconfigurable data property of both), then the read entry.
+    // (an own, nonconfigurable data property of both), then typed arrays
+    // (LENGTH_TYPED_READ, LENGTH_TYPED_SPLIT), then the read entry.
     if module.get_function(LENGTH_READ_AT.trim_start_matches('$')).is_none() {
+        // An Object holding a Uint8ArrayRecord (a typed array or DataView)
+        // goes on to its own function with the read entry's arguments, so
+        // that the Array and string cases keep their code and saved
+        // registers; a plain object's `length` pays these two tests (about
+        // 6 instructions). Out of line, after the read entry's call, the
+        // test cost a plain object's read about 40.
+        let typed_case = |typed: &str| format!("(block $not_typed
+               (block $object_case (result (ref $Object))
+                 local.get $target
+                 br_on_cast $object_case anyref (ref $Object)
+                 drop br $not_typed)
+               struct.get $Object $value ref.test (ref $Uint8ArrayRecord) i32.eqz br_if $not_typed
+               local.get $target local.get $name local.get $site
+               return_call {typed})");
         let mut f = WatFunction::new(LENGTH_READ_AT.trim_start_matches('$'));
         f.add_param("$target", &WasmType::Anyref);
         f.add_param("$name", &WasmType::I32);
         f.add_param("$site", &WasmType::I32);
         f.add_result(WasmType::Anyref);
-        f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "(block $other
                (block $array_case (result (ref $Array))
                  local.get $target
@@ -1469,9 +1486,11 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
              local.get $target ref.test (ref $String)
              local.get $target ref.test (ref $StaticString) i32.or
              (if (then local.get $target return_call $fs_primitive_string_length))
+             {}
              local.get $target local.get $name local.get $site
              return_call $fs_read_named_property_at",
-        )));
+            typed_case(LENGTH_TYPED_READ),
+        ))));
         module.add_function(f);
         let mut f = WatFunction::new(LENGTH_SPLIT_AT.trim_start_matches('$'));
         f.add_param("$target", &WasmType::Anyref);
@@ -1498,12 +1517,54 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
                  br_on_cast $static_case anyref (ref $StaticString)
                  drop br $not_static)
                struct.get $StaticString $length f64.convert_i32_s ref.null any return)
+             {}
              local.get $target local.get $name local.get $site
              call $fs_read_named_property_at
              {}",
+            typed_case(LENGTH_TYPED_SPLIT),
             crate::element_reads::split_value()
         ))));
         module.add_function(f);
+        // A typed array's `length` (an Object holding a Uint8ArrayRecord)
+        // from fs_typedarray_length_fast or fs_typedarray_intrinsic_length
+        // while the read would reach %TypedArray%.prototype's intrinsic
+        // getter, otherwise the read entry.
+        for (name, split) in [(LENGTH_TYPED_READ, false), (LENGTH_TYPED_SPLIT, true)] {
+            let mut f = WatFunction::new(name.trim_start_matches('$'));
+            f.add_param("$target", &WasmType::Anyref);
+            f.add_param("$name", &WasmType::I32);
+            f.add_param("$site", &WasmType::I32);
+            if split {
+                f.results = vec![WasmType::F64, WasmType::Anyref];
+                f.add_local_exact("$value", WasmType::Anyref);
+            } else {
+                f.add_result(WasmType::Anyref);
+            }
+            f.add_local_exact("$length", WasmType::I32);
+            f.add_local_exact("$object", WasmType::Ref("$Object".into(), Nullable::True));
+            f.add_local_exact("$view", WasmType::Ref("$Uint8ArrayRecord".into(), Nullable::True));
+            let (hit, miss) = if split {
+                ("ref.null any return", format!("call $fs_read_named_property_at {}", crate::element_reads::split_value()))
+            } else {
+                ("return_call $new_number", "return_call $fs_read_named_property_at".to_string())
+            };
+            f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+                "(block $general
+                 local.get $target ref.cast (ref $Object) local.tee $object
+                 struct.get $Object $value ref.cast (ref $Uint8ArrayRecord) local.set $view
+                 local.get $object ref.as_non_null local.get $view ref.as_non_null
+                 call $fs_typedarray_length_fast local.tee $length
+                 i32.const 0 i32.ge_s
+                 (if (then local.get $length f64.convert_i32_s {hit}))
+                 local.get $object ref.as_non_null local.get $view ref.as_non_null
+                 call $fs_typedarray_intrinsic_length local.tee $length
+                 i32.const 0 i32.ge_s
+                 (if (then local.get $length f64.convert_i32_s {hit})))
+                 local.get $target local.get $name local.get $site
+                 {miss}"
+            ))));
+            module.add_function(f);
+        }
     }
     if (inline_own || split_read) && module.get_function("fs_read_other_shape_at").is_none() {
         let mut f = WatFunction::new("fs_read_other_shape_at");
