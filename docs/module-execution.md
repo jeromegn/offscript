@@ -3,7 +3,7 @@
 Branch `agent/module-exec`, from main `3b31ba94`. The same code ran with twice
 the instructions as an ES module as it did as a classic script (tooling-acorn,
 one iteration: 7.62 G against 3.80 G, warm). The browser embedder runs page
-modules, so this is its main path. Five causes, all specific to how module
+modules, so this is its main path. Six causes, all specific to how module
 units are compiled and run; none changes classic scripts.
 
 ## Causes and changes
@@ -58,7 +58,7 @@ units are compiled and run; none changes classic scripts.
    eval see what they did.
 5. **Never-written bindings** (`46ac36f9`). A top-level binding that is
    never written (a `const` write throws and leaves it), never redeclared,
-   not an import, and the only binding of its name in a module without
+   not a `var` or import, and the only binding of its name in a module without
    direct eval holds one value once initialized (oxc's scoping, in
    src/oxc_module.rs: `WasmTranslator::module_constants`). Every reference
    of its name reads it, so its reads call a per-binding unit function
@@ -66,7 +66,7 @@ units are compiled and run; none changes classic scripts.
    otherwise takes the cached site (TDZ included; `undefined` is read
    again). Each module record links its own instance of the unit, so the
    global is per record (checked with one text under two URLs). Module
-   functions, classes and objects held in `const`s are the common case; the
+   functions and objects held in `const`s are the common case; the
    call protocol takes these reads as a direct call's callee.
 6. **The CLI's entry program** (`6793c461`). `run main.mjs` compiled its
    entry program, which embeds the module's path and text, and parsed the
@@ -77,43 +77,122 @@ units are compiled and run; none changes classic scripts.
 The unit format is unchanged; module cache keys include the executable's
 build, so no cached unit of an earlier build is reused.
 
+## Review of never-written bindings
+
+Reviewed `46ac36f9` against the module runtime and oxc's mutation analysis.
+Imports never qualify; writes anywhere in the exporting module exclude a
+mutable binding, including writes after an await. Namespace objects and
+re-exports still read the original Scope storage. A constant helper stores a
+value only after a successful read, so a cycle's early read throws the
+exporter's TDZ ReferenceError without filling the global. Cached objects
+preserve identity and property mutations. A qualifying binding holding
+`undefined` leaves the null sentinel empty and takes the site again.
+
+Any syntactic direct eval in any catalog function excludes the whole module.
+The added Node 24.16.0 checks (`d9412366`) exercise writes visible only in eval
+text, both at top level and in a nested function; import and namespace reads
+observe the new value. They also call an exporter's own never-written-binding
+reader during a cycle's TDZ and again after initialization. Existing cases
+cover live reassignment, re-exports, import.meta, top-level await, dynamic
+import, and identical source under two URLs, on first and cached runs.
+
+The review found and fixed a class-name aliasing bug (`47e624c7`). Oxc reuses
+a class declaration's outer symbol for the inner immutable class name, which
+is absent from the binding list. A static initializer could cache the inner
+class value and let a function reading the outer binding bypass its TDZ.
+The analysis now counts these implicit inner bindings too, excluding their
+names from the per-module constant cache. The regression initializes a static
+field with the inner name, calls an outer reader during initialization
+(ReferenceError), and checks identity after initialization. Node and Ferro
+previously printed `ReferenceError true` and `bad true` for the reproducer.
+
+A second fix (`1ac1a773`) excludes `var` declarations. A single initializer
+inside a top-level loop, or a `for-in`/`for-of` declaration, can initialize the
+same hoisted binding repeatedly without any write reference in oxc's mutation
+analysis. The previous cache returned `0,0,0` for a loop whose initializer
+should produce `0,1,2`. These bindings now use the existing cached-slot path;
+the Node-checked regression covers both an initializer in a loop body and a
+`for-of` binding. Eligible module-level lexical and function declarations
+initialize once; mutable assignments and direct eval still exclude them.
+
+The cache record magic, metadata tuple, and relocation format did not change:
+the added globals and helpers are ordinary Wasm inside the unit. Its existing
+version tags therefore remain valid; executable-build identity prevents an
+earlier compiler's generated code from being reused. URL-independent compiled
+units still link a separate Wasm instance for each module record.
+
+A hit performs a global load and null check, without allocation, conversion,
+copying, or a host crossing. One generated helper and one mutable anyref global
+are added per qualifying binding actually read; existing per-read site cells
+remain four bytes. Vendored Wasmtime's `VMGlobalDefinition` reserves 16 bytes
+per defined global, plus native-code and GC-root bookkeeping. The extra roots
+hold values already owned by the module Scope and live with the module
+instance. The compiled-unit reuse cache remains bounded at 256 entries and
+64 MiB of unit data/Wasm; native code retained per entry is not included in
+that byte limit. This is an instruction reduction, not a claim of lower
+resident memory.
+
 ## Results
 
-`perf stat -e instructions:u`, release CLI, median of three, one cache per
-binary and workload; warm runs after a discarded compiling run; cold: the
-runtime cached, the module text new (a fresh trailing comment). Load average
-5–15 during these runs: instructions only.
+`perf stat -e instructions:u`, release CLI, median of three, one private
+0700 cache per binary and workload; warm samples follow a discarded compiling
+run. Cold samples are the first run of new module text (fresh trailing
+comments) after the runtime and fixed loader setup are cached. The part-2
+column records the earlier measurements (load average 5–15).
 
-| workload | main `3b31ba94` | this branch |
-| --- | ---: | ---: |
-| tooling-acorn-i1, module, warm | 7.620 G | 3.882 G |
-| tooling-acorn-i1, classic, warm | 3.798 G | 3.803 G |
-| app-vdom-i1, module, warm | 0.962 G | 0.569 G |
-| app-vdom-i1, classic, warm | 0.556 G | 0.556 G |
-| app-objects-i1, classic, warm | 0.341 G | 0.341 G |
-| empty module, warm | 0.094 G | 0.026 G |
-| tooling-acorn-i1, module, cold | 12.70 G | 14.15 G |
-| tooling-acorn-i1, classic, cold | 13.21 G | 13.22 G |
-| app-vdom-i1, module, cold | 2.20 G | 2.50 G |
-| app-vdom-i1, classic, cold | 2.32 G | 2.32 G |
+The final selection ran on `1ac1a773`, before the requested upstream merge.
+The Acorn and VDOM input bytes match the earlier drivers exactly. The release
+CLI was built through `scripts/agent-cargo.sh rustc --release --locked --offline
+--features test262-cache --target-dir target-release --bin ferroscript`, holding
+a host-wide build slot and a 4 GiB build scope. (`agent-cargo.sh build` fixes
+`--profile test262`; its `rustc` passthrough permits the release profile.) No
+`CARGO_TARGET_DIR` or `RUSTC_WRAPPER` override was used. Each benchmark command
+ran inside an 8 GiB, no-swap systemd scope with a timeout; perf commands were
+pinned to CPU 4. Final one-minute load averages ranged from 24.60 to 1.92;
+`uptime` at the start reported **24.60, 21.61, 20.00**, and at the end
+**1.92, 10.94, 15.98**. The host was busy during the selection, so no wall
+benchmark times are reported. Workload digests and micro outputs matched.
 
-A bundle-shaped variant of app-vdom-i1 (its `__bench` IIFE unwrapped, so
+| workload | main `3b31ba94` | part 2, recorded | part 3, checked `1ac1a773` |
+| --- | ---: | ---: | ---: |
+| tooling-acorn-i1, module, warm | 7.620 G | 3.882 G | 3.891 G |
+| tooling-acorn-i1, classic, warm | 3.798 G | 3.803 G | 3.803 G |
+| app-vdom-i1, module, warm | 0.962 G | 0.569 G | 0.570 G |
+| app-vdom-i1, classic, warm | 0.556 G | 0.556 G | 0.556 G |
+| app-objects-i1, classic, warm | 0.341 G | 0.341 G | not rerun |
+| empty module, warm | 0.094 G | 0.026 G | not rerun |
+| tooling-acorn-i1, module, cold | 12.70 G | 14.15 G | 13.945 G |
+| tooling-acorn-i1, classic, cold | 13.21 G | 13.22 G | not rerun |
+| app-vdom-i1, module, cold | 2.20 G | 2.50 G | 2.406 G |
+| app-vdom-i1, classic, cold | 2.32 G | 2.32 G | not rerun |
+
+The final warm module counts are within 0.3% of the recorded part-2 numbers;
+classic counts are unchanged at the displayed precision. Both bundles put
+hot bindings inside IIFEs and add **zero** constant globals, so part 3 is not
+expected to improve their hot paths. Module-text-cold counts were 1.4% lower
+for Acorn and 3.8% lower for VDOM than recorded part 2; these are cross-build
+observations, not an isolated attribution to the constant optimization.
+
+An earlier, not remeasured bundle-shaped variant of app-vdom-i1 (its `__bench` IIFE unwrapped, so
 the app's functions and state are module-scope bindings; the classic
 script's are globals), warm: main 1.032 G as a module, 0.562 G classic;
 fixes 1–3 0.712 G; with cached sites and the cached entry 0.596 G; with
 unit-local hits 0.589 G; with never-written bindings 0.576 G (classic
 0.562 G).
 
-Classic rows move by the origin/main merge only. Cold module compiles cost
-more (+11% acorn, +14% vdom): the module now gets the call protocol, inline
-reads and global records classic units already had; acorn's cold module run
-is 7% above its classic one.
+Cold module compiles still cost more than the original main: about 10%
+for both workloads. The module now gets the call protocol, inline reads and
+global records classic units already had.
 
 Per operation in a function of the module, 10 M iterations, instructions
-per iteration minus the empty loop (micro rows in the lane's scratch; the
-last column is the same code in a classic IIFE, its bindings captures):
+per iteration minus the arithmetic-only baseline. The original drivers were
+recovered and rerun: twenty calls of `run(500000)`, each with a `let s = 0`
+accumulator and `for (let i = 0; i < n; i++)`; the baseline body is `s += i`.
+The final module and classic-capture columns below are fresh medians of three;
+main and part 2 remain the recorded comparisons. The first reconstruction of
+the micro drivers used different bodies and is excluded from these results.
 
-| operation | main | cached sites (5 not yet) | this branch | classic capture |
+| operation | main | part 2, recorded | part 3, checked | classic capture, checked |
 | --- | ---: | ---: | ---: | ---: |
 | read a `let` never written | 299 | 92 | 45 | 114 |
 | read an exported `let` never written | 300 | 89 | 45 | – |
@@ -124,15 +203,60 @@ last column is the same code in a classic IIFE, its bindings captures):
 | `obj.p`, `obj` a `const` | 385 | 130 | 76 | 148 |
 | `obj.m(i)` | 679 | 307 | 253 | 342 |
 
-Checks: `module_bindings_match_node` and `module_variable_sites_match_node`
-(tests/cli.rs) run module graphs whose output node 24 printed: live
-exports, a cycle's TDZ, namespaces, re-exports, default exports, direct
-eval, globals from module code, `import.meta`, `import()`, top-level await,
-TDZ reads and writes through cached sites, const and import writes, live
-import reads, shadowing at several depths, generators, async functions,
-reassigned callees, never-written `const`, `let` and `var` bindings read
-before and after initialization, and one text under two URLs; compiled,
-then from the module cache.
+The shared declarations are `let a = 1`, `export let xa = 1`,
+`function g(v) { return v + 1; }`, its exported counterpart `xg`, and
+`const obj = { p: 1, m(v) { return v + 1; } }`. Operation bodies are
+`s += a`, `s += xa`, `a = i; s += i`, `xa = i; s += i`, `s += g(i)`,
+`s += xg(i)`, `s += obj.p`, and `s += obj.m(i)`, respectively. Each driver
+sums the twenty returns and prints the result. Classic-capture drivers remove
+`export` and wrap the declarations and driver in an IIFE; the original classic
+arithmetic baseline is unwrapped. All printed totals were checked.
+
+Generated-unit sizes were also inspected against the retained part-2 cache
+records of these same sources:
+
+| unit | Wasm bytes, part 2 → final | serialized native bytes, part 2 → final | added constant globals |
+| --- | ---: | ---: | ---: |
+| Acorn module | 865,700 → 865,700 | 2,642,136 → 2,642,136 | 0 |
+| VDOM module | 148,929 → 148,929 | 492,352 → 492,352 | 0 |
+| micro read | 10,899 → 10,994 | 44,792 → 44,912 | 1 |
+| micro call | 11,443 → 11,537 | 45,360 → 45,472 | 1 |
+| micro property | 11,413 → 11,511 | 45,112 → 45,232 | 1 |
+| micro method | 11,621 → 11,719 | 45,512 → 45,632 | 1 |
+
+Each of these micro units adds one helper with a 30-byte Wasm code body and
+16 bytes of global value storage, plus the root/instance overhead described
+above. Serialized native sizes are file sizes, not resident memory. No
+before/after RSS or retained-heap comparison was made.
+
+## Final checks
+
+`module_bindings_match_node` and `module_variable_sites_match_node`
+(`tests/cli.rs`) cover the semantics described above. Both expanded module
+graphs were independently run with Node 24.16.0 at
+`/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node` and
+matched the expected output. The CLI tests then checked first and cached runs.
+
+All checks below used foreground commands, separate log files, a 24 GiB
+no-swap systemd scope, and a generous timeout. Builds used only
+`agent-cargo.sh`; no Test262 selection was run.
+
+| check | commit | result |
+| --- | --- | --- |
+| `test --test js_regressions` | `1ac1a773` | 752 passed (unoptimized default) |
+| `test --lib` | `1ac1a773` | 502 passed, 23 ignored |
+| `test --test cli` | `1ac1a773` | 21 passed |
+| threshold 2, encoding checks, ignored `tier0_js_corpus` | `1ac1a773` | 1,504 cases, 128,141 interpreter entries, 7,913 compilations, zero failures |
+| `python3 scripts/agents.py check --path .` | `1ac1a773` | passed |
+
+The full corpus finished within the 3,000-second timeout (789 seconds).
+Earlier corpus attempts were explicitly stopped by exact PID when the two
+correctness bugs were found; those partial runs are not counted as passes.
+The class fix's first build exposed a private-field access, corrected before
+the successful checks. Both `legacy_adapter_modules_keep_working` and
+`module_scripts_run_through_the_hosts_loader` passed in the library target.
+Logs, source copies, raw counters, cache records, and build details remain in
+this worktree's ignored `target/module-final/` directory.
 
 ## What remains
 
