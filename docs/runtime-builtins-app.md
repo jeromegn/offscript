@@ -2352,3 +2352,119 @@ of pinned intrinsic accessors, would serve them.
 
 DataView method reads (`dv.getInt32`) also miss on every call, about 600
 instructions each, which is the larger gap on DataView-heavy code.
+
+## DataView method reads and view accessors
+
+### Why a DataView method read missed on every call
+
+- **Native.** `dv.getInt32(...)` reads its method at a method site,
+  `fs_read_method_at` (src/lookups.rs). That entry takes an Object holding
+  an internal value only if `fs_plain_object_value` says the value is plain,
+  and a DataView's record is a Uint8ArrayRecord, which it did not. So every
+  call went to `fs_read_named_property_miss` →
+  `fs_read_view_named_at` → `fs_read_view_method_at` (the site's mark −5
+  holder record) → `fs_read_holder_at`. The hit was served, but it went
+  through the miss path's frame and tests each time.
+- **Interpreter.** The interpreter reads methods through named sites
+  (`fs_read_named_property_at`). Those send every Object with an internal
+  value to the miss path, by design, and it went the same way.
+- **Accessors.** `byteLength` and `byteOffset` (typed arrays and DataViews)
+  and `buffer` went further: their holder record fails, because they are
+  accessors. The read then went to `fs_read_named_property_slow` → the
+  prototype walk → `fs_call_getter`, about 1,000 instructions.
+
+### What changed
+
+- **A DataView is a plain object.** `fs_plain_object_value` returns 1 for a
+  DataView: it is an ordinary object for every key. So its method reads hit
+  the method entry's plain-object site cells in line, as a class instance's
+  method does: the receiver's shape and the holder's live slot at the hint.
+  - The invalidation rules are the plain-object rules. A method redefined
+    or deleted on DataView.prototype, an own property, or a changed
+    prototype each gives another shape or another key at the hint.
+- **Recording a DataView's cells.** In the miss path, a DataView's named
+  read goes through `fs_read_dataview_named_at`:
+  1. the site's depth-1 record of a data property;
+  2. the accessor table;
+  3. the record's general read, or a new record (`fs_read_inherited_fill`).
+
+  A DataView's recorded reads are dispatched from `fs_read_view_method_at`'s
+  mark test (a positive mark is a shape, and only a DataView makes one), so
+  typed-array reads pay one compare.
+- **Typed-array holder records** store the kind prototype's shape (site
+  + 12) when the record is made and the shape lacked the name. Reads compare
+  that shape instead of the key filter. The filter's false positive
+  (Uint8Array.prototype's base64 and hex methods gave `slice` one) had sent
+  every Uint8Array `slice` read to the general lookup.
+- **The view accessor table** (`fs_view_accessor_read`, ids 0–6): a typed
+  array's `length`, `byteLength`, `byteOffset` and `buffer`, and a DataView's
+  `byteLength`, `byteOffset` and `buffer`, answered without the getter call.
+  - Conditions: the receiver has no own properties; a typed array's
+    ordinary kind prototype lacks the name (the key filter, confirmed by a
+    slot lookup); and the holder is this realm's %TypedArray%.prototype or
+    DataView.prototype.
+  - **Pins** (`fs_view_accessor_intact`, ViewAccessorPin): the holder's
+    shape, the accessor's slot and the accessor, and the intrinsic getter
+    (recorded at set-up in `fs_view_getters`). A changed shape, accessor or
+    getter means the accessor is pinned again if it is still the intrinsic
+    one (an unrelated new method, say). Otherwise the read takes the general
+    lookup.
+  - **Values** are the getters': live lengths for detached,
+    length-tracking, out-of-bounds and shared views; a DataView's TypeError
+    when detached or out of bounds; external storage after the host
+    detaches it.
+- `fs_read_method_at` and `fs_read_named_property_at` are unchanged.
+
+### Measured (instructions)
+
+**DataView loops, `getInt32` / `setInt32` / `getFloat64` / `setFloat64`:**
+
+| Mode, buffer | Before | After |
+|---|---|---|
+| native, 64 KiB | 687 / 681 / 720 / 692 | 524 / 518 / 557 / 529 |
+| native, 4 MiB (linear storage) | 754 / 764 / 755 / 748 | 591 / 601 / 592 / 585 |
+| library probe (unit), external | 1,083 / 1,163 / 1,100 / 1,114 | 841 / 922 / 858 / 872 |
+| library probe (unit), ordinary | 887 / 937 / 937 / 915 | 645 / 694 / 695 / 672 |
+| interpreter and tiered | about 1,515–1,720 | within +0.5% |
+
+**Accessor reads, native / interpreter:**
+
+| Read | Before | After |
+|---|---|---|
+| `byteLength` | about 1,045–1,096 / 1,350–1,400 | 613–658 / 918–962 |
+| `buffer` | about 960–1,033 / 1,265–1,338 | 562–584 / 866–888 |
+| Uint8Array `byteOffset` | 1,081 | 715 (its own filter false positive costs one slot lookup) |
+
+**Sweep** (`^typed\.|length-read|method`, native and interpreter, 192
+rows): none worse than +0.7%. DataView `getInt32` −26%, `setFloat64` −29%,
+Uint8Array `slice` −16% native and −14% interpreter.
+
+**Workloads:** app-typedarray 4,204.3M → 4,172.9M (−0.75%). The four
+controls are within −0.05% to −0.01%. Plain-object method and `length`
+reads are unchanged; Map and Date method calls are +2 to +3.
+
+### Tried and dropped
+
+All of these are register-allocation or call-layer effects, measured on the
+loop rows:
+
+- **A typed-array branch in `fs_read_method_at`** saved typed-array calls 54
+  and cost plain method calls 4.
+- **Redirecting the read entries' miss tails to a dispatcher**: units got
+  their own copy, the inliner inlined it into the entry, and the entry was
+  then no longer inlined into its callers.
+- **A view test at the top of the miss function** cost Map reads 22.
+- **An extra call layer** in the view path costs about 40 instructions per
+  read.
+- **A DataView test before the typed record** cost typed-array method reads
+  16.
+
+### The per-site kind cache for `length`
+
+It does not fall out of this mechanism. The `length` sites' remaining cost
+is the failed Array and string casts in their entries, ahead of the typed
+test. A kind recorded in the site's cell and tested first would skip them,
+but a test before the Array case costs the Array path its registers: one
+more saved register cost Array reads 3–4 in the `length` round. Doing it
+needs a separate entry for sites that have seen a typed array, chosen when
+the site is rewritten, which the compiler cannot know statically.
