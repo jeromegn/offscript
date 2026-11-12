@@ -28,7 +28,8 @@ host heap 483, per-process items about 670.
 `MarkCompactHeap::resize_space` (vendored Wasmtime) advises
 `MADV_HUGEPAGE` on the heap's accessible range at attach and after every
 growth (the host's THP mode is `madvise`, so nothing is backed by huge pages
-unless asked). `FERROSCRIPT_GC_HUGEPAGES=0` turns it off.
+unless asked). Since the evening of 2026-11-11 this is opt-in
+(`FERROSCRIPT_GC_HUGEPAGES=1`); see "Huge pages are off by default" below.
 
 Per run, mean of 50 (two passes, off -> on):
 
@@ -156,3 +157,33 @@ restore path. Measured with an experimental caller on the warm page: 1,973
 fewer faults, 3.4 ms less wall time (median), 8.0 MiB less peak RssAnon and
 3.7 MiB more RssFile. This needs relocation and lazy-site writes that skip
 unchanged words; without them, relocation copies 989 of the 1,141 pages.
+
+## Huge pages are off by default (2026-11-11, evening)
+
+The GC heap's `MADV_HUGEPAGE` (round 2) now needs `FERROSCRIPT_GC_HUGEPAGES=1`.
+The advice is in the vendored Wasmtime's collector (`MarkCompactHeap::resize_space`,
+used by the mark-compact and generational heaps), so before this change every
+store got it, an embedder's (the browser's) as well as the CLI's. Now none
+does unless the environment variable is set in its process.
+
+- **When the kernel has free 2 MiB blocks**, the advice pays (round 2's
+  numbers above): page faults −12% on the warm page and −38% on the burst,
+  about 1 ms less system time on the page and 1.5-2 ms on the burst.
+- **When it has none**, it costs much more. With `defrag=madvise` (this
+  host's setting, and a common default), every fault in an advised range
+  stalls in direct compaction, and usually falls back to 4 KiB pages anyway.
+  This host's `/proc/buddyinfo` showed no free blocks at orders 9 and 10.
+  Over 20 warm-page runs: `compact_stall` +22, `thp_fault_alloc` +0.
+  - Page median wall time: 37.7-49.7 ms with the advice, 26.0-35.4 ms
+    without (load about 15).
+  - Burst system time: 46 ms against 9 ms; wall time 72 against 33 ms.
+- **Advising only when a huge page is free without compaction** would need
+  the kernel's state:
+  - the defrag mode, from `/sys/kernel/mm/transparent_hugepage/defrag`
+    (only `defer` and `never` avoid the stall for advised ranges);
+  - free order-9 blocks, from `/proc/buddyinfo`, which is racy: other
+    processes take them between the read and the fault.
+
+  Neither read is a sound per-start-up test, so the fix is off by default. A
+  host that knows its machine keeps spare huge pages (or runs with
+  `defrag=defer`) can opt in.

@@ -136,3 +136,124 @@ Reducible, with rough ceilings:
    perhaps 5-10% of interpreter time.
 4. Generic equality and arithmetic paths in the interpreter, and GC: a few
    percent each.
+
+## 3. The warm page again, evening (2026-11-11)
+
+**Binaries.** Release CLI of main `3b31ba94` (`now`) against this morning's
+`c8feeeee` (`morning`, rebuilt now). Both run the same command
+(`run --tiered /data/ferro-agents/shared-bench/page.js`, warm cache) under
+the same conditions, pinned to CPUs 24-27, at host load 8-10. Instruction
+and fault counts are exact. Times are medians of 50 runs, two passes; the
+host got busier during the session, so the pass at the lower load is the
+one quoted.
+
+| Warm page | morning | now | now, huge pages off |
+| --- | ---: | ---: | ---: |
+| Instructions (user) | 241.8 M | 138.6 M (−43%) | 138.6 M |
+| Minor faults | 8,246 | 5,071 (−38%) | 5,072 |
+| User ms | 21.0 | 12.4 (−41%) | 12-16 (a busier pass) |
+| System ms (mean) | 14.1-15.2 | 14.4-20.5 | 14.1-14.7 |
+| Wall ms (median) | 35.7-36.8 | 23.9-25.2 | 26.0 (busier pass) |
+| Peak RssAnon | 30.9 MiB | 18.1 MiB | 18.1 MiB |
+
+**Huge pages are now a regression on this host.** The GC heap's
+`MADV_HUGEPAGE` (round 2) gained this morning, when memory had free 2 MiB
+blocks. Now `/proc/buddyinfo` has none at orders 9 and 10, and with
+`defrag=madvise` each run stalls in direct compaction and then gets no huge
+page anyway:
+
+- 20 runs: `compact_stall` +22, `thp_fault_alloc` +0. With
+  `FERROSCRIPT_GC_HUGEPAGES=0`: +0 and +0.
+- At load about 15, the page's median wall time is 37.7-49.7 ms with huge
+  pages and 26.0-35.4 ms without.
+- The burst: system time 46 ms against 9 ms, wall 72 against 33 ms.
+
+The switch should default to off, or the advice should depend on whether
+huge pages can be had without compaction. This is in the GC-heap set-up
+(the engine side).
+
+**Where the user time went** (25 sampled runs, all threads; the
+proportion of a smaller total, then about how many ms it is):
+
+| Component | morning | now |
+| --- | ---: | ---: |
+| Runtime helpers and built-ins (Wasm) | 14% (3.2 ms) | 23.6% (2.9 ms) |
+| Reading and linking prepared data (postcard, `lazy::decode`, `linked::Data::plan`/validate, UTF-8 checks, linking) | 13-14% (3.1 ms) | 13.3% (1.6 ms) |
+| Interpreter | 5% (1.2 ms) | 8.8% (1.1 ms) |
+| Other host code on the guest thread (Wasmtime function tables and type hashing, `CanonicalNames::find`, script sources) | 15% | 13.8% (1.7 ms) |
+| Process start (dynamic loader, relocation, `taskset`) | 4-5% | 6% (0.7 ms) |
+| jemalloc background thread | 7% (1.6 ms) | 5.2% (0.6 ms) |
+| Allocator and memmove | 5-6% | 5.2% (0.6 ms) |
+| Hashing | 10% (2.3 ms) | 3.6% (0.4 ms) |
+| RegExp engine | 5% (1.2 ms) | 3.1% (0.4 ms) |
+| Wasmtime instantiation and type registry | 2% | 2.8% (0.35 ms) |
+| GC | 6% (1.4 ms) | 0.1% (one minor collection at 16 MiB) |
+| Parsing (oxc) | 2.5% | 0 |
+| Unknown (main thread and guest) | – | 8.4% |
+
+**Faults by source** (3,861 recorded in user mode out of 5,071):
+
+| Source | Faults |
+| --- | ---: |
+| GC heap, first touch of the 16 MiB heap's nursery | 977 |
+| Prepared data and linking: | about 1,560 |
+| – the names record `link_script_unit_with_lazy` builds (an anonymous 2.5 MiB mapping, about 520 faults) | 520 |
+| – the 4 MiB deserialization extent | 400 |
+| – 1.2 MB of guest-thread stack touched by `lazy::decode` | 304 |
+| – the mapped placed data | 273 |
+| – the placed-data list | 69 |
+| Linear memory zeroed (`memset`, a 968 KiB range) | 151 |
+| Per process (binary relocations 305, binary text and rodata 176, the runtime `.cwasm` 92, jemalloc metadata and thread stacks about 100) | about 670 |
+
+Faults fell by 3,175, which should be about 6 ms of system time at 2 µs
+each. System time without huge pages fell by only about 1 ms: what remains
+is not explained by faults (process and mapping set-up and teardown, the
+4 GiB reservations) and needs a kernel-side profile.
+
+**Warm burst** (`app-objects-i1`):
+
+- Instructions: 577.7 M then, 493.6 M now (−15%). Faults: 4,852 then, 3,942
+  now.
+- Median wall, at load about 16: 41.0 ms then; now 33.3 ms with huge pages
+  off and 71.9 ms with them on.
+- User cycles now:
+
+  | Component | Share |
+  | --- | ---: |
+  | Runtime helpers and built-ins | 28% |
+  | Tier-up workers (still rebuilding units' WAT on a warm cache: `tarnik_ast::WatFunction::add_param`, `jawsm::wasm::generate_module`) | 19% |
+  | jemalloc background thread | 13.5% |
+  | Interpreter | 13% |
+  | GC | 2.5% |
+
+- Faults: the GC heap 1,718 (45%), the tier-up thread 661 plus its
+  allocations' 6 MiB extent 476, the type registry's extent 436.
+
+**How much of the instruction savings shows up as time.** User time fell
+in step with instructions (−41% against −43%). Wall time fell by about 31%
+on the page with huge pages off. System time barely moved, and with huge
+pages on it rose. So with the huge-page default fixed, today's instruction
+work is real time on user CPU, and system time is now the larger half of
+the gap.
+
+**Three largest remaining items that look reducible:**
+
+1. **Huge-page compaction stalls** (GC-heap set-up, the engine side).
+   - Ceiling: 10-15 ms of system time per page and about 35 ms per burst,
+     on this host as it is now.
+   - Fix: turn `FERROSCRIPT_GC_HUGEPAGES` off by default, or advise only
+     when a huge page is available without compaction.
+2. **Tier-up on a warm cache rebuilding units' WAT** (the compiler agent's
+   area).
+   - Ceiling: 19% of the burst's user cycles plus about 1,100 faults, about
+     5-6 ms of CPU (partly off the guest thread).
+3. **Prepared data on the page: decode, link and their faults** (the
+   compiler agent's area).
+   - Ceiling: 1.6 ms of user time plus about 1,000 faults, so about 3 ms of
+     CPU together. That covers the names record (32 bytes per name, already
+     proposed at 12), decode's 1.2 MB of stack, the 4 MiB deserialization
+     extent, and UTF-8 checks (`from_utf8` 2.3%).
+   - Next to it: the jemalloc background thread, 5% of the page's and
+     13.5% of the burst's user cycles. That is idle purging a sub-second
+     process does not need; turning it off for the CLI is a one-line
+     allocator setting (allocator-thread owner).

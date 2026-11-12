@@ -305,7 +305,8 @@
     "Inlined-call frames for embedders: FrameInfo::inlined_function names the defined function whose code a frame's instruction comes from when Cranelift inlined it (with cranelift-codegen keeping inlined calls' source locations)",
     "array_index_of_u8 (memchr) and array_index_of_u16 (SSE2 on x86-64, scalar elsewhere): the index of the first unit equal to val in len units at ptr, or len, for the compiler's bulk search over a GC array range (memchr 2.7 dependency, default features off). docs/gc-array-access.md",
     "Mark-compact GC heaps ask for transparent huge pages on their accessible range (madvise MADV_HUGEPAGE in resize_space, at attach and after every growth; FERROSCRIPT_GC_HUGEPAGES=0 turns it off). With THP in madvise mode the heap's first touches otherwise fault 4 KiB at a time. docs/startup-faults.md",
-    "Copy-on-write file ranges in linear memories: Memory::ferroscript_map_file_private maps a page-aligned file range MAP_PRIVATE|MAP_FIXED over an accessible, page-aligned range of a non-shared, non-pooled mmap linear memory (Ok(Err(reason)) to fall back); ranges live in a lock-free registry (vm/sys/unix/ferroscript_file_map.rs) dropped before the memory unmaps; Linux registers SIGBUS, and a fault inside a registered range (the file was truncated) maps a zero page over the faulting page, retries the access and marks the range damaged (Memory::ferroscript_file_map_damaged, ferroscript_file_map_faults); discard_unused_pages skips memories with mapped ranges and ferroscript_file_mapped lets embedders avoid MADV_DONTNEED there. docs/startup-faults.md"
+    "Copy-on-write file ranges in linear memories: Memory::ferroscript_map_file_private maps a page-aligned file range MAP_PRIVATE|MAP_FIXED over an accessible, page-aligned range of a non-shared, non-pooled mmap linear memory (Ok(Err(reason)) to fall back); ranges live in a lock-free registry (vm/sys/unix/ferroscript_file_map.rs) dropped before the memory unmaps; Linux registers SIGBUS, and a fault inside a registered range (the file was truncated) maps a zero page over the faulting page, retries the access and marks the range damaged (Memory::ferroscript_file_map_damaged, ferroscript_file_map_faults); discard_unused_pages skips memories with mapped ranges and ferroscript_file_mapped lets embedders avoid MADV_DONTNEED there. docs/startup-faults.md",
+    "GC-heap transparent huge pages are opt-in (FERROSCRIPT_GC_HUGEPAGES=1): with no free 2 MiB blocks, defrag=madvise made every advised fault stall in direct compaction, usually falling back to 4 KiB pages. docs/startup-faults.md"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -350,7 +351,7 @@
     "src/runtime/vm/sys/unix/mod.rs",
     "src/runtime/vm/sys/unix/signals.rs"
   ],
-  "patch_sha256": "4f0045e8f3d4a8213b88f3b18e8b1bc0335087dd5251dce62c37a8bf53ca0a8d",
+  "patch_sha256": "08d3bebfd3d1dc78eaa6b3cfa5c267fd3a44e8d8d9d6775bcade1d144ab34593",
   "patched_sha256": {
     "src/compile.rs": "70d3fc8d1a012d54aca75aeb4cf4306a554071854fb3bfc5ff519e4dcaa2802f",
     "src/compile/code_builder.rs": "32baee0238b350436a85018c6c271d7d79077fef9eab60ccad613dc8ae1755eb",
@@ -379,7 +380,7 @@
     "src/runtime/vm/gc.rs": "e93989f80afa029a4220def04bab5beb4772cc6911c45a0e1d065f2d33bad5f0",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/enabled/copying.rs": "94229527766c74d7a5de93a88b6674aae94f23bab89e0b45343d9924ef22ccef",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "f740eb5766bd0d0ff131efe69d13fe54f9ff7460b94a8db20597657e55f6fe56",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "dcea683bbaa5af1194df0e2a3b59c97c4a838e1d3cb774cfa343d423623a2ddc",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "94a79687117c22bb0076491afe2f75b9f7e5f515734d2118ab0081b3a00fd9a2",
     "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
