@@ -544,12 +544,12 @@ pub(super) fn arrow_plan_scoped<'a>(
 /// A failed emission uses native compilation before entering any body code.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
-    emit_with_checks::<true>(source, kind, strict, false)
+    emit_with_checks::<true>(source, kind, strict, false, false)
 }
 
 /// `dynamic`: an enclosing scope can gain bindings at run time
 /// (`lazy::Function::dynamic_scope`), which a body parsed alone cannot see.
-fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, dynamic: bool) -> Option<Body> {
+fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool) -> Option<Body> {
     if source.len() > MAX_SOURCE as usize {
         return None;
     }
@@ -557,13 +557,13 @@ fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, stri
     // creation plans; rebuild their scope packets without their full ASTs.
     // Keep the exact full-grammar path for contexts/unsupported packet layouts.
     if source.len() >= 2048 && matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Arrow) {
-        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, true, dynamic).or_else(|| emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic))
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, true, dynamic, legacy_timers).or_else(|| emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers))
     } else {
-        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic)
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers)
     }
 }
 
-fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool, dynamic: bool) -> Option<Body> {
+fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool, dynamic: bool, legacy_timers: bool) -> Option<Body> {
     // Borrow the same bounded, source-free scratch as script preparation rather
     // than allocate it again for every first-called function. No AST or semantic
     // ID leaves this lease.
@@ -632,6 +632,7 @@ fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, 
         crate::function_catalog::FunctionCatalog::build_deferred_emission(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     };
     fields.dynamic_enclosing = dynamic;
+    fields.legacy_timers = legacy_timers;
     if declaration {
         let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {
             return None;
@@ -887,7 +888,7 @@ pub(crate) fn place(
 
 // ---- Stored bodies ----
 // A body is a function of the function's text, its kind, the enclosing
-// strictness, the dynamic-scope flag, this build and two emission switches:
+// strictness, dynamic-scope flag, target timer policy, this build and two emission switches:
 // nothing a Store binds (addresses, canonical names, capture slots, creators,
 // directory ids, first-call order) is in it; `place` binds those on every
 // load. So a body emitted by one run can serve the same text in another,
@@ -990,6 +991,20 @@ struct Cache {
 }
 static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
 
+/// Source-free bodies and persisted-record staging are process caches, not
+/// installed bytecode. Workers holding an Arc remain valid across eviction.
+pub(crate) fn trim_cache() -> usize {
+    let cache = CACHE.try_lock().ok().and_then(|mut c| c.take());
+    let mut bytes = cache.as_ref().map_or(0, |c| c.bytes);
+    drop(cache);
+    let stored = STORED.try_lock().ok().and_then(|mut s| s.take());
+    if let Some(stored) = stored {
+        bytes += stored.bytes.capacity() + stored.index.capacity() * (32 + 2 * std::mem::size_of::<usize>());
+        bytes += stored.fresh.iter().map(|(_, body)| retained(body)).sum::<usize>();
+    }
+    bytes
+}
+
 fn retained(body: &Body) -> usize {
     use std::mem::size_of;
     size_of::<Body>()
@@ -1020,10 +1035,10 @@ fn retained(body: &Body) -> usize {
 
 /// First-call code for source admitted by the linked program's parser and
 /// semantic checker. Unvalidated source must use `emit` instead.
-pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool) -> Option<std::sync::Arc<Body>> {
+pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool) -> Option<std::sync::Arc<Body>> {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
-    hash.update([kind as u8, u8::from(strict), u8::from(dynamic)]);
+    hash.update([kind as u8, u8::from(strict), u8::from(dynamic), u8::from(legacy_timers)]);
     hash.update(source.as_bytes());
     let key: [u8; 32] = hash.finalize().into();
     if let Ok(guard) = CACHE.try_lock()
@@ -1036,7 +1051,7 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool) 
     let fresh = stored.is_none();
     let body = match stored { Some(body) => std::sync::Arc::new(body), None => std::sync::Arc::new(crate::timings::time(
         "tier0 deferred parse/scopes/emission",
-        || emit_with_checks::<false>(source, kind, strict, dynamic),
+        || emit_with_checks::<false>(source, kind, strict, dynamic, legacy_timers),
     )?) };
     if fresh { note_fresh(key, &body); }
     let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
@@ -1070,12 +1085,12 @@ mod tests {
         let key = |source: &str| -> [u8; 32] {
             use sha2::Digest;
             let mut hash = sha2::Sha256::new();
-            hash.update([LazyKind::Declaration as u8, 0, 0]);
+            hash.update([LazyKind::Declaration as u8, 0, 0, 0]);
             hash.update(source.as_bytes());
             hash.finalize().into()
         };
         let source = "function storedBodyProbe(a, b) { var c = a + b; return function () { return c * 2; }; }";
-        let body = emit_with_checks::<false>(source, LazyKind::Declaration, false, false).unwrap();
+        let body = emit_with_checks::<false>(source, LazyKind::Declaration, false, false, false).unwrap();
         let encoded = postcard::to_allocvec(&body).unwrap();
         let decoded: Body = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(postcard::to_allocvec(&decoded).unwrap(), encoded, "a stored body decodes to the same body");
@@ -1140,12 +1155,12 @@ mod tests {
         ] {
             for strict in [false, true] {
                 for preparse in [false, true] {
-                    let full = emit_inner::<true, true>(source, kind, strict, preparse, false);
-                    let reduced = emit_inner::<false, true>(source, kind, strict, preparse, false);
+                    let full = emit_inner::<true, true>(source, kind, strict, preparse, false, false);
+                    let reduced = emit_inner::<false, true>(source, kind, strict, preparse, false, false);
                     assert_eq!(full.is_some(), reduced.is_some(), "eligibility: {source}");
                     if let (Some(full), Some(reduced)) = (full, reduced) {
                         compared += 1;
-                        let validated = emit_inner::<false, false>(source, kind, strict, preparse, false).expect("validated source");
+                        let validated = emit_inner::<false, false>(source, kind, strict, preparse, false, false).expect("validated source");
                         assert_eq!(placed(&full), placed(&validated), "validated {strict}/{preparse}: {source}");
                         assert_eq!(placed(&full), placed(&reduced), "{strict}/{preparse}: {source}");
                         assert_eq!(full.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>(),
@@ -1241,9 +1256,9 @@ mod tests {
         let plan = crate::tier0::direct::prepared_body(source, 0, source.len() as u32).unwrap();
         assert!(plan.deferred.is_some());
         assert_eq!(plan.code.len(), 36);
-        let one = cached(source, LazyKind::Declaration, false, false).unwrap();
+        let one = cached(source, LazyKind::Declaration, false, false, false).unwrap();
         let (two, phases) =
-            crate::timings::capture(|| cached(source, LazyKind::Declaration, false, false).unwrap());
+            crate::timings::capture(|| cached(source, LazyKind::Declaration, false, false, false).unwrap());
         assert!(std::sync::Arc::ptr_eq(&one, &two));
         assert!(
             !phases

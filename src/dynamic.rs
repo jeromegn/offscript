@@ -1497,6 +1497,28 @@ impl Drop for State {
 }
 
 impl State {
+    pub(crate) fn runtime(&self) -> wasmtime::Instance { self.runtime }
+
+    /// Drop reconstructible Store-local lookups. Bytecode storage and its
+    /// cumulative bound survive: repeated trims must not reset the eval budget.
+    pub(crate) fn trim_caches(&mut self) -> usize {
+        use std::mem::size_of;
+        let mut bytes = self.imports.name_bytes
+            + self.imports.exports.capacity() * (size_of::<Box<str>>() + size_of::<wasmtime::Extern>())
+            + self.imports.scratch.capacity() * size_of::<wasmtime::Extern>();
+        self.imports = RuntimeImports::default();
+        if let Some(cache) = &mut self.expressions {
+            bytes += cache.entries.capacity() * (32 + size_of::<u32>());
+            cache.entries = Default::default();
+        }
+        bytes
+    }
+
+    pub(crate) fn take_free_linear_ranges(&mut self) -> Vec<(u32, u32)> { self.regions.take_free() }
+    pub(crate) fn restore_free_linear_ranges(&mut self, ranges: Vec<(u32, u32)>) { self.regions.restore_free(ranges); }
+}
+
+impl State {
     pub(crate) fn is_tiered(&self) -> bool { self.tiered }
 
     fn eval_key(&self, base: u32) -> Option<[u8; 32]> {
@@ -3019,7 +3041,8 @@ fn emit_tier0<T: crate::embedding::Host>(
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
     let translation_started = started.map(|_| std::time::Instant::now());
-    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope);
+    let legacy_timers = caller.data().ferroscript().dynamic.as_ref().unwrap().variant != Variant::Browser;
+    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope, legacy_timers);
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);
@@ -4507,7 +4530,7 @@ fn lazy_arena<T: crate::embedding::Host>(
 /// The free arena, shared with the runtime, which allocates run-time names
 /// from it (`fs_arena_allocate`): bump-allocating from one pointer keeps every
 /// name's offset above the earlier ones'.
-fn arena_bounds<T: crate::embedding::Host>(
+pub(crate) fn arena_bounds<T: crate::embedding::Host>(
     caller: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
 ) -> Result<(u32, u32)> {

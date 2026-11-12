@@ -1975,6 +1975,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
         digest.update(b" tierup-held-free-names-v1\0");
         digest.update(b" tier0-dynamic-enclosing-captures-v1\0");
+        digest.update(b" deferred-target-timer-policy-v1\0");
         digest.update(threshold.to_le_bytes());
     } else {
         digest.update(b" ordinary-lazy-oxc-full-check-array-targets-v14-array-literal\0");
@@ -5339,6 +5340,10 @@ const NATIVE_LIMIT: u64 = 2 << 30;
 
 pub(crate) mod lazy_native_cache;
 pub(crate) mod tier_up_cache;
+pub(crate) fn trim_engine_caches(engine: &wasmtime::Engine) -> usize {
+    module_cache::trim(engine) + script_record::trim(engine)
+}
+
 pub(crate) mod module_cache;
 
 /// Maps stored native code, or `None`.

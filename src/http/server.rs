@@ -154,6 +154,8 @@ enum WorkerMessage {
     Event(Packet),
     IdleMaintenance(Option<(Duration, oneshot::Sender<bool>)>),
     CollectMemory(oneshot::Sender<Result<Value>>),
+    TrimMemory(crate::embedding::TrimLevel, oneshot::Sender<Result<crate::embedding::TrimReport>>,
+        Arc<tokio::sync::OwnedSemaphorePermit>),
     MemoryDetails(
         oneshot::Sender<Result<Value>>,
         Arc<tokio::sync::OwnedSemaphorePermit>,
@@ -297,13 +299,8 @@ async fn run_native_heap_maintenance(hub: Arc<Hub>, delay: Duration) {
             }
             #[cfg(all(target_os = "linux", target_env = "gnu", not(feature = "jemalloc")))]
             {
-                unsafe extern "C" {
-                    fn malloc_trim(pad: usize) -> std::ffi::c_int;
-                }
                 let start = Instant::now();
-                // SAFETY: glibc accepts any pad size and synchronizes arenas
-                // internally. No application allocation is freed by this call.
-                let released = unsafe { malloc_trim(0) } != 0;
+                let released = crate::native_allocator::purge_unused_memory().purge_result;
                 let ns = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
                 trim_hub
                     .stats
@@ -439,6 +436,24 @@ impl Hub {
         }
         result
     }
+    async fn trim_memory(&self, level: crate::embedding::TrimLevel,
+        permit: Arc<tokio::sync::OwnedSemaphorePermit>) -> Result<Value> {
+        let mut replies = Vec::with_capacity(self.workers.len());
+        for worker in &self.workers {
+            let (send, receive) = oneshot::channel();
+            worker.send(WorkerMessage::TrimMemory(level, send, permit.clone()))
+                .map_err(|_| anyhow::anyhow!("trim worker stopped"))?;
+            replies.push(receive);
+        }
+        let mut workers = Vec::with_capacity(replies.len());
+        for reply in replies { workers.push(reply.await??); }
+        let allocator = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::native_allocator::purge_unused_memory()
+        }).await?;
+        Ok(json!({"workers":workers, "allocator":allocator}))
+    }
+
     async fn memory_report(
         &self,
         read_only: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
@@ -945,6 +960,27 @@ async fn handle(
     request: Request<Incoming>,
     hub: Arc<Hub>,
 ) -> std::result::Result<Response<HostBody>, Infallible> {
+    if let Some(slots) = &hub.memory_details
+        && request.uri().path() == "/__ferroscript/diagnostics/trim" {
+        let reply = |status, body: Vec<u8>| Response::builder().status(status)
+            .header("content-type", "application/json").body(HostBody::plain(body)).unwrap();
+        if request.method() != hyper::Method::POST {
+            return Ok(reply(405, br#"{"error":"POST required"}"#.to_vec()));
+        }
+        let level = match request.uri().query().unwrap_or("level=light") {
+            "level=light" => crate::embedding::TrimLevel::Light,
+            "level=full" => crate::embedding::TrimLevel::Full,
+            _ => return Ok(reply(400, br#"{"error":"level must be light or full"}"#.to_vec())),
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            return Ok(reply(429, br#"{"error":"Memory maintenance already pending"}"#.to_vec()));
+        };
+        return Ok(match tokio::time::timeout(hub.timeout, hub.trim_memory(level, Arc::new(permit))).await {
+            Ok(Ok(report)) => reply(200, serde_json::to_vec(&report).unwrap()),
+            Ok(Err(error)) => reply(500, serde_json::to_vec(&json!({"error":format!("{error:#}")})).unwrap()),
+            Err(_) => reply(504, br#"{"error":"Memory trim timeout"}"#.to_vec()),
+        });
+    }
     if let Some(slots) = &hub.memory_details
         && request.uri().path() == "/__ferroscript/diagnostics/memory"
     {
@@ -1486,6 +1522,16 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
                                     || gc_idle_after.is_none()
                                     || idle_reclaimed;
                                 let _ = reply.send(gc_ready && last_event.elapsed() >= delay);
+                            }
+                        }
+                        WorkerMessage::TrimMemory(level, reply, _permit) => {
+                            if !reply.is_closed() {
+                                let result = match &mut guest {
+                                    Worker::Wasm(session) => session.trim_memory(level),
+                                    _ => Err(anyhow::anyhow!("memory trim requires the Wasm engine")),
+                                };
+                                hub.worker_memory[index].update(&guest);
+                                let _ = reply.send(result);
                             }
                         }
                         WorkerMessage::CollectMemory(reply) => {

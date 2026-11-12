@@ -449,7 +449,26 @@ impl<T> Store<T> {
     }
 }
 
+impl<T> crate::StoreContext<'_, T> {
+    /// The GC backing mapping (base address, logical byte capacity), for
+    /// resident-page estimates. No permission to access its bytes is granted.
+    pub fn gc_heap_memory_range(&self) -> (usize, usize) {
+        self.0.gc_store.as_ref().map_or((0, 0), |gc| {
+            (gc.vmmemory_definition().base.as_ptr() as usize, gc.gc_heap_capacity())
+        })
+    }
+}
+
 impl<'a, T> StoreContextMut<'a, T> {
+    /// Same as [`Store::reclaim_gc_heap_pages`], including its requirement
+    /// to call between guest turns when used for idle maintenance.
+    pub fn reclaim_gc_heap_pages(&mut self, keep_bytes: usize) -> Result<usize> {
+        match &mut self.0.gc_store {
+            Some(gc) => gc.gc_heap.reclaim_unused_pages(keep_bytes),
+            None => Ok(0),
+        }
+    }
+
     /// Perform garbage collection.
     ///
     /// Same as [`Store::gc`].

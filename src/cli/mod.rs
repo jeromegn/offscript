@@ -96,7 +96,8 @@ Linux builds use jemalloc with one background purging thread per process
 (FERROSCRIPT_ALLOCATOR_BACKGROUND_THREAD=0 turns it off). Build with --no-default-features to use the system allocator. In Linux/glibc system builds,
 --native-heap-idle-ms N opts into trimming after idle and GC (default 0, disabled).
 Use compile --runtime http followed by serve to separate source compilation.
-Use --memory-details to enable GET /__ferroscript/diagnostics/memory (opt-in
+Use --memory-details to enable GET /__ferroscript/diagnostics/memory and
+POST /__ferroscript/diagnostics/trim?level=light|full (opt-in
 addresses, capacities and GC counters; does not collect garbage).
 
 REPL: persistent synchronous JavaScript by default; checked TypeScript is available

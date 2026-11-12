@@ -16,6 +16,149 @@ pub struct State {
     pub(crate) module_urls: std::collections::HashMap<String, String>,
 }
 
+/// Cost of an explicit between-turn memory-pressure action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum TrimLevel {
+    /// Discard pages already known unused; never collect or execute guest code.
+    Light,
+    /// Full synchronous collection, followed by the light steps. Blocks the caller.
+    Full,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct TrimReport {
+    /// Successful discard ranges, including pages that may already be nonresident.
+    pub gc_heap_bytes: usize,
+    pub linear_memory_bytes: usize,
+    /// Approximate evicted cache weight; shared references may keep these bytes alive.
+    pub cache_bytes: usize,
+    /// Resident GC + runtime/auxiliary-engine linear mappings, not code, native allocator,
+    /// other instances' memories or external buffers. None if unavailable.
+    pub resident_before_bytes: Option<u64>,
+    pub resident_after_bytes: Option<u64>,
+    pub duration_micros: u64,
+}
+
+/// Release engine-owned memory between guest turns, e.g. on tab backgrounding.
+/// `runtime` must be this Store's Ferroscript runtime instance (the whole
+/// artifact for a standalone/HTTP program). Re-entrant calls from guest imports
+/// return an error before changing anything. No guest callbacks are executed.
+///
+/// Full trim blocks for a full collection; finalization death notices are
+/// processed at the host's next ordinary job checkpoint. Suspended activations,
+/// installed native code, external buffers and file-mapped data survive.
+/// Pending tier-up work is neither cancelled nor awaited. Busy shared caches
+/// may be skipped. This never purges the host allocator: call the host's purge
+/// afterwards, or `native_allocator::purge_unused_memory` when using ours.
+pub fn trim_memory<T: Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    runtime: wasmtime::Instance,
+    level: TrimLevel,
+) -> anyhow::Result<TrimReport> {
+    let start = std::time::Instant::now();
+    anyhow::ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),
+        "memory trim is only allowed between guest turns");
+    if let Some(state) = store.as_context().data().ferroscript().dynamic.as_ref() {
+        anyhow::ensure!(state.runtime() == runtime, "memory trim requires this Store's runtime instance");
+    }
+    anyhow::ensure!(runtime.get_func(&mut *store, "ferroscript.microtask_budget").is_some(),
+        "memory trim requires a Ferroscript runtime instance");
+    let memory = runtime.get_memory(&mut *store, "memory")
+        .ok_or_else(|| anyhow::anyhow!("runtime memory is missing"))?;
+    let resident_before_bytes = store_resident(store, runtime);
+    let gc_heap_bytes = reclaim_gc_memory(store, level, 0)?;
+    // Keep each death notice for the runtime's free-list bookkeeping, marked
+    // zero-filled so a later pop neither discards twice nor zeroes it again.
+    let deaths = store.as_context().data().ferroscript().weak.get().cloned();
+    let mut linear_memory_bytes = deaths.map_or(0, |deaths| deaths.discard_linear_runs(|id|
+        crate::javascript::discard_linear_run(store, memory, id)));
+    let ranges = store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+        .map(|s| s.take_free_linear_ranges());
+    if let Some(ranges) = ranges {
+        for &(from, to) in &ranges {
+            linear_memory_bytes += crate::javascript::discard_linear_range(store, memory,
+                from as usize, (to - from) as usize);
+        }
+        store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+            .restore_free_linear_ranges(ranges);
+    }
+    if store.as_context().data().ferroscript().dynamic.is_some() {
+        let (top, end) = crate::dynamic::arena_bounds(store, runtime)?;
+        linear_memory_bytes += crate::javascript::discard_linear_range(store, memory,
+            top as usize, end.saturating_sub(top) as usize);
+    }
+    let mut cache_bytes = store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
+        .map_or(0, |s| s.trim_caches());
+    let engine = store.as_context().engine().clone();
+    cache_bytes += crate::units::trim_engine_caches(&engine)
+        + crate::external_buffers::trim_cache(&engine)
+        + crate::shared_memory::trim_cache(&engine)
+        + crate::engines::trim_cache(&engine)
+        + crate::tier0::deferred::trim_cache();
+    let resident_after_bytes = store_resident(store, runtime);
+    Ok(TrimReport { gc_heap_bytes, linear_memory_bytes, cache_bytes,
+        resident_before_bytes, resident_after_bytes,
+        duration_micros: start.elapsed().as_micros().min(u64::MAX as u128) as u64 })
+}
+
+/// Shared by explicit pressure trims and serve's existing idle GC. Idle GC
+/// keeps its headroom and warm caches; only an explicit trim evicts caches.
+pub(crate) fn reclaim_gc_memory(
+    store: &mut impl wasmtime::AsContextMut, level: TrimLevel, keep_bytes: usize,
+) -> anyhow::Result<usize> {
+    if level == TrimLevel::Full {
+        store.as_context_mut().gc(None).map_err(|e| anyhow::anyhow!("full memory trim: {e:#}"))?;
+    }
+    store.as_context_mut().reclaim_gc_heap_pages(keep_bytes)
+        .map_err(|e| anyhow::anyhow!("GC page discard: {e:#}"))
+}
+
+fn store_resident(store: &mut impl wasmtime::AsContextMut, runtime: wasmtime::Instance) -> Option<u64> {
+    let (base, capacity) = store.as_context().gc_heap_memory_range();
+    let mut total = resident_pages(base, capacity)?;
+    // Only engine-owned memories, never enumerate arbitrary foreign instances.
+    // Deduplicate aliases with bounded stack storage, no per-page allocation.
+    let mut ranges = [(0usize, 0usize); 5];
+    let names = std::iter::once("memory").chain(crate::regex_engine::ENGINES.iter().map(|s| s.memory_export));
+    let mut count = 0;
+    for name in names {
+        if let Some(memory) = runtime.get_memory(&mut *store, name) {
+            let range = (memory.data_ptr(&*store) as usize, memory.data_size(&*store));
+            if ranges[..count].contains(&range) { continue; }
+            ranges[count] = range;
+            count += 1;
+            total += resident_pages(range.0, range.1)?;
+        }
+    }
+    Some(total)
+}
+
+/// Bounded scratch even for very large mappings. mincore observes residency
+/// without faulting pages in, unlike reading them; unsupported OSes return None.
+fn resident_pages(address: usize, size: usize) -> Option<u64> {
+    if size == 0 { return Some(0); }
+    #[cfg(target_os = "linux")]
+    {
+        let page = rustix::param::page_size();
+        let start = address / page * page;
+        let end = address.checked_add(size)?.checked_add(page - 1)? / page * page;
+        let mut offset = start;
+        let mut total = 0;
+        let mut residency = [0u8; 4096];
+        while offset < end {
+            let pages = ((end - offset) / page).min(residency.len());
+            // SAFETY: mincore only observes the supplied mapping and writes at
+            // most one byte per page into our bounded writable scratch array.
+            if unsafe { libc::mincore(offset as *mut _, pages * page, residency.as_mut_ptr()) } != 0 { return None; }
+            total += residency[..pages].iter().filter(|&&b| b & 1 != 0).count() as u64 * page as u64;
+            offset += pages * page;
+        }
+        Some(total)
+    }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = (address, size); None }
+}
+
 /// Aggregate first-use work since the last drain. Clocks and updates are opt-in
 /// with lazy profiling; unlike detailed history these counters are not capped.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize)]
@@ -367,6 +510,8 @@ pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod independent_tests;
+#[cfg(test)]
+mod memory_trim_tests;
 
 #[cfg(test)]
 mod tests {
