@@ -56,7 +56,19 @@ units are compiled and run; none changes classic scripts.
    runtime's scope read, with the exporter's TDZ. Bindings stay in Scope
    storage with their keys, so exports, the linker, namespaces and direct
    eval see what they did.
-5. **The CLI's entry program** (`6793c461`). `run main.mjs` compiled its
+5. **Never-written bindings** (`46ac36f9`). A top-level binding that is
+   never written (a `const` write throws and leaves it), never redeclared,
+   not an import, and the only binding of its name in a module without
+   direct eval holds one value once initialized (oxc's scoping, in
+   src/oxc_module.rs: `WasmTranslator::module_constants`). Every reference
+   of its name reads it, so its reads call a per-binding unit function
+   that keeps the value in a unit global once a read returns one, and
+   otherwise takes the cached site (TDZ included; `undefined` is read
+   again). Each module record links its own instance of the unit, so the
+   global is per record (checked with one text under two URLs). Module
+   functions, classes and objects held in `const`s are the common case; the
+   call protocol takes these reads as a direct call's callee.
+6. **The CLI's entry program** (`6793c461`). `run main.mjs` compiled its
    entry program, which embeds the module's path and text, and parsed the
    module for early errors on every run: 69 M instructions for an empty
    module, about 125 M for acorn. The entry is now a cached program unit; a
@@ -94,31 +106,31 @@ Per operation in a function of the module, 10 M iterations, instructions
 per iteration minus the empty loop (micro rows in the lane's scratch; the
 last column is the same code in a classic IIFE, its bindings captures):
 
-| operation | main | this branch | classic capture |
-| --- | ---: | ---: | ---: |
-| read a `let` | 299 | 92 | 114 |
-| read an exported `let` | 300 | 89 | – |
-| write a `let` | 420 | 190 | 187 |
-| write an exported `let` | 418 | 191 | – |
-| call a function | 611 | 229 | 174 |
-| call an exported function | 607 | 212 | – |
-| `obj.p`, `obj` a `const` | 385 | 130 | 148 |
-| `obj.m(i)` | 679 | 307 | 342 |
+| operation | main | cached sites (5 not yet) | this branch | classic capture |
+| --- | ---: | ---: | ---: | ---: |
+| read a `let` never written | 299 | 92 | 45 | 114 |
+| read an exported `let` never written | 300 | 89 | 45 | – |
+| write a `let` | 420 | 190 | 190 | 187 |
+| write an exported `let` | 418 | 191 | 191 | – |
+| call a function | 611 | 229 | 175 | 174 |
+| call an exported function | 607 | 212 | 160 | – |
+| `obj.p`, `obj` a `const` | 385 | 130 | 76 | 148 |
+| `obj.m(i)` | 679 | 307 | 253 | 342 |
 
 Checks: `module_bindings_match_node` and `module_variable_sites_match_node`
 (tests/cli.rs) run module graphs whose output node 24 printed: live
 exports, a cycle's TDZ, namespaces, re-exports, default exports, direct
 eval, globals from module code, `import.meta`, `import()`, top-level await,
 TDZ reads and writes through cached sites, const and import writes, live
-import reads, shadowing at several depths, generators, async functions and
-reassigned callees; compiled, then from the module cache.
+import reads, shadowing at several depths, generators, async functions,
+reassigned callees, never-written `const`, `let` and `var` bindings read
+before and after initialization, and one text under two URLs; compiled,
+then from the module cache.
 
 ## What remains
 
-- A call through a module-scope function still reads it through its cell
-  (about 25 instructions inline) before the direct call's guard; a classic
-  capture is a slot load. A never-reassigned module function (no write
-  reference, no direct eval in the module) could be read without the walk.
+- Written module bindings take the cached site (about 25 instructions
+  inline); a classic capture is a slot load.
 - Module bindings stay in the module Scope: a static slot (or a Wasm local
   for a binding no closure, export or eval sees) needs the binding passes to
   model the module generator's environment, which they leave as opaque and
