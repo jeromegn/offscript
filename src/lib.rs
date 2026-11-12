@@ -44,6 +44,11 @@ mod function_splitting;
 mod local_slots;
 mod function_tables;
 mod host;
+/// For a command-line process: wait up to `ms` at the end of a page for
+/// tier-up compiles already running, so they are stored for the next run
+/// (docs/tier-up-batching.md). Embedders call
+/// `embedding::settle_tier_up_compiles` when it suits them instead.
+pub fn set_tier_settle_default(ms: u64) { host::set_tier_settle_default(ms) }
 mod intl;
 #[cfg(feature = "http")]
 pub mod http;
