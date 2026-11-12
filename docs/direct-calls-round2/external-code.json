@@ -1,0 +1,15 @@
+{
+  "external_adapter_symbols": 0,
+  "callers": [
+    {
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-after-69917e1167c2/runtimes/unit-v15-p89896d0be518ab83-bba1023b26610aa43-eager-oxc-v3-direct-window-T80b91ba2e0227ef0f385048783bef9d3-61caa618fd9fe1c9fd709e61ba6d72427a2cccb75ca841ee360f0e4f99e411f4.cwasm",
+      "symbol": "wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA",
+      "disassembly": "external-caller-0.txt"
+    },
+    {
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-after-69917e1167c2/runtimes/unit-v15-p89896d0be518ab83-bba1023b26610aa43-eager-oxc-v3-direct-window-T80b91ba2e0227ef0f385048783bef9d3-61caa618fd9fe1c9fd709e61ba6d72427a2cccb75ca841ee360f0e4f99e411f4.cwasm",
+      "symbol": "wasm[0]::function[43]::fs_scalar_body_function-329@0.28189~0BsE+D4BAAgBAeYA6DUAoBQAiEaAQ2BAA4WyV6DUAoBYAiEeAS2BAA",
+      "disassembly": "external-caller-1.txt"
+    }
+  ]
+}

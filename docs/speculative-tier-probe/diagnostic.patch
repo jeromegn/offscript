@@ -1,0 +1,726 @@
+diff --git a/examples/spec_wat.rs b/examples/spec_wat.rs
+new file mode 100644
+index 00000000..47454999
+--- /dev/null
++++ b/examples/spec_wat.rs
+@@ -0,0 +1,6 @@
++fn main() -> anyhow::Result<()> {
++ let mut a=std::env::args().skip(1);
++ let input=a.next().unwrap();let output=a.next().unwrap();
++ std::fs::write(output,wat::parse_file(input)?)?;
++ Ok(())
++}
+diff --git a/src/host.rs b/src/host.rs
+index ebb02836..e38cae0a 100644
+--- a/src/host.rs
++++ b/src/host.rs
+@@ -764,6 +764,15 @@ fn run_module_preloaded(
+             } else {
+                 crate::load_timings::mark(&format!("page {}", page + 1));
+             }
++            if let Ok(spec) = std::env::var("FERROSCRIPT_SPEC_KERNEL") {
++                let (kind,n) = spec.split_once(',').context("kernel kind,n")?;
++                let modes=["spec_empty","spec_read_helper","spec_read_current","spec_read_inline","spec_write_helper","spec_write_current","spec_write_inline","spec_method_generic","spec_method_direct","spec_method_inlined","spec_counter_boxed","spec_counter_i32","spec_counter_f64","spec_element_current","spec_element_inline","spec_sum_boxed","spec_sum_i32","spec_sum_f64","spec_counter_current","spec_sum_current"];
++                instance.get_typed_func::<(),()>(&mut store,"spec_setup")?.call(&mut store,())?;
++                let result=instance.get_typed_func::<i32,f64>(&mut store,modes[kind.parse::<usize>()?])?.call(&mut store,n.parse()?)?;
++                eprintln!("SPEC_KERNEL_RESULT {result}");
++            }
++            crate::tier0::probe::dump_sites(&mut store, runtime).map_err(|e| wasmtime::format_err!("{e:#}"))?;
++            crate::tier0::probe::dump(&mut store, runtime).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+             let code = result?;
+             crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+             // No guest code runs on this store after its page has finished,
+diff --git a/src/lib.rs b/src/lib.rs
+index 32cb5717..31f7dcfc 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -44,6 +44,7 @@ mod function_splitting;
+ mod local_slots;
+ mod function_tables;
+ mod host;
++mod spec_kernels;
+ /// For a command-line process: wait up to `ms` at the end of a page for
+ /// tier-up compiles already running, so they are stored for the next run
+ /// (docs/tier-up-batching.md). Embedders call
+diff --git a/src/lookups.rs b/src/lookups.rs
+index 653c47c4..9bdd4325 100644
+--- a/src/lookups.rs
++++ b/src/lookups.rs
+@@ -639,7 +639,7 @@ const LOCAL_STORE: &str = "$fs_unit_store_at";
+ /// cell's slot hint (as the runtime's entry), and the runtime's entry
+ /// otherwise (tail call). Inlined into small functions like
+ /// `local_read_entry`.
+-fn local_store_entry() -> tarnik_ast::WatFunction {
++pub(crate) fn local_store_entry() -> tarnik_ast::WatFunction {
+     let mut f = tarnik_ast::WatFunction::new(LOCAL_STORE.trim_start_matches('$'));
+     f.add_param("$target", &WasmType::Anyref);
+     f.add_param("$name", &WasmType::I32);
+@@ -686,7 +686,7 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
+ /// raw text: `flat_body` joins its lines. Small enough (under Wasmtime's 250-byte callee
+ /// ceiling) to be inlined into the unit's small functions, where a call of
+ /// the imported entry costs about 45 instructions per hit.
+-fn local_read_entry() -> tarnik_ast::WatFunction {
++pub(crate) fn local_read_entry() -> tarnik_ast::WatFunction {
+     let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
+     f.add_param("$target", &WasmType::Anyref);
+     f.add_param("$name", &WasmType::I32);
+diff --git a/src/spec_kernels.rs b/src/spec_kernels.rs
+new file mode 100644
+index 00000000..2af1d8ce
+--- /dev/null
++++ b/src/spec_kernels.rs
+@@ -0,0 +1,318 @@
++// Local hand-written Wasm kernels, never shipping code.
++use anyhow::Result;
++use tarnik_ast::{WasmType as T, WatModule};
++pub(crate) fn install(m: &mut WatModule, key:i32, method:i32) -> Result<()> {
++ if m.get_function("spec_kernel").is_some() {return Ok(())}
++ crate::ecmascript::raw(m,"spec_counter_resume",&[("$n",T::I32),("$i",T::I32),("$boxed",T::Anyref)],Some(T::F64),&[],r#"
++ block $done loop $again local.get $i local.get $n i32.ge_u br_if $done
++ local.get $boxed f64.const 1 call $new_number call $add local.set $boxed
++ local.get $i i32.const 1 i32.add local.set $i br $again end end
++ local.get $boxed ref.cast (ref $Number) struct.get $Number $value"#);
++
++ if m.get_function("fs_unit_read_at").is_none() {m.add_function(crate::lookups::local_read_entry());}
++ if m.get_function("fs_unit_store_at").is_none() {m.add_function(crate::lookups::local_store_entry());}
++
++ crate::ecmascript::raw(m,"spec_sum_resume",&[("$n",T::I32),("$i",T::I32),("$boxed",T::Anyref),("$data",T::ref_null("$Array"))],Some(T::F64),&[("$v",T::Anyref)],r#"
++ block $done loop $again local.get $i local.get $n i32.ge_u br_if $done
++ local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v
++ local.get $boxed local.get $v call $add f64.const 0 call $new_number call $fs_bit_or local.set $boxed
++ local.get $i i32.const 1 i32.add local.set $i br $again end end
++ local.get $boxed ref.cast (ref $Number) struct.get $Number $value"#);
++ let target = m.functions().iter().find(|f| f.name.as_str().starts_with("fs_scalar_body_probeTarget")).map(|f|format!("${}",f.name)).expect("kernel JS target");
++ for (name,ty) in [
++("$spec_objects",T::ref_null("$AnyrefArray")),
++("$spec_values",T::ref_null("$AnyrefArray")),
++("$spec_data",T::ref_null("$Array")),
++("$spec_known",T::Anyref),
++("$spec_shape",T::I32),
++("$spec_site",T::I32)] {
++ let init=if ty==T::I32 {vec![tarnik_ast::WatInstruction::i32_const(0)]} else {vec![tarnik_ast::WatInstruction::ref_null(ty.clone())]};
++ m.globals.insert(name.into(),tarnik_ast::Global{name:name.into(),ty,mutable:true,init});
++ }
++crate::ecmascript::raw(m,"spec_setup",&[],None,&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++ i32.const 64 call $fs_arena_allocate local.set $site
++ local.get $site i32.const 0 i32.const 64 memory.fill
++ i32.const 64 array.new_default $AnyrefArray local.set $objects
++ i32.const 64 array.new_default $AnyrefArray local.set $values
++ global.get $global_scope ref.as_non_null i32.const {method} call $get_variable local.set $known
++ block $built loop $build
++ local.get $j i32.const 64 i32.ge_u br_if $built
++ i32.const 2 call $create_object_literal local.set $o
++ local.get $j f64.convert_i32_s call $new_number local.set $v
++ local.get $values local.get $j local.get $v array.set $AnyrefArray
++ local.get $o ref.as_non_null i32.const {key} local.get $v call $fs_define_literal_named
++ local.get $o ref.as_non_null i32.const {method} local.get $known call $fs_define_literal_named
++ local.get $objects local.get $j local.get $o array.set $AnyrefArray
++ local.get $j i32.const 1 i32.add local.set $j br $build end end
++ local.get $o struct.get $Object $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape
++ local.get $o i32.const {key} local.get $site call $fs_unit_read_at drop
++ i32.const 1024 call $create_array local.set $data
++ i32.const 0 local.set $j
++ block $filled loop $fill
++ local.get $j i32.const 1024 i32.ge_u br_if $filled
++ local.get $data ref.as_non_null local.get $j local.get $j i32.const 63 i32.and f64.convert_i32_s call $new_number call $fs_create_array_data_property
++ local.get $j i32.const 1 i32.add local.set $j br $fill end end
++ f64.const 0 call $new_number local.set $boxed
++
++local.get $objects global.set $spec_objects
++local.get $values global.set $spec_values
++local.get $data global.set $spec_data
++local.get $known global.set $spec_known
++local.get $shape global.set $spec_shape
++local.get $site global.set $spec_site
++"#));
++crate::ecmascript::raw(m,"spec_empty",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $s local.get $i i32.const 63 i32.and f64.convert_i32_s f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_read_helper",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $r i32.const {key} local.get $site call $fs_read_named_property_at local.set $v local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_read_current",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $r i32.const {key} local.get $site call $fs_unit_read_at local.set $v local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_read_inline",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r block $read_done block $miss
++ local.get $r ref.test (ref $Object) i32.eqz br_if $miss
++ local.get $r ref.cast (ref $Object) local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
++ local.get $o struct.get $Object $shape ref.is_null br_if $miss
++ local.get $o struct.get $Object $shape struct.get $PropertyShape $id i32.const 1 i32.add local.get $shape i32.ne br_if $miss
++ local.get $o struct.get $Object $values i32.const 0 array.get $PropertyValuesArray local.set $v br $read_done end
++ local.get $r i32.const {key} local.get $site call $fs_read_named_property_at local.set $v end local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_write_helper",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v local.get $r i32.const {key} local.get $v local.get $site call $set_property_value_at local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_write_current",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v local.get $r i32.const {key} local.get $v local.get $site call $fs_unit_store_at local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_write_inline",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v block $stored block $miss
++ local.get $r ref.test (ref $Object) i32.eqz br_if $miss
++ local.get $r ref.cast (ref $Object) local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
++ local.get $o struct.get $Object $shape ref.is_null br_if $miss
++ local.get $o struct.get $Object $shape struct.get $PropertyShape $id i32.const 1 i32.add local.get $shape i32.ne br_if $miss
++ local.get $o struct.get $Object $values i32.const 0 local.get $v array.set $PropertyValuesArray br $stored end
++ local.get $r i32.const {key} local.get $v local.get $site call $set_property_value_at end local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_method_generic",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $r i32.const {method} local.get $site i32.const 32 i32.add call $fs_unit_read_at local.set $callee
++ local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v local.get $callee local.get $r local.get $v call $fs_call_scalar1 local.set $v local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_method_direct",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $r i32.const {method} local.get $site i32.const 32 i32.add call $fs_unit_read_at local.set $callee
++ local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v block $called block $miss
++ local.get $callee ref.cast (ref null eq) local.get $known ref.cast (ref null eq) ref.eq i32.eqz br_if $miss
++ local.get $known ref.cast (ref $Function) struct.get $Function $scope
++ local.get $r local.get $v ref.null any ref.null any ref.null any i32.const 1 ref.null any call {target} local.set $v br $called end local.get $callee local.get $r local.get $v call $fs_call_scalar1 local.set $v end local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_method_inlined",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $objects local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $r local.get $r i32.const {method} local.get $site i32.const 32 i32.add call $fs_unit_read_at local.set $callee
++ local.get $values local.get $i i32.const 63 i32.and array.get $AnyrefArray local.set $v block $called block $miss
++ local.get $callee ref.cast (ref null eq) local.get $known ref.cast (ref null eq) ref.eq i32.eqz br_if $miss
++ local.get $v ref.cast (ref $Number) struct.get $Number $value f64.const 1 f64.add
++ i32.trunc_sat_f64_s f64.convert_i32_s call $new_number local.set $v br $called end local.get $callee local.get $r local.get $v call $fs_call_scalar1 local.set $v end local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_counter_boxed",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++f64.const 0 call $new_number local.set $boxed
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $boxed f64.const 1 call $new_number call $add local.set $boxed
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $boxed ref.cast (ref $Number) struct.get $Number $value"#));
++crate::ecmascript::raw(m,"spec_counter_i32",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $sum i64.extend_i32_s i64.const 1 i64.add local.tee $wide
++ i32.wrap_i64 i64.extend_i32_s local.get $wide i64.ne if local.get $n local.get $i local.get $sum f64.convert_i32_s call $new_number return_call $spec_counter_resume end
++ local.get $wide i32.wrap_i64 local.set $sum
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $sum f64.convert_i32_s"#));
++crate::ecmascript::raw(m,"spec_counter_f64",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $s f64.const 1 f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_element_current",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_element_inline",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done block $element_done block $miss
++ local.get $data ref.test (ref $Array) i32.eqz br_if $miss
++ local.get $data struct.get $Array $properties ref.is_null i32.eqz br_if $miss
++ local.get $i i32.const 1023 i32.and local.tee $index local.get $data struct.get $Array $length i32.ge_u br_if $miss
++ local.get $data struct.get $Array $numbers local.tee $fa ref.is_null
++ if
++ local.get $data struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v ref.is_null br_if $miss
++ else
++ local.get $fa local.get $index array.get $F64Array local.tee $f i64.reinterpret_f64 i64.const 0x7ff4000000000001 i64.eq br_if $miss local.get $f call $new_number local.set $v end
++ br $element_done end
++ local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v end local.get $s local.get $v ref.cast (ref $Number) struct.get $Number $value f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++crate::ecmascript::raw(m,"spec_sum_boxed",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++f64.const 0 call $new_number local.set $boxed
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v local.get $boxed local.get $v call $add f64.const 0 call $new_number call $fs_bit_or local.set $boxed
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $boxed ref.cast (ref $Number) struct.get $Number $value"#));
++crate::ecmascript::raw(m,"spec_sum_i32",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done block $element_done block $miss
++ local.get $data ref.test (ref $Array) i32.eqz br_if $miss
++ local.get $data struct.get $Array $properties ref.is_null i32.eqz br_if $miss
++ local.get $i i32.const 1023 i32.and local.tee $index local.get $data struct.get $Array $length i32.ge_u br_if $miss
++ local.get $data struct.get $Array $numbers local.tee $fa ref.is_null
++ if
++ local.get $data struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v ref.is_null br_if $miss
++ local.get $v ref.test (ref $Number) i32.eqz br_if $miss
++ local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++ else
++ local.get $fa local.get $index array.get $F64Array local.tee $f i64.reinterpret_f64 i64.const 0x7ff4000000000001 i64.eq br_if $miss end
++ br $element_done end
++ local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f end local.get $f f64.trunc local.get $f f64.ne if local.get $n local.get $i local.get $sum f64.convert_i32_s call $new_number local.get $data return_call $spec_sum_resume end
++ local.get $f f64.const -2147483648 f64.lt local.get $f f64.const 2147483648 f64.ge i32.or if local.get $n local.get $i local.get $sum f64.convert_i32_s call $new_number local.get $data return_call $spec_sum_resume end
++ local.get $sum local.get $f i32.trunc_f64_s i32.add local.set $sum
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $sum f64.convert_i32_s"#));
++crate::ecmascript::raw(m,"spec_sum_f64",&[("$n",T::I32)],Some(T::F64),&[("$i",T::I32),("$j",T::I32),("$site",T::I32),("$objects",T::ref_null("$AnyrefArray")),("$values",T::ref_null("$AnyrefArray")),("$o",T::ref_null("$Object")),("$v",T::Anyref),("$r",T::Anyref),("$known",T::Anyref),("$callee",T::Anyref),("$shape",T::I32),("$f",T::F64),("$s",T::F64),("$boxed",T::Anyref),("$data",T::ref_null("$Array")),("$index",T::I32),("$sum",T::I32),("$wide",T::I64),("$fa",T::ref_null("$F64Array"))],&format!(r#"
++global.get $spec_objects local.set $objects
++global.get $spec_values local.set $values
++global.get $spec_data local.set $data
++global.get $spec_known local.set $known
++global.get $spec_shape local.set $shape
++global.get $spec_site local.set $site
++block $done loop $loop local.get $i local.get $n i32.ge_u br_if $done block $element_done block $miss
++ local.get $data ref.test (ref $Array) i32.eqz br_if $miss
++ local.get $data struct.get $Array $properties ref.is_null i32.eqz br_if $miss
++ local.get $i i32.const 1023 i32.and local.tee $index local.get $data struct.get $Array $length i32.ge_u br_if $miss
++ local.get $data struct.get $Array $numbers local.tee $fa ref.is_null
++ if
++ local.get $data struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v ref.is_null br_if $miss
++ local.get $v ref.test (ref $Number) i32.eqz br_if $miss
++ local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++ else
++ local.get $fa local.get $index array.get $F64Array local.tee $f i64.reinterpret_f64 i64.const 0x7ff4000000000001 i64.eq br_if $miss end
++ br $element_done end
++ local.get $data local.get $i i32.const 1023 i32.and f64.convert_i32_s call $new_number call $get_property_or_array_value local.set $v local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f end local.get $s local.get $f f64.add local.set $s
++ local.get $i i32.const 1 i32.add local.set $i br $loop end end local.get $s"#));
++
++ let counter=m.functions().iter().find(|f|f.name.as_str().starts_with("fs_scalar_body_probeCounter")).map(|f|format!("${}",f.name)).expect("counter JS target");
++ let sum=m.functions().iter().find(|f|f.name.as_str().starts_with("fs_scalar_body_probeSum")).map(|f|format!("${}",f.name)).expect("sum JS target");
++ crate::ecmascript::raw(m,"spec_counter_current",&[("$n",T::I32)],Some(T::F64),&[("$arg",T::Anyref)],&format!(r#"
++ local.get $n f64.convert_i32_s call $new_number local.set $arg
++ global.get $global_scope ref.as_non_null ref.null any local.get $arg ref.null any ref.null any ref.null any i32.const 1 ref.null any call {counter}
++ ref.cast (ref $Number) struct.get $Number $value"#));
++ crate::ecmascript::raw(m,"spec_sum_current",&[("$n",T::I32)],Some(T::F64),&[("$arg",T::Anyref)],&format!(r#"
++ local.get $n f64.convert_i32_s call $new_number local.set $arg
++ global.get $global_scope ref.as_non_null ref.null any global.get $spec_data local.get $arg ref.null any ref.null any i32.const 2 ref.null any call {sum}
++ ref.cast (ref $Number) struct.get $Number $value"#));
++crate::ecmascript::raw(m,"spec_kernel",&[("$kind",T::I32),("$n",T::I32)],Some(T::F64),&[],&format!(r#"local.get $kind i32.const 0 i32.eq if local.get $n call $spec_empty return end
++local.get $kind i32.const 1 i32.eq if local.get $n call $spec_read_helper return end
++local.get $kind i32.const 2 i32.eq if local.get $n call $spec_read_current return end
++local.get $kind i32.const 3 i32.eq if local.get $n call $spec_read_inline return end
++local.get $kind i32.const 4 i32.eq if local.get $n call $spec_write_helper return end
++local.get $kind i32.const 5 i32.eq if local.get $n call $spec_write_current return end
++local.get $kind i32.const 6 i32.eq if local.get $n call $spec_write_inline return end
++local.get $kind i32.const 7 i32.eq if local.get $n call $spec_method_generic return end
++local.get $kind i32.const 8 i32.eq if local.get $n call $spec_method_direct return end
++local.get $kind i32.const 9 i32.eq if local.get $n call $spec_method_inlined return end
++local.get $kind i32.const 10 i32.eq if local.get $n call $spec_counter_boxed return end
++local.get $kind i32.const 11 i32.eq if local.get $n call $spec_counter_i32 return end
++local.get $kind i32.const 12 i32.eq if local.get $n call $spec_counter_f64 return end
++local.get $kind i32.const 13 i32.eq if local.get $n call $spec_element_current return end
++local.get $kind i32.const 14 i32.eq if local.get $n call $spec_element_inline return end
++local.get $kind i32.const 15 i32.eq if local.get $n call $spec_sum_boxed return end
++local.get $kind i32.const 16 i32.eq if local.get $n call $spec_sum_i32 return end
++local.get $kind i32.const 17 i32.eq if local.get $n call $spec_sum_f64 return end
++unreachable"#));
++Ok(())
++}
+diff --git a/src/tier0.rs b/src/tier0.rs
+index d413c0fd..5a5fce8f 100644
+--- a/src/tier0.rs
++++ b/src/tier0.rs
+@@ -25,6 +25,7 @@ mod class_recipes;
+ mod recipes;
+ mod islands;
+ mod runtime;
++pub(crate) mod probe;
+ pub(crate) mod linked;
+ mod suspension;
+ mod resources;
+@@ -3529,7 +3530,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
+             let constructible = scope_id.and_then(|id| fields.scopes.get(id.index()))
+                 .and_then(|scope| fields.functions.get(scope.function as usize))
+                 .is_some_and(|function| matches!(function.kind, crate::function_catalog::Kind::Function | crate::function_catalog::Kind::BaseConstructor | crate::function_catalog::Kind::DerivedConstructor));
+-            let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
++            let (run_start, run_length) = if std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_none() && constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
+                 jawsm::oxc::field_run(statements, params)
+             } else { (0, 0) };
+             let mut run = None;
+diff --git a/src/tier0/probe.rs b/src/tier0/probe.rs
+new file mode 100644
+index 00000000..74df8606
+--- /dev/null
++++ b/src/tier0/probe.rs
+@@ -0,0 +1,220 @@
++// Local diagnostic experiment only; see docs/speculative-tier-probe.md.
++use anyhow::Result;
++use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
++pub(super) fn install(m: &mut WatModule) -> Result<()> {
++ for n in ["probe_hash", "probe_head", "probe_next", "probe_end", "probe_sites"] {
++ m.globals.insert(format!("${n}"), Global { name: format!("${n}"), ty:T::I32, mutable:true, init:vec![W::i32_const(0)] });
++ }
++ m.reference_tables.insert("$probe_targets".into(), (0, 1048576));
++ let (length_key,_) = m.add_data("length".encode_utf16().flat_map(u16::to_le_bytes).collect());
++crate::ecmascript::raw(m,"probe_site",&[("$pc",T::I32),("$record",T::I32),("$id",T::I32)],Some(T::I32),&[("$key",T::I32),("$row",T::I32)],r#"
++ global.get $probe_hash i32.eqz if
++ i32.const 4 memory.grow i32.const 16 i32.shl global.set $probe_hash end
++ global.get $probe_hash local.get $pc i32.const -1640531535 i32.mul i32.const 16 i32.shr_u i32.const 2 i32.shl i32.add local.set $key
++ local.get $key i32.load local.set $row
++ block $found loop $find
++ local.get $row i32.eqz br_if $found
++ local.get $row i32.load offset=8 local.get $pc i32.eq
++ if local.get $row return end
++ local.get $row i32.load local.set $row br $find end end
++ global.get $probe_sites i32.const 262144 i32.ge_u if unreachable end
++ global.get $probe_sites i32.const 1 i32.add global.set $probe_sites
++ global.get $probe_next global.get $probe_end i32.ge_u if
++ i32.const 1 memory.grow local.tee $row i32.const -1 i32.eq if unreachable end
++ local.get $row i32.const 16 i32.shl global.set $probe_next
++ global.get $probe_next i32.const 65536 i32.add global.set $probe_end end
++ global.get $probe_next local.tee $row i32.const 512 i32.add global.set $probe_next
++ local.get $row local.get $key i32.load i32.store
++ local.get $key local.get $row i32.store
++ local.get $row global.get $probe_head i32.store offset=4
++ local.get $row global.set $probe_head
++ local.get $row local.get $pc i32.store offset=8
++ local.get $row local.get $record i32.store offset=12
++ local.get $row local.get $id i32.store offset=16
++ local.get $row local.get $pc i32.load8_u i32.store offset=20
++ local.get $row
++"#);
++crate::ecmascript::raw(m,"probe_bump",&[("$at",T::I32)],None,&[],r#"local.get $at local.get $at i64.load i64.const 1 i64.add i64.store"#);
++crate::ecmascript::raw(m,"probe_type",&[("$v",T::Anyref)],Some(T::I32),&[("$f",T::F64)],r#"
++ local.get $v ref.test (ref $Number) if
++ local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++ local.get $f f64.const -1073741824 f64.ge local.get $f f64.const 1073741824 f64.lt i32.and
++ local.get $f f64.trunc local.get $f f64.eq i32.and
++ local.get $f i64.reinterpret_f64 i64.const -9223372036854775808 i64.ne i32.and
++ if i32.const 0 return end i32.const 1 return end
++ local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or
++ if i32.const 2 return end i32.const 3
++"#);
++crate::ecmascript::raw(m,"probe_pair",&[("$row",T::I32),("$l",T::Anyref),("$r",T::Anyref)],None,&[("$bit",T::I32)],r#"
++ i32.const 1 local.get $l call $probe_type i32.const 2 i32.shl local.get $r call $probe_type i32.add i32.shl local.set $bit
++ local.get $row local.get $row i32.load offset=56 local.get $bit i32.or i32.store offset=56
++"#);
++crate::ecmascript::raw(m,"probe_result",&[("$row",T::I32),("$v",T::Anyref)],None,&[("$f",T::F64)],r#"
++ local.get $v ref.test (ref $Number) if
++ local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++ local.get $f f64.trunc local.get $f f64.eq if
++ local.get $f f64.const -1073741824 f64.lt local.get $f f64.const 1073741824 f64.ge i32.or
++ if local.get $row i32.const 384 i32.add call $probe_bump end
++ local.get $f f64.const -2147483648 f64.lt local.get $f f64.const 2147483648 f64.ge i32.or
++ if local.get $row i32.const 392 i32.add call $probe_bump end end end
++"#);
++crate::ecmascript::raw(m,"probe_distinct",&[("$row",T::I32),("$sig",T::I32)],None,&[("$n",T::I32),("$i",T::I32)],r#"
++ local.get $row i32.load offset=32 local.tee $n i32.const 5 i32.ge_u if return end
++ block $new loop $find local.get $i local.get $n i32.ge_u br_if $new
++ local.get $row local.get $i i32.const 2 i32.shl i32.add i32.load offset=36 local.get $sig i32.eq if return end
++ local.get $i i32.const 1 i32.add local.set $i br $find end end
++ local.get $n i32.const 4 i32.lt_u if local.get $row local.get $n i32.const 2 i32.shl i32.add local.get $sig i32.store offset=36 end
++ local.get $row local.get $n i32.const 1 i32.add i32.store offset=32
++"#);
++crate::ecmascript::raw(m,"probe_kind",&[("$v",T::Anyref)],Some(T::I32),&[],r#"
++ local.get $v ref.test (ref $Array) if i32.const 0 return end
++ local.get $v ref.test (ref $Object) if
++ local.get $v ref.cast (ref $Object) struct.get $Object $value ref.test (ref $Uint8ArrayRecord)
++ if i32.const 1 return end i32.const 3 return end
++ local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or if i32.const 2 return end
++ local.get $v ref.test (ref $Function) if i32.const 4 return end i32.const 5
++"#);
++crate::ecmascript::raw(m,"probe_index",&[("$v",T::Anyref)],Some(T::I32),&[("$f",T::F64)],r#"
++ local.get $v ref.test (ref $Number) if
++ local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++ local.get $f f64.const 0 f64.ge local.get $f f64.const 4294967295 f64.lt i32.and
++ local.get $f f64.trunc local.get $f f64.eq i32.and if i32.const 0 return end i32.const 1 return end
++ local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or if i32.const 2 return end i32.const 3
++"#);
++crate::ecmascript::raw(m,"probe_element",&[("$row",T::I32),("$v",T::Anyref),("$key",T::Anyref)],None,&[],r#"
++ local.get $v ref.test (ref $Array) if
++ local.get $row local.get $v ref.cast (ref $Array) struct.get $Array $numbers ref.is_null
++ if (result i32) i32.const 416 else i32.const 408 end i32.add call $probe_bump end
++ local.get $row i32.const 128 i32.add local.get $v call $probe_kind i32.const 2 i32.shl
++ local.get $key call $probe_index i32.add i32.const 3 i32.shl i32.add call $probe_bump
++"#);
++crate::ecmascript::raw(m,"probe_named",&[("$row",T::I32),("$v",T::Anyref),("$key",T::I32)],None,&[("$map",T::ref_null("$PropertyMap")),("$shape",T::ref_null("$PropertyShape")),("$walk",T::Anyref),("$d",T::I32),("$depth",T::I32),("$slot",T::I32),("$n",T::I32),("$entries",T::ref_null("$PropertyEntriesArray"))],&format!(r#"
++ local.get $v call $fs_existing_propertymap local.set $map
++ local.get $map ref.is_null if local.get $row i32.const 424 i32.add call $probe_bump local.get $row i32.const -100 local.get $v call $probe_kind i32.sub call $probe_distinct
++ else
++ local.get $map struct.get $PropertyMap $shape local.tee $shape ref.is_null
++ if local.get $row i32.const 424 i32.add call $probe_bump local.get $row i32.const -200 local.get $v call $probe_kind i32.sub call $probe_distinct
++ else local.get $row local.get $shape struct.get $PropertyShape $id call $probe_distinct end end
++ local.get $key i32.const {length_key} i32.eq if
++ local.get $v ref.test (ref $Array) local.get $v ref.test (ref $String) i32.or local.get $v ref.test (ref $StaticString) i32.or
++ if local.get $row i32.const 64 i32.add call $probe_bump return end end
++ local.get $v ref.test (ref $Function) local.get $map ref.is_null i32.and
++ if local.get $row i32.const 120 i32.add call $probe_bump return end
++ local.get $v local.set $walk i32.const 7 local.set $depth
++ block $done loop $chain
++ local.get $walk ref.is_null if i32.const 6 local.set $depth br $done end
++ local.get $d i32.const 32 i32.ge_u br_if $done
++ local.get $walk ref.test (ref $Object) if
++ local.get $walk ref.cast (ref $Object) struct.get $Object $value ref.test (ref $ProxyRecord) br_if $done end
++ local.get $walk call $fs_existing_propertymap local.tee $map ref.is_null i32.eqz if
++ local.get $map struct.get $PropertyMap $shape local.tee $shape ref.is_null
++ if
++ local.get $map struct.get $PropertyMap $entries local.set $entries
++ local.get $map struct.get $PropertyMap $size local.set $n i32.const 0 local.set $slot
++ block $none loop $scan
++ local.get $slot local.get $n i32.ge_u br_if $none
++ local.get $entries local.get $slot array.get $PropertyEntriesArray ref.is_null i32.eqz if
++ local.get $entries local.get $slot array.get $PropertyEntriesArray struct.get $Property $key local.get $key i32.eq
++ if local.get $d i32.const 5 local.get $d i32.const 5 i32.lt_u select local.set $depth br $done end end
++ local.get $slot i32.const 1 i32.add local.set $slot br $scan end end
++ else
++ local.get $map ref.as_non_null local.get $key call $fs_compact_slot_no_index local.tee $slot i32.const 0 i32.ge_s
++ if
++ local.get $d i32.eqz local.get $v ref.test (ref $Object) i32.and if
++ local.get $v ref.cast (ref $Object) struct.get $Object $value ref.is_null if
++ local.get $shape ref.as_non_null local.get $slot call $fs_shape_flags local.tee $n i32.const 24 i32.and i32.eqz if
++ local.get $row i32.const 432 i32.add call $probe_bump
++ local.get $n i32.const 1 i32.and if local.get $row i32.const 440 i32.add call $probe_bump end
++ end end end
++ local.get $d i32.const 5 local.get $d i32.const 5 i32.lt_u select local.set $depth br $done end end end
++ local.get $walk call $get_own_prototype local.set $walk
++ local.get $d i32.const 1 i32.add local.set $d br $chain end end
++ local.get $depth i32.const 5 i32.gt_u local.get $depth i32.const 7 i32.lt_u i32.and if i32.const 5 local.set $depth end
++ local.get $row i32.const 64 i32.add local.get $depth i32.const 3 i32.shl i32.add call $probe_bump
++"#));
++crate::ecmascript::raw(m,"probe_call",&[("$row",T::I32),("$v",T::Anyref)],None,&[("$n",T::I32),("$i",T::I32),("$base",T::I32),("$source",T::I32),("$code",T::I32)],r#"
++ local.get $row i32.load offset=336 local.tee $base i32.eqz if
++ ref.null any i32.const 4 table.grow $probe_targets local.tee $base i32.const -1 i32.eq if unreachable end
++ local.get $row local.get $base i32.const 1 i32.add i32.store offset=336
++ else local.get $base i32.const 1 i32.sub local.set $base end
++ local.get $row i32.load offset=32 local.tee $n i32.const 5 i32.lt_u if
++ block $known block $new loop $find local.get $i local.get $n i32.ge_u br_if $new
++ local.get $base local.get $i i32.add table.get $probe_targets ref.cast (ref null eq) local.get $v ref.cast (ref null eq) ref.eq br_if $known
++ local.get $i i32.const 1 i32.add local.set $i br $find end end
++ local.get $n i32.const 4 i32.lt_u if local.get $base local.get $n i32.add local.get $v table.set $probe_targets end
++ local.get $row local.get $n i32.const 1 i32.add i32.store offset=32 end end
++ local.get $v ref.test (ref $Function) if
++ local.get $v ref.cast (ref $Function) struct.get $Function $source local.set $source
++ local.get $row local.get $source i32.store offset=320
++ local.get $source
++ if (result i32) local.get $source
++ else i32.const -1 local.get $v ref.cast (ref $Function) struct.get $Function $func i32.sub end local.set $code
++ local.get $row i32.const 308 i32.add local.get $code call $probe_distinct
++ local.get $source if
++ local.get $row local.get $source i32.load offset=16 i32.store offset=324
++ end end
++"#);
++Ok(())
++}
++pub(crate) fn dump(store: &mut wasmtime::Store<crate::host::Host>, runtime: wasmtime::Instance) -> anyhow::Result<()> {
++ let Some(dir) = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR") else { return Ok(()) };
++ let Some(g) = runtime.get_global(&mut *store,"global/probe_head") else { anyhow::bail!("probe runtime absent") };
++ let mut row = g.get(&mut *store).i32().unwrap() as usize;
++ let directory = runtime.get_global(&mut *store,"global/fs_tier0_directory").unwrap().get(&mut *store).i32().unwrap() as usize;
++ let count = runtime.get_global(&mut *store,"global/fs_tier0_count").unwrap().get(&mut *store).i32().unwrap() as usize;
++ let mem = runtime.get_memory(&mut *store,"memory").unwrap();
++ let bytes = mem.data(&*store);
++ let word = |at:usize| u32::from_le_bytes(bytes[at..at+4].try_into().unwrap());
++ let mut rows=Vec::new();
++ let mut records=std::collections::BTreeSet::new();
++ while row!=0 {
++  let r=word(row+12) as usize; records.insert(r);
++  rows.push(serde_json::json!({"words":(0..128).map(|i|word(row+i*4)).collect::<Vec<_>>()}));
++  row=word(row+4) as usize;
++ }
++ let mut functions=Vec::new();
++ for id in 0..count {
++  let r=word(directory+id*4) as usize;
++  if r==0 {continue}
++  records.insert(r);
++  functions.push(serde_json::json!({"id":id,"record":r}));
++ }
++ let mut code=Vec::new();
++ for r in records {
++  let end=word(r+24) as usize;
++  if end<r+36 || end>bytes.len() {continue}
++  let mut code_end=end;
++  if word(end-4)==crate::tier0::CALL_SITES_MAGIC {code_end-=8+8*word(end-8) as usize;}
++  let keys=(0..word(r+28) as usize).map(|i| {
++   let at=word(end+i*8)&0x7fffffff;
++   let mut units=Vec::new();
++   let mut p=at as usize;
++   while p+2<=bytes.len() && units.len()<256 {
++    let u=u16::from_le_bytes(bytes[p..p+2].try_into().unwrap()); if u==0 {break} units.push(u);p+=2;
++   }
++   String::from_utf16_lossy(&units)
++  }).collect::<Vec<_>>();
++  code.push(serde_json::json!({"record":r,"header":(0..9).map(|i|word(r+i*4)).collect::<Vec<_>>(),"bytecode":&bytes[r+36..code_end],"keys":keys}));
++ }
++ let mut names=Vec::new();
++ if let Some(d)=&store.data().embedded.dynamic {
++  let mut programs=Vec::new();
++  if let Some(p)=&d.lazy {programs.push((0,p));}
++  for s in &d.lazy_scripts {programs.push((s.base,&s.program));}
++  for (base,p) in programs {for i in 0..p.functions() {if let Some(f)=p.function(i) {
++   let c=&f.candidate; let text:&str=&p.scripts[c.script as usize].text;
++   let fragment=text.get(c.start as usize..c.end as usize).unwrap_or("");
++   names.push(serde_json::json!({"id":base+i as u32,"start":c.start,"end":c.end,"text":fragment}));
++  }}}
++ }
++ let dir=std::path::PathBuf::from(dir);std::fs::create_dir_all(&dir)?;
++ std::fs::write(dir.join("feedback.json"),serde_json::to_vec(&serde_json::json!({"rows":rows,"functions":functions,"code":code,"names":names}))?)?;
++ Ok(())
++}
++pub(crate) fn dump_sites(store: &mut wasmtime::Store<crate::host::Host>, runtime: wasmtime::Instance) -> anyhow::Result<()> {
++ let Ok(path)=std::env::var("FERROSCRIPT_SPEC_READ_SITES") else {return Ok(())};
++ let sites:Vec<u32>=serde_json::from_slice(&std::fs::read(&path)?)?;
++ let memory=runtime.get_memory(&mut *store,"memory").unwrap();let bytes=memory.data(&*store);
++ let rows:Vec<_>=sites.into_iter().map(|s|serde_json::json!({"site":s,"words":(0..8).map(|i|u32::from_le_bytes(bytes[s as usize+i*4..s as usize+i*4+4].try_into().unwrap())).collect::<Vec<_>>()})).collect();
++ std::fs::write(format!("{path}.out"),serde_json::to_vec(&rows)?)?;Ok(())
++}
+diff --git a/src/tier0/runtime.rs b/src/tier0/runtime.rs
+index 0e47a3f4..2b43a211 100644
+--- a/src/tier0/runtime.rs
++++ b/src/tier0/runtime.rs
+@@ -2,6 +2,8 @@ use anyhow::{Context, Result};
+ use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
+
+ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
++    let probe = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_some();
++    if probe { super::probe::install(module)?; }
+     // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
+     // protocol entry or call-count adjustment belongs at this boundary.
+     let body = if function_tables { "i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)" }
+@@ -1325,7 +1327,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // are followed by one (docs/tier0-direct-calls.md): these handlers look
+     // at the next opcode and do its store themselves. Executing the next
+     // instruction early is the same program, wherever jumps land.
+-    for opcode in [1usize, 6, 8, 9, 11, 53] {
++    for opcode in if probe { vec![] } else { vec![1usize, 6, 8, 9, 11, 53] } {
+         let length = lengths[opcode];
+         handlers[opcode].push_str(&format!(
+             " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
+@@ -1334,6 +1336,31 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+                 local.get $pc i32.const 3 i32.add local.set $pc
+               end", length + 1));
+     }
++    if probe {
++        for opcode in [12usize, 62, 63, 88, 89, 133, 134, 139, 140] {
++            if matches!(opcode,12|62|88) { handlers[opcode] = format!("{} ref.is_null i32.eqz if local.get $probe_row i32.const 400 i32.add call $probe_bump end {}",get(3),handlers[opcode]); }
++            handlers[opcode] = format!("local.get $probe_row {} call $probe_call {}", get(1), handlers[opcode]);
++        }
++        for opcode in [11usize, 54, 49, 125, 127] {
++            let target = if opcode == 11 { "local.get $acc".into() } else { get(5) };
++            handlers[opcode] = format!("local.get $probe_row {target} local.get $pc i32.load offset=1 call $probe_named {}", handlers[opcode]);
++        }
++        handlers[11].push_str(" local.get $acc ref.test (ref $Function) if local.get $probe_row i32.const 368 i32.add call $probe_bump end");
++        for opcode in [53usize,126] { handlers[opcode] = format!("local.get $probe_row {} local.get $acc call $probe_element {}", get(1), handlers[opcode]); }
++        for opcode in [55usize,128] { handlers[opcode] = format!("local.get $probe_row {} {} call $probe_element {}", get(1), get(3), handlers[opcode]); }
++        for opcode in (13usize..19).chain(24..37).chain([116]) {
++            handlers[opcode] = format!("local.get $probe_row {} local.get $acc call $probe_pair {} local.get $probe_row local.get $acc call $probe_result", get(1), handlers[opcode]);
++        }
++        for opcode in [37usize, 38, 40, 43, 44, 45, 179, 180] {
++            handlers[opcode] = format!("local.get $probe_row local.get $acc local.get $acc call $probe_pair {} local.get $probe_row local.get $acc call $probe_result", handlers[opcode]);
++        }
++        for opcode in [21usize, 22, 23, 73, 74, 91] {
++            handlers[opcode] = handlers[opcode].replace("local.get $pc i32.load offset=1 local.set $pc br $dispatch", "local.get $pc i32.load offset=1 local.get $pc i32.lt_u if local.get $probe_row i32.const 376 i32.add call $probe_bump end local.get $pc i32.load offset=1 local.set $pc br $dispatch");
++        }
++        for handler in &mut handlers {
++            *handler = format!("local.get $pc local.get $record local.get $identity call $probe_site local.tee $probe_row i32.const 24 i32.add call $probe_bump {handler}");
++        }
++    }
+     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
+         let mut dispatch = format!(
+             "local.get $pc i32.load8_u br_table {} $bad",
+@@ -1370,6 +1397,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+         ],
+         Some(T::Anyref),
+         &[
++            ("$probe_row", T::I32),
+             ("$acc", T::Anyref),
+             ("$args", T::ref_null("$JSArgs")),
+             ("$count", T::I32),
+diff --git a/src/units.rs b/src/units.rs
+index 1280bc51..22e22163 100644
+--- a/src/units.rs
++++ b/src/units.rs
+@@ -1881,6 +1881,12 @@ fn finish_unit(
+             .unwrap()
+             .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
+     }
++    if std::env::var_os("FERROSCRIPT_SPEC_KERNEL").is_some() && sources.iter().any(|s| s.contains("probeTarget")) {
++        let names = runtime.compact_names()?;
++        let key = names.offset(&"value".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).context("value key")? as i32;
++        let method = names.offset(&"next".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()).context("next key")? as i32;
++        crate::spec_kernels::install(&mut module, key, method)?;
++    }
+     let (wat, wasm) = emit_unit(
+         &module,
+         manifest,
+@@ -3205,6 +3211,9 @@ fn print_unit<'m>(
+             exports.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
+         }
+     }
++    if module.get_function("spec_kernel").is_some() {
++        for f in module.functions().iter().filter(|f|f.name.as_str().starts_with("spec_")) { let _=writeln!(exports,"(export \"{}\" (func ${}))",f.name,f.name); }
++    }
+     exports.push_str(")\n");
+     let wat = text.then(|| {
+         let mut wat = head.clone();

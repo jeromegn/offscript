@@ -582,6 +582,10 @@ fn settle_tier_up(store: &mut Store<Host>) {
         let settled = crate::embedding::settle_tier_up_compiles(store, std::time::Duration::from_millis(ms));
         if crate::timings::enabled() { eprintln!("[timings] tier-up compiles settled at exit: {settled}"); }
     }
+    if crate::call_feedback::stats() {
+        eprintln!("ferroscript-direct-call-counts: {}", crate::dynamic::direct_call_counts(store));
+    }
+
 }
 
 /// Output as the guest's would be: streamed, or kept with the store's.

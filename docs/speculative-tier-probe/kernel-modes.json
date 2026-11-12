@@ -1,0 +1,22 @@
+[
+  "empty",
+  "read_helper",
+  "read_current",
+  "read_inline",
+  "write_helper",
+  "write_current",
+  "write_inline",
+  "method_generic",
+  "method_direct",
+  "method_inlined",
+  "counter_boxed",
+  "counter_i32",
+  "counter_f64",
+  "element_current",
+  "element_inline",
+  "sum_boxed",
+  "sum_i32",
+  "sum_f64",
+  "counter_current",
+  "sum_current"
+]

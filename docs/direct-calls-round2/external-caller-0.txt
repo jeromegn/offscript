@@ -1,0 +1,1174 @@
+
+/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-after-69917e1167c2/runtimes/unit-v15-p89896d0be518ab83-bba1023b26610aa43-eager-oxc-v3-direct-window-T80b91ba2e0227ef0f385048783bef9d3-61caa618fd9fe1c9fd709e61ba6d72427a2cccb75ca841ee360f0e4f99e411f4.cwasm:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000000aa0 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA>:
+     aa0:	push   %rbp
+     aa1:	mov    %rsp,%rbp
+     aa4:	mov    0x8(%rdi),%r10
+     aa8:	mov    0x20(%r10),%r10
+     aac:	add    $0x1a0,%r10
+     ab3:	cmp    %rsp,%r10
+     ab6:	ja     2155 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16b5>
+     abc:	sub    $0x190,%rsp
+     ac3:	mov    %rbx,0x160(%rsp)
+     acb:	mov    %r12,0x168(%rsp)
+     ad3:	mov    %r13,0x170(%rsp)
+     adb:	mov    %r14,0x178(%rsp)
+     ae3:	mov    %r15,0x180(%rsp)
+     aeb:	mov    %rdi,0x38(%rsp)
+     af0:	mov    %ecx,0x20(%rsp)
+     af4:	mov    0x38(%rsp),%rdi
+     af9:	mov    0x450(%rdi),%rsi
+     b00:	mov    (%rsi),%edi
+     b02:	test   %edi,%edi
+     b04:	jle    2135 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1695>
+     b0a:	mov    %rdi,%r8
+     b0d:	sub    $0x1,%r8d
+     b11:	mov    %rdi,0x148(%rsp)
+     b19:	mov    %r8d,(%rsi)
+     b1c:	mov    %rsi,0x150(%rsp)
+     b24:	test   %ecx,%ecx
+     b26:	je     ba3 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x103>
+     b2c:	test   $0x3,%ecx
+     b32:	jne    b74 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xd4>
+     b38:	mov    0x38(%rsp),%rdi
+     b3d:	mov    0x8(%rdi),%r11
+     b41:	mov    0x28(%r11),%r11
+     b45:	mov    %ecx,%eax
+     b47:	mov    0x4(%r11,%rax,1),%r11d
+     b4c:	mov    0x28(%rdi),%rax
+     b50:	cmp    0x18(%rax),%r11d
+     b54:	sete   %al
+     b57:	movzbl %al,%eax
+     b5a:	test   %eax,%eax
+     b5c:	jne    b6c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xcc>
+     b62:	mov    0x38(%rsp),%rdi
+     b67:	jmp    b79 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xd9>
+     b6c:	mov    %rcx,%rdx
+     b6f:	jmp    bb1 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x111>
+     b74:	mov    0x38(%rsp),%rdi
+     b79:	mov    0x38(%rsp),%rdi
+     b7e:	mov    0x4f8(%rdi),%rax
+     b85:	mov    (%rax),%rax
+     b88:	mov    0x8(%rax),%r8
+     b8c:	mov    0x18(%rax),%rdi
+     b90:	mov    %rcx,%rdx
+     b93:	mov    0x38(%rsp),%rsi
+     b98:	call   *%r8
+     b9b:	mov    %rax,%rdx
+     b9e:	jmp    bb1 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x111>
+     ba3:	mov    0x38(%rsp),%r9
+     ba8:	mov    0xbe8(%r9),%rax
+     baf:	mov    (%rax),%edx
+     bb1:	mov    %edx,0x20(%rsp)
+     bb5:	test   %edx,%edx
+     bb7:	jne    bc7 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x127>
+     bbd:	mov    0x38(%rsp),%r9
+     bc2:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     bc7:	test   $0x3,%edx
+     bcd:	je     bdd <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x13d>
+     bd3:	mov    0x38(%rsp),%r9
+     bd8:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     bdd:	mov    0x38(%rsp),%r9
+     be2:	mov    0x8(%r9),%rax
+     be6:	mov    0x28(%rax),%rax
+     bea:	mov    %edx,%ecx
+     bec:	mov    0x4(%rax,%rcx,1),%esi
+     bf0:	mov    0x28(%r9),%rdi
+     bf4:	mov    0x18(%rdi),%edi
+     bf7:	cmp    %edi,%esi
+     bf9:	je     c09 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x169>
+     bff:	mov    0x38(%rsp),%r9
+     c04:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     c09:	mov    0x2c(%rax,%rcx,1),%esi
+     c0d:	test   %esi,%esi
+     c0f:	je     c1f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x17f>
+     c15:	mov    0x38(%rsp),%r9
+     c1a:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     c1f:	mov    0x20(%rax,%rcx,1),%esi
+     c23:	test   %esi,%esi
+     c25:	je     c85 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1e5>
+     c2b:	mov    0x1c(%rax,%rsi,1),%edi
+     c2f:	mov    0x38(%rsp),%r9
+     c34:	mov    0x30(%r9),%rsi
+     c38:	mov    (%rsi),%rsi
+     c3b:	mov    0x5d0(%r9),%r8
+     c42:	mov    (%r8),%r8d
+     c45:	mov    0x18(%rsi,%r8,1),%r9d
+     c4a:	add    $0x1,%edi
+     c50:	cmp    %r9d,%edi
+     c53:	je     c63 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1c3>
+     c59:	mov    0x38(%rsp),%r9
+     c5e:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     c63:	mov    0x24(%rax,%rcx,1),%ecx
+     c67:	mov    0x1c(%rsi,%r8,1),%edx
+     c6c:	cmp    0xc(%rax,%rcx,1),%edx
+     c70:	jae    2157 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16b7>
+     c76:	lea    0x10(%rcx,%rdx,4),%ecx
+     c7a:	mov    (%rax,%rcx,1),%eax
+     c7d:	mov    %rax,%r9
+     c80:	jmp    d48 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x2a8>
+     c85:	mov    0x14(%rax,%rcx,1),%esi
+     c89:	mov    0x38(%rsp),%r9
+     c8e:	mov    0x30(%r9),%rdi
+     c92:	mov    (%rdi),%rdi
+     c95:	mov    0x5d0(%r9),%r8
+     c9c:	mov    (%r8),%r8d
+     c9f:	mov    (%rdi,%r8,1),%edi
+     ca3:	cmp    %edi,%esi
+     ca5:	ja     cb5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x215>
+     cab:	mov    0x38(%rsp),%r9
+     cb0:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     cb5:	mov    0x10(%rax,%rcx,1),%ecx
+     cb9:	cmp    0xc(%rax,%rcx,1),%edi
+     cbd:	jae    2159 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16b9>
+     cc3:	lea    0x10(%rcx,%rdi,4),%ecx
+     cc7:	mov    (%rax,%rcx,1),%ecx
+     cca:	test   %ecx,%ecx
+     ccc:	jne    cdc <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x23c>
+     cd2:	mov    0x38(%rsp),%r9
+     cd7:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     cdc:	mov    0x14(%rax,%rcx,1),%esi
+     ce0:	cmp    $0x5d08,%esi
+     ce6:	je     cf6 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x256>
+     cec:	mov    0x38(%rsp),%r9
+     cf1:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     cf6:	mov    0x10(%rax,%rcx,1),%esi
+     cfa:	test   $0x18,%esi
+     d00:	je     d10 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x270>
+     d06:	mov    0x38(%rsp),%r9
+     d0b:	jmp    d1c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x27c>
+     d10:	mov    0xc(%rax,%rcx,1),%eax
+     d14:	mov    %rax,%r9
+     d17:	jmp    d48 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x2a8>
+     d1c:	mov    0x38(%rsp),%r9
+     d21:	mov    0x2d0(%r9),%rax
+     d28:	mov    0x2e0(%r9),%rdi
+     d2f:	mov    $0x5d08,%ecx
+     d34:	mov    0x5d0(%r9),%rsi
+     d3b:	mov    (%rsi),%r8d
+     d3e:	mov    0x38(%rsp),%rsi
+     d43:	call   *%rax
+     d45:	mov    %rax,%r9
+     d48:	mov    0x20(%rsp),%edx
+     d4c:	mov    0x38(%rsp),%rax
+     d51:	mov    0x8(%rax),%rax
+     d55:	mov    0x28(%rax),%r14
+     d59:	mov    0x38(%rsp),%rax
+     d5e:	mov    0x28(%rax),%rax
+     d62:	mov    0x18(%rax),%ecx
+     d65:	mov    %rcx,0x140(%rsp)
+     d6d:	mov    0x38(%rsp),%rcx
+     d72:	mov    0x30(%rcx),%rcx
+     d76:	mov    (%rcx),%rdi
+     d79:	mov    0x38(%rsp),%rcx
+     d7e:	mov    %rdi,0x138(%rsp)
+     d86:	mov    0x600(%rcx),%rcx
+     d8d:	mov    (%rcx),%ecx
+     d8f:	mov    %rcx,0x130(%rsp)
+     d97:	mov    $0x7071c,%ecx
+     d9c:	mov    %rcx,0x128(%rsp)
+     da4:	mov    0x38(%rsp),%rcx
+     da9:	mov    0x2d0(%rcx),%rcx
+     db0:	mov    %rcx,0x120(%rsp)
+     db8:	mov    0x38(%rsp),%rcx
+     dbd:	mov    0x2e0(%rcx),%rcx
+     dc4:	mov    %rcx,0x118(%rsp)
+     dcc:	mov    0x38(%rsp),%rcx
+     dd1:	mov    0x210(%rcx),%rcx
+     dd8:	mov    %rcx,0x110(%rsp)
+     de0:	mov    0x38(%rsp),%rcx
+     de5:	mov    0x220(%rcx),%rcx
+     dec:	mov    %rcx,0x108(%rsp)
+     df4:	mov    0x38(%rsp),%rcx
+     df9:	mov    0x618(%rcx),%rcx
+     e00:	mov    (%rcx),%ecx
+     e02:	mov    %rcx,0x100(%rsp)
+     e0a:	mov    0x38(%rsp),%rcx
+     e0f:	mov    0x2b0(%rcx),%rcx
+     e16:	mov    %rcx,0xf8(%rsp)
+     e1e:	mov    0x38(%rsp),%rcx
+     e23:	mov    0x2c0(%rcx),%rcx
+     e2a:	mov    %rcx,0xf0(%rsp)
+     e32:	mov    0x38(%rsp),%rcx
+     e37:	mov    0x630(%rcx),%rcx
+     e3e:	mov    (%rcx),%ecx
+     e40:	mov    %rcx,0xe8(%rsp)
+     e48:	mov    0x28(%rax),%eax
+     e4b:	mov    %rax,0xe0(%rsp)
+     e53:	mov    0x38(%rsp),%rax
+     e58:	mov    0x4c8(%rax),%rax
+     e5f:	mov    %rax,0xd8(%rsp)
+     e67:	mov    0x38(%rsp),%rax
+     e6c:	mov    0xbd0(%rax),%rax
+     e73:	mov    %rax,0xd0(%rsp)
+     e7b:	mov    0x38(%rsp),%rax
+     e80:	mov    0x420(%rax),%rax
+     e87:	mov    %rax,0xc8(%rsp)
+     e8f:	mov    0x38(%rsp),%rax
+     e94:	mov    0x130(%rax),%rax
+     e9b:	mov    %rax,0xc0(%rsp)
+     ea3:	mov    0x38(%rsp),%rax
+     ea8:	mov    0x140(%rax),%rax
+     eaf:	mov    %rax,0xb8(%rsp)
+     eb7:	mov    0x38(%rsp),%rax
+     ebc:	mov    0x70(%rax),%rax
+     ec0:	mov    %rax,0xb0(%rsp)
+     ec8:	mov    0x38(%rsp),%rax
+     ecd:	mov    0x80(%rax),%rax
+     ed4:	mov    %rax,0xa8(%rsp)
+     edc:	mov    0x38(%rsp),%rax
+     ee1:	mov    0x690(%rax),%rax
+     ee8:	mov    (%rax),%eax
+     eea:	mov    %rax,0xa0(%rsp)
+     ef2:	mov    0x38(%rsp),%rax
+     ef7:	mov    0x6a8(%rax),%rax
+     efe:	mov    (%rax),%eax
+     f00:	mov    0x38(%rsp),%rsi
+     f05:	mov    %rax,0x98(%rsp)
+     f0d:	mov    0x6c0(%rsi),%rax
+     f14:	mov    (%rax),%eax
+     f16:	mov    %rax,0x90(%rsp)
+     f1e:	mov    0x6d8(%rsi),%rax
+     f25:	mov    (%rax),%eax
+     f27:	mov    0x38(%rsp),%r10
+     f2c:	mov    %rax,0x88(%rsp)
+     f34:	mov    0x6f0(%r10),%rax
+     f3b:	mov    (%rax),%eax
+     f3d:	mov    %rax,0x80(%rsp)
+     f45:	mov    0x38(%rsp),%rax
+     f4a:	mov    0x708(%rax),%rax
+     f51:	mov    (%rax),%eax
+     f53:	mov    %rax,0x78(%rsp)
+     f58:	mov    0x38(%rsp),%rax
+     f5d:	mov    0x648(%rax),%rax
+     f64:	mov    (%rax),%eax
+     f66:	mov    %rax,0x70(%rsp)
+     f6b:	mov    0x38(%rsp),%rax
+     f70:	mov    0x660(%rax),%rax
+     f77:	mov    (%rax),%eax
+     f79:	mov    %rax,0x68(%rsp)
+     f7e:	mov    0x38(%rsp),%rax
+     f83:	mov    0x678(%rax),%rax
+     f8a:	mov    (%rax),%eax
+     f8c:	mov    %rax,%r13
+     f8f:	mov    0x38(%rsp),%rax
+     f94:	mov    0x20(%rax),%rax
+     f98:	mov    %rax,0x60(%rsp)
+     f9d:	mov    0x38(%rsp),%rax
+     fa2:	mov    0x310(%rax),%rax
+     fa9:	mov    %rax,0x58(%rsp)
+     fae:	mov    0x38(%rsp),%rax
+     fb3:	mov    0x320(%rax),%rax
+     fba:	mov    %rax,0x50(%rsp)
+     fbf:	mov    0x38(%rsp),%rax
+     fc4:	mov    0x3f0(%rax),%rax
+     fcb:	mov    %rax,0x48(%rsp)
+     fd0:	mov    0x38(%rsp),%rax
+     fd5:	mov    0x400(%rax),%rax
+     fdc:	mov    %rax,0x40(%rsp)
+     fe1:	test   %edx,%edx
+     fe3:	jne    ff6 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x556>
+     fe9:	mov    %r9,%r8
+     fec:	mov    0x38(%rsp),%r9
+     ff1:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+     ff6:	test   $0x3,%edx
+     ffc:	je     100f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x56f>
+    1002:	mov    %r9,%r8
+    1005:	mov    0x38(%rsp),%r9
+    100a:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+    100f:	mov    0x38(%rsp),%rax
+    1014:	mov    0x8(%rax),%rsi
+    1018:	mov    0x28(%rsi),%rsi
+    101c:	mov    0x4(%rsi,%rdx,1),%edi
+    1020:	mov    0x28(%rax),%r8
+    1024:	mov    0x18(%r8),%r8d
+    1028:	cmp    %r8d,%edi
+    102b:	je     103e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x59e>
+    1031:	mov    %r9,%r8
+    1034:	mov    0x38(%rsp),%r9
+    1039:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+    103e:	mov    0x2c(%rsi,%rdx,1),%edi
+    1042:	test   %edi,%edi
+    1044:	je     1057 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x5b7>
+    104a:	mov    %r9,%r8
+    104d:	mov    0x38(%rsp),%r9
+    1052:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+    1057:	mov    0x20(%rsi,%rdx,1),%ecx
+    105b:	test   %ecx,%ecx
+    105d:	jne    1070 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x5d0>
+    1063:	mov    %r9,%r8
+    1066:	mov    0x38(%rsp),%r9
+    106b:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+    1070:	mov    0x14(%rsi,%rdx,1),%edi
+    1074:	mov    0x38(%rsp),%rax
+    1079:	mov    0x30(%rax),%r11
+    107d:	mov    (%r11),%rax
+    1080:	mov    0x38(%rsp),%r8
+    1085:	mov    0x5e8(%r8),%r11
+    108c:	mov    (%r11),%r11d
+    108f:	mov    (%rax,%r11,1),%eax
+    1093:	cmp    %eax,%edi
+    1095:	ja     10a5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x605>
+    109b:	mov    0x38(%rsp),%rax
+    10a0:	jmp    111d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x67d>
+    10a5:	mov    0x14(%rsi,%rcx,1),%edi
+    10a9:	cmp    0xc(%rsi,%rdi,1),%eax
+    10ad:	jae    215b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16bb>
+    10b3:	lea    0x10(%rdi,%rax,4),%edi
+    10b7:	mov    (%rsi,%rdi,1),%edi
+    10ba:	cmp    $0x7071c,%edi
+    10c0:	je     10d0 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x630>
+    10c6:	mov    0x38(%rsp),%rax
+    10cb:	jmp    111d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x67d>
+    10d0:	mov    0x24(%rsi,%rcx,1),%ecx
+    10d4:	test   %ecx,%ecx
+    10d6:	je     10e9 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x649>
+    10dc:	mov    %r9,%r8
+    10df:	mov    0x38(%rsp),%r9
+    10e4:	jmp    114a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6aa>
+    10e9:	mov    0x24(%rsi,%rdx,1),%ecx
+    10ed:	cmp    0xc(%rsi,%rcx,1),%eax
+    10f1:	jae    215d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16bd>
+    10f7:	lea    0x10(%rcx,%rax,4),%ecx
+    10fb:	lea    (%rsi,%rcx,1),%rax
+    10ff:	mov    %r9d,(%rsi,%rcx,1)
+    1103:	mov    0x38(%rsp),%r9
+    1108:	mov    0x20(%r9),%rcx
+    110c:	mov    0x8(%rcx),%rcx
+    1110:	shr    $0x9,%rax
+    1114:	movb   $0x1,(%rcx,%rax,1)
+    1118:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    111d:	mov    0x38(%rsp),%rax
+    1122:	mov    0x310(%rax),%rax
+    1129:	mov    0x38(%rsp),%rsi
+    112e:	mov    0x320(%rsi),%rdi
+    1135:	mov    $0x7071c,%r8d
+    113b:	mov    %r11,(%rsp)
+    113f:	call   *%rax
+    1141:	sub    $0x10,%rsp
+    1145:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    114a:	mov    0x38(%rsp),%r9
+    114f:	mov    0x3f0(%r9),%rax
+    1156:	mov    0x400(%r9),%rdi
+    115d:	mov    $0x7071c,%ecx
+    1162:	mov    0x5e8(%r9),%rsi
+    1169:	mov    (%rsi),%r9d
+    116c:	mov    0x38(%rsp),%rsi
+    1171:	call   *%rax
+    1173:	mov    0x20(%rsp),%edx
+    1177:	test   %edx,%edx
+    1179:	jne    1194 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6f4>
+    117f:	mov    0x120(%rsp),%rax
+    1187:	mov    0x130(%rsp),%r12
+    118f:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    1194:	test   $0x3,%edx
+    119a:	je     11b5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x715>
+    11a0:	mov    0x120(%rsp),%rax
+    11a8:	mov    0x130(%rsp),%r12
+    11b0:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    11b5:	mov    0x4(%r14,%rdx,1),%eax
+    11ba:	mov    0x140(%rsp),%r8
+    11c2:	cmp    %r8d,%eax
+    11c5:	je     11e0 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x740>
+    11cb:	mov    0x120(%rsp),%rax
+    11d3:	mov    0x130(%rsp),%r12
+    11db:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    11e0:	mov    0x2c(%r14,%rdx,1),%eax
+    11e5:	test   %eax,%eax
+    11e7:	je     1202 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x762>
+    11ed:	mov    0x120(%rsp),%rax
+    11f5:	mov    0x130(%rsp),%r12
+    11fd:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    1202:	mov    0x20(%r14,%rdx,1),%eax
+    1207:	test   %eax,%eax
+    1209:	je     1286 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x7e6>
+    120f:	mov    0x1c(%r14,%rax,1),%eax
+    1214:	mov    0x138(%rsp),%rdi
+    121c:	mov    0x130(%rsp),%r12
+    1224:	mov    0x18(%rdi,%r12,1),%ecx
+    1229:	add    $0x1,%eax
+    122f:	cmp    %ecx,%eax
+    1231:	je     124c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x7ac>
+    1237:	mov    0x120(%rsp),%rax
+    123f:	mov    %rdi,0x138(%rsp)
+    1247:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    124c:	mov    0x24(%r14,%rdx,1),%eax
+    1251:	mov    0x1c(%rdi,%r12,1),%ecx
+    1256:	cmp    0xc(%r14,%rax,1),%ecx
+    125b:	jae    215f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16bf>
+    1261:	lea    0x10(%rax,%rcx,4),%eax
+    1265:	mov    (%r14,%rax,1),%edx
+    1269:	mov    0x110(%rsp),%rbx
+    1271:	mov    %r12,0x130(%rsp)
+    1279:	mov    %rdi,0x138(%rsp)
+    1281:	jmp    1364 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x8c4>
+    1286:	mov    0x138(%rsp),%rdi
+    128e:	mov    0x130(%rsp),%r12
+    1296:	mov    0x14(%r14,%rdx,1),%ecx
+    129b:	mov    (%rdi,%r12,1),%eax
+    129f:	cmp    %eax,%ecx
+    12a1:	ja     12b4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x814>
+    12a7:	mov    0x120(%rsp),%rax
+    12af:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    12b4:	mov    0x10(%r14,%rdx,1),%ecx
+    12b9:	cmp    0xc(%r14,%rcx,1),%eax
+    12be:	jae    2161 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16c1>
+    12c4:	lea    0x10(%rcx,%rax,4),%eax
+    12c8:	mov    (%r14,%rax,1),%eax
+    12cc:	test   %eax,%eax
+    12ce:	jne    12e1 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x841>
+    12d4:	mov    0x120(%rsp),%rax
+    12dc:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    12e1:	mov    0x14(%r14,%rax,1),%ecx
+    12e6:	cmp    $0x7071c,%ecx
+    12ec:	je     12ff <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x85f>
+    12f2:	mov    0x120(%rsp),%rax
+    12fa:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    12ff:	mov    0x10(%r14,%rax,1),%ecx
+    1304:	test   $0x18,%ecx
+    130a:	je     131d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x87d>
+    1310:	mov    0x120(%rsp),%rax
+    1318:	jmp    1337 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x897>
+    131d:	mov    0xc(%r14,%rax,1),%edx
+    1322:	mov    0x110(%rsp),%rbx
+    132a:	mov    %r12,0x130(%rsp)
+    1332:	jmp    1364 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x8c4>
+    1337:	mov    0x128(%rsp),%rcx
+    133f:	mov    0x38(%rsp),%rsi
+    1344:	mov    0x118(%rsp),%rdi
+    134c:	mov    %r12,%r8
+    134f:	call   *%rax
+    1351:	mov    %r12,0x130(%rsp)
+    1359:	mov    %rax,%rdx
+    135c:	mov    0x110(%rsp),%rbx
+    1364:	mov    0x38(%rsp),%rsi
+    1369:	mov    0x108(%rsp),%rdi
+    1371:	call   *%rbx
+    1373:	mov    %rbx,0x110(%rsp)
+    137b:	test   %eax,%eax
+    137d:	jne    20c3 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1623>
+    1383:	mov    0x20(%rsp),%edx
+    1387:	test   %edx,%edx
+    1389:	jne    13a4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x904>
+    138f:	mov    0x120(%rsp),%rax
+    1397:	mov    0x100(%rsp),%r15
+    139f:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    13a4:	test   $0x3,%edx
+    13aa:	je     13c5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x925>
+    13b0:	mov    0x120(%rsp),%rax
+    13b8:	mov    0x100(%rsp),%r15
+    13c0:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    13c5:	mov    0x4(%r14,%rdx,1),%eax
+    13ca:	mov    0x140(%rsp),%r8
+    13d2:	cmp    %r8d,%eax
+    13d5:	je     13f0 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x950>
+    13db:	mov    0x120(%rsp),%rax
+    13e3:	mov    0x100(%rsp),%r15
+    13eb:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    13f0:	mov    0x2c(%r14,%rdx,1),%eax
+    13f5:	test   %eax,%eax
+    13f7:	je     1412 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x972>
+    13fd:	mov    0x120(%rsp),%rax
+    1405:	mov    0x100(%rsp),%r15
+    140d:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    1412:	mov    0x20(%r14,%rdx,1),%eax
+    1417:	test   %eax,%eax
+    1419:	je     1486 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x9e6>
+    141f:	mov    0x1c(%r14,%rax,1),%eax
+    1424:	mov    0x138(%rsp),%rdi
+    142c:	mov    0x100(%rsp),%r15
+    1434:	mov    0x18(%rdi,%r15,1),%ecx
+    1439:	add    $0x1,%eax
+    143f:	cmp    %ecx,%eax
+    1441:	je     1454 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x9b4>
+    1447:	mov    0x120(%rsp),%rax
+    144f:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    1454:	mov    0x24(%r14,%rdx,1),%eax
+    1459:	mov    0x138(%rsp),%rdi
+    1461:	mov    0x1c(%rdi,%r15,1),%ecx
+    1466:	cmp    0xc(%r14,%rax,1),%ecx
+    146b:	jae    2163 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16c3>
+    1471:	lea    0x10(%rax,%rcx,4),%eax
+    1475:	mov    (%r14,%rax,1),%edx
+    1479:	mov    %r15,0x100(%rsp)
+    1481:	jmp    155c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xabc>
+    1486:	mov    0x100(%rsp),%r15
+    148e:	mov    0x14(%r14,%rdx,1),%ecx
+    1493:	mov    0x138(%rsp),%rdi
+    149b:	mov    (%rdi,%r15,1),%eax
+    149f:	cmp    %eax,%ecx
+    14a1:	ja     14b4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa14>
+    14a7:	mov    0x120(%rsp),%rax
+    14af:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    14b4:	mov    0x10(%r14,%rdx,1),%ecx
+    14b9:	cmp    0xc(%r14,%rcx,1),%eax
+    14be:	jae    2165 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16c5>
+    14c4:	lea    0x10(%rcx,%rax,4),%eax
+    14c8:	mov    (%r14,%rax,1),%eax
+    14cc:	test   %eax,%eax
+    14ce:	jne    14e1 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa41>
+    14d4:	mov    0x120(%rsp),%rax
+    14dc:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    14e1:	mov    0x14(%r14,%rax,1),%ecx
+    14e6:	cmp    $0x7071c,%ecx
+    14ec:	je     14ff <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa5f>
+    14f2:	mov    0x120(%rsp),%rax
+    14fa:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    14ff:	mov    0x10(%r14,%rax,1),%ecx
+    1504:	test   $0x18,%ecx
+    150a:	je     151d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa7d>
+    1510:	mov    0x120(%rsp),%rax
+    1518:	jmp    152f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xa8f>
+    151d:	mov    0xc(%r14,%rax,1),%edx
+    1522:	mov    %r15,0x100(%rsp)
+    152a:	jmp    155c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xabc>
+    152f:	mov    0x120(%rsp),%rax
+    1537:	mov    0x128(%rsp),%rcx
+    153f:	mov    0x38(%rsp),%rsi
+    1544:	mov    0x118(%rsp),%rdi
+    154c:	mov    %r15,%r8
+    154f:	call   *%rax
+    1551:	mov    %r15,0x100(%rsp)
+    1559:	mov    %rax,%rdx
+    155c:	mov    %edx,0x28(%rsp)
+    1560:	mov    $0x7081c,%ecx
+    1565:	mov    0xf8(%rsp),%rbx
+    156d:	mov    0x38(%rsp),%rsi
+    1572:	mov    0xf0(%rsp),%rdi
+    157a:	mov    0xe8(%rsp),%r8
+    1582:	call   *%rbx
+    1584:	mov    0x38(%rsp),%r9
+    1589:	mov    0xd70(%r9),%edx
+    1590:	test   %eax,%eax
+    1592:	jne    15a0 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb00>
+    1598:	mov    %rax,%rdi
+    159b:	jmp    1619 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb79>
+    15a0:	test   $0x3,%eax
+    15a5:	je     15b3 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb13>
+    15ab:	mov    %rax,%rdi
+    15ae:	jmp    1619 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb79>
+    15b3:	mov    %eax,%ecx
+    15b5:	mov    %rax,%rdi
+    15b8:	mov    0x4(%r14,%rcx,1),%esi
+    15bd:	mov    0xe0(%rsp),%rax
+    15c5:	cmp    %eax,%esi
+    15c7:	jne    1619 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb79>
+    15cd:	mov    0x10(%r14,%rcx,1),%eax
+    15d2:	cmp    %edx,%eax
+    15d4:	jne    1612 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb72>
+    15da:	mov    0x28(%r14,%rcx,1),%eax
+    15df:	mov    0xd8(%rsp),%rsi
+    15e7:	mov    (%rsi),%ecx
+    15e9:	mov    0xd0(%rsp),%rsi
+    15f1:	or     (%rsi),%ecx
+    15f3:	or     $0x20,%ecx
+    15f6:	xor    %ecx,%eax
+    15f8:	test   $0xffffff21,%eax
+    15fd:	jne    160b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb6b>
+    1603:	mov    %rdi,%rsi
+    1606:	jmp    161b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb7b>
+    160b:	xor    %esi,%esi
+    160d:	jmp    161b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb7b>
+    1612:	xor    %esi,%esi
+    1614:	jmp    161b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xb7b>
+    1619:	xor    %esi,%esi
+    161b:	test   %esi,%esi
+    161d:	je     16a2 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xc02>
+    1623:	mov    %esi,%esi
+    1625:	mov    0xc(%r14,%rsi,1),%esi
+    162a:	mov    %esi,0x30(%rsp)
+    162e:	mov    0xc8(%rsp),%rax
+    1636:	mov    0x8(%rax),%rsi
+    163a:	mov    (%rax),%rdi
+    163d:	lea    (%rdi,%rdx,8),%rcx
+    1641:	xor    %rdi,%rdi
+    1644:	cmp    %esi,%edx
+    1646:	cmovae %rdi,%rcx
+    164a:	mov    (%rcx),%rsi
+    164d:	mov    %rsi,%rax
+    1650:	and    $0xfffffffffffffffe,%rax
+    1654:	test   %rsi,%rsi
+    1657:	je     210d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x166d>
+    165d:	mov    0x8(%rax),%r10
+    1661:	mov    0x18(%rax),%rdi
+    1665:	mov    0x30(%rsp),%edx
+    1669:	mov    0x28(%rsp),%ecx
+    166d:	xor    %r9d,%r9d
+    1670:	mov    %r9,(%rsp)
+    1674:	mov    %r9,0x8(%rsp)
+    1679:	mov    %r9,0x10(%rsp)
+    167e:	mov    %r9,0x18(%rsp)
+    1683:	mov    0x38(%rsp),%rsi
+    1688:	mov    %r9,%r8
+    168b:	call   *%r10
+    168e:	sub    $0x20,%rsp
+    1692:	mov    %rax,%rdx
+    1695:	mov    0xb0(%rsp),%rbx
+    169d:	jmp    16cc <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xc2c>
+    16a2:	mov    0x28(%rsp),%ecx
+    16a6:	mov    %rdi,%rdx
+    16a9:	mov    0xc0(%rsp),%r12
+    16b1:	mov    0x38(%rsp),%rsi
+    16b6:	mov    0xb8(%rsp),%rdi
+    16be:	call   *%r12
+    16c1:	mov    %rax,%rdx
+    16c4:	mov    0xb0(%rsp),%rbx
+    16cc:	mov    0x38(%rsp),%rsi
+    16d1:	mov    0xa8(%rsp),%rdi
+    16d9:	call   *%rbx
+    16db:	mov    %rbx,0xb0(%rsp)
+    16e3:	test   %eax,%eax
+    16e5:	jne    1c0a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x116a>
+    16eb:	mov    0x20(%rsp),%edx
+    16ef:	test   %edx,%edx
+    16f1:	jne    170c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xc6c>
+    16f7:	mov    0x120(%rsp),%rax
+    16ff:	mov    0xa0(%rsp),%r12
+    1707:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    170c:	test   $0x3,%edx
+    1712:	je     172d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xc8d>
+    1718:	mov    0x120(%rsp),%rax
+    1720:	mov    0xa0(%rsp),%r12
+    1728:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    172d:	mov    0x4(%r14,%rdx,1),%eax
+    1732:	mov    0x140(%rsp),%r8
+    173a:	cmp    %r8d,%eax
+    173d:	je     1758 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xcb8>
+    1743:	mov    0x120(%rsp),%rax
+    174b:	mov    0xa0(%rsp),%r12
+    1753:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    1758:	mov    0x2c(%r14,%rdx,1),%eax
+    175d:	test   %eax,%eax
+    175f:	je     177a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xcda>
+    1765:	mov    0x120(%rsp),%rax
+    176d:	mov    0xa0(%rsp),%r12
+    1775:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    177a:	mov    0x20(%r14,%rdx,1),%eax
+    177f:	test   %eax,%eax
+    1781:	je     17ee <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xd4e>
+    1787:	mov    0x1c(%r14,%rax,1),%eax
+    178c:	mov    0x138(%rsp),%rdi
+    1794:	mov    0xa0(%rsp),%r12
+    179c:	mov    0x18(%rdi,%r12,1),%ecx
+    17a1:	add    $0x1,%eax
+    17a7:	cmp    %ecx,%eax
+    17a9:	je     17bc <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xd1c>
+    17af:	mov    0x120(%rsp),%rax
+    17b7:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    17bc:	mov    0x24(%r14,%rdx,1),%eax
+    17c1:	mov    0x138(%rsp),%rdi
+    17c9:	mov    0x1c(%rdi,%r12,1),%ecx
+    17ce:	cmp    0xc(%r14,%rax,1),%ecx
+    17d3:	jae    2167 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16c7>
+    17d9:	lea    0x10(%rax,%rcx,4),%eax
+    17dd:	mov    (%r14,%rax,1),%edx
+    17e1:	mov    %r12,0xa0(%rsp)
+    17e9:	jmp    18c4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe24>
+    17ee:	mov    0xa0(%rsp),%r12
+    17f6:	mov    0x14(%r14,%rdx,1),%ecx
+    17fb:	mov    0x138(%rsp),%rdi
+    1803:	mov    (%rdi,%r12,1),%eax
+    1807:	cmp    %eax,%ecx
+    1809:	ja     181c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xd7c>
+    180f:	mov    0x120(%rsp),%rax
+    1817:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    181c:	mov    0x10(%r14,%rdx,1),%ecx
+    1821:	cmp    0xc(%r14,%rcx,1),%eax
+    1826:	jae    2169 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16c9>
+    182c:	lea    0x10(%rcx,%rax,4),%eax
+    1830:	mov    (%r14,%rax,1),%eax
+    1834:	test   %eax,%eax
+    1836:	jne    1849 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xda9>
+    183c:	mov    0x120(%rsp),%rax
+    1844:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    1849:	mov    0x14(%r14,%rax,1),%ecx
+    184e:	cmp    $0x7071c,%ecx
+    1854:	je     1867 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdc7>
+    185a:	mov    0x120(%rsp),%rax
+    1862:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    1867:	mov    0x10(%r14,%rax,1),%ecx
+    186c:	test   $0x18,%ecx
+    1872:	je     1885 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xde5>
+    1878:	mov    0x120(%rsp),%rax
+    1880:	jmp    1897 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xdf7>
+    1885:	mov    0xc(%r14,%rax,1),%edx
+    188a:	mov    %r12,0xa0(%rsp)
+    1892:	jmp    18c4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe24>
+    1897:	mov    0x120(%rsp),%rax
+    189f:	mov    0x128(%rsp),%rcx
+    18a7:	mov    0x38(%rsp),%rsi
+    18ac:	mov    0x118(%rsp),%rdi
+    18b4:	mov    %r12,%r8
+    18b7:	call   *%rax
+    18b9:	mov    %r12,0xa0(%rsp)
+    18c1:	mov    %rax,%rdx
+    18c4:	test   %edx,%edx
+    18c6:	jne    18d9 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe39>
+    18cc:	mov    0x98(%rsp),%r12
+    18d4:	jmp    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    18d9:	test   $0x3,%edx
+    18df:	je     18f2 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe52>
+    18e5:	mov    0x98(%rsp),%r12
+    18ed:	jmp    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    18f2:	mov    %edx,%ecx
+    18f4:	mov    0x4(%r14,%rcx,1),%eax
+    18f9:	mov    0x140(%rsp),%r8
+    1901:	cmp    %r8d,%eax
+    1904:	je     1917 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe77>
+    190a:	mov    0x98(%rsp),%r12
+    1912:	jmp    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    1917:	mov    0x2c(%r14,%rcx,1),%esi
+    191c:	test   %esi,%esi
+    191e:	je     1931 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xe91>
+    1924:	mov    0x98(%rsp),%r12
+    192c:	jmp    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    1931:	mov    0x20(%r14,%rcx,1),%esi
+    1936:	test   %esi,%esi
+    1938:	je     1999 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xef9>
+    193e:	mov    0x1c(%r14,%rsi,1),%esi
+    1943:	mov    0x138(%rsp),%rdi
+    194b:	mov    0x98(%rsp),%r12
+    1953:	mov    0x18(%rdi,%r12,1),%edi
+    1958:	add    $0x1,%esi
+    195e:	cmp    %edi,%esi
+    1960:	jne    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    1966:	mov    0x24(%r14,%rcx,1),%r9d
+    196b:	mov    0x138(%rsp),%rdi
+    1973:	mov    0x1c(%rdi,%r12,1),%r10d
+    1978:	cmp    0xc(%r14,%r9,1),%r10d
+    197d:	jae    216b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16cb>
+    1983:	lea    0x10(%r9,%r10,4),%r11d
+    1988:	mov    (%r14,%r11,1),%r8d
+    198c:	mov    %r12,0x98(%rsp)
+    1994:	jmp    1a38 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf98>
+    1999:	mov    0x98(%rsp),%r12
+    19a1:	mov    0x14(%r14,%rcx,1),%esi
+    19a6:	mov    0x138(%rsp),%rdi
+    19ae:	mov    (%rdi,%r12,1),%eax
+    19b2:	cmp    %eax,%esi
+    19b4:	jbe    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    19ba:	mov    0x10(%r14,%rcx,1),%ecx
+    19bf:	cmp    0xc(%r14,%rcx,1),%eax
+    19c4:	jae    216d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16cd>
+    19ca:	lea    0x10(%rcx,%rax,4),%eax
+    19ce:	mov    (%r14,%rax,1),%eax
+    19d2:	test   %eax,%eax
+    19d4:	je     1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    19da:	mov    0x14(%r14,%rax,1),%ecx
+    19df:	cmp    $0xc914,%ecx
+    19e5:	jne    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    19eb:	mov    0x10(%r14,%rax,1),%ecx
+    19f0:	test   $0x18,%ecx
+    19f6:	jne    1a0e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf6e>
+    19fc:	mov    0xc(%r14,%rax,1),%r8d
+    1a01:	mov    %r12,0x98(%rsp)
+    1a09:	jmp    1a38 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xf98>
+    1a0e:	mov    $0xc914,%ecx
+    1a13:	mov    0x120(%rsp),%rax
+    1a1b:	mov    0x38(%rsp),%rsi
+    1a20:	mov    0x118(%rsp),%rdi
+    1a28:	mov    %r12,%r8
+    1a2b:	call   *%rax
+    1a2d:	mov    %r12,0x98(%rsp)
+    1a35:	mov    %rax,%r8
+    1a38:	mov    0x20(%rsp),%edx
+    1a3c:	mov    $0x70708,%ecx
+    1a41:	mov    0x38(%rsp),%rsi
+    1a46:	mov    0x38(%rsp),%rdi
+    1a4b:	mov    0x90(%rsp),%r9
+    1a53:	call   7e40 <wasm[0]::function[61]::fs_unit_store_at>
+    1a58:	mov    0x20(%rsp),%edx
+    1a5c:	mov    0x128(%rsp),%rcx
+    1a64:	mov    0x38(%rsp),%rsi
+    1a69:	mov    0x38(%rsp),%rdi
+    1a6e:	mov    0x88(%rsp),%r8
+    1a76:	call   7ce0 <wasm[0]::function[60]::fs_unit_read_at>
+    1a7b:	mov    %eax,0x28(%rsp)
+    1a7f:	mov    $0x70a10,%ecx
+    1a84:	mov    %rax,%rdx
+    1a87:	mov    0xf8(%rsp),%rax
+    1a8f:	mov    0x38(%rsp),%rsi
+    1a94:	mov    0xf0(%rsp),%rdi
+    1a9c:	mov    0x80(%rsp),%r8
+    1aa4:	call   *%rax
+    1aa6:	mov    0x38(%rsp),%r9
+    1aab:	mov    0xd80(%r9),%edx
+    1ab2:	test   %eax,%eax
+    1ab4:	jne    1ac2 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1022>
+    1aba:	mov    %rax,%rdi
+    1abd:	jmp    1b3b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109b>
+    1ac2:	test   $0x3,%eax
+    1ac7:	je     1ad5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1035>
+    1acd:	mov    %rax,%rdi
+    1ad0:	jmp    1b3b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109b>
+    1ad5:	mov    %eax,%ecx
+    1ad7:	mov    %rax,%rdi
+    1ada:	mov    0x4(%r14,%rcx,1),%eax
+    1adf:	mov    0xe0(%rsp),%rsi
+    1ae7:	cmp    %esi,%eax
+    1ae9:	jne    1b3b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109b>
+    1aef:	mov    0x10(%r14,%rcx,1),%eax
+    1af4:	cmp    %edx,%eax
+    1af6:	jne    1b34 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1094>
+    1afc:	mov    0x28(%r14,%rcx,1),%eax
+    1b01:	mov    0xd8(%rsp),%rcx
+    1b09:	mov    (%rcx),%ecx
+    1b0b:	mov    0xd0(%rsp),%rsi
+    1b13:	or     (%rsi),%ecx
+    1b15:	or     $0x20,%ecx
+    1b18:	xor    %ecx,%eax
+    1b1a:	test   $0xffffff21,%eax
+    1b1f:	jne    1b2d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x108d>
+    1b25:	mov    %rdi,%rax
+    1b28:	jmp    1b3d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109d>
+    1b2d:	xor    %eax,%eax
+    1b2f:	jmp    1b3d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109d>
+    1b34:	xor    %eax,%eax
+    1b36:	jmp    1b3d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x109d>
+    1b3b:	xor    %eax,%eax
+    1b3d:	test   %eax,%eax
+    1b3f:	je     1bc4 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1124>
+    1b45:	mov    %eax,%eax
+    1b47:	mov    0xc(%r14,%rax,1),%eax
+    1b4c:	mov    %eax,0x30(%rsp)
+    1b50:	mov    0xc8(%rsp),%rax
+    1b58:	mov    0x8(%rax),%rax
+    1b5c:	mov    0xc8(%rsp),%rcx
+    1b64:	mov    (%rcx),%rcx
+    1b67:	lea    (%rcx,%rdx,8),%rcx
+    1b6b:	xor    %rsi,%rsi
+    1b6e:	cmp    %eax,%edx
+    1b70:	cmovae %rsi,%rcx
+    1b74:	mov    (%rcx),%rcx
+    1b77:	mov    %rcx,%rax
+    1b7a:	and    $0xfffffffffffffffe,%rax
+    1b7e:	test   %rcx,%rcx
+    1b81:	je     2121 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1681>
+    1b87:	mov    0x8(%rax),%r10
+    1b8b:	mov    0x18(%rax),%rdi
+    1b8f:	mov    0x30(%rsp),%edx
+    1b93:	mov    0x28(%rsp),%ecx
+    1b97:	xor    %r9d,%r9d
+    1b9a:	mov    %r9,(%rsp)
+    1b9e:	mov    %r9,0x8(%rsp)
+    1ba3:	mov    %r9,0x10(%rsp)
+    1ba8:	mov    %r9,0x18(%rsp)
+    1bad:	mov    0x38(%rsp),%rsi
+    1bb2:	mov    %r9,%r8
+    1bb5:	call   *%r10
+    1bb8:	sub    $0x20,%rsp
+    1bbc:	mov    %rax,%r8
+    1bbf:	jmp    1be5 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1145>
+    1bc4:	mov    0x28(%rsp),%ecx
+    1bc8:	mov    0xc0(%rsp),%rax
+    1bd0:	mov    %rdi,%rdx
+    1bd3:	mov    0x38(%rsp),%rsi
+    1bd8:	mov    0xb8(%rsp),%rdi
+    1be0:	call   *%rax
+    1be2:	mov    %rax,%r8
+    1be5:	mov    0x20(%rsp),%edx
+    1be9:	mov    0x128(%rsp),%rcx
+    1bf1:	mov    0x38(%rsp),%rsi
+    1bf6:	mov    0x38(%rsp),%rdi
+    1bfb:	mov    0x78(%rsp),%r9
+    1c00:	call   7e40 <wasm[0]::function[61]::fs_unit_store_at>
+    1c05:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    1c0a:	mov    0x20(%rsp),%edx
+    1c0e:	test   %edx,%edx
+    1c10:	jne    1c28 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1188>
+    1c16:	mov    0x120(%rsp),%rax
+    1c1e:	mov    0x70(%rsp),%rbx
+    1c23:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1c28:	test   $0x3,%edx
+    1c2e:	je     1c46 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x11a6>
+    1c34:	mov    0x120(%rsp),%rax
+    1c3c:	mov    0x70(%rsp),%rbx
+    1c41:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1c46:	mov    0x4(%r14,%rdx,1),%r8d
+    1c4b:	mov    0x140(%rsp),%rax
+    1c53:	cmp    %eax,%r8d
+    1c56:	je     1c6e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x11ce>
+    1c5c:	mov    0x120(%rsp),%rax
+    1c64:	mov    0x70(%rsp),%rbx
+    1c69:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1c6e:	mov    0x2c(%r14,%rdx,1),%r11d
+    1c73:	test   %r11d,%r11d
+    1c76:	je     1c8e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x11ee>
+    1c7c:	mov    0x120(%rsp),%rax
+    1c84:	mov    0x70(%rsp),%rbx
+    1c89:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1c8e:	mov    0x20(%r14,%rdx,1),%eax
+    1c93:	test   %eax,%eax
+    1c95:	je     1cf7 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1257>
+    1c9b:	mov    0x1c(%r14,%rax,1),%ecx
+    1ca0:	mov    0x70(%rsp),%rbx
+    1ca5:	mov    0x138(%rsp),%rdi
+    1cad:	mov    0x18(%rdi,%rbx,1),%esi
+    1cb1:	lea    0x1(%rcx),%eax
+    1cb4:	cmp    %esi,%eax
+    1cb6:	je     1cc9 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1229>
+    1cbc:	mov    0x120(%rsp),%rax
+    1cc4:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1cc9:	mov    0x24(%r14,%rdx,1),%ecx
+    1cce:	mov    0x138(%rsp),%rdi
+    1cd6:	mov    0x1c(%rdi,%rbx,1),%edx
+    1cda:	cmp    0xc(%r14,%rcx,1),%edx
+    1cdf:	jae    216f <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16cf>
+    1ce5:	lea    0x10(%rcx,%rdx,4),%eax
+    1ce9:	mov    (%r14,%rax,1),%edx
+    1ced:	mov    %rbx,0x70(%rsp)
+    1cf2:	jmp    1db9 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1319>
+    1cf7:	mov    0x70(%rsp),%rbx
+    1cfc:	mov    0x14(%r14,%rdx,1),%esi
+    1d01:	mov    0x138(%rsp),%rdi
+    1d09:	mov    (%rdi,%rbx,1),%ecx
+    1d0c:	cmp    %ecx,%esi
+    1d0e:	ja     1d21 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1281>
+    1d14:	mov    0x120(%rsp),%rax
+    1d1c:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1d21:	mov    0x10(%r14,%rdx,1),%esi
+    1d26:	cmp    0xc(%r14,%rsi,1),%ecx
+    1d2b:	jae    2171 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16d1>
+    1d31:	lea    0x10(%rsi,%rcx,4),%eax
+    1d35:	mov    (%r14,%rax,1),%ecx
+    1d39:	test   %ecx,%ecx
+    1d3b:	jne    1d4e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12ae>
+    1d41:	mov    0x120(%rsp),%rax
+    1d49:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1d4e:	mov    0x14(%r14,%rcx,1),%eax
+    1d53:	cmp    $0x7071c,%eax
+    1d58:	je     1d6b <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12cb>
+    1d5e:	mov    0x120(%rsp),%rax
+    1d66:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1d6b:	mov    0x10(%r14,%rcx,1),%eax
+    1d70:	test   $0x18,%eax
+    1d75:	je     1d88 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12e8>
+    1d7b:	mov    0x120(%rsp),%rax
+    1d83:	jmp    1d97 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x12f7>
+    1d88:	mov    0xc(%r14,%rcx,1),%edx
+    1d8d:	mov    %rbx,0x70(%rsp)
+    1d92:	jmp    1db9 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1319>
+    1d97:	mov    0x128(%rsp),%rcx
+    1d9f:	mov    0x38(%rsp),%rsi
+    1da4:	mov    0x118(%rsp),%rdi
+    1dac:	mov    %rbx,%r8
+    1daf:	call   *%rax
+    1db1:	mov    %rbx,0x70(%rsp)
+    1db6:	mov    %rax,%rdx
+    1db9:	test   %edx,%edx
+    1dbb:	je     1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1dc1:	test   $0x3,%edx
+    1dc7:	jne    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1dcd:	mov    %edx,%eax
+    1dcf:	mov    0x4(%r14,%rax,1),%ecx
+    1dd4:	mov    0x140(%rsp),%r8
+    1ddc:	cmp    %r8d,%ecx
+    1ddf:	jne    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1de5:	mov    0x2c(%r14,%rax,1),%ecx
+    1dea:	test   %ecx,%ecx
+    1dec:	jne    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1df2:	mov    0x20(%r14,%rax,1),%ecx
+    1df7:	test   %ecx,%ecx
+    1df9:	je     1e5e <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x13be>
+    1dff:	mov    0x1c(%r14,%rcx,1),%ecx
+    1e04:	mov    0x68(%rsp),%rsi
+    1e09:	mov    0x138(%rsp),%rdi
+    1e11:	mov    0x18(%rdi,%rsi,1),%edi
+    1e15:	add    $0x1,%ecx
+    1e1b:	cmp    %edi,%ecx
+    1e1d:	je     1e2d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x138d>
+    1e23:	mov    %rsi,0x68(%rsp)
+    1e28:	jmp    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1e2d:	mov    0x24(%r14,%rax,1),%eax
+    1e32:	mov    0x138(%rsp),%rdi
+    1e3a:	mov    0x1c(%rdi,%rsi,1),%ecx
+    1e3e:	cmp    0xc(%r14,%rax,1),%ecx
+    1e43:	jae    2173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16d3>
+    1e49:	lea    0x10(%rax,%rcx,4),%eax
+    1e4d:	mov    (%r14,%rax,1),%eax
+    1e51:	mov    %rax,%r9
+    1e54:	mov    %rsi,0x68(%rsp)
+    1e59:	jmp    1eee <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x144e>
+    1e5e:	mov    0x68(%rsp),%rsi
+    1e63:	mov    0x14(%r14,%rax,1),%edi
+    1e68:	mov    0x138(%rsp),%rcx
+    1e70:	mov    (%rcx,%rsi,1),%ecx
+    1e73:	cmp    %ecx,%edi
+    1e75:	jbe    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1e7b:	mov    0x10(%r14,%rax,1),%eax
+    1e80:	cmp    0xc(%r14,%rax,1),%ecx
+    1e85:	jae    2175 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16d5>
+    1e8b:	lea    0x10(%rax,%rcx,4),%ecx
+    1e8f:	mov    (%r14,%rcx,1),%ecx
+    1e93:	test   %ecx,%ecx
+    1e95:	je     1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1e9b:	mov    0x14(%r14,%rcx,1),%esi
+    1ea0:	cmp    $0x18ac,%esi
+    1ea6:	jne    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1eac:	mov    0x10(%r14,%rcx,1),%edi
+    1eb1:	test   $0x18,%edi
+    1eb7:	jne    1eca <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x142a>
+    1ebd:	mov    0xc(%r14,%rcx,1),%r10d
+    1ec2:	mov    %r10,%r9
+    1ec5:	jmp    1eee <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x144e>
+    1eca:	mov    $0x18ac,%ecx
+    1ecf:	mov    0x120(%rsp),%rax
+    1ed7:	mov    0x38(%rsp),%rsi
+    1edc:	mov    0x118(%rsp),%rdi
+    1ee4:	mov    0x68(%rsp),%r8
+    1ee9:	call   *%rax
+    1eeb:	mov    %rax,%r9
+    1eee:	mov    0x20(%rsp),%edx
+    1ef2:	test   %edx,%edx
+    1ef4:	jne    1f14 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1474>
+    1efa:	mov    0x58(%rsp),%r15
+    1eff:	mov    %r13,%r12
+    1f02:	mov    0x48(%rsp),%r13
+    1f07:	mov    %r9,%r8
+    1f0a:	mov    0x60(%rsp),%rbx
+    1f0f:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    1f14:	test   $0x3,%edx
+    1f1a:	je     1f3a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x149a>
+    1f20:	mov    0x58(%rsp),%r15
+    1f25:	mov    %r13,%r12
+    1f28:	mov    0x48(%rsp),%r13
+    1f2d:	mov    %r9,%r8
+    1f30:	mov    0x60(%rsp),%rbx
+    1f35:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    1f3a:	mov    0x4(%r14,%rdx,1),%eax
+    1f3f:	mov    0x140(%rsp),%r8
+    1f47:	cmp    %r8d,%eax
+    1f4a:	je     1f6a <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x14ca>
+    1f50:	mov    0x58(%rsp),%r15
+    1f55:	mov    %r13,%r12
+    1f58:	mov    0x48(%rsp),%r13
+    1f5d:	mov    %r9,%r8
+    1f60:	mov    0x60(%rsp),%rbx
+    1f65:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    1f6a:	mov    0x2c(%r14,%rdx,1),%eax
+    1f6f:	test   %eax,%eax
+    1f71:	je     1f91 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x14f1>
+    1f77:	mov    0x58(%rsp),%r15
+    1f7c:	mov    %r13,%r12
+    1f7f:	mov    0x48(%rsp),%r13
+    1f84:	mov    %r9,%r8
+    1f87:	mov    0x60(%rsp),%rbx
+    1f8c:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    1f91:	mov    0x20(%r14,%rdx,1),%ecx
+    1f96:	test   %ecx,%ecx
+    1f98:	jne    1fb8 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1518>
+    1f9e:	mov    0x58(%rsp),%r15
+    1fa3:	mov    %r13,%r12
+    1fa6:	mov    0x48(%rsp),%r13
+    1fab:	mov    %r9,%r8
+    1fae:	mov    0x60(%rsp),%rbx
+    1fb3:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    1fb8:	mov    0x14(%r14,%rdx,1),%esi
+    1fbd:	mov    0x138(%rsp),%rdi
+    1fc5:	mov    %r13,%r12
+    1fc8:	mov    (%rdi,%r12,1),%eax
+    1fcc:	cmp    %eax,%esi
+    1fce:	ja     1fde <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x153e>
+    1fd4:	mov    0x60(%rsp),%rbx
+    1fd9:	jmp    2065 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15c5>
+    1fde:	mov    0x14(%r14,%rcx,1),%esi
+    1fe3:	cmp    0xc(%r14,%rsi,1),%eax
+    1fe8:	jae    2177 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16d7>
+    1fee:	lea    0x10(%rsi,%rax,4),%esi
+    1ff2:	mov    (%r14,%rsi,1),%esi
+    1ff6:	cmp    $0x7071c,%esi
+    1ffc:	je     200c <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x156c>
+    2002:	mov    0x60(%rsp),%rbx
+    2007:	jmp    2065 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15c5>
+    200c:	mov    0x24(%r14,%rcx,1),%ecx
+    2011:	test   %ecx,%ecx
+    2013:	je     2030 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x1590>
+    2019:	mov    0x60(%rsp),%rbx
+    201e:	mov    %r9,%r8
+    2021:	mov    0x48(%rsp),%r13
+    2026:	mov    0x58(%rsp),%r15
+    202b:	jmp    2094 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x15f4>
+    2030:	mov    0x24(%r14,%rdx,1),%ecx
+    2035:	cmp    0xc(%r14,%rcx,1),%eax
+    203a:	jae    2179 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x16d9>
+    2040:	lea    0x10(%rcx,%rax,4),%ecx
+    2044:	lea    (%r14,%rcx,1),%rax
+    2048:	mov    %r9d,(%r14,%rcx,1)
+    204c:	mov    0x60(%rsp),%rbx
+    2051:	mov    0x8(%rbx),%rcx
+    2055:	shr    $0x9,%rax
+    2059:	movb   $0x1,(%rcx,%rax,1)
+    205d:	mov    %r12,%r13
+    2060:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    2065:	mov    %r12,(%rsp)
+    2069:	mov    0x58(%rsp),%r15
+    206e:	mov    0x38(%rsp),%rsi
+    2073:	mov    0x50(%rsp),%rdi
+    2078:	mov    0x128(%rsp),%r8
+    2080:	call   *%r15
+    2083:	sub    $0x10,%rsp
+    2087:	mov    %r12,%r13
+    208a:	mov    %rbx,0x60(%rsp)
+    208f:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    2094:	mov    0x128(%rsp),%rcx
+    209c:	mov    0x38(%rsp),%rsi
+    20a1:	mov    0x40(%rsp),%rdi
+    20a6:	mov    %r12,%r9
+    20a9:	call   *%r13
+    20ac:	mov    %rbx,0x60(%rsp)
+    20b1:	mov    %r15,0x58(%rsp)
+    20b6:	mov    %r13,0x48(%rsp)
+    20bb:	mov    %r12,%r13
+    20be:	jmp    1173 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x6d3>
+    20c3:	mov    0x150(%rsp),%rax
+    20cb:	mov    0x148(%rsp),%rsi
+    20d3:	mov    %esi,(%rax)
+    20d5:	xor    %eax,%eax
+    20d7:	mov    0x160(%rsp),%rbx
+    20df:	mov    0x168(%rsp),%r12
+    20e7:	mov    0x170(%rsp),%r13
+    20ef:	mov    0x178(%rsp),%r14
+    20f7:	mov    0x180(%rsp),%r15
+    20ff:	add    $0x190,%rsp
+    2106:	mov    %rbp,%rsp
+    2109:	pop    %rbp
+    210a:	ret    $0x20
+    210d:	mov    $0x1,%esi
+    2112:	mov    0x38(%rsp),%rdi
+    2117:	call   9c17 <wasmtime_builtin_table_get_lazy_init_func_ref>
+    211c:	jmp    165d <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0xbbd>
+    2121:	mov    $0x1,%esi
+    2126:	mov    0x38(%rsp),%rdi
+    212b:	call   9c17 <wasmtime_builtin_table_get_lazy_init_func_ref>
+    2130:	jmp    1b87 <wasm[0]::function[36]::fs_scalar_body_function-322@0.21648~gGyG6DEAecA6DUAoBQAiEaAQ2BAAsGqK6DUAoBQAiEaAQ2BAA+0x10e7>
+    2135:	mov    0x38(%rsp),%r9
+    213a:	mov    0x468(%r9),%rax
+    2141:	mov    (%rax),%rax
+    2144:	mov    0x8(%rax),%rcx
+    2148:	mov    0x18(%rax),%rdi
+    214c:	mov    0x38(%rsp),%rsi
+    2151:	call   *%rcx
+    2153:	ud2
+    2155:	ud2
+    2157:	ud2
+    2159:	ud2
+    215b:	ud2
+    215d:	ud2
+    215f:	ud2
+    2161:	ud2
+    2163:	ud2
+    2165:	ud2
+    2167:	ud2
+    2169:	ud2
+    216b:	ud2
+    216d:	ud2
+    216f:	ud2
+    2171:	ud2
+    2173:	ud2
+    2175:	ud2
+    2177:	ud2
+    2179:	ud2

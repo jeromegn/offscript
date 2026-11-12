@@ -1,0 +1,55 @@
+
+target/direct-calls/cache/budget-delivery/runtimes/unit-v15-pf2dcc66d494a06a0-b2a8c3018b4f4b613-eager-oxc-v3-direct-calls-Tf52b97847b1223294b0a5c715124a233-cbd8fd0daddeaaca4fc6d607db7143d9afeb334c082c6492f5a5c777d46816d2.cwasm:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000000380 <wasm[0]::function[7]::fs_local_method_agnostic_target>:
+     380:	push   %rbp
+     381:	mov    %rsp,%rbp
+     384:	test   %edx,%edx
+     386:	je     40e <wasm[0]::function[7]::fs_local_method_agnostic_target+0x8e>
+     38c:	test   $0x3,%edx
+     392:	jne    40e <wasm[0]::function[7]::fs_local_method_agnostic_target+0x8e>
+     398:	mov    0x8(%rdi),%rax
+     39c:	mov    0x28(%rax),%rax
+     3a0:	mov    %edx,%esi
+     3a2:	mov    %rdx,%r9
+     3a5:	mov    0x4(%rax,%rsi,1),%edx
+     3a9:	mov    0x28(%rdi),%r8
+     3ad:	mov    0x24(%r8),%r8d
+     3b1:	cmp    %r8d,%edx
+     3b4:	jne    40e <wasm[0]::function[7]::fs_local_method_agnostic_target+0x8e>
+     3ba:	mov    0x10(%rax,%rsi,1),%edx
+     3be:	cmp    %ecx,%edx
+     3c0:	jne    407 <wasm[0]::function[7]::fs_local_method_agnostic_target+0x87>
+     3c6:	mov    0x24(%rax,%rsi,1),%ecx
+     3ca:	test   %ecx,%ecx
+     3cc:	jl     400 <wasm[0]::function[7]::fs_local_method_agnostic_target+0x80>
+     3d2:	mov    0x28(%rax,%rsi,1),%eax
+     3d6:	mov    0x140(%rdi),%rcx
+     3dd:	mov    $0x60,%edx
+     3e2:	or     (%rcx),%edx
+     3e4:	xor    %edx,%eax
+     3e6:	test   $0xffffff60,%eax
+     3eb:	jne    3f9 <wasm[0]::function[7]::fs_local_method_agnostic_target+0x79>
+     3f1:	mov    %r9,%rax
+     3f4:	mov    %rbp,%rsp
+     3f7:	pop    %rbp
+     3f8:	ret
+     3f9:	xor    %eax,%eax
+     3fb:	mov    %rbp,%rsp
+     3fe:	pop    %rbp
+     3ff:	ret
+     400:	xor    %eax,%eax
+     402:	mov    %rbp,%rsp
+     405:	pop    %rbp
+     406:	ret
+     407:	xor    %eax,%eax
+     409:	mov    %rbp,%rsp
+     40c:	pop    %rbp
+     40d:	ret
+     40e:	xor    %eax,%eax
+     410:	mov    %rbp,%rsp
+     413:	pop    %rbp
+     414:	ret

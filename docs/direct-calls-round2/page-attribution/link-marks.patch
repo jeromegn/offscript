@@ -1,0 +1,20 @@
+diff --git a/src/dynamic.rs b/src/dynamic.rs
+index 9070f959..8fe5289b 100644
+--- a/src/dynamic.rs
++++ b/src/dynamic.rs
+@@ -3999,6 +3999,7 @@ fn link_independent_script<T:crate::embedding::Host>(
+     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, |key| {
+         if key >= 0 && key as u32 >= unit.data_start && (key as u64) < u64::from(unit.data_start) + data_len as u64 { Ok(i32::try_from(address(key as u32)?)?) } else { Ok(key) }
+     })).transpose()?;
++    crate::load_timings::mark("link binding");
+     let data_phase = crate::timings::phase("script link: data and registration");
+     // The relocation runs to apply, their addresses all checked before
+     // anything is grown or placed: a damaged record fails here, leaving the
+@@ -4015,6 +4016,7 @@ fn link_independent_script<T:crate::embedding::Host>(
+             return Err(error.context("cached script record"));
+         }
+     };
++    crate::load_timings::mark("relocation plan");
+     let end=if packed.is_some() {arena_end} else {
+         let pages=u64::from(table_end-data_start).div_ceil(65536).max(1);
+         let end=data_start.checked_add(u32::try_from(pages*65536)?).context("unit memory overflow")?;

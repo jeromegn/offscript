@@ -446,6 +446,9 @@ fn fingerprint(module: &WatModule) -> String {
     }
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     let mut text = Fnv(BASIS);
+    // Bytecode records are part of the linked runtime ABI too. Signatures
+    // alone cannot distinguish the old eight-byte calls from feedback calls.
+    text.bytes(b"tier0-call-feedback-window-v2\0");
     for function in module.all_functions() {
         // As `function_import`.
         let _ = write!(text, "(func ${}", function.name);
@@ -1516,6 +1519,10 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    lower_tables_with_feedback(module, runtime, base, None)
+}
+
+fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>) -> Result<()> {
     if script_record::recipe_only(module) { return Ok(()); }
     use crate::timings::time;
     let options = runtime.options;
@@ -1525,6 +1532,7 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             time("scalar call arguments", || crate::call_arguments::lower(module, Some(base), None))?;
         }
+        if let Some(feedback) = feedback { crate::call_feedback::external_entries(module, feedback); }
         // Reuse basic-block temporaries before direct-call fast paths add
         // conditional arms which make the same values appear cross-block.
         time("local slots before call protocol", || crate::local_slots::run(module));
@@ -1533,7 +1541,7 @@ fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Resul
         // compile lookups. Warm cached units never compile, so they keep the
         // compact manifest text mapped without allocating this name set.
         let context = runtime.call_context();
-        time("call protocol", || crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None))?;
+        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback))?;
     }
     Ok(())
 }
@@ -1968,6 +1976,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" constructor-site-eligibility-v1\0");
     digest.update(b" scalar-bound-construction-v1\0");
     digest.update(b" direct-agnostic-method-call-guard-v2\0");
+    digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting())]);
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v130\0");
         digest.update(b" tier0-interpreted-capture-slots-v1\0");
@@ -4649,6 +4658,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut installs = Vec::with_capacity(ids.len());
+    let mut rewritten_feedback_headers = std::collections::BTreeSet::new();
     let mut outer = BTreeMap::new();
     // Global resolution of the batch's bodies, for FERROSCRIPT_OXC_NATIVE_STATS:
     // complete (every free name spelled), from linked names alone (as before
@@ -4675,7 +4685,12 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             // wrapper: only their parameters/body are translated. Preserve all
             // source columns by replacing the sigil with one space.
             if function.candidate.kind == jawsm::lazy::LazyKind::Method {
+                let original_bytes = wrapped.len();
                 neutralize_computed_method_key(text, &mut wrapped, prefix)?;
+                // Neutralisation preserves UTF-16 for stack positions, but a
+                // non-ASCII computed key can change byte offsets. Keep those
+                // callers generic until feedback has a UTF-16 site key.
+                if wrapped.len() != original_bytes { rewritten_feedback_headers.insert(id); }
                 let end = wrapped.find('(').unwrap_or(wrapped.len());
                 // The wrapper's leading parenthesis is not the parameter list.
                 let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
@@ -4776,9 +4791,25 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // Scalar argument lowering moves these bodies into fs_scalar_body_* and
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
-    time("lazy tables and call protocol", || lower_tables(&mut module, runtime, request.table_length))?;
+    let bodies: std::collections::BTreeMap<_, _> = installs.iter().map(|(id, wat, _, _)| (*id, wat.trim_start_matches('$').to_owned())).collect();
+    let feedback: crate::call_feedback::Bodies = request.call_feedback.iter().filter_map(|(id, sites)| {
+        if rewritten_feedback_headers.contains(id) { return None; }
+        let body = bodies.get(id)?.clone();
+        let sites = sites.iter().filter_map(|(at, target)| {
+            // The scalar frontend supplies an arrow's lexical receiver.
+            // The method guard deliberately rejects it; do not emit a known
+            // failed guard for these common callback sites.
+            if program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow { return None; }
+            let name = bodies.get(target).cloned().or_else(|| request.compiled_call_targets.contains(target)
+                .then(|| format!("fs_external_body_{}", request.id_base + target)))?;
+            Some((*at, name))
+        }).collect();
+        Some((body, sites))
+    }).collect();
+    time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, request.table_length,
+        (!feedback.is_empty()).then_some(&feedback)))?;
     if runtime.options.optimize_function_tables {
-        crate::lazy::compact_body_installs(&mut module, installs.len())?;
+        crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), request.table_length)?;
     }
     // After every pass that recognizes generic global reads, as finish_unit.
     // Promoted code optimizes straight-line reads across calls too. Other
@@ -5269,8 +5300,9 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             "runtime-v{VERSION}-{}-{:03x}{current}{}",
             variant.name(),
             option_bits(options),
-            format!("{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
-                if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()})
+            format!("{}{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
+                if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()},
+                crate::call_feedback::cache_tag())
         ),
         owner,
         current,
@@ -5287,7 +5319,8 @@ fn unit_tokens() -> Option<(String, String)> {
     let (owner, current) = build_tokens()?;
     let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
     let frontend = "-eager-oxc-v3";
-    Some((owner, format!("{current}{names}{frontend}")))
+    let direct = crate::call_feedback::cache_tag();
+    Some((owner, format!("{current}{names}{frontend}{direct}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.
@@ -6983,7 +7016,7 @@ mod tests {
                 assert_eq!(&crate::lazy::encode(&program)[..8], if coalesced { b"FSLAZY02" } else { b"FSLAZY01" });
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let request = crate::lazy::LazyRequest {
+                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(),
                     id_base: 0,
                     batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
@@ -7128,7 +7161,7 @@ print('later lexical records ok');
             let artifact = runtime.compile_lazy_program(&[source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
             let program = artifact.lazy_program.context("deferred property body")?;
             assert_eq!(program.functions(), 1);
-            let request = crate::lazy::LazyRequest {
+            let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(),
                     id_base: 0,
                 batch: program.function_batch(0).unwrap(),
                 program,
@@ -7499,7 +7532,7 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
         on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, Default::default())?;
             let module = &runtime.baseline().unwrap().module;
-            let mut text = String::new();
+            let mut text = String::from("tier0-call-feedback-window-v2\0");
             for function in module.all_functions() {
                 text.push_str(&function_import(function));
             }

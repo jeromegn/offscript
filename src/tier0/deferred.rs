@@ -766,7 +766,9 @@ pub(crate) fn place(
     code[20..24].copy_from_slice(&flags.to_le_bytes());
     code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
     code[32..36].fill(255);
-    super::append_call_sites(&mut code, &body.call_sites);
+    let threshold = u32::from_le_bytes(code[12..16].try_into().unwrap());
+    super::prepare_call_sites(&mut code, &body.call_sites, threshold, body.no_tierup);
+    super::append_call_sites(&mut code, &body.call_sites, body.call_anchor.and_then(|anchor| body.source_end.checked_sub(anchor)));
     let scope_at = code.len();
     code[24..28].copy_from_slice(&(start + scope_at as u32).to_le_bytes());
     code.resize(code.len() + body.scope_keys.len() * 8, 0);

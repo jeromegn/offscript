@@ -583,6 +583,13 @@ fn take_requests<T: crate::embedding::Host>(
             }
         }
         ids.sort_unstable();
+        let call_feedback = crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids);
+        let installed = |target: &u32| {
+            let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
+            header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
+        };
+        let compiled_call_targets: std::collections::BTreeSet<u32> = call_feedback.values().flatten()
+            .map(|(_, target)| *target).filter(installed).collect();
         requests.push(TierUpRequest {
             ticket: pending.ticket,
             variant: state.variant,
@@ -592,6 +599,8 @@ fn take_requests<T: crate::embedding::Host>(
             cache: queue_caches.get(&pending.base).and_then(|index| index.as_ref()).map(|index| index.identity.clone()),
             cached: pending.cached,
             request: crate::lazy::LazyRequest {
+                call_feedback,
+                compiled_call_targets,
                 id_base: pending.base,
                 program: pending.program.clone(),
                 batch: pending.batches[0],
@@ -603,8 +612,53 @@ fn take_requests<T: crate::embedding::Host>(
         });
         pending.dispatched = true;
     }
+    // The memory/Host borrows above end before these Store-thread queries.
+    // Resolve the already-published scalar proof once per distinct installed
+    // target, never per JS call. Nothing rooted is attached to a request.
+    let peek = runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_scalar_code").ok();
+    for request in &mut requests {
+        let diagnostic = tier_stats();
+        let installed = diagnostic.then(|| request.request.compiled_call_targets.clone());
+        let base = request.request.id_base;
+        let query_started = diagnostic.then(thread_cpu_ms);
+        let mut queries = 0;
+        let mut failures = 0;
+        request.request.compiled_call_targets.retain(|target| {
+            let Some(peek) = &peek else { return false };
+            queries += 1;
+            match peek.call(&mut store, (base + target) as i32) {
+                Ok(code) => code >= 0,
+                Err(_) => { failures += 1; false }
+            }
+        });
+        let query_cpu = query_started.map(|start| thread_cpu_ms() - start);
+        if let Some(installed) = installed {
+            let mut counts = serde_json::Map::new();
+            for key in ["sites", "arrows", "outside_batch", "already_compiled", "outside_arrow", "outside_uncompiled", "outside_no_scalar", "outside_scalar_ready"] {
+                counts.insert(key.into(), serde_json::json!(0));
+            }
+            for (_, target) in request.request.call_feedback.values().flatten() {
+                let arrow = request.request.program.function(*target as usize).is_some_and(|f| f.candidate.kind == jawsm::lazy::LazyKind::Arrow);
+                let outside = request.ids.binary_search(target).is_err();
+                let mut add = |key: &str| {
+                    let value = counts.entry(key).or_insert(serde_json::json!(0));
+                    *value = serde_json::json!(value.as_u64().unwrap() + 1);
+                };
+                add("sites");
+                if arrow { add("arrows"); }
+                if outside {
+                    add("outside_batch");
+                    if installed.contains(target) { add("already_compiled"); }
+                    add(if arrow { "outside_arrow" } else if !installed.contains(target) { "outside_uncompiled" }
+                        else if !request.request.compiled_call_targets.contains(target) { "outside_no_scalar" } else { "outside_scalar_ready" });
+                }
+            }
+            eprintln!("ferroscript-call-feedback: {}", serde_json::Value::Object(counts));
+            eprintln!("ferroscript-call-entry-snapshot: {}", serde_json::json!({"queries": queries, "failures": failures, "cpu_ms": query_cpu}));
+        }
+    }
     if let Some(started) = started {
-        state.background.as_mut().unwrap().totals.snapshot_ms +=
+        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap().totals.snapshot_ms +=
             started.elapsed().as_secs_f64() * 1e3;
     }
     Ok(requests)
@@ -883,9 +937,14 @@ mod tests {
     /// threshold 2, its tier-up cache in `directory` under build tag `build`
     /// (none when `None`). Returns its output and the native compilations.
     fn run_cached(source: &str, cache: Option<(&std::path::Path, &str)>) -> (String, usize) {
+        run_cached_profile(source, cache, None)
+    }
+
+    fn run_cached_profile(source: &str, cache: Option<(&std::path::Path, &str)>, prelude: Option<&str>) -> (String, usize) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         crate::units::tier_up_cache::TEST_STORE.with(|test| *test.borrow_mut() = cache.map(|(directory, build)| (directory.to_path_buf(), build.to_string())));
         let (mut store, _) = setup_base(Default::default());
+        if let Some(prelude) = prelude { turn(&mut store, prelude); }
         let compiles = Arc::new(AtomicUsize::new(0));
         let count = compiles.clone();
         enable_background_tier_up_workers(&mut store, 64, 1, true, move |engine, wasm, full| {
@@ -937,6 +996,67 @@ mod tests {
             assert_eq!(compiles, uncached, "a different program or build reuses nothing");
         }
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn call_feedback_uses_source_sites_and_emits_a_guard_without_roots() {
+        let (mut store, _) = setup(Default::default(), 64);
+        let source = "function feedbackTarget(x) { return x + 1; }
+function feedbackCaller(f, x) { var unicode = 'é😀'; return f(x); }
+class FeedbackCtor { constructor(x) { this.value = feedbackTarget(x); } }
+for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCtor(i); }";
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        let request = requests.iter().find(|r| !r.request.call_feedback.is_empty()).expect("monomorphic call snapshot");
+        let caller_start = source.find("function feedbackCaller").unwrap() as u32;
+        let caller = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.start == caller_start).unwrap() as u32;
+        let target = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.start == 0).unwrap() as u32;
+        let offset = source.find("f(x);").unwrap() as u32 - caller_start;
+        assert_eq!(request.request.call_feedback[&caller], [(offset, target)]);
+        let ctor = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor).unwrap() as u32;
+        let native_start = request.request.program.function(ctor as usize).unwrap().candidate.start;
+        let ctor_offset = source.find("feedbackTarget(x);").unwrap() as u32 - native_start;
+        assert_eq!(request.request.call_feedback[&ctor], [(ctor_offset, target)], "constructor feedback uses its native source anchor");
+        // Neither queued request nor snapshot can pin the called Function.
+        // Force a moving collection before the worker consumes the snapshot.
+        turn(&mut store, "feedbackTarget = function replacement(x) { return x - 1; };");
+        store.gc(None).unwrap();
+        let mut saw_guard = false;
+        for request in requests {
+            let compiled = request.compile(testing::engine(), |engine, wasm, full| {
+                saw_guard |= wasm.windows(b"fs_local_method_".len()).any(|p| p == b"fs_local_method_");
+                crate::units::script_module(engine, wasm, full)
+            }).unwrap();
+            assert!(install_tier_up(&mut store, compiled).unwrap());
+        }
+        assert!(saw_guard, "feedback must reach an emitted guard, independently of a binding name");
+        turn(&mut store, "if (feedbackCaller(feedbackTarget, 9) !== 8) throw new Error('guard after GC'); print('feedback ok');");
+        assert_eq!(store.data().stdout, b"feedback ok\n");
+    }
+
+    #[test]
+    fn tier_up_cache_guards_a_different_call_profile_in_the_same_program() {
+        let directory = cache_directory("call-profile");
+        let cache = Some((directory.as_path(), "build-a"));
+        let source = "function profilePlus(x) { return x + 1; }
+            function profileMinus(x) { return x - 1; }
+            function profileCall(o, x) { var unicode = 'é😀'; return o.pick(x); }
+            var holder = { pick: profileChoice ? profilePlus : profileMinus }, total = 0;
+            for (var i = 0; i < 10000; i++) {
+                if (profilePlus(i) !== i + 1 || profileMinus(i) !== i - 1) throw new Error('warm targets');
+                total += profileCall(holder, i);
+            }
+            print(total);";
+        let (first, cold) = run_cached_profile(source, cache, Some("var profileChoice = true;"));
+        assert_eq!(first, "50005000\n");
+        let (second, warm) = run_cached_profile(source, cache, Some("var profileChoice = false;"));
+        assert_eq!(second, "49985000\n", "a cached guard tests the live callee");
+        assert!(warm < cold, "the changed profile must actually load cached batches: {warm}/{cold}");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

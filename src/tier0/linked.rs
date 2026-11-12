@@ -357,6 +357,9 @@ impl Data {
     /// fails here and leaves the store unchanged), and the runs that change
     /// words are returned for `apply`.
     pub(crate) fn plan(&self, wasm: &[u8], data_len: usize, keeps: Keeps) -> Result<Vec<(u32, i64, u32, u32)>> {
+        if self.compact {
+            return plan_compact(wasm.get(self.relocations.clone()).context("tier0 relocation section missing")?, data_len, keeps);
+        }
         let mut runs = Vec::new();
         let mut records = self.records(wasm)?;
         while let Some((at, delta, mask, count)) = records.next_run()? {
@@ -443,6 +446,41 @@ impl Data {
 pub(crate) struct Keeps {
     pub data: bool,
     pub code: bool,
+}
+
+// Link planning consumes complete compact runs. Decode their endpoints here,
+// as validation does, rather than materializing the per-word iterator's state
+// and nested Result/Option values for every token. This also keeps its hot
+// loop independent of the generic iterator's LLVM inlining decisions.
+fn plan_compact(mut bytes: &[u8], data_len: usize, keeps: Keeps) -> Result<Vec<(u32, i64, u32, u32)>> {
+    let mut runs = Vec::new();
+    if bytes.is_empty() { return Ok(runs); }
+    let limit = data_len.checked_sub(4).context("tier0 relocation outside data")?
+        .min(u32::MAX as usize) as i64;
+    let mut at = 0_i64;
+    while !bytes.is_empty() {
+        let token = read_varint(&mut bytes)?;
+        let zigzag = token >> 3;
+        let delta = (zigzag >> 1) as i64 ^ -((zigzag & 1) as i64);
+        // A six-byte varint's delta plus a checked u32 address fits i64.
+        at += delta;
+        ensure!(at >= 0 && at <= limit, "tier0 relocation outside data");
+        let first = at as u32;
+        let count = if token & 1 == 0 { 1 } else {
+            u32::try_from(read_varint(&mut bytes)?)?.checked_add(3)
+                .context("tier0 relocation run overflow")?
+        };
+        if count != 1 {
+            at = delta.checked_mul(i64::from(count - 1)).and_then(|distance| at.checked_add(distance))
+                .context("tier0 relocation address overflow")?;
+            ensure!(at >= 0 && at <= limit, "tier0 relocation outside data");
+        }
+        let mask = [0, 0x8000_0000, 1, 2][((token >> 1) & 3) as usize];
+        if !((mask == 1 && keeps.code) || ((mask == 0 || mask == 0x8000_0000) && keeps.data)) {
+            runs.push((first, if count == 1 { 0 } else { delta }, mask, count));
+        }
+    }
+    Ok(runs)
 }
 
 // Validation consumes only addresses: do not expand kinds, iterator results,
@@ -534,6 +572,7 @@ mod tests {
             wasm.extend_from_slice(&encoded);
             let parsed = Data { directory: 0, count: 0, relocations: start..wasm.len(), compact: true };
             assert!(parsed.validate(&wasm, &[0; 16], 0).is_err());
+            assert!(parsed.plan(&wasm, 16, Keeps { data: true, code: true }).is_err());
         }
         // Descending compact records still reject an address before data_start.
         let mut module = WatModule::new();
@@ -573,6 +612,15 @@ mod tests {
                         calls.borrow_mut().push(value);
                         Ok(value + 1)
                     }).unwrap();
+                    let mut planned = [0; 17];
+                    let planned_calls = std::cell::RefCell::new(Vec::new());
+                    let runs = parsed.plan(&wasm, planned.len(), Keeps::default()).unwrap();
+                    parsed.apply(&runs, &mut planned, 0, 0, 1, 42, |value| {
+                        planned_calls.borrow_mut().push(value);
+                        Ok(value + 1)
+                    }).unwrap();
+                    assert_eq!(planned, data);
+                    assert_eq!(*planned_calls.borrow(), *calls.borrow());
                     results.push((data, calls.into_inner()));
                 }
                 assert_eq!(results[0], results[1], "kind={kind}, offsets={offsets:?}");
@@ -598,13 +646,22 @@ mod tests {
             let mut bound = data.clone();
             parsed.bind_namespace(&wasm, &mut bound, 42).unwrap();
             assert_eq!(u32::from_le_bytes(bound[13..17].try_into().unwrap()), 42);
+            // The link planner uses a separate compact decoder. Its output
+            // must apply exactly like the legacy/per-word relocation oracle.
+            let mut planned = bound.clone();
+            let runs = parsed.plan(&wasm, planned.len(), Keeps::default()).unwrap();
+            parsed.apply(&runs, &mut planned, 100, 20, 50, 42, |value| Ok(value + 1000)).unwrap();
             parsed.relocate(&wasm, &mut bound, 100, 20, 50, 42, Keeps::default(), |value| Ok(value + 1000)).unwrap();
+            assert_eq!(planned, bound);
             // Where nothing moves, skipping the kept runs gives the walk's
             // result; a kept run outside the data still fails.
             let (mut walked, mut kept) = (data.clone(), data.clone());
             parsed.relocate(&wasm, &mut walked, 100, 20, 20, 42, Keeps::default(), Ok).unwrap();
             parsed.relocate(&wasm, &mut kept, 100, 20, 20, 42, Keeps { data: true, code: true }, |_| panic!("kept data is not relocated")).unwrap();
             assert_eq!(walked, kept);
+            assert!(parsed.plan(&wasm, data.len(), Keeps { data: true, code: true }).unwrap()
+                .iter().all(|(_, _, mask, _)| *mask == 2));
+            assert!(parsed.plan(&wasm, 12, Keeps { data: true, code: true }).is_err());
             assert!(parsed.relocate(&wasm, &mut kept[..12].to_vec(), 100, 20, 20, 42, Keeps { data: true, code: true }, Ok).is_err());
             results.push(bound);
         }
@@ -621,6 +678,7 @@ mod tests {
             assert!(records.next().unwrap().is_err(), "{bytes:?}");
             assert!(records.next().is_none());
             assert!(validate_compact(&bytes, 64).is_err());
+            assert!(plan_compact(&bytes, 64, Keeps::default()).is_err());
         }
         // Valid first operands cannot hide a later run address overflow.
         for (token, count) in [(32, u32::MAX), (24, 3)] {
@@ -629,6 +687,7 @@ mod tests {
             let mut records = Records { bytes: &bytes, compact: true, at: 0, delta: 0, kind: 0, remaining: 0 };
             assert!(records.next_run().is_err());
             assert!(validate_compact(&bytes, 64).is_err());
+            assert!(plan_compact(&bytes, 64, Keeps::default()).is_err());
         }
         let mut bytes = vec![64]; // first address 4
         emit_run(8, 6, &mut bytes); // descending through zero
@@ -636,6 +695,7 @@ mod tests {
         assert!(records.next_run().unwrap().is_some());
         assert!(records.next_run().is_err());
         assert!(validate_compact(&bytes, 64).is_err());
+        assert!(plan_compact(&bytes, 64, Keeps::default()).is_err());
         let mut wasm = wire(&[]);
         let duplicate = wire(&[]);
         wasm.extend_from_slice(&duplicate[8..]);

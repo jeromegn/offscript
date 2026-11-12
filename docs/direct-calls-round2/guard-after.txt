@@ -1,0 +1,48 @@
+
+/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/regression-tiered/runtimes/unit-v15-p83bc433fcc6862dc-b9b383ed87f6b9e11-eager-oxc-v3-direct-window-Te1f278f853306e47db774eea100c2c0d-4a96cff33938a440fa26ae56770ce5f05efd2c377d9622aba9b86e0c7447d23b.cwasm:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+0000000000000360 <wasm[0]::function[7]::fs_local_direct_agnostic_target>:
+     360:	push   %rbp
+     361:	mov    %rsp,%rbp
+     364:	test   %edx,%edx
+     366:	je     3db <wasm[0]::function[7]::fs_local_direct_agnostic_target+0x7b>
+     36c:	test   $0x3,%edx
+     372:	jne    3db <wasm[0]::function[7]::fs_local_direct_agnostic_target+0x7b>
+     378:	mov    0x8(%rdi),%rax
+     37c:	mov    0x28(%rax),%rax
+     380:	mov    %edx,%esi
+     382:	mov    %rdx,%r9
+     385:	mov    0x4(%rax,%rsi,1),%edx
+     389:	mov    0x28(%rdi),%r8
+     38d:	mov    0x24(%r8),%r8d
+     391:	cmp    %r8d,%edx
+     394:	jne    3db <wasm[0]::function[7]::fs_local_direct_agnostic_target+0x7b>
+     39a:	mov    0x10(%rax,%rsi,1),%edx
+     39e:	cmp    %ecx,%edx
+     3a0:	jne    3d4 <wasm[0]::function[7]::fs_local_direct_agnostic_target+0x74>
+     3a6:	mov    0x28(%rax,%rsi,1),%eax
+     3aa:	mov    0x140(%rdi),%rcx
+     3b1:	mov    $0x60,%edx
+     3b6:	or     (%rcx),%edx
+     3b8:	xor    %edx,%eax
+     3ba:	test   $0xffffff60,%eax
+     3bf:	jne    3cd <wasm[0]::function[7]::fs_local_direct_agnostic_target+0x6d>
+     3c5:	mov    %r9,%rax
+     3c8:	mov    %rbp,%rsp
+     3cb:	pop    %rbp
+     3cc:	ret
+     3cd:	xor    %eax,%eax
+     3cf:	mov    %rbp,%rsp
+     3d2:	pop    %rbp
+     3d3:	ret
+     3d4:	xor    %eax,%eax
+     3d6:	mov    %rbp,%rsp
+     3d9:	pop    %rbp
+     3da:	ret
+     3db:	xor    %eax,%eax
+     3dd:	mov    %rbp,%rsp
+     3e0:	pop    %rbp
+     3e1:	ret

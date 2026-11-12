@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    crate::call_feedback::install(module);
     // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
     // protocol entry or call-count adjustment belongs at this boundary.
     let body = if function_tables { "i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)" }
@@ -307,13 +308,46 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              local.get $count",
         )));
     }
+    let recording = function_tables && crate::call_feedback::collecting();
+    let windowed = recording && !crate::call_feedback::full_recording();
+    if windowed {
+        // No roots, allocations or host crossings: patch the bounded site's
+        // dispatch byte using the already-present source/pc footer.
+        let opens = crate::tier0::CALL_OPS.iter().enumerate().map(|(i, op)| format!(
+            "local.get $op i32.const {op} i32.eq if local.get $pc i32.const {} i32.store8 end", crate::tier0::FEEDBACK_CALL as usize + i)).collect::<Vec<_>>().join(" ");
+        let closes = crate::tier0::CALL_OPS.iter().enumerate().map(|(i, op)| format!(
+            "local.get $op i32.const {} i32.eq if local.get $pc i32.const {op} i32.store8 end", crate::tier0::FEEDBACK_CALL as usize + i)).collect::<Vec<_>>().join(" ");
+        crate::ecmascript::raw(module, "fs_tier0_feedback_window", &[("$record", T::I32), ("$close", T::I32)], None,
+            &[("$end", T::I32), ("$at", T::I32), ("$pc", T::I32), ("$op", T::I32)],
+            &format!("local.get $record i32.load offset=24 local.tee $end i32.const 8 i32.lt_u if return end
+              local.get $end i32.const 4 i32.sub i32.load i32.const {magic} i32.ne if return end
+              local.get $end i32.const 8 i32.sub local.tee $end
+              local.get $end i32.load i32.const 8 i32.mul i32.sub local.set $at
+              local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.and if return end
+              local.get $close if
+                local.get $at i32.const 4 i32.sub
+                local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.or i32.store
+              end
+              block $done loop $next
+                local.get $at local.get $end i32.ge_u br_if $done
+                local.get $record local.get $at i32.load i32.add local.tee $pc i32.load8_u local.set $op
+                local.get $close if {closes} else {opens} end
+                local.get $at i32.const 8 i32.add local.set $at br $next
+              end end", magic=crate::tier0::CALL_SITES_MAGIC));
+    }
+    let heat_window = |count: &str, threshold: &str| if windowed {
+        format!("local.get {count} i32.const 64 i32.add {threshold} i32.eq
+          if local.get $record i32.const 0 call $fs_tier0_feedback_window end
+          local.get {count} {threshold} i32.eq
+          if local.get $record i32.const 1 call $fs_tier0_feedback_window end")
+    } else { String::new() };
     crate::ecmascript::raw(
         module,
         "fs_tier0_cold",
         &[("$record", T::I32)],
         Some(T::I32),
         &[("$count", T::I32)],
-        "local.get $record i32.load offset=12 i32.const -1 i32.eq
+        &format!("local.get $record i32.load offset=12 i32.const -1 i32.eq
          if (result i32) i32.const 1
          else
            local.get $record i32.load offset=8 local.set $count
@@ -321,9 +355,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            if
              local.get $count i32.const 1 i32.add local.set $count
              local.get $record local.get $count i32.store offset=8
+             {window}
            end
            local.get $count local.get $record i32.load offset=12 i32.lt_u
-         end",
+         end", window=heat_window("$count", "local.get $record i32.load offset=12")),
     );
     // There is no OSR. A back-edge records heat for the next entry; compiling
     // synchronously here cannot accelerate this invocation and can compile an
@@ -334,14 +369,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$record", T::I32), ("$identity", T::I32)],
         None,
         &[("$count", T::I32), ("$threshold", T::I32)],
-        "local.get $record i32.load offset=12 local.tee $threshold i32.const -1 i32.ne
+        &format!("local.get $record i32.load offset=12 local.tee $threshold i32.const -1 i32.ne
          if
            local.get $record i32.load offset=8 local.tee $count local.get $threshold i32.lt_u
            if
              local.get $count i32.const 1 i32.add local.set $count
              local.get $record local.get $count i32.store offset=8
+             {window}
            end
-         end",
+         end", window=heat_window("$count", "local.get $threshold")),
     );
     // Spread calls own an Array; wide literal calls already own the exact
     // JSArgs vector. Pass the latter through without copying or wrappers.
@@ -522,7 +558,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                  call $call_function local.set $acc
                end
                ref.null $Function local.set $callee ref.null any local.set $call_this ref.null $JSArgs local.set $args
-               local.get $pc i32.const 8 i32.add local.set $pc br $dispatch
+               local.get $pc i32.const 12 i32.add local.set $pc br $dispatch
              end",
             callee = get(1), this = get(3))
     } else {
@@ -575,17 +611,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // Keep these byte lengths in lockstep with the compact emitter.
     // A back-edge counts heat inline (fs_tier0_backedge's test), without a
     // call per iteration.
-    let branch = "local.get $pc i32.load offset=1 local.get $pc i32.lt_u
+    let branch = format!("local.get $pc i32.load offset=1 local.get $pc i32.lt_u
                   if
                     local.get $record i32.load offset=12 local.tee $count i32.const -1 i32.ne
                     if
                       local.get $record i32.load offset=8 local.tee $index local.get $count i32.lt_u
                       if
-                        local.get $record local.get $index i32.const 1 i32.add i32.store offset=8
+                        local.get $record local.get $index i32.const 1 i32.add local.tee $index i32.store offset=8
+                        {window}
                       end
                     end
                   end
-                  local.get $pc i32.load offset=1 local.set $pc br $dispatch";
+                  local.get $pc i32.load offset=1 local.set $pc br $dispatch", window=heat_window("$index", "local.get $count"));
     // false and true are the immediates 0 and 1; anything else, ToBoolean.
     let truthy = "local.get $acc ref.test (ref i31)
                   if (result i32)
@@ -599,7 +636,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                     local.get $acc call $ToBoolean i31.get_s
                   end";
     handlers.extend([
-        branch.into(),
+        branch.clone(),
         format!("{truthy} i32.eqz if {branch} end"),
         format!("{truthy} if {branch} end"),
     ]);
@@ -1289,7 +1326,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc local.get $base call $fs_tier0_field_op local.set $pc br $dispatch".into());
     handlers.push("unreachable".into());
     handlers.push("unreachable".into());
-    let lengths = [
+    let mut lengths = vec![
         1, 1, 1, 1, 1, 9, 3, 3, 1, 5, 7, 5 + crate::lookups::SITE_BYTES, 8, 3, 3, 3, 3, 3, 3, 1, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3,
         3, 3, 3, 3, 3, 3, 3, 1, 1, 1, 1, 1, 5, 1, 1, 1, 9, 5, 5, 7, 5, 3, 7, 3, 7, 5, 3, 1, 7, 3,
         3, 5, 8, 8, 5, 9, 3, 5, 3, 6, 5, 1, 5, 5, 5, 1,
@@ -1309,6 +1346,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         17, 12, 8,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
+    for opcode in [12usize, 62, 63, 88, 89, 133, 134, 139, 140] { lengths[opcode] += 4; }
     // Call sites (docs/error-stack.md): a call or construction records its
     // pc in the activation's side-array entry while it runs, and clears it
     // when it returns, so a stack trace knows where each interpreted frame
@@ -1316,10 +1354,39 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let entry = "global.get $fs_tier0_side local.get $base local.get $record i32.load i32.add i32.const 4 i32.shl i32.add";
     // Call, TailCall, Construct, CallSpread, ConstructSpread, SuperCall,
     // SuperCallSpread and their lexical forms.
-    for opcode in [12usize, 62, 63, 88, 89, 133, 134, 139, 140] {
+    for opcode in crate::tier0::CALL_OPS.map(usize::from) {
         let clear = "local.get $site_entry i32.const 0 i32.store offset=12";
         let handler = handlers[opcode].replace("br $dispatch", &format!("{clear} br $dispatch"));
-        handlers[opcode] = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12 {handler} {clear}");
+        let feedback = if function_tables && crate::call_feedback::collecting() {
+            format!("local.get $pc i32.load offset=8 local.tee $feedback_target i32.const -1 i32.ne
+              if
+                {callee} local.tee $lhs ref.test (ref $Function)
+                if (result i32)
+                  local.get $lhs ref.cast (ref $Function) struct.get $Function $source local.tee $feedback_source
+                  if (result i32) local.get $feedback_source
+                  else local.get $lhs ref.cast (ref $Function) struct.get $Function $func i32.const -2147483648 i32.or end
+                else i32.const -1 end
+                local.tee $feedback_source
+                local.get $feedback_target i32.ne local.get $feedback_source i32.eqz i32.or
+                if
+                  local.get $pc
+                  local.get $feedback_target i32.eqz local.get $feedback_source i32.eqz i32.eqz i32.and
+                  if (result i32) local.get $feedback_source else i32.const -1 end
+                  i32.store offset=8
+                end
+              end ref.null any local.set $lhs", callee = get(1))
+        } else { String::new() };
+        let normal = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12 {handler} {clear}");
+        // Low-threshold placement can use these opcodes with unindexed
+        // functions too; there recording is empty and shares the normal body.
+        if crate::call_feedback::collecting() {
+            // Empty recording aliases must not start a flattened WAT line
+            // with `br`: the legacy EH adapter treats the rest as labels.
+            let prefix = if feedback.is_empty() { "nop" } else { "" };
+            handlers.push(format!("{prefix} {feedback} br $op{opcode}"));
+            lengths.push(lengths[opcode]);
+        }
+        handlers[opcode] = if crate::call_feedback::full_recording() { format!("{feedback} {normal}") } else { normal };
     }
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
@@ -1343,7 +1410,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 .collect::<Vec<_>>()
                 .join(" ")
         );
-        for (i, handler) in handlers.iter().enumerate() {
+        // Each feedback block is inside its ordinary call block: recording
+        // branches to that block's exit, then executes the shared call body.
+        // This avoids nine copies of the interpreter's largest handlers.
+        let order = (0..crate::tier0::FEEDBACK_CALL as usize).flat_map(|i| {
+            crate::tier0::CALL_OPS.iter().position(|op| *op as usize == i)
+                .filter(|_| handlers.len() > crate::tier0::FEEDBACK_CALL as usize)
+                .map(|index| crate::tier0::FEEDBACK_CALL as usize + index).into_iter().chain([i])
+        });
+        for i in order {
+            let handler = &handlers[i];
             dispatch = format!(
                 "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
                 lengths[i]
@@ -1391,6 +1467,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             ("$cid", T::I32),
             ("$csource", T::I32),
             ("$site_entry", T::I32),
+            ("$feedback_target", T::I32),
+            ("$feedback_source", T::I32),
             ("$crecord", T::I32),
             ("$csize", T::I32),
             ("$cbase", T::I32),

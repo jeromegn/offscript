@@ -245,6 +245,15 @@ enum Op {
     FieldRunCheck,
     FieldRunTry,
     FieldRunRecord,
+    FeedbackCall,
+    FeedbackTailCall,
+    FeedbackConstruct,
+    FeedbackCallSpread,
+    FeedbackConstructSpread,
+    FeedbackSuperCall,
+    FeedbackSuperCallSpread,
+    FeedbackLexicalSuperCall,
+    FeedbackLexicalSuperCallSpread,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -273,6 +282,8 @@ pub(crate) struct Body {
     /// Calls and constructions: their pc (offset in the record) and the byte
     /// offset of the call in the function's text (docs/error-stack.md).
     call_sites: Vec<(u32, u32)>,
+    /// Original script byte anchor of the call-site offsets (class or function).
+    call_anchor: Option<u32>,
     class_sources: Vec<(usize, u32, u32, Option<u32>)>,
     no_tierup: bool,
     code: Vec<u8>,
@@ -490,9 +501,9 @@ impl<'a> Emitter<'a, '_> {
     /// Record the call or construction about to be emitted at `at` (a byte
     /// offset in the source).
     fn call_site(&mut self, at: u32) {
-        if let Some(offset) = self.site_anchor.and_then(|anchor| at.checked_sub(anchor)) {
-            self.body.call_sites.push((self.body.code.len() as u32, offset));
-        }
+        let offset = self.site_anchor.and_then(|anchor| at.checked_sub(anchor)).unwrap_or(u32::MAX);
+        self.body.call_anchor = self.site_anchor;
+        self.body.call_sites.push((self.body.code.len() as u32, offset));
     }
 
     fn op(&mut self, op: Op) {
@@ -1809,7 +1820,7 @@ impl<'a> Emitter<'a, '_> {
             let arguments = self.call_arguments(&c.arguments)?;
             if !direct { self.call_site(site); }
             self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
-            if direct { self.eval_context(); } else { self.body.code.push(0); }
+            if direct { self.eval_context(); } else { self.body.code.push(0); self.body.code.extend([0; 4]); }
             self.clear(arguments);
             return Some(());
         }
@@ -1827,7 +1838,7 @@ impl<'a> Emitter<'a, '_> {
         self.word(receiver);
         self.word(first);
         self.body.code.push(c.arguments.len() as u8);
-        if direct { self.eval_context(); }
+        if direct { self.eval_context(); } else { self.body.code.extend([0; 4]); }
         Some(())
     }
     fn eval_context(&mut self) {
@@ -1847,7 +1858,7 @@ impl<'a> Emitter<'a, '_> {
         if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
             let arguments = self.call_arguments(&c.arguments)?;
             self.call_site(c.span.start);
-            self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
+            self.op(Op::SuperCallSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0); self.body.code.extend([0; 4]);
             self.clear(arguments);
         } else {
             let first = self.next;
@@ -1857,7 +1868,7 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, first + index as u16);
             }
             self.call_site(c.span.start);
-            self.op(Op::SuperCall); self.word(callee); self.word(0); self.word(first); self.body.code.push(c.arguments.len() as u8);
+            self.op(Op::SuperCall); self.word(callee); self.word(0); self.word(first); self.body.code.push(c.arguments.len() as u8); self.body.code.extend([0; 4]);
         }
         Some(())
     }
@@ -1916,7 +1927,7 @@ impl<'a> Emitter<'a, '_> {
                 self.call_site(t.span.start);
                 self.op(Op::Call); self.last_call = Some(call);
                 self.word(callee); self.word(receiver); self.word(first);
-                self.body.code.push((t.quasi.expressions.len() + 1) as u8);
+                self.body.code.push((t.quasi.expressions.len() + 1) as u8); self.body.code.extend([0; 4]);
             }
             Expression::TemplateLiteral(t) => {
                 self.string(t.quasis.first()?.value.cooked?.encode_utf16().collect());
@@ -2236,7 +2247,7 @@ impl<'a> Emitter<'a, '_> {
                 if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
                     let arguments = self.call_arguments(&c.arguments)?;
                     self.call_site(c.span.start);
-                    self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0);
+                    self.op(Op::ConstructSpread); self.word(callee); self.word(0); self.word(arguments); self.body.code.push(0); self.body.code.extend([0; 4]);
                     self.clear(arguments);
                     self.next = mark;
                     return Some(());
@@ -2257,7 +2268,7 @@ impl<'a> Emitter<'a, '_> {
                 self.word(callee);
                 self.word(0);
                 self.word(first);
-                self.body.code.push(c.arguments.len() as u8);
+                self.body.code.push(c.arguments.len() as u8); self.body.code.extend([0; 4]);
             }
             Expression::YieldExpression(y) => {
                 if self.body.suspension & 1 == 0 { return self.unsupported("suspension"); }
@@ -3239,6 +3250,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             regexps: Vec::new(),
             templates: Vec::new(),
             call_sites: Vec::new(),
+            call_anchor: None,
             class_sources: Vec::new(),
             // Detached native bodies currently lack the enclosing object-
             // environment and field-eval early-error witnesses. Keep those
@@ -3730,19 +3742,40 @@ pub(crate) const FIELD_RUN_CHECK: u8 = Op::FieldRunCheck as u8;
 /// run's ops become once its cache gives up.
 pub(crate) const JUMP: u8 = Op::Jump as u8;
 
+pub(crate) const FEEDBACK_CALL: u8 = Op::FeedbackCall as u8;
+pub(crate) const CALL_OPS: [u8; 9] = [12, 62, 63, 88, 89, 133, 134, 139, 140];
+
+/// Only low thresholds start recording immediately. Infinite thresholds never
+/// record. The heat path patches these same bytes once on opening/closing.
+fn prepare_call_sites(code: &mut [u8], sites: &[(u32, u32)], threshold: u32, disabled: bool) {
+    for &(pc, at) in sites {
+        if disabled || at == u32::MAX { code[pc as usize + 8..pc as usize + 12].fill(255); }
+        else if crate::call_feedback::collecting() && !crate::call_feedback::full_recording() && threshold <= 64 {
+            if let Some(index) = CALL_OPS.iter().position(|op| *op == code[pc as usize]) {
+                code[pc as usize] = FEEDBACK_CALL + index as u8;
+            }
+        }
+    }
+}
+
 pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
 
 fn call_sites_len(sites: &[(u32, u32)]) -> usize {
-    if sites.is_empty() { 0 } else { sites.len() * 8 + 8 }
+    let count = sites.iter().filter(|(_, at)| *at != u32::MAX).count();
+    if count == 0 { 0 } else { count * 8 + 12 }
 }
 
-pub(crate) fn append_call_sites(code: &mut Vec<u8>, sites: &[(u32, u32)]) {
-    if sites.is_empty() { return; }
-    for &(pc, at) in sites {
+pub(crate) fn append_call_sites(code: &mut Vec<u8>, sites: &[(u32, u32)], anchor: Option<u32>) {
+    let count = sites.iter().filter(|(_, at)| *at != u32::MAX).count();
+    if count == 0 { return; }
+    // A distance from the function end survives standalone deferred parsing
+    // and wrapper prefixes. Outside the old suffix: stack readers keep their ABI.
+    code.extend(anchor.expect("positioned calls have a source anchor").to_le_bytes());
+    for &(pc, at) in sites.iter().filter(|(_, at)| *at != u32::MAX) {
         code.extend(pc.to_le_bytes());
         code.extend(at.to_le_bytes());
     }
-    code.extend((sites.len() as u32).to_le_bytes());
+    code.extend((count as u32).to_le_bytes());
     code.extend(CALL_SITES_MAGIC.to_le_bytes());
 }
 
@@ -4112,7 +4145,8 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         // All trailing layouts are known. Avoid geometric growth while
         // the symbolic body and final packed payload overlap.
         body.code.reserve_exact(final_code_len - body.code.len());
-        append_call_sites(&mut body.code, &body.call_sites);
+        prepare_call_sites(&mut body.code, &body.call_sites, threshold, body.no_tierup);
+        append_call_sites(&mut body.code, &body.call_sites, body.call_anchor.and_then(|anchor| body.source_end.checked_sub(anchor)));
         let scope_keys = at + body.code.len();
         body.code[24..28].copy_from_slice(&(scope_keys as u32).to_le_bytes());
         if relocatable { module.unit_data_relocations.push((at + 24, 0)); }

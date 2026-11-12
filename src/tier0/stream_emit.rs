@@ -78,6 +78,7 @@ impl ListEmitter {
             let (at, target) = Body::operand(&body.code, *jump);
             body.code[at..at + 4].copy_from_slice(&((target + delta) as u32).to_le_bytes());
         }
+        for site in &mut body.call_sites { site.0 += delta as u32; }
         for creation in &mut body.creations { creation.at += delta; }
         for site in &mut body.regexps { site.at += delta; }
         for site in &mut body.templates { site.at += delta; }
@@ -147,7 +148,14 @@ impl ListEmitter {
             last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),
             eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
             in_parameters: false, with_bindings: false, function_scope_id: Some(root), cached: false, static_own: false,
-            site_anchor: None,
+            site_anchor: (!self.script).then(|| {
+                let function = &catalog.functions[catalog.scopes[root.index()].function as usize];
+                match (function.kind, function.class) {
+                    (crate::function_catalog::Kind::BaseConstructor | crate::function_catalog::Kind::DerivedConstructor, Some(class)) =>
+                        catalog.classes.get(class as usize).map_or(function.start.byte, |class| class.start),
+                    _ => function.start.byte,
+                }
+            }),
         };
         let classes = emitter.body.class_sources.len();
         for statement in statements {

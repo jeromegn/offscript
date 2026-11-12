@@ -1,0 +1,26 @@
+diff --git a/src/host.rs b/src/host.rs
+index 43675ff1..f7ab4d14 100644
+--- a/src/host.rs
++++ b/src/host.rs
+@@ -726,6 +726,7 @@ fn run_module_preloaded(
+                         ));
+                     }
+                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
++                    crate::load_timings::mark("page start");
+                     let entry = match crate::embedding::link_lazy_script_unit(&mut store, unit, module) {
+                         Ok(entry) => entry,
+                         // Only a unit placed from its record can fail after
+@@ -739,11 +740,13 @@ fn run_module_preloaded(
+                         }
+                         Err(error) => return Err(wasmtime::format_err!("{error:#}")),
+                     };
++                    crate::load_timings::mark("script link");
+                     // All stores now own their descriptors and linked guest data.
+                     // Release the transport Wasm/data before guest allocations.
+                     if page + 1 == pages { script = None; }
+                     instance.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?
+                         .call(&mut store, Some(entry))?;
++                    crate::load_timings::mark("script execution");
+                     instance.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())
+                 } else {
+                     instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")

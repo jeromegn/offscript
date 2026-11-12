@@ -1,0 +1,32 @@
+{
+  "baseline": {
+    "tier0_entry": {
+      "bytes": 4096,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-baseline-45d26e33d5f3/runtimes/runtime-tier0-entry-full-p01037a023bbd25bc-b60d8e7b6ce8814a8-560442b768f9d00703d08d57393f92c8c5462481f913a91c72101aae146a4919-8b1a3952294ad11e.cwasm"
+    },
+    "main": {
+      "bytes": 8105984,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-baseline-45d26e33d5f3/runtimes/runtime-v15-script-7ff-p01037a023bbd25bc-b60d8e7b6ce8814a8-e70d50bed3d39a85-8b1a3952294ad11e.cwasm"
+    }
+  },
+  "previous": {
+    "tier0_entry": {
+      "bytes": 4096,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-previous-5f4ab431541e/runtimes/runtime-tier0-entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-pa26c262abe08596e-b24dbe384c79e3785-2a0653b486a2af5773cd57bafc1d5c5ad053f1918f7886a777c477af9a02da49-8b1a3952294ad11e.cwasm"
+    },
+    "main": {
+      "bytes": 8105984,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-previous-5f4ab431541e/runtimes/runtime-v15-script-7ff-pa26c262abe08596e-b24dbe384c79e3785-direct-calls-981039cb57a4c556-8b1a3952294ad11e.cwasm"
+    }
+  },
+  "after": {
+    "tier0_entry": {
+      "bytes": 4096,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-after-69917e1167c2/runtimes/runtime-tier0-entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-p89896d0be518ab83-bba1023b26610aa43-de8ba33c3f1f390411aabddd114e2476ddfd79ae230e82aab68dd92a1444501e-8b1a3952294ad11e.cwasm"
+    },
+    "main": {
+      "bytes": 8114176,
+      "file": "/data/ferro-agents/agents/var-slots/target/direct-calls-round2/checked/cache/zoo-richards-tiered-after-69917e1167c2/runtimes/runtime-v15-script-7ff-p89896d0be518ab83-bba1023b26610aa43-direct-window-754e0785a3b2f151-8b1a3952294ad11e.cwasm"
+    }
+  }
+}

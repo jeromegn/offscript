@@ -1,0 +1,23 @@
+{
+  "command": [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "-q",
+    "-p",
+    "MemoryMax=24G",
+    "-p",
+    "MemorySwapMax=0",
+    "--",
+    "timeout",
+    "120",
+    "python3",
+    "scripts/agents.py",
+    "check",
+    "--path",
+    "."
+  ],
+  "returncode": 0,
+  "utc": "2026-11-12T20:10:13.218241+00:00",
+  "output": ""
+}
