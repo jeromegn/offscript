@@ -1523,8 +1523,8 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     };
     let unavailable = throw(module, "Lazy compilation is not available");
     let failed = throw(module, "Lazy compilation of this function failed");
-    // Indexed bodies need only a code and the PLAIN mark. Keep one packed
-    // record per id, with zero for missing and (code | (plain << 32)) + 1
+    // Indexed bodies keep a code, protocol marks and scalar availability. Keep one packed
+    // record per id, with zero for missing and (code | (flags << 32)) + 1
     // for installed. Pages of at most 64 records materialize on demand; a
     // sparse visit retains only a small directory for the other functions.
     // No internal Function or captured init scope is retained.
@@ -2621,6 +2621,42 @@ mod tests {
     }
 
     #[test]
+    fn compact_lazy_installs_mark_only_published_scalar_entries() {
+        use tarnik_ast::{StaticFunctionTable, WatFunction, WatInstruction as W, WatModule};
+        let marks = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC;
+        for feedback in [false, true] {
+            let mut module = WatModule::new();
+            module.function_tables.insert("$fs_scalar_code_table".into(), StaticFunctionTable {
+                signature: "$fs_scalar_signature".into(),
+                functions: vec!["$scalar_body".into(), "$fs_scalar_fallback".into()],
+            });
+            let mut init = WatFunction::new("init");
+            // Cover both constant and relocatable code indices, a fallback slot,
+            // and a code outside the scalar table, with a nonzero table base.
+            let codes = [W::i32_const(10), W::global_get("$fs_unit_code_10"),
+                W::i32_const(11), W::global_get("$fs_unit_code_11"), W::i32_const(12)];
+            for (id, code) in codes.iter().enumerate() {
+                init.add_instructions(vec![W::i32_const(id as i32), W::local_get("$scope"), code.clone(),
+                    W::ref_null_any(), W::call("$new_function"), W::i32_const(-1),
+                    W::call("$fs_function_with_strict"), W::i32_const(0), W::call("$fs_function_with_length"),
+                    W::i32_const(codes.len() as i32), W::call("$fs_lazy_install")]);
+            }
+            module.add_function(init);
+            super::compact_body_installs(&mut module, codes.len(), feedback, 10).unwrap();
+            let init = module.get_function("init").unwrap();
+            let body = init.body.borrow();
+            assert_eq!(body.len(), codes.len() * 5);
+            for (id, install) in body.chunks_exact(5).enumerate() {
+                let flags = if feedback { marks | if id < 2 { super::SCALAR_ENTRY } else { 0 } }
+                    else { crate::call_protocol::PLAIN };
+                assert_eq!(install, &[W::i32_const(id as i32), codes[id].clone(), W::i32_const(flags),
+                    W::i32_const(codes.len() as i32), W::call("$fs_lazy_install_code")],
+                    "feedback={feedback}, id={id}: incoming Function flags cannot claim a scalar entry");
+            }
+        }
+    }
+
+    #[test]
     fn indexed_lazy_body_records_materialize_sparse_pages_and_preserve_codes() {
         let options = crate::JavascriptOptions::default();
         let unit = testing::unit("");
@@ -2628,6 +2664,8 @@ mod tests {
         assert_eq!(result.unwrap(), 0);
         let install = runtime.get_typed_func::<(i32, i32, i32, i32), ()>(&mut store, "func/fs_lazy_install_code").unwrap();
         let body = runtime.get_typed_func::<i32, i64>(&mut store, "func/fs_lazy_body").unwrap();
+        let scalar = runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_scalar_code").unwrap();
+        assert_eq!(scalar.call(&mut store, 0).unwrap(), -1, "lookup must not compile a missing body");
         store.gc(None).unwrap();
         let before = store.gc_heap_allocated_bytes();
         let count = 1003;
@@ -2645,7 +2683,21 @@ mod tests {
         let page = directory.get(&mut store, 15).unwrap().unwrap_anyref().unwrap().as_array(&store).unwrap().unwrap();
         assert_eq!(page.len(&store).unwrap(), 43);
         install.call(&mut store, (count - 1, 17, -1, count)).unwrap();
-        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC) << 32) | 17);
+        let marks = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC;
+        // This low-level installer accepts packed-record flags, not Function.strict:
+        // -1 deliberately supplies every supported bit, including scalar availability.
+        assert_eq!(body.call(&mut store, count - 1).unwrap(), (i64::from(marks | super::SCALAR_ENTRY) << 32) | 17);
+        assert_eq!(scalar.call(&mut store, count - 1).unwrap(), 17);
+        for flags in [0, crate::call_protocol::PLAIN, crate::call_protocol::AGNOSTIC, marks] {
+            for entry in [0, super::SCALAR_ENTRY] {
+                // Other Function/unknown bits must not enter the packed record.
+                install.call(&mut store, (count - 1, 0, flags | entry | 0x10f, count)).unwrap();
+                assert_eq!(body.call(&mut store, count - 1).unwrap(), i64::from(flags | entry) << 32);
+                let eligible = entry != 0 && flags & crate::call_protocol::PLAIN != 0;
+                assert_eq!(scalar.call(&mut store, count - 1).unwrap(), if eligible { 0 } else { -1 },
+                    "scalar lookup requires both PLAIN and SCALAR_ENTRY, flags={flags}, entry={entry}");
+            }
+        }
         install.call(&mut store, (0, i32::MAX, 0, count)).unwrap();
         assert_eq!(body.call(&mut store, 0).unwrap(), i64::from(i32::MAX));
         // Dense installs fill every page without per-body GC objects.
@@ -2657,6 +2709,10 @@ mod tests {
         assert!(dense < count as usize * 9, "dense records plus GC array headers: {dense}");
         assert_eq!(body.call(&mut store, 63).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 63);
         assert_eq!(body.call(&mut store, 64).unwrap(), (i64::from(crate::call_protocol::PLAIN) << 32) | 64);
+        assert_eq!(scalar.call(&mut store, count - 1).unwrap(), -1, "replacement clears scalar availability");
+        for id in [count, 1024, -1] {
+            assert_eq!(scalar.call(&mut store, id).unwrap(), -1, "missing id {id} must not compile");
+        }
         eprintln!("lazy body records: {count} ids, sparse {sparse} bytes, dense {dense} bytes including GC headers");
         assert!(body.call(&mut store, count).is_err(), "missing id must take the compile/failure path");
     }
@@ -2699,6 +2755,25 @@ mod tests {
         install.call(&mut store, (1002, i32::MAX, 0, 1003)).unwrap();
         store.gc(None).unwrap();
         assert_eq!(create(&mut store, 1002, 1), (i32::MAX, 1 | 16), "current code/flags after GC");
+
+        // The other route into Function.strict is healing an existing closure.
+        // Use a real callable code so the lazy entry can complete its dispatch.
+        memory.write(&mut store, descriptor + 16, &0i32.to_le_bytes()).unwrap();
+        let closure = factory.call(&mut store, (scope, 1, site)).unwrap();
+        let log = *runtime.get_global(&mut store, "global/fs_console_log").unwrap().get(&mut store).unwrap_anyref().unwrap();
+        let code = log.as_struct(&store).unwrap().unwrap().field(&mut store, 1).unwrap().unwrap_i32();
+        install.call(&mut store, (0, code, -1, 1003)).unwrap();
+        let arguments = runtime.get_typed_func::<(), wasmtime::Rooted<wasmtime::AnyRef>>(&mut store, "func/create_arguments_0").unwrap()
+            .call(&mut store, ()).unwrap();
+        runtime.get_func(&mut store, "func/fs_lazy_enter").unwrap().call(&mut store, &[
+            wasmtime::Val::AnyRef(Some(scope)), wasmtime::Val::AnyRef(None), wasmtime::Val::AnyRef(Some(arguments)),
+            wasmtime::Val::AnyRef(None), wasmtime::Val::AnyRef(Some(closure)),
+            wasmtime::Val::I32(0), wasmtime::Val::I32(trampoline),
+        ], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let healed = closure.as_struct(&store).unwrap().unwrap();
+        assert_eq!(healed.field(&mut store, 1).unwrap().unwrap_i32(), code);
+        assert_eq!(healed.field(&mut store, 7).unwrap().unwrap_i32(), 1 | 16 | marks,
+            "healing copies protocol marks but never packed-record scalar metadata");
     }
 
     #[test]

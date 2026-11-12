@@ -1005,7 +1005,9 @@ mod tests {
 function feedbackCaller(f, x) { var unicode = 'é😀'; return f(x); }
 class FeedbackCtor { constructor(x) { this.value = feedbackTarget(x); } }
 for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCtor(i); }";
-        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        // Round 2 leaves external, not-yet-installed targets generic. Keep the
+        // recorded callee in this batch so feedback can select a direct guard.
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 4096, ..Default::default() };
         let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
         let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
         let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
@@ -1015,6 +1017,7 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         let caller_start = source.find("function feedbackCaller").unwrap() as u32;
         let caller = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.start == caller_start).unwrap() as u32;
         let target = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.start == 0).unwrap() as u32;
+        assert!(request.ids.contains(&caller) && request.ids.contains(&target), "guard target must be in the caller's batch");
         let offset = source.find("f(x);").unwrap() as u32 - caller_start;
         assert_eq!(request.request.call_feedback[&caller], [(offset, target)]);
         let ctor = (0..request.request.program.functions()).find(|&id| request.request.program.function(id).unwrap().candidate.kind == jawsm::lazy::LazyKind::BaseConstructor).unwrap() as u32;
@@ -1028,7 +1031,13 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         let mut saw_guard = false;
         for request in requests {
             let compiled = request.compile(testing::engine(), |engine, wasm, full| {
-                saw_guard |= wasm.windows(b"fs_local_method_".len()).any(|p| p == b"fs_local_method_");
+                // Feedback already proves a non-arrow target; round 2 uses the
+                // direct guard without the static method guard's receiver check.
+                let wat = wasmprinter::print_bytes(wasm)?;
+                saw_guard |= wat.split("\n  (func ").any(|body|
+                    body.lines().next().is_some_and(|name| name.contains("feedbackCaller"))
+                        && (body.contains("call $fs_local_direct_target")
+                            || body.contains("call $fs_local_direct_agnostic_target")));
                 crate::units::script_module(engine, wasm, full)
             }).unwrap();
             assert!(install_tier_up(&mut store, compiled).unwrap());
