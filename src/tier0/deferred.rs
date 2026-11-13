@@ -696,7 +696,7 @@ pub(crate) fn storage_bound(body: &Body) -> usize {
         + body
             .layouts
             .iter()
-            .map(|layout| 4 + layout.bindings.len() * 8)
+            .map(LexicalLayout::encoded_len)
             .sum::<usize>()
 }
 
@@ -757,7 +757,7 @@ pub(crate) fn place(
         | (u32::from(body.suspension) << 8)
         | (u32::from(body.constructor != 0) << 7)
         | (u32::from(body.non_simple) << 6)
-        | (u32::from(!body.layouts.is_empty()) << 5)
+        | (u32::from(body.layouts.iter().any(|layout| layout.frame.is_none())) << 5)
         | u32::from(body.own_scope)
         | (u32::from(body.arguments) << 1)
         | (u32::from(body.arrow) << 2)
@@ -775,7 +775,8 @@ pub(crate) fn place(
     let mut layouts = Vec::with_capacity(body.layouts.len());
     for layout in &body.layouts {
         layouts.push(code.len());
-        code.extend((layout.bindings.len() as u32).to_le_bytes());
+        if layout.frame.is_some() { continue; }
+        code.extend(layout.count().to_le_bytes());
         code.resize(code.len() + layout.bindings.len() * 8, 0);
     }
     let append = |data: &mut Vec<u8>, bytes: &[u8]| -> Result<u32> {
@@ -852,6 +853,7 @@ pub(crate) fn place(
         );
     }
     for (index, layout) in body.layouts.iter().enumerate() {
+        if layout.frame.is_some() { continue; }
         for (slot, b) in layout.bindings.iter().enumerate() {
             binding(
                 &mut code,
@@ -897,7 +899,7 @@ pub(crate) fn place(
 // under the same content key `cached` computes. The units module reads a
 // program's record before it runs (`load_stored`) and writes the bodies the
 // run emitted afterwards (`stored_record`).
-const STORED_MAGIC: &[u8; 8] = b"fsbody1\0";
+const STORED_MAGIC: &[u8; 8] = b"fsbody3\0";
 /// At most this many bytes in one program's record, and this many bodies
 /// emitted by a run kept for writing.
 pub(crate) const STORED_LIMIT: u64 = 32 << 20;
@@ -917,7 +919,7 @@ static STORED: std::sync::Mutex<Option<Stored>> = std::sync::Mutex::new(None);
 /// set or an oracle instruments it.
 pub(crate) fn storable() -> bool {
     ["FERROSCRIPT_TIER0_CACHED_NAMES", "FERROSCRIPT_TIER0_STATIC_SLOTS", "FERROSCRIPT_EMISSION_SCOPES_ORACLE_SOURCE",
-        "FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE"].iter().all(|name| std::env::var_os(name).is_none())
+        "FERROSCRIPT_CREATION_PLAN_ORACLE_SOURCE", "FERROSCRIPT_TIER0_SCOPE_STATS"].iter().all(|name| std::env::var_os(name).is_none())
 }
 
 /// Take a program's stored record (`stored_record`'s format); its bodies are
@@ -1055,6 +1057,13 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool, 
         "tier0 deferred parse/scopes/emission",
         || emit_with_checks::<false>(source, kind, strict, dynamic, legacy_timers),
     )?) };
+    if super::scope_stats::enabled() {
+        eprintln!("[timings] tier0_body code_bytes={} layout_bytes={} registers={} frames={} heap_layouts={} suspension={} binding_record_bytes={} layout_record_bytes={}",
+            body.code.len(), body.layouts.iter().map(LexicalLayout::encoded_len).sum::<usize>(), body.registers,
+            body.layouts.iter().filter(|layout| layout.frame.is_some()).count(),
+            body.layouts.iter().filter(|layout| layout.frame.is_none()).count(), body.suspension,
+            std::mem::size_of::<LexicalBinding>(), std::mem::size_of::<LexicalLayout>());
+    }
     if fresh { note_fresh(key, &body); }
     let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
     if bytes <= CACHE_BYTES {

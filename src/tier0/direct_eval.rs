@@ -451,7 +451,7 @@ impl<'a> Emitter<'a, '_> {
                 self.body.code.len(),
                 1,
                 0,
-                self.environments.clone(),
+                self.heap_environments(),
                 (class.span.start, class.span.end),
             ));
             self.body.code.extend(0u32.to_le_bytes());
@@ -488,14 +488,14 @@ impl<'a> Emitter<'a, '_> {
                 bindings: vec![LexicalBinding {
                     key,
                     flags: 1,
-                    release: false,
+                    release: false, symbol: u32::MAX,
                 }],
-                captured: true,
+                captured: true, stats: 0, frame: None,
             })?
         } else if !private.is_empty() {
             self.enter_layout(LexicalLayout {
                 bindings: Vec::new(),
-                captured: true,
+                captured: true, stats: 0, frame: None,
             })?
         } else {
             false

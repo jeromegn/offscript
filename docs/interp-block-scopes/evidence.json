@@ -1,0 +1,302 @@
+[
+  {
+    "source": "target/interp-scopes/sizing-workloads.jsonl",
+    "sha256": "9d38f0db3db73330be27bf6ec0d0aeea0d8e67bb1648044a7050de39bf942647",
+    "chunks": 2,
+    "compressed_bytes": 33307
+  },
+  {
+    "source": "target/interp-scopes/sizing-page.jsonl",
+    "sha256": "3e8aacd1c5544809cae4455a94bf7f7a85ccb178da359f2b774f21c0b9cc5cb8",
+    "chunks": 1,
+    "compressed_bytes": 2375
+  },
+  {
+    "source": "target/interp-scopes/base-workloads.jsonl",
+    "sha256": "ef1b11f5a2ee1d8938bf919c20ffcafdfc90d5cbbf2d9891dc4d57d0cc281c21",
+    "chunks": 1,
+    "compressed_bytes": 9293
+  },
+  {
+    "source": "target/interp-scopes/base-encoder.jsonl",
+    "sha256": "e6a9f6bcd69c9d3b62d8f5bc6a4fc6ea9f5cd3046a5946e946ec10730f305ce8",
+    "chunks": 1,
+    "compressed_bytes": 3835
+  },
+  {
+    "source": "target/interp-scopes/det-base-workloads.jsonl",
+    "sha256": "e0e96614c7db7a071d8c018f60dab8ef54d8863ca41ed02a8379a0a847a169e7",
+    "chunks": 1,
+    "compressed_bytes": 3781
+  },
+  {
+    "source": "target/interp-scopes/base-enter-three-path.txt",
+    "sha256": "454173a7ec225c3dd90605242c17df79d8b87e308c8fe95b6cf09fb6e50b9b4d",
+    "chunks": 1,
+    "compressed_bytes": 3285
+  },
+  {
+    "source": "target/interp-scopes/base-enter-three-audit.log",
+    "sha256": "31d0260ec1b6ea18623e43e002b2002090ee9e9210daf1d48b3a784c5c2e142c",
+    "chunks": 1,
+    "compressed_bytes": 98
+  },
+  {
+    "source": "target/interp-scopes/corpus-final-2.log",
+    "sha256": "cb070c612da858877147d61af0f7813b7c8c82cd9f59ae1d4839023f41e4e859",
+    "chunks": 1,
+    "compressed_bytes": 9390
+  },
+  {
+    "source": "target/interp-scopes/corpus-final-inf.log",
+    "sha256": "949942016cee8ea190728558110916defada7e118bc193a6bfa6d22ed8854d46",
+    "chunks": 1,
+    "compressed_bytes": 9399
+  },
+  {
+    "source": "target/interp-scopes/corpus-fixture-2.log",
+    "sha256": "0ad181a32e4c18b7c61c4e176b10b5d77815a0b022682095b42108640c97a869",
+    "chunks": 1,
+    "compressed_bytes": 9315
+  },
+  {
+    "source": "target/interp-scopes/corpus-fixture-inf.log",
+    "sha256": "7f8bbd0738a7bffe4de278f36d248051a5b09b5b877af15556d82108f7b34820",
+    "chunks": 1,
+    "compressed_bytes": 9323
+  },
+  {
+    "source": "target/interp-scopes/js-regressions-final.log",
+    "sha256": "c2321147b770107ac0ca477cb10614aaff5a8d597fd87dd5f132efb46a5645e5",
+    "chunks": 1,
+    "compressed_bytes": 20762
+  },
+  {
+    "source": "target/interp-scopes/lib-final.log",
+    "sha256": "41c8f67e4f98524d5340d81d3055360e02f43ea8b6b31c3b69f2b947032b20c6",
+    "chunks": 1,
+    "compressed_bytes": 21060
+  },
+  {
+    "source": "target/interp-scopes/checks.jsonl",
+    "sha256": "45e171e7756dc1dd036d33209890cceb975dbd19868306cd8cd02f2de1c33018",
+    "chunks": 1,
+    "compressed_bytes": 793
+  },
+  {
+    "source": "target/interp-scopes/current-regression.jsonl",
+    "sha256": "4b66b77c5e283f95df0b1be978dfad072a0a60021ba38a53ee89794d6a0e1efa",
+    "chunks": 1,
+    "compressed_bytes": 642
+  },
+  {
+    "source": "target/interp-scopes/current-regression-diag.jsonl",
+    "sha256": "ea956f36f7dd48591e439250bd6121346b146e5b888177cf3648b31a605f9b29",
+    "chunks": 1,
+    "compressed_bytes": 3158
+  },
+  {
+    "source": "target/interp-scopes/cache-current-check.json",
+    "sha256": "f9d5686cf7351dc523d6a4ade6f4b172760547059d57668f7e24a1c78a75497f",
+    "chunks": 1,
+    "compressed_bytes": 325
+  },
+  {
+    "source": "target/interp-scopes/artifact-sizes.json",
+    "sha256": "436aabd8d3a90b92fe514806dbb85fd8a4ca7af83bb67645ff74857db1b1f588",
+    "chunks": 1,
+    "compressed_bytes": 298
+  },
+  {
+    "source": "target/interp-scopes/binaries.json",
+    "sha256": "d32d3df4d7c601391119454c18779b8973012f1fe1001b87d9d9fac2de8f7bad",
+    "chunks": 1,
+    "compressed_bytes": 292
+  },
+  {
+    "source": "target/interp-scopes/build-current.log",
+    "sha256": "739454b24294a5979bdff38f2af56ffac48930e1ca3808159b121f01c64877ad",
+    "chunks": 1,
+    "compressed_bytes": 10249
+  },
+  {
+    "source": "target/interp-scopes/current-workloads.jsonl",
+    "sha256": "a0174a123a5342a6025b20ed9effbb9609be2902c5eba1c0e260b6ef67eb986f",
+    "chunks": 1,
+    "compressed_bytes": 8170
+  },
+  {
+    "source": "target/interp-scopes/current-off-workloads.jsonl",
+    "sha256": "01b47aeec97b08eac1c0bc9f3792c5a71f0ed1a82dcd4edf73f6cb1ffda44400",
+    "chunks": 1,
+    "compressed_bytes": 7972
+  },
+  {
+    "source": "target/interp-scopes/det-current-workloads.jsonl",
+    "sha256": "d94fe047b307613c153825af860c3715c2f1f3f14d7f4f901cca5b28d99ce4f8",
+    "chunks": 1,
+    "compressed_bytes": 3625
+  },
+  {
+    "source": "target/interp-scopes/det-current-off-workloads.jsonl",
+    "sha256": "472fe162512c6f1a5c32e1fe774d08f760b6768b836e639811f9d69230a36b68",
+    "chunks": 1,
+    "compressed_bytes": 3647
+  },
+  {
+    "source": "target/interp-scopes/current-encoder.jsonl",
+    "sha256": "6801a34f4a2bdf766d6c99ee1bae5b333f76dadee9c7ed0de72b9cf174b7dfe6",
+    "chunks": 1,
+    "compressed_bytes": 5002
+  },
+  {
+    "source": "target/interp-scopes/current-emission.jsonl",
+    "sha256": "f37de333680fd30017637137a05d3bfa946a3917f016a1666022982c34e416a2",
+    "chunks": 6,
+    "compressed_bytes": 106410
+  },
+  {
+    "source": "target/interp-scopes/current-allocation.jsonl",
+    "sha256": "2ae243e9533a3ea4b2b18c4a5f4c17e96c88a9196f0b17b0e45becd3b2c9c406",
+    "chunks": 12,
+    "compressed_bytes": 187363
+  },
+  {
+    "source": "target/interp-scopes/current-page-repeats.jsonl",
+    "sha256": "e97f6a0108153c24c02d487b745555ed1b23cb24d58243f1b87eb05ce8860ab4",
+    "chunks": 1,
+    "compressed_bytes": 6635
+  },
+  {
+    "source": "target/interp-scopes/current-page-ab.jsonl",
+    "sha256": "83ca9044ace4840011ccaf8d06bb2c6ce255cc4d9312ed9a8ca4b990dc72c561",
+    "chunks": 2,
+    "compressed_bytes": 32786
+  },
+  {
+    "source": "target/interp-scopes/promotion.jsonl",
+    "sha256": "e838b00ffbc6903f3af1c6f008fceed00ed145a637414655328a8761192c21e3",
+    "chunks": 1,
+    "compressed_bytes": 3507
+  },
+  {
+    "source": "target/interp-scopes/encoder-allocation.jsonl",
+    "sha256": "50202342bfb26daa3c6a00cad75bd014757b2c74bf7768a9925601599876d6ee",
+    "chunks": 1,
+    "compressed_bytes": 3841
+  },
+  {
+    "source": "target/interp-scopes/cli-expanded.jsonl",
+    "sha256": "40c8236396ffc35d15fc763944f75ff18e4038082db6eab9781dd3dd7fe676e7",
+    "chunks": 1,
+    "compressed_bytes": 635
+  },
+  {
+    "source": "target/interp-scopes/cli-transition.jsonl",
+    "sha256": "cfb45ff5ba2761050b9824ab92c9d458b74d4df7ca43a731f71f69c7c16d1ea8",
+    "chunks": 1,
+    "compressed_bytes": 3512
+  },
+  {
+    "source": "target/interp-scopes/corpus-expanded-2.log",
+    "sha256": "071bdf6be53bf8ae4576d9821dae2751d32a2cc0035f1540affef0afe40e7cba",
+    "chunks": 1,
+    "compressed_bytes": 9317
+  },
+  {
+    "source": "target/interp-scopes/corpus-expanded-inf.log",
+    "sha256": "f761bed33026699b1f702e5d63cd9a3f9617b45990fdd620533a8cb410a0e908",
+    "chunks": 1,
+    "compressed_bytes": 9324
+  },
+  {
+    "source": "target/interp-scopes/js-regressions-expanded.log",
+    "sha256": "02e5f9b0aa506112e122b418347fb2b73404afdf7d7cbd6071754e32e368e596",
+    "chunks": 1,
+    "compressed_bytes": 20903
+  },
+  {
+    "source": "target/interp-scopes/metadata-equivalence.json",
+    "sha256": "ffaa8243168021fe68ec1006a0490b19a8c6239ee8a148d926707a5f34a8d2d0",
+    "chunks": 1,
+    "compressed_bytes": 1743
+  },
+  {
+    "source": "target/interp-scopes/body-cache-sizes.json",
+    "sha256": "b9a571bf4a6c5935074dd9ee744c58ca1d72cdd35a3210ce0993a42a08147eea",
+    "chunks": 1,
+    "compressed_bytes": 574
+  },
+  {
+    "source": "target/interp-scopes/drop-micro.jsonl",
+    "sha256": "91446b89eb64ee90fe0fcdc0d603e3e7289d25bd48e8af13a5705cc7c509492f",
+    "chunks": 1,
+    "compressed_bytes": 1098
+  },
+  {
+    "source": "target/interp-scopes/outlined-micro.jsonl",
+    "sha256": "c4738896232f0cbfe13919cd0ee6b7fd4475f38443c338f7cfc4f36f32859a3a",
+    "chunks": 1,
+    "compressed_bytes": 1067
+  },
+  {
+    "source": "target/interp-scopes/agents-check.log",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "chunks": 1,
+    "compressed_bytes": 20
+  },
+  {
+    "source": "target/interp-scopes/build-merged.log",
+    "sha256": "9b205c71dfe858e5b22241cdae7440a54886bb4e51974aab6c47cac66cf4b5d9",
+    "chunks": 1,
+    "compressed_bytes": 10345
+  },
+  {
+    "source": "target/interp-scopes/corpus-merged-2.log",
+    "sha256": "454bafd6878e3cf264682daf0182b00e1422046d5e602ae0a9be3562a170a7f5",
+    "chunks": 1,
+    "compressed_bytes": 9393
+  },
+  {
+    "source": "target/interp-scopes/corpus-merged-inf.log",
+    "sha256": "a2e8f911533eb1f3db163b4eb64acf0b0a896338f73966ebd48f3b115608b84f",
+    "chunks": 1,
+    "compressed_bytes": 9360
+  },
+  {
+    "source": "target/interp-scopes/js-regressions-merged.log",
+    "sha256": "fd9c55752d3de5b4995d017ef935e52165d9310885b3bdaf7b0ec1cfcbdc7755",
+    "chunks": 1,
+    "compressed_bytes": 20808
+  },
+  {
+    "source": "target/interp-scopes/lib-merged.log",
+    "sha256": "44c22d492c5d8ac2413a50d5ad1dbcb40f8b49dd5b703733cec35fbdf721dc92",
+    "chunks": 1,
+    "compressed_bytes": 21033
+  },
+  {
+    "source": "target/interp-scopes/merged-encoder.jsonl",
+    "sha256": "64a63e2e98e95ae4d22f6ebf530404b90503afc6271fe5abcf5a30448c5a5421",
+    "chunks": 1,
+    "compressed_bytes": 3521
+  },
+  {
+    "source": "target/interp-scopes/merged-page.jsonl",
+    "sha256": "edf3f7f10920371b43eb62256a400e094638d6823b3b7a9d0b7cfaf0c5ec140a",
+    "chunks": 1,
+    "compressed_bytes": 2433
+  },
+  {
+    "source": "target/interp-scopes/agents-check-merged.log",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "chunks": 1,
+    "compressed_bytes": 20
+  },
+  {
+    "source": "target/interp-scopes/merged-page-ab.jsonl",
+    "sha256": "1de014f8ec17295fd71e1c874d01306179fe579290cba8979a462604a2c56ee2",
+    "chunks": 2,
+    "compressed_bytes": 32132
+  }
+]

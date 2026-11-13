@@ -3,6 +3,13 @@ use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
     crate::call_feedback::install(module);
+    if super::scope_stats::enabled() {
+        for name in super::scope_stats::NAMES {
+            let name = format!("$fs_scope_stat_{name}");
+            module.globals.insert(name.clone(), Global { name, ty: T::I64, mutable: true, init: vec![W::I64Const(0)] });
+        }
+    }
+
     // Borrowed helpers use the raw frame ABI; no Function allocation, healing,
     // protocol entry or call-count adjustment belongs at this boundary.
     let body = if function_tables { "i32.wrap_i64 return_call_indirect $fs_js_code_table (type $JSFunc)" }
@@ -742,7 +749,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32),
           ("$count", T::I32), ("$entries", T::r#ref("$EntriesArray"))],
         "local.get $parent call $new_scope local.set $scope
-         local.get $layout i32.load local.set $count
+         local.get $layout i32.load i32.const 268435455 i32.and local.set $count
          ref.null any local.get $count i32.const 1 i32.add i32.const 1 i32.shl array.new $EntriesArray local.set $entries
          local.get $entries i32.const 0 i32.const 0 i32.const 4 call $fs_binding_metadata array.set $EntriesArray
          local.get $entries i32.const 1 local.get $layout ref.i31 array.set $EntriesArray
@@ -759,13 +766,20 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $scope local.get $entries struct.set $Scope $entries
          local.get $scope local.get $count i32.const 1 i32.add struct.set $Scope $size
          local.get $scope");
+    if super::scope_stats::enabled() {
+        let add = super::scope_stats::add;
+        let bytes = "local.get $layout i32.load i32.const 268435455 i32.and i64.extend_i32_u i64.const 8 i64.mul i64.const 56 i64.add";
+        let text = format!("{} {} local.get $layout i32.load i32.const 268435456 i32.and if {} {} end local.get $layout i32.load i32.const 536870912 i32.and if {} {} end",
+            add("enter", "i64.const 1"), add("bytes", bytes), add("eligible", "i64.const 1"), add("eligible_bytes", bytes), add("static_tdz", "i64.const 1"), add("static_tdz_bytes", bytes));
+        module.get_function_mut("fs_tier0_enter_scope").unwrap().body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&text)));
+    }
     crate::ecmascript::raw(module, "fs_tier0_parameter_body_scope",
         &[("$parent", T::r#ref("$Scope")), ("$layout", T::I32)], Some(T::r#ref("$Scope")),
         &[("$scope", T::r#ref("$Scope")), ("$i", T::I32), ("$entry", T::I32), ("$key", T::I32), ("$flags", T::I32)],
         "local.get $parent call $new_scope local.set $scope
          local.get $scope i32.const 0 local.get $layout ref.i31 i32.const 4 call $declare_variable
          block $done loop $init
-           local.get $i local.get $layout i32.load i32.ge_u br_if $done
+           local.get $i local.get $layout i32.load i32.const 268435455 i32.and i32.ge_u br_if $done
            local.get $layout i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add local.set $entry
            local.get $entry i32.load i32.const 2147483647 i32.and local.set $key
            local.get $entry i32.load offset=4 local.set $flags
@@ -787,7 +801,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $scope struct.get $Scope $parent ref.as_non_null return end
          local.get $scope struct.get $Scope $entries i32.const 1 array.get $EntriesArray ref.cast (ref i31) i31.get_u local.set $layout
          block $done loop $clear
-           local.get $i local.get $layout i32.load i32.ge_u br_if $done
+           local.get $i local.get $layout i32.load i32.const 268435455 i32.and i32.ge_u br_if $done
            local.get $layout i32.const 4 i32.add local.get $i i32.const 3 i32.shl i32.add i32.load i32.const 0 i32.lt_s
            if
              local.get $scope struct.get $Scope $entries local.get $i i32.const 1 i32.add i32.const 1 i32.shl i32.const 1 i32.add ref.null any array.set $EntriesArray
@@ -804,6 +818,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $new local.get $count struct.set $Scope $size
          local.get $new struct.get $Scope $entries i32.const 0 local.get $old struct.get $Scope $entries i32.const 0 local.get $count i32.const 1 i32.shl array.copy $EntriesArray $EntriesArray
          local.get $old call $fs_tier0_leave_scope drop local.get $new");
+    if super::scope_stats::enabled() {
+        module.get_function_mut("fs_tier0_leave_scope").unwrap().body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&super::scope_stats::add("leave", "i64.const 1"))));
+    }
     let save_scope = "local.get $base local.get $record i32.load i32.add i32.const 1 i32.sub local.get $scope table.set $fs_tier0_registers";
     let creator_call = if function_tables { "call_indirect $fs_js_code_table (type $JSFunc)" }
         else { "table.get $fs_tier0_creators ref.cast (ref $fs_tier0_creator) struct.get $fs_tier0_creator $code call_ref $JSFunc" };
@@ -1079,7 +1096,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
          local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray local.set $value
          local.get $value ref.test (ref i31)
-         if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end");
+         if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end").replace("local.get $hops i32.const 1 i32.sub local.set $hops", &format!("{} local.get $hops i32.const 1 i32.sub local.set $hops", super::scope_stats::add("hops", "i64.const 1")));
     let cache_locals = [("$cache", T::I32), ("$hops", T::I32), ("$slot", T::I32), ("$name", T::I32), ("$flags", T::I32),
         ("$uninitialized", T::I32), ("$current", T::ref_null("$Scope")), ("$entries", T::ref_null("$EntriesArray")),
         ("$meta", T::Anyref), ("$value", T::Anyref)];
@@ -1178,6 +1195,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          ref.as_non_null struct.get $Scope $entries local.tee $entries
          local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add local.tee $slot";
+    let static_owner = static_owner.replace("local.get $hops i32.const 1 i32.sub local.set $hops", &format!("{} local.get $hops i32.const 1 i32.sub local.set $hops", super::scope_stats::add("hops", "i64.const 1")));
     let static_locals = [("$hops", T::I32), ("$slot", T::I32), ("$current", T::ref_null("$Scope")),
         ("$entries", T::ref_null("$EntriesArray")), ("$value", T::Anyref)];
     crate::ecmascript::raw(module, "fs_tier0_read_slot",
@@ -1379,15 +1397,38 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         let normal = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12 {handler} {clear}");
         // Low-threshold placement can use these opcodes with unindexed
         // functions too; there recording is empty and shares the normal body.
-        if crate::call_feedback::collecting() {
-            // Empty recording aliases must not start a flattened WAT line
-            // with `br`: the legacy EH adapter treats the rest as labels.
+        {
+            // Keep aliases at fixed opcode numbers. With recording disabled
+            // they are never emitted, and simply share the existing call body.
             let prefix = if feedback.is_empty() { "nop" } else { "" };
             handlers.push(format!("{prefix} {feedback} br $op{opcode}"));
             lengths.push(lengths[opcode]);
         }
         handlers[opcode] = if crate::call_feedback::full_recording() { format!("{feedback} {normal}") } else { normal };
     }
+    debug_assert_eq!(handlers.len(), crate::tier0::FRAME_ENTER as usize);
+    // Keep operand lifetimes inside one shared helper. Holding a table index
+    // across a checked write in this large dispatch function causes copies
+    // throughout ordinary handlers, even in functions with no block slots.
+    crate::ecmascript::raw(module, "fs_tier0_frame_write",
+        &[("$pc", T::I32), ("$base", T::I32), ("$value", T::Anyref)], Some(T::Anyref),
+        &[("$index", T::I32), ("$current", T::Anyref)],
+        &format!("local.get $base local.get $pc i32.load16_u offset=1 i32.add local.tee $index
+          table.get $fs_tier0_registers local.set $current
+          local.get $pc i32.load8_u i32.const {write} i32.eq if
+            local.get $index local.get $value local.get $current local.get $pc i32.load offset=3 call $fs_lexical_write table.set $fs_tier0_registers
+            local.get $value return end
+          local.get $value local.get $current local.get $pc i32.load offset=3 return_call $fs_const_write",
+          write=crate::tier0::FRAME_ENTER+3));
+    handlers.push(format!("{} i32.const 4 ref.i31 local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
+    handlers.push(format!("{} ref.null any local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
+    handlers.push(format!("{} local.get $pc i32.load offset=3 call $fs_lexical_read local.set $acc", get(1)));
+    for _ in 0..2 {
+        // A checked write returns its input unchanged. Keep the existing
+        // accumulator rather than introducing a new dispatch-loop phi.
+        handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_frame_write drop".into());
+    }
+    lengths.extend([5, 5, 7, 7, 7]);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next
@@ -1418,7 +1459,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 .filter(|_| handlers.len() > crate::tier0::FEEDBACK_CALL as usize)
                 .map(|index| crate::tier0::FEEDBACK_CALL as usize + index).into_iter().chain([i])
         });
-        for i in order {
+        for i in order.chain(crate::tier0::FRAME_ENTER as usize..handlers.len()) {
             let handler = &handlers[i];
             dispatch = format!(
                 "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
@@ -1682,6 +1723,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          end
          local.get $result"
     ))));
+    if !super::scope_stats::enabled() {
+        for name in ["fs_tier0_enter_scope", "fs_tier0_parameter_body_scope", "fs_tier0_leave_scope"] {
+            for instruction in module.get_function_mut(name).unwrap().body.borrow_mut().iter_mut() {
+                if let W::Identifier(text) = instruction {
+                    *text = text.replace(" i32.const 268435455 i32.and", "");
+                }
+            }
+        }
+    }
     super::expressions::install(module)?;
     super::suspension::install(module)?;
     Ok(())

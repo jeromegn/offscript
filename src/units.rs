@@ -1983,6 +1983,10 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v130\0");
         digest.update(b" tier0-interpreted-capture-slots-v1\0");
+        digest.update(b" tier0-scope-stats-layout-v1\0");
+        digest.update(b" tier0-block-frame-slots-v1\0");
+        digest.update([u8::from(crate::tier0::block_slots::enabled())]);
+        digest.update([u8::from(crate::tier0::scope_stats::enabled())]);
         digest.update(b" tier0-cached-names-v1\0");
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
         digest.update(b" tierup-held-free-names-v1\0");
@@ -5310,7 +5314,7 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             option_bits(options),
             format!("{}{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
                 if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()},
-                crate::call_feedback::cache_tag())
+                format!("{}{}", crate::call_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }))
         ),
         owner,
         current,

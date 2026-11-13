@@ -139,6 +139,7 @@ impl ListEmitter {
         // need no island plan; a helper request must reject the transaction.
         // Do not walk the statement or allocate declaration/site maps for it.
         let mut emitter = Emitter {
+            frame_bindings: FastMap::default(),
             body: self.body.take().unwrap(), bindings: FastMap::default(), scope_bindings: Vec::new(),
             scopes, field_captures: catalog, branches: Vec::new(), cleanups: Vec::new(),
             catch_names: Vec::new(), declarations: FastSet::default(), environments: Vec::new(),
@@ -147,6 +148,7 @@ impl ListEmitter {
             next: u16::from(self.script), strict: self.strict, private_name: None, failure: None,
             last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),
             eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
+            scope_probe: super::scope_stats::enabled().then(|| super::scope_stats::Probe::scan(None, statements, None, scopes)),
             in_parameters: false, with_bindings: false, function_scope_id: Some(root), cached: false, static_own: false,
             site_anchor: (!self.script).then(|| {
                 let function = &catalog.functions[catalog.scopes[root.index()].function as usize];
@@ -196,7 +198,7 @@ impl ListEmitter {
         if self.script { body.code.extend([Op::Load as u8, 0, 0]); }
         else { body.code.push(Op::Undefined as u8); }
         body.code.push(Op::Return as u8);
-        if !body.layouts.is_empty() {
+        if body.heap_layouts() {
             body.registers = body.registers.checked_add(1).ok_or("streamed registers")?;
             if body.registers > 512 { return Err("streamed register limit"); }
         }

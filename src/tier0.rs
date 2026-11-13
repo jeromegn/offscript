@@ -1,6 +1,8 @@
 //! Opt-in bytecode execution. Oxc prepares supported script roots and function
 //! bodies as data; unrepresented contexts retain the native compiler fallback.
 mod allocation_stats;
+pub(crate) mod scope_stats;
+pub(crate) mod block_slots;
 #[cfg(test)]
 mod streaming_tests;
 mod body_names;
@@ -254,12 +256,21 @@ enum Op {
     FeedbackSuperCallSpread,
     FeedbackLexicalSuperCall,
     FeedbackLexicalSuperCallSpread,
+    EnterFrame,
+    LeaveFrame,
+    ReadFrame,
+    WriteFrame,
+    WriteConstFrame,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct LexicalBinding { key: u32, flags: u32, release: bool }
+struct LexicalBinding { key: u32, flags: u32, release: bool, symbol: u32 }
 #[derive(serde::Serialize, serde::Deserialize)]
-struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool }
+struct LexicalLayout { bindings: Vec<LexicalBinding>, captured: bool, stats: u8, frame: Option<u16> }
+impl LexicalLayout {
+    fn count(&self) -> u32 { self.bindings.len() as u32 | ((self.stats as u32) << 28) }
+    fn encoded_len(&self) -> usize { if self.frame.is_some() { 0 } else { 4 + self.bindings.len() * 8 } }
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Creation { at: usize, start: u32, end: u32, environments: Vec<usize> }
 
@@ -367,9 +378,10 @@ impl Body {
         trim(&mut self.templates);
         trim(&mut self.class_sources);
     }
+    fn heap_layouts(&self) -> bool { self.layouts.iter().any(|layout| layout.frame.is_none()) }
     fn placed_code_len(&self) -> usize {
         self.code.len() + self.scope_keys.len() * 8 + call_sites_len(&self.call_sites)
-            + self.layouts.iter().map(|layout| 4 + layout.bindings.len() * 8).sum::<usize>()
+            + self.layouts.iter().map(LexicalLayout::encoded_len).sum::<usize>()
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
     pub(crate) fn constructor(&self) -> u8 { self.constructor }
@@ -393,6 +405,7 @@ enum Site {
 
 enum Reference<'a> {
     Local(u16),
+    Frame(block_slots::FrameBinding),
     /// A binding declared below the script's top level, found where the
     /// site's cache says (`cached_names`).
     Cached(&'a str, Site),
@@ -456,6 +469,7 @@ struct Branch<'a> {
 }
 
 struct Emitter<'a, 's> {
+    frame_bindings: FastMap<oxc_syntax::symbol::SymbolId, block_slots::FrameBinding>,
     body: Body,
     bindings: FastMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
@@ -491,6 +505,7 @@ struct Emitter<'a, 's> {
     /// Own bindings may be read and written at static slots: cached, and
     /// not a script, eval code or a function with non-simple parameters.
     static_own: bool,
+    scope_probe: Option<scope_stats::Probe>,
 }
 
 impl<'a> Emitter<'a, '_> {
@@ -579,7 +594,7 @@ impl<'a> Emitter<'a, '_> {
         let at = self.body.code.len() as u32;
         self.name(op, name);
         self.body.code.extend(0u32.to_le_bytes());
-        if site == Site::Capture && let Ok(hops) = u16::try_from(self.environments.len() + usize::from(self.body.own_scope)) {
+        if site == Site::Capture && let Ok(hops) = u16::try_from(self.heap_depth() + usize::from(self.body.own_scope)) {
             let index = self.name_index(name);
             self.body.capture_sites.push((at, index, hops, write));
         }
@@ -592,7 +607,7 @@ impl<'a> Emitter<'a, '_> {
         let at = self.body.code.len();
         let index = self.name_index(name);
         self.name(if write { Op::WriteSlot } else { Op::ReadSlot }, name);
-        let found = self.environments.iter().rev().enumerate().find_map(|(hops, &environment)| {
+        let found = self.environments.iter().rev().filter(|&&index| self.body.layouts[index].frame.is_none()).enumerate().find_map(|(hops, &environment)| {
             let layout = &self.body.layouts[environment];
             layout.bindings.iter().position(|binding| binding.key == index).map(|slot| (hops, slot + 1, layout.bindings[slot].flags))
         });
@@ -805,7 +820,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn closure(&mut self, span: oxc_span::Span) {
         self.op(Op::Closure);
-        self.body.creations.push(Creation { at: self.body.code.len(), start: span.start, end: span.end, environments: self.environments.clone() });
+        self.body.creations.push(Creation { at: self.body.code.len(), start: span.start, end: span.end, environments: self.heap_environments() });
         self.body.code.extend(0u32.to_le_bytes());
     }
     fn island(&mut self, start: u32) -> Option<()> {
@@ -813,7 +828,7 @@ impl<'a> Emitter<'a, '_> {
         // Statement/declaration initializers borrow the function var Scope in
         // the fourth argument. Expression helpers borrow constructor metadata.
         self.op(if matches!(kind, 11 | 12) { Op::Pattern } else { Op::Closure });
-        self.body.islands.push((self.body.code.len(), kind, ordinal, self.environments.clone(), (start, end)));
+        self.body.islands.push((self.body.code.len(), kind, ordinal, self.heap_environments(), (start, end)));
         self.body.code.extend(0u32.to_le_bytes());
         Some(())
     }
@@ -861,17 +876,18 @@ impl<'a> Emitter<'a, '_> {
         self.enter_layout(layout)
     }
     fn lexical_layout(&mut self, declarations: impl IntoIterator<Item = &'a VariableDeclaration<'a>>, classes: impl IntoIterator<Item = &'a Class<'a>>) -> Option<LexicalLayout> {
-        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false, stats: 2, frame: None };
         for declaration in declarations {
             let flags = match declaration.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
             for declarator in &declaration.declarations {
                 for id in pattern_names(&declarator.id) {
                     let symbol = id.symbol_id.get()?;
                     self.bindings.insert(symbol, 0);
+                    if self.scope_probe.as_ref().is_some_and(|probe| !probe.initialized_before_uses(symbol, declarator.span.end)) { layout.stats = 0; }
                     let captured = self.captured(symbol);
                     layout.captured |= captured;
                     let key = self.name_index(id.name.as_str());
-                    layout.bindings.push(LexicalBinding { key, flags, release: !captured });
+                    layout.bindings.push(LexicalBinding { key, flags, release: !captured, symbol: symbol.index() as u32 });
                 }
             }
         }
@@ -879,30 +895,41 @@ impl<'a> Emitter<'a, '_> {
             let id = class.id.as_ref()?;
             let symbol = id.symbol_id.get()?;
             self.bindings.insert(symbol, 0);
+            if self.scope_probe.as_ref().is_some_and(|probe| !probe.initialized_before_uses(symbol, class.span.end)) { layout.stats = 0; }
             let captured = self.captured(symbol);
             layout.captured |= captured;
             let key = self.name_index(id.name.as_str());
-            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured });
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: !captured, symbol: symbol.index() as u32 });
         }
         Some(layout)
     }
     fn enter_pattern_scope(&mut self, pattern: &'a BindingPattern<'a>, flags: u32) -> Option<bool> {
-        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+        let mut layout = LexicalLayout { bindings: Vec::new(), captured: false, stats: 2, frame: None };
         for id in pattern_names(pattern) {
             let symbol = id.symbol_id.get()?;
             self.bindings.insert(symbol, 0);
             let captured = self.captured(symbol);
             layout.captured |= captured;
             let key = self.name_index(id.name.as_str());
-            layout.bindings.push(LexicalBinding { key, flags, release: !captured });
+            layout.bindings.push(LexicalBinding { key, flags, release: !captured, symbol: symbol.index() as u32 });
         }
+        layout.stats = 0;
         self.enter_layout(layout)
     }
-    fn enter_layout(&mut self, layout: LexicalLayout) -> Option<bool> {
+    fn enter_layout(&mut self, mut layout: LexicalLayout) -> Option<bool> {
         if layout.bindings.is_empty() && !layout.captured { return Some(false); }
+        let eligible = !layout.captured && !self.dynamic_bindings && !self.with_bindings && self.body.suspension == 0 && !self.in_parameters;
+        layout.stats = if scope_stats::enabled() && eligible { layout.stats | 1 } else { 0 };
+        self.frame_layout(&mut layout)?;
+        let frame = layout.frame;
+        let count = layout.bindings.len() as u16;
         let index = self.body.layouts.len();
         self.body.layouts.push(layout);
         self.environments.push(index);
+        if let Some(first) = frame {
+            self.frame_range(Op::EnterFrame, first, count);
+            return Some(true);
+        }
         self.op(Op::EnterScope);
         self.body.layout_fixups.push(self.body.code.len() as u32);
         self.body.code.extend((index as u32).to_le_bytes());
@@ -922,7 +949,7 @@ impl<'a> Emitter<'a, '_> {
             self.bindings.insert(id.symbol_id.get()?, 0);
             let key = self.name_index(id.name.as_str());
             // Block functions can recursively capture their own binding.
-            layout.bindings.push(LexicalBinding { key, flags: 2, release: false });
+            layout.bindings.push(LexicalBinding { key, flags: 2, release: false, symbol: u32::MAX });
             layout.captured = true;
         }
         let entered = self.enter_layout(layout)?;
@@ -958,11 +985,30 @@ impl<'a> Emitter<'a, '_> {
         Some(symbol)
     }
     fn leave_scopes(&mut self, count: usize) -> Option<()> {
-        if count != 0 { self.op(Op::LeaveScope); self.word(count.try_into().ok()?); }
+        let mut heaps = 0;
+        for offset in 0..count {
+            let layout = &self.body.layouts[self.environments[self.environments.len() - 1 - offset]];
+            if let Some(first) = layout.frame {
+                let count = layout.bindings.len() as u16;
+                if heaps != 0 { self.op(Op::LeaveScope); self.word(heaps); heaps = 0; }
+                self.frame_range(Op::LeaveFrame, first, count);
+            } else { heaps += 1; }
+        }
+        if heaps != 0 { self.op(Op::LeaveScope); self.word(heaps); }
         Some(())
     }
     fn leave_block(&mut self, entered: bool) -> Option<()> {
-        if entered { self.leave_scopes(1)?; self.environments.pop()?; }
+        if entered {
+            self.leave_scopes(1)?;
+            let index = self.environments.pop()?;
+            let layout = &self.body.layouts[index];
+            if let Some(first) = layout.frame {
+                for binding in &layout.bindings {
+                    self.frame_bindings.remove(&oxc_syntax::symbol::SymbolId::from_usize(binding.symbol as usize));
+                }
+                self.next = first;
+            }
+        }
         Some(())
     }
     // Handlers use three registers for the prior target, prior slot and Scope.
@@ -1216,6 +1262,7 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn identifier_reference(&mut self, id: &'a IdentifierReference<'a>) -> Option<Reference<'a>> {
+        if let Some(binding) = self.frame_binding(id) { return Some(Reference::Frame(binding)); }
         if let Some(register) = self.local(id) {
             if !self.body.own_scope { return Some(Reference::Local(register)); }
         }
@@ -1388,6 +1435,7 @@ impl<'a> Emitter<'a, '_> {
     }
     fn write_var(&mut self, id: &'a BindingIdentifier<'a>) -> Option<()> {
         if self.catch_names.contains(&id.name.as_str()) {
+            if let Some(binding) = self.frame_name(id.name.as_str()) { self.frame_op(Op::WriteFrame, binding); return Some(()); }
             let mark = self.next;
             let value = self.temp()?; self.reg_op(Op::Store, value);
             let scope = self.temp()?; self.name(Op::Resolve, id.name.as_str()); self.reg_op(Op::Store, scope);
@@ -1402,6 +1450,10 @@ impl<'a> Emitter<'a, '_> {
     }
     /// Initialize a lexical binding of the current environment.
     fn init_lexical(&mut self, id: &'a BindingIdentifier<'a>, flags: u8) {
+        if let Some(binding) = id.symbol_id.get().and_then(|symbol| self.frame_bindings.get(&symbol)).copied() {
+            self.reg_op(Op::Store, binding.register);
+            return;
+        }
         if self.cached && self.inner_symbol(id.symbol_id.get()) {
             self.name(Op::InitCached, id.name.as_str());
             self.body.code.push(flags);
@@ -1418,7 +1470,7 @@ impl<'a> Emitter<'a, '_> {
             matches!(value, Some(Expression::ClassExpression(c)) if self.field_captures.native_classes.contains(&c.span.start))
         }) {
             self.op(Op::Pattern);
-            self.body.islands.push((self.body.code.len(), 12, 0, self.environments.clone(), (v.span.start, v.span.end)));
+            self.body.islands.push((self.body.code.len(), 12, 0, self.heap_environments(), (v.span.start, v.span.end)));
             self.body.code.extend(0u32.to_le_bytes());
             return Some(());
         }
@@ -1463,6 +1515,7 @@ impl<'a> Emitter<'a, '_> {
     ) -> Option<Reference<'a>> {
         Some(match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                if let Some(binding) = self.frame_binding(id) { return Some(Reference::Frame(binding)); }
                 if let Some(reference) = self.cached_reference(id).filter(|_| self.body.own_scope || self.local(id).is_none()) {
                     reference
                 } else if let Some(register) = self.local(id) {
@@ -1539,6 +1592,7 @@ impl<'a> Emitter<'a, '_> {
     fn read_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Load, register),
+            Reference::Frame(binding) => self.frame_op(Op::ReadFrame, binding),
             Reference::Cached(name, site) => self.read_name(name, site),
             Reference::Binding(name, scope) => {
                 self.name(Op::ReadReference, name);
@@ -1564,6 +1618,7 @@ impl<'a> Emitter<'a, '_> {
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Store, register),
+            Reference::Frame(binding) => self.frame_op(if binding.constant { Op::WriteConstFrame } else { Op::WriteFrame }, binding),
             Reference::Cached(name, site) => self.write_name(name, site),
             Reference::Binding(name, scope) => {
                 self.name(Op::Write, name);
@@ -1968,7 +2023,9 @@ impl<'a> Emitter<'a, '_> {
             Expression::ArrowFunctionExpression(f) if self.field_captures.direct || !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
-                if let Some(register) = self.local(id) {
+                if let Some(binding) = self.frame_binding(id) {
+                    self.frame_op(Op::ReadFrame, binding);
+                } else if let Some(register) = self.local(id) {
                     if self.body.own_scope {
                         self.read_name(name, Site::Own);
                     } else {
@@ -2049,7 +2106,9 @@ impl<'a> Emitter<'a, '_> {
                         // resolution still associates with this function.
                         // Scope-backed typeof must tolerate its absence;
                         // register locals retain their direct-load fast path.
-                        if self.body.own_scope || self.local(id).is_none() {
+                        if self.frame_binding(id).is_some() {
+                            self.expr(&u.argument)?;
+                        } else if self.body.own_scope || self.local(id).is_none() {
                             if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
                                 || !self.field_captures.direct && Some(id.name.as_str()) == self.private_name
                             {
@@ -2585,6 +2644,7 @@ impl<'a> Emitter<'a, '_> {
                 let value = self.temp()?;
                 self.reg_op(Op::Store, value);
                 let entered = self.enter_block(s.cases.iter().flat_map(|case| case.consequent.iter()))?;
+                if entered { self.body.layouts[*self.environments.last()?].stats &= !2; }
                 let mut jumps = Vec::new();
                 for (index, case) in s.cases.iter().enumerate() {
                     if let Some(test) = &case.test {
@@ -2646,7 +2706,7 @@ impl<'a> Emitter<'a, '_> {
                     let name = f.id.as_ref()?.name.as_str();
                     let key = self.name_index(name);
                     let entered = self.enter_layout(LexicalLayout {
-                        bindings: vec![LexicalBinding { key, flags: 2, release: false }], captured: true,
+                        bindings: vec![LexicalBinding { key, flags: 2, release: false, symbol: u32::MAX }], captured: true, stats: 0, frame: None,
                     })?;
                     self.closure(f.span);
                     self.name(Op::InitLexical, name); self.body.code.push(2);
@@ -3240,6 +3300,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             _ => function.start.byte,
         });
     let mut emitter = Emitter {
+        frame_bindings: FastMap::default(),
         body: Body {
             deferred: None,
             flat_plan: false,
@@ -3321,6 +3382,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         private_name,
         cached: !with_bindings && !dynamic.0 && cached_names(fields, scope_id),
         static_own: false,
+        scope_probe: scope_stats::enabled().then(|| scope_stats::Probe::scan(Some(params), statements.unwrap_or(&[]), expression, scopes)),
     };
     emitter.static_own = emitter.cached && !script && !non_simple && static_slots();
     if script {
@@ -3458,14 +3520,14 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         // EvalDeclarationInstantiation must walk body lexicals before reaching
         // the variable environment. Compact its root slots in place; only the
         // dynamic subset needs a separate lexical layout.
-        let mut eval_lexicals = LexicalLayout { bindings: Vec::new(), captured: true };
+        let mut eval_lexicals = LexicalLayout { bindings: Vec::new(), captured: true, stats: 0, frame: None };
         if dynamic.0 && !script {
             let mut write = parameter_bindings;
             for read in parameter_bindings..emitter.body.scope_keys.len() {
                 let key = emitter.body.scope_keys[read];
                 let flags = emitter.body.binding_flags[read];
                 if flags & 3 != 0 {
-                    eval_lexicals.bindings.push(LexicalBinding { key, flags, release: false });
+                    eval_lexicals.bindings.push(LexicalBinding { key, flags, release: false, symbol: u32::MAX });
                 } else {
                     emitter.body.scope_keys[write] = key;
                     emitter.body.binding_flags[write] = flags;
@@ -3487,14 +3549,14 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             // The implicit arguments binding is a parameter-environment cell
             // too, although it has no explicit parameter symbol/slot here.
             let implicit_arguments = if emitter.body.arguments { emitter.name_indices.get("arguments", &emitter.body.names) } else { None };
-            let mut layout = LexicalLayout { bindings: Vec::new(), captured: false };
+            let mut layout = LexicalLayout { bindings: Vec::new(), captured: false, stats: 2, frame: None };
             let mut keys = FastSet::new();
             for (slot, &key) in emitter.body.scope_keys.iter().enumerate().skip(parameter_bindings) {
                 keys.insert(key);
                 let captured = emitter.captured(emitter.scope_bindings[slot]);
                 layout.captured |= captured;
                 let flags = emitter.body.binding_flags[slot];
-                layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && (parameters.contains(&key) || Some(key) == implicit_arguments) { 256 } else { 0 }, release: !captured });
+                layout.bindings.push(LexicalBinding { key, flags: flags | if flags & 3 == 0 && (parameters.contains(&key) || Some(key) == implicit_arguments) { 256 } else { 0 }, release: !captured, symbol: u32::MAX });
             }
             let mut vars = vars;
             for statement in statements {
@@ -3507,7 +3569,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 if keys.insert(key) {
                     let captured = emitter.captured(symbol);
                     layout.captured |= captured;
-                    layout.bindings.push(LexicalBinding { key, flags: 4 | if parameters.contains(&key) || Some(key) == implicit_arguments { 256 } else { 0 }, release: !captured });
+                    layout.bindings.push(LexicalBinding { key, flags: 4 | if parameters.contains(&key) || Some(key) == implicit_arguments { 256 } else { 0 }, release: !captured, symbol: u32::MAX });
                 }
             }
             emitter.body.scope_keys.truncate(parameter_bindings);
@@ -3639,7 +3701,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             !dynamic.0 && !scopes.captured(symbol)
         }).collect();
     }
-    if !emitter.body.layouts.is_empty() {
+    if emitter.body.layouts.iter().any(|layout| layout.frame.is_none()) {
         emitter.body.registers = emitter.body.registers.checked_add(1)?;
         if emitter.body.registers > 512 { *reason = "register limit"; return None; }
     }
@@ -3742,6 +3804,7 @@ pub(crate) const FIELD_RUN_CHECK: u8 = Op::FieldRunCheck as u8;
 /// run's ops become once its cache gives up.
 pub(crate) const JUMP: u8 = Op::Jump as u8;
 
+pub(crate) const FRAME_ENTER: u8 = Op::EnterFrame as u8;
 pub(crate) const FEEDBACK_CALL: u8 = Op::FeedbackCall as u8;
 pub(crate) const CALL_OPS: [u8; 9] = [12, 62, 63, 88, 89, 133, 134, 139, 140];
 
@@ -3827,7 +3890,7 @@ impl PlacementBody for Body {
             self.private_fixups.iter().filter(|(_, name)| name.is_empty()).count()
         } else { 0 };
         let relocations = self.fixups.len() + self.scope_keys.len() + self.layout_fixups.len() + self.jumps.len()
-            + self.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>()
+            + self.layouts.iter().filter(|layout| layout.frame.is_none()).map(|layout| layout.bindings.len()).sum::<usize>()
             + 1 // scope table pointer, including the empty table
             + usize::from(self.deferred.is_some() && (!self.creations.is_empty() || self.deferred_creators))
             + self.string_fixups.iter().filter(|&&offset| {
@@ -4089,7 +4152,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         if relocatable && !P::UNIQUE {
             let count = body.string_fixups.len() + body.fixups.len() + body.scope_keys.len()
                 + body.layout_fixups.len() + body.jumps.len() + 2
-                + body.layouts.iter().map(|layout| layout.bindings.len()).sum::<usize>();
+                + body.layouts.iter().filter(|layout| layout.frame.is_none()).map(|layout| layout.bindings.len()).sum::<usize>();
             module.unit_data_relocations.reserve(count);
         }
         for offset in body.string_fixups {
@@ -4108,7 +4171,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         // Source-body identity is shared by duplicate stubs; runtime tier
         // transfers carry the actual function descriptor ID separately.
         body.code[16..20].copy_from_slice(&stub.candidate().to_le_bytes());
-        let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(!body.layouts.is_empty()) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
+        let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(body.layouts.iter().any(|layout| layout.frame.is_none())) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
         let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
@@ -4164,7 +4227,8 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         layouts.reserve(body.layouts.len());
         for layout in &body.layouts {
             layouts.push(at + body.code.len());
-            body.code.extend((layout.bindings.len() as u32).to_le_bytes());
+            if layout.frame.is_some() { continue; }
+            body.code.extend(layout.count().to_le_bytes());
             for binding in &layout.bindings {
                 let key = keys[binding.key as usize] as u32 | (u32::from(binding.release) << 31);
                 if relocatable { module.unit_data_relocations.push((at + body.code.len(), 0x8000_0000)); }

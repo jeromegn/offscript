@@ -202,7 +202,7 @@ pub fn gc_report<T>(store: &wasmtime::Store<T>) {
     if !enabled() {
         return;
     }
-    let mut line = format!("[timings] gc capacity={}", store.gc_heap_capacity());
+    let mut line = format!("[timings] gc capacity={} occupied_bytes={}", store.gc_heap_capacity(), store.gc_heap_allocated_bytes());
     if let Some(bytes) = resident_bytes(store.gc_heap_base_address()) {
         line.push_str(&format!(" resident_bytes={bytes}"));
     }
@@ -227,6 +227,15 @@ pub fn runtime_names_report<T>(store: &mut wasmtime::Store<T>, runtime: &wasmtim
     if let (Some(count), Some(units)) = (read(store, "fs_runtime_name_count"), read(store, "fs_runtime_name_units")) {
         let memory = runtime.get_memory(&mut *store, "memory").map_or(0, |memory| memory.data_size(&*store));
         eprintln!("[timings] run-time names={count} units={units} linear_memory={memory}");
+    }
+    if crate::tier0::scope_stats::enabled() {
+        let mut line = "[timings] block_scopes".to_string();
+        for name in crate::tier0::scope_stats::NAMES {
+            if let Some(global) = runtime.get_global(&mut *store, &format!("global/fs_scope_stat_{name}")) {
+                if let Some(value) = global.get(&mut *store).i64() { line.push_str(&format!(" {name}={value}")); }
+            }
+        }
+        eprintln!("{line}");
     }
     // The agent's shape table (docs/object-model.md, "Shape keys").
     if let (Some(shapes), Some(words)) = (read(store, "fs_property_shape_count"), read(store, "fs_property_shape_words")) {

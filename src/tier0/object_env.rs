@@ -21,7 +21,7 @@ impl<'a> Emitter<'a, '_> {
         // The environment stack also describes native child captures. An
         // empty captured layout consumes a depth without declaring bindings.
         let index = self.body.layouts.len();
-        self.body.layouts.push(LexicalLayout { bindings: Vec::new(), captured: true });
+        self.body.layouts.push(LexicalLayout { bindings: Vec::new(), captured: true, stats: 0, frame: None });
         self.environments.push(index);
         self.op(Op::WithEnter);
         self.statement(&statement.body)?;
