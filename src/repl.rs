@@ -18,6 +18,7 @@ pub struct Repl {
 
 fn options() -> crate::JavascriptOptions {
     crate::JavascriptOptions {
+        text_codecs: true,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,

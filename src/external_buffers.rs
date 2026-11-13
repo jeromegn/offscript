@@ -458,6 +458,8 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
         // The buffer is the memory: the host sees what the script wrote.
         let first: Vec<String> = fixture.memory_bytes(0..8).iter().map(u8::to_string).collect();
         assert!(output.contains(&format!("first {}", first.join(","))), "{output}");
+        let output = fixture.run(include_str!("../tests/js/text-codec-external.js"));
+        assert_eq!(output, include_str!("../tests/js/text-codec-external.stdout"));
         // Growth from the module's side, then the host detaches and makes a
         // new buffer, as WebAssembly.Memory specifies.
         let grow = fixture.page.get_typed_func::<(), i32>(&mut fixture.store, "grow").unwrap();

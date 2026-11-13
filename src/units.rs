@@ -76,6 +76,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
         options.optimize_function_tables,
         options.optimize_call_arguments,
         options.optimize_properties,
+        options.text_codecs,
     ]
     .iter()
     .enumerate()
@@ -524,6 +525,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;
+    crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262)?;
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;

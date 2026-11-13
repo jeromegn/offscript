@@ -167,10 +167,13 @@ pub fn compile_javascript(source: &str) -> Result<Artifact> {
     compile_javascript_with_options(source, JavascriptOptions::default())
 }
 
-/// Controls the generic compiler's optimization passes; disabling them permits A/B
-/// comparisons with the same runtime and correctness fixes.
+/// Controls the generic compiler's optimizations and optional runtime built-ins.
+/// Disabling optimization passes permits A/B comparisons with correctness fixes.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JavascriptOptions {
+    /// Include the guest-only WHATWG text codecs (docs/text-codec.md).
+    #[serde(default = "text_codecs_default")]
+    pub text_codecs: bool,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -229,9 +232,12 @@ impl std::str::FromStr for EngineLinking {
     }
 }
 
+const fn text_codecs_default() -> bool { true }
+
 impl JavascriptOptions {
     /// Every optional optimization pass disabled.
     pub const UNOPTIMIZED: Self = Self {
+        text_codecs: true,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -251,6 +257,7 @@ impl JavascriptOptions {
 impl Default for JavascriptOptions {
     fn default() -> Self {
         Self {
+            text_codecs: true,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -644,3 +651,5 @@ mod name_collections;
 
 #[cfg(all(test, feature = "test262-cache"))]
 mod function_cache_tests;
+
+mod text_codec;

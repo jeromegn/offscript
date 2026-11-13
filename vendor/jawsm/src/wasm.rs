@@ -1640,7 +1640,10 @@ pub fn generate_module() -> WatModule {
                    function = bound.target;
                }
                if ref_test!(function.home_object, ProxyRecord) { return 1; }
-               return ((function.strict & 2) != 0) as i32;
+               // Bit 7 marks native constructors that allocate their own
+               // receiver. It uses the existing test, with no extra lookup or
+               // branch on ordinary application constructors.
+               return ((function.strict & 130) != 0) as i32;
            }
 
            fn fs_require_derived_this(initialized: i32) {
@@ -46483,6 +46486,813 @@ pub fn generate_module() -> WatModule {
                     run.state = -1;
                 }
             }
+        }
+
+        // WHATWG text codecs. Names are installed late by text_codec.rs so
+        // disabling the feature removes its data as well as its code.
+        struct FsCodecEncoder { brand: i32, reserved: i32, marker: i64 }
+        static fs_codec_empty_chars: StringChars = [];
+        fn fs_codec_text(index: i32) -> i32 { return 0; }
+        fn fs_codec_error(range: i32) {
+            let name: i32 = data!("TypeError");
+            if range { name = data!("RangeError"); }
+            throw!(JSException, create_error(name, ToString(new_static_string(fs_codec_text(9), fs_codec_text_length(9)))));
+        }
+        fn fs_codec_encoder_this(this: anyref) {
+            if ref_test!(this, Object) {
+                if ref_test!((this as Object).value, FsCodecEncoder) { return; }
+            }
+            fs_codec_error(0);
+        }
+        fn fs_codec_encoder_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { fs_codec_error(0); }
+            return fs_new_object(fs_binary_prototype(meta, global_object_prototype), FsCodecEncoder { brand: 1, reserved: 0, marker: 0 as i64 });
+        }
+        // Two immutable names, materialized on the first encoding getter. No
+        // name-table scan or new wrapper on subsequent reads; lifetime is the
+        // runtime's, and the cache is bounded to exactly these two values.
+        static mut fs_codec_utf8_name: anyref = null;
+        static mut fs_codec_utf16_name: anyref = null;
+        fn fs_codec_encoding_name(encoding: i32) -> anyref {
+            if encoding == 0 {
+                if ref_test!(fs_codec_utf8_name, null) {
+                    fs_codec_utf8_name = new_static_string(fs_codec_text(2), fs_codec_text_length(2));
+                }
+                return fs_codec_utf8_name;
+            }
+            if ref_test!(fs_codec_utf16_name, null) {
+                fs_codec_utf16_name = new_static_string(fs_codec_text(22), fs_codec_text_length(22));
+            }
+            return fs_codec_utf16_name;
+        }
+        fn fs_codec_encoder_encoding(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_codec_encoder_this(this);
+            return fs_codec_encoding_name(0);
+        }
+        // Both GC arrays have the same packed-byte layout. Cross-array copy
+        // is a single array.copy. External writes cross once per operation.
+        fn fs_codec_copy_ascii(storage: anyref, offset: i32, source: StringBytes, start: i32, count: i32) {
+            if count <= 0 { return; }
+            if ref_test!(storage, ArrayBufferBytes) {
+                array_copy(ArrayBufferBytes, StringBytes, storage as ArrayBufferBytes, offset, source, start, count);
+            } else if ref_test!(storage, ExternalBytes) {
+                let raw: anyref = source;
+                fs_external_call_write((storage as ExternalBytes).base, raw as ArrayBufferBytes, start, offset, count);
+            } else {
+                let address: i32 = (storage as LinearBytes).address + offset;
+                let i: i32 = 0;
+                while i < count { memory::<i8>[address + i] = source[start + i]; i += 1; }
+            }
+        }
+        // Counting does no destination work. Latin-1 needs just one extra byte
+        // for every non-ASCII unit; a surrogate pair needs two extra bytes over
+        // its two UTF-16 units, just as one BMP wide unit needs two over its one.
+        fn fs_codec_encoded_length(text: String) -> i32 {
+            let flat: anyref = fs_string_flat(text);
+            let length: i32 = text.length;
+            if (text.info & FS_STRING_ASCII) != 0 { return length; }
+            let start: i32 = fs_string_start(text);
+            let count: i64 = length as i64;
+            let i: i32 = 0;
+            if ref_test!(flat, StringBytes) {
+                let bytes: StringBytes = flat as StringBytes;
+                while i < length { count += (bytes[start + i] >= 128) as i64; i += 1; }
+                if count == (length as i64) { text.info = text.info | FS_STRING_ASCII; }
+            } else {
+                let chars: StringChars = flat as StringChars;
+                while i < length {
+                    let code: i32 = chars[start + i];
+                    if code >= 0x800 {
+                        count += 2 as i64;
+                        if code >= 0xd800 && code <= 0xdbff && i + 1 < length {
+                            let low: i32 = chars[start + i + 1];
+                            if low >= 0xdc00 && low <= 0xdfff { i += 1; }
+                        }
+                    } else if code >= 128 { count += 1 as i64; }
+                    i += 1;
+                }
+            }
+            if count > (2147483647 as i64) { fs_codec_error(1); }
+            return count as i32;
+        }
+        // Return read in the upper word and written in the lower word, avoiding
+        // a temporary result allocation for encode.
+        fn fs_codec_encode(text: String, storage: anyref, offset: i32, capacity: i32) -> i64 {
+            let flat: anyref = fs_string_flat(text);
+            let start: i32 = fs_string_start(text);
+            let length: i32 = text.length;
+            if (text.info & FS_STRING_ASCII) != 0 && ref_test!(flat, StringBytes) {
+                let count: i32 = length;
+                if count > capacity { count = capacity; }
+                fs_codec_copy_ascii(storage, offset, flat as StringBytes, start, count);
+                return ((count as i64) << (32 as i64)) | (count as i64);
+            }
+            let narrow: i32 = ref_test!(flat, StringBytes);
+            let bytes: StringBytes = fs_empty_string_bytes;
+            let chars: StringChars = fs_codec_empty_chars;
+            if narrow { bytes = flat as StringBytes; } else { chars = flat as StringChars; }
+            let output: ArrayBufferBytes = fs_empty_binary_bytes;
+            let address: i32 = 0;
+            let linear: i32 = ref_test!(storage, LinearBytes);
+            if linear { address = (storage as LinearBytes).address + offset; }
+            else { output = storage as ArrayBufferBytes; }
+            let read: i32 = 0;
+            let written: i32 = 0;
+            while read < length {
+                let code: i32 = 0;
+                if narrow { code = bytes[start + read]; } else { code = chars[start + read]; }
+                let units: i32 = 1;
+                if code >= 0xd800 && code <= 0xdfff {
+                    let low: i32 = 0;
+                    if code < 0xdc00 && read + 1 < length { low = chars[start + read + 1]; }
+                    if low >= 0xdc00 && low <= 0xdfff {
+                        code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                        units = 2;
+                    } else { code = 0xfffd; }
+                }
+                let target: i32 = offset + written;
+                if code < 0x80 {
+                    if written == capacity { break; }
+                    if linear { memory::<i8>[address + written] = code; }
+                    else { output[target] = code; }
+                    written += 1;
+                } else if code < 0x800 {
+                    if capacity - written < 2 { break; }
+                    if linear {
+                        memory::<i8>[address + written] = 0xc0 | (code >> 6);
+                        memory::<i8>[address + written + 1] = 0x80 | (code & 63);
+                    } else {
+                        output[target] = 0xc0 | (code >> 6);
+                        output[target + 1] = 0x80 | (code & 63);
+                    }
+                    written += 2;
+                } else if code < 0x10000 {
+                    if capacity - written < 3 { break; }
+                    if linear {
+                        memory::<i8>[address + written] = 0xe0 | (code >> 12);
+                        memory::<i8>[address + written + 1] = 0x80 | ((code >> 6) & 63);
+                        memory::<i8>[address + written + 2] = 0x80 | (code & 63);
+                    } else {
+                        output[target] = 0xe0 | (code >> 12);
+                        output[target + 1] = 0x80 | ((code >> 6) & 63);
+                        output[target + 2] = 0x80 | (code & 63);
+                    }
+                    written += 3;
+                } else {
+                    if capacity - written < 4 { break; }
+                    if linear {
+                        memory::<i8>[address + written] = 0xf0 | (code >> 18);
+                        memory::<i8>[address + written + 1] = 0x80 | ((code >> 12) & 63);
+                        memory::<i8>[address + written + 2] = 0x80 | ((code >> 6) & 63);
+                        memory::<i8>[address + written + 3] = 0x80 | (code & 63);
+                    } else {
+                        output[target] = 0xf0 | (code >> 18);
+                        output[target + 1] = 0x80 | ((code >> 12) & 63);
+                        output[target + 2] = 0x80 | ((code >> 6) & 63);
+                        output[target + 3] = 0x80 | (code & 63);
+                    }
+                    written += 4;
+                }
+                read += units;
+            }
+            return ((read as i64) << (32 as i64)) | (written as i64);
+        }
+        fn fs_codec_encoder_encode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_codec_encoder_this(this);
+            let input: anyref = first_argument_or_null(arguments);
+            let text: String = create_empty_string();
+            if !ref_test!(input, null) { text = ToString(input); }
+            let length: i32 = fs_codec_encoded_length(text);
+            let buffer: Object = fs_typedarray_new_buffer(length, 0);
+            fs_codec_encode(text, (buffer.value as ArrayBufferRecord).storage, 0, length);
+            return fs_uint8array_wrap(buffer, 0, length, 0, global_uint8array_prototype);
+        }
+        fn fs_codec_encoder_encode_into(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_codec_encoder_this(this);
+            let input: anyref = first_argument_or_null(arguments);
+            if !ref_test!(input, String) && !ref_test!(input, StaticString) { fs_codec_error(0); }
+            let destination: Uint8ArrayRecord = fs_uint8array_record(second_argument_or_null(arguments));
+            if fs_typedarray_kind(destination) != 0 { fs_codec_error(0); }
+            let capacity: i32 = fs_typedarray_live_length(destination);
+            let counts: i64 = 0 as i64;
+            let written: i32 = 0;
+            // A full/detached/out-of-bounds destination must not flatten a rope
+            // or touch stale offsets. Empty sources need no storage conversion.
+            if capacity > 0 {
+                let text: String = ToString(input);
+                if text.length > 0 {
+                    let flat: anyref = fs_string_flat(text);
+                    if (text.info & FS_STRING_ASCII) == 0 && ref_test!(flat, StringBytes) {
+                        // A Latin-1 slice can contain only ASCII even when its
+                        // parent didn't. Discover this once and retain the bit.
+                        if fs_codec_ascii_prefix(flat, fs_string_start(text), text.length) == text.length {
+                            text.info = text.info | FS_STRING_ASCII;
+                        }
+                    }
+                    let record: ArrayBufferRecord = fs_arraybuffer_record(destination.buffer);
+                    let storage: anyref = record.storage;
+                    let scratch: i32 = (ref_test!(storage, ExternalBytes) && (text.info & FS_STRING_ASCII) == 0) || record.detached == 2;
+                    let offset: i32 = destination.byte_offset;
+                    if scratch {
+                        let bound: i32 = capacity;
+                        if text.length < capacity / 3 { bound = text.length * 3; }
+                        let temporary: ArrayBufferBytes = [0; bound];
+                        storage = temporary; offset = 0; capacity = bound;
+                    } else { storage = fs_view_storage(destination, record); }
+                    counts = fs_codec_encode(text, storage, offset, capacity);
+                    written = counts as i32;
+                    if scratch {
+                        if record.detached == 2 {
+                            fs_shared_copy(1, storage as ArrayBufferBytes, 0, fs_shared_record(destination.buffer).base + destination.byte_offset, written);
+                        } else { fs_storage_copy_bytes(record.storage, destination.byte_offset, storage, 0, written); }
+                    }
+                }
+            }
+            let result: Object = create_object();
+            set_property(result, fs_codec_text(7), create_property(new_number((counts >> (32 as i64)) as f64)));
+            set_property(result, fs_codec_text(8), create_property(new_number(written as f64)));
+            return result;
+        }
+        fn fs_codec_method(target: Object, index: i32, function: Function, arity: i32) {
+            set_property(target, fs_codec_text(index), Property {
+                value: fs_named_builtin(function, fs_codec_text(index), arity),
+                flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+        fn fs_codec_getter(target: Object, index: i32, name: i32, function: Function) {
+            set_property(target, fs_codec_text(index), Property {
+                value: AccessorMethod { get: fs_named_builtin(function, fs_codec_text(name), 0), set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+        fn fs_codec_prototype(function: Function, index: i32) -> Object {
+            let constructor: Function = fs_named_builtin(function, fs_codec_text(index), 0);
+            constructor.builtin = constructor.builtin & -3;
+            // Immutable intrinsic identity (cached bits 2/3) and own-receiver
+            // construction (bit 7): Reflect.construct and super() must not
+            // read newTarget.prototype or allocate a throwaway receiver first.
+            constructor.strict = constructor.strict | 140;
+            let prototype: Object = create_object();
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_codec_text(index), fs_codec_text_length(index)), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(global_this, fs_codec_text(index), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return prototype;
+        }
+        fn fs_codec_install() {
+            fs_codec_install_decoder();
+            let scope: Scope = global_scope as Scope;
+            let prototype: Object = fs_codec_prototype(new_function(scope, fs_codec_encoder_constructor, null), 0);
+            fs_codec_getter(prototype, 3, 4, new_function(scope, fs_codec_encoder_encoding, null));
+            fs_codec_method(prototype, 5, new_function(scope, fs_codec_encoder_encode, null), 0);
+            fs_codec_method(prototype, 6, new_function(scope, fs_codec_encoder_encode_into, null), 2);
+        }
+        struct FsCodecDecoder {
+            encoding: i32,
+            fatal: i32,
+            ignore_bom: i32,
+            bom_seen: mut i32,
+            streaming: mut i32,
+            needed: mut i32,
+            seen: mut i32,
+            code: mut i32,
+            lower: mut i32,
+            upper: mut i32,
+            pending_byte: mut i32,
+            pending_high: mut i32,
+            delegate: anyref,
+            name: anyref,
+        }
+        fn fs_codec_decoder_this(this: anyref) -> FsCodecDecoder {
+            if ref_test!(this, Object) {
+                let value: anyref = (this as Object).value;
+                if ref_test!(value, FsCodecDecoder) { return value as FsCodecDecoder; }
+            }
+            fs_codec_error(0);
+            return (this as Object).value as FsCodecDecoder;
+        }
+        fn fs_codec_options(options: anyref) {
+            if !is_null_or_undefined(options) && !is_object(options) { fs_codec_error(0); }
+        }
+        fn fs_codec_option(options: anyref, name: i32) -> i32 {
+            if is_null_or_undefined(options) { return 0; }
+            return cast_ref_to_i32_bool(get_property_value(options, name));
+        }
+        fn fs_codec_label_space(code: i32) -> i32 {
+            return code == 9 || code == 10 || code == 12 || code == 13 || code == 32;
+        }
+        fn fs_codec_label(label: anyref) -> String {
+            let text: String = ToString(label);
+            let start: i32 = 0;
+            let end: i32 = text.length;
+            while start < end {
+                if !fs_codec_label_space(fs_string_code(text, start)) { break; }
+                start += 1;
+            }
+            while end > start {
+                if !fs_codec_label_space(fs_string_code(text, end - 1)) { break; }
+                end -= 1;
+            }
+            let bytes: StringChars = [0; end - start];
+            let at: i32 = start;
+            while at < end {
+                let code: i32 = fs_string_code(text, at);
+                if code >= 65 && code <= 90 { code += 32; }
+                bytes[at - start] = code;
+                at += 1;
+            }
+            return fs_string_wrap(bytes, end - start, 0);
+        }
+        fn fs_codec_label_is(text: String, index: i32) -> i32 {
+            return fs_base64_matches_option_literal(text, fs_codec_text(index), fs_codec_text_length(index));
+        }
+        fn fs_codec_text_length(index: i32) -> i32 { return 0; }
+        fn fs_codec_decoder_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { fs_codec_error(0); }
+            let prototype: anyref = fs_binary_prototype(meta, global_object_prototype);
+            let label: anyref = first_argument_or_null(arguments);
+            let options: anyref = second_argument_or_null(arguments);
+            let encoding: i32 = 0;
+            let delegate: anyref = null;
+            let name: anyref = null;
+            if !ref_test!(label, null) {
+                let normalized: String = fs_codec_label(label);
+                let found: i32 = fs_codec_label_is(normalized, 2);
+                let index: i32 = 17;
+                while !found && index < 22 { found = fs_codec_label_is(normalized, index); index += 1; }
+                if !found {
+                    index = 22;
+                    while !found && index < 29 { found = fs_codec_label_is(normalized, index); index += 1; }
+                    if found { encoding = 1; }
+                    else {
+                        // Optional guest factory, looked up only for labels the
+                        // built-in doesn't implement. It owns legacy state and
+                        // options conversion; native UTF paths never consult it.
+                        let namespace: anyref = get_variable(global_scope as Scope, data!("JAWSM"));
+                        let hook: anyref = get_property_value(namespace, fs_codec_text(29));
+                        if !ref_test!(hook, Function) { fs_codec_error(1); }
+                        delegate = call_function(hook, namespace, create_arguments_2(normalized, options), null);
+                        if !is_object(delegate) { fs_codec_error(1); }
+                        name = ToString(get_property_value(delegate, fs_codec_text(3)));
+                        encoding = -1;
+                    }
+                }
+            }
+            let fatal: i32 = 0;
+            let ignore: i32 = 0;
+            if encoding < 0 {
+                fatal = cast_ref_to_i32_bool(get_property_value(delegate, fs_codec_text(11)));
+                ignore = cast_ref_to_i32_bool(get_property_value(delegate, fs_codec_text(13)));
+            } else {
+                fs_codec_options(options);
+                fatal = fs_codec_option(options, fs_codec_text(11));
+                ignore = fs_codec_option(options, fs_codec_text(13));
+            }
+            return fs_new_object(prototype, FsCodecDecoder {
+                encoding: encoding, fatal: fatal, ignore_bom: ignore, bom_seen: 0,
+                streaming: 0, needed: 0, seen: 0, code: 0, lower: 128, upper: 191,
+                pending_byte: -1, pending_high: 0, delegate: delegate, name: name
+            });
+        }
+        fn fs_codec_decoder_encoding(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: FsCodecDecoder = fs_codec_decoder_this(this);
+            if state.encoding < 0 { return state.name; }
+            return fs_codec_encoding_name(state.encoding);
+        }
+        fn fs_codec_decoder_fatal(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_codec_decoder_this(this).fatal);
+        }
+        fn fs_codec_decoder_ignore_bom(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_codec_decoder_this(this).ignore_bom);
+        }
+        fn fs_codec_decoder_reset(state: FsCodecDecoder) {
+            state.needed = 0; state.seen = 0; state.code = 0;
+            state.lower = 128; state.upper = 191;
+            state.bom_seen = 0; state.pending_byte = -1; state.pending_high = 0;
+        }
+        fn fs_codec_decoder_fail(state: FsCodecDecoder) {
+            state.needed = 0; state.seen = 0; state.code = 0;
+            state.lower = 128; state.upper = 191;
+            // A failed call returns no output; retain the BOM state from the
+            // previous successful serialization, not this discarded prefix.
+            state.pending_byte = -1; state.pending_high = 0;
+            fs_codec_error(0);
+        }
+        fn fs_codec_ascii_prefix(storage: anyref, offset: i32, length: i32) -> i32 {
+            let at: i32 = 0;
+            if ref_test!(storage, LinearBytes) {
+                let address: i32 = (storage as LinearBytes).address + offset;
+                while at <= length - 4 {
+                    if (memory::<i32>[address + at] & (-2139062144)) != 0 { break; }
+                    at += 4;
+                }
+                while at < length {
+                    if (memory::<i8>[address + at] & 128) != 0 { break; }
+                    at += 1;
+                }
+            } else {
+                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
+                while at <= length - 8 {
+                    let from: i32 = offset + at;
+                    let bits: i32 = bytes[from] | bytes[from + 1] | bytes[from + 2] | bytes[from + 3] |
+                        bytes[from + 4] | bytes[from + 5] | bytes[from + 6] | bytes[from + 7];
+                    if bits >= 128 { break; }
+                    at += 8;
+                }
+                while at < length { if bytes[offset + at] >= 128 { break; } at += 1; }
+            }
+            return at;
+        }
+        // A validated whole-scalar fast path. It commits state only on success;
+        // malformed/truncated input falls back to the exact streaming machine.
+        fn fs_codec_decode_utf8_valid(state: FsCodecDecoder, storage: anyref, offset: i32, length: i32) -> anyref {
+            let linear: i32 = ref_test!(storage, LinearBytes);
+            let address: i32 = 0;
+            let input: ArrayBufferBytes = fs_empty_binary_bytes;
+            if linear { address = (storage as LinearBytes).address + offset; }
+            else { input = storage as ArrayBufferBytes; }
+            let output: StringChars = [0; length];
+            let at: i32 = 0;
+            let written: i32 = 0;
+            let largest: i32 = 0;
+            let bom_seen: i32 = state.bom_seen;
+            while at < length {
+                let a: i32 = 0;
+                if linear { a = memory::<i8>[address + at] & 255; } else { a = input[offset + at]; }
+                let point: i32 = a;
+                if a < 128 { at += 1; }
+                else if a >= 0xc2 && a < 0xe0 {
+                    if length - at < 2 { return null; }
+                    let b: i32 = 0;
+                    if linear { b = memory::<i8>[address + at + 1] & 255; }
+                    else { b = input[offset + at + 1]; }
+                    if (b & 0xc0) != 0x80 { return null; }
+                    point = ((a & 31) << 6) | (b & 63);
+                    at += 2;
+                } else if a >= 0xe0 && a < 0xf0 {
+                    if length - at < 3 { return null; }
+                    let b: i32 = 0;
+                    let c: i32 = 0;
+                    if linear {
+                        b = memory::<i8>[address + at + 1] & 255;
+                        c = memory::<i8>[address + at + 2] & 255;
+                    } else {
+                        b = input[offset + at + 1]; c = input[offset + at + 2];
+                    }
+                    if (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 { return null; }
+                    point = ((a & 15) << 12) | ((b & 63) << 6) | (c & 63);
+                    if point < 0x800 || (point >= 0xd800 && point <= 0xdfff) { return null; }
+                    at += 3;
+                } else if a >= 0xf0 && a <= 0xf4 {
+                    if length - at < 4 { return null; }
+                    let b: i32 = 0;
+                    let c: i32 = 0;
+                    let d: i32 = 0;
+                    if linear {
+                        b = memory::<i8>[address + at + 1] & 255;
+                        c = memory::<i8>[address + at + 2] & 255;
+                        d = memory::<i8>[address + at + 3] & 255;
+                    } else {
+                        b = input[offset + at + 1]; c = input[offset + at + 2]; d = input[offset + at + 3];
+                    }
+                    if (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 || (d & 0xc0) != 0x80 { return null; }
+                    point = ((a & 7) << 18) | ((b & 63) << 12) | ((c & 63) << 6) | (d & 63);
+                    if point < 0x10000 || point > 0x10ffff { return null; }
+                    at += 4;
+                } else { return null; }
+                let emit: i32 = 1;
+                if !bom_seen {
+                    bom_seen = 1;
+                    if !state.ignore_bom && point == 0xfeff { emit = 0; }
+                }
+                if emit {
+                    if point > largest { largest = point; }
+                    if point > 0xffff {
+                        output[written] = 0xd800 | ((point - 0x10000) >> 10);
+                        written += 1; point = 0xdc00 | ((point - 0x10000) & 1023);
+                    }
+                    output[written] = point; written += 1;
+                }
+            }
+            state.bom_seen = bom_seen;
+            if written == 0 { return create_empty_string(); }
+            if largest < 256 {
+                let bytes: StringBytes = [0; written];
+                let i: i32 = 0;
+                while i < written { bytes[i] = output[i]; i += 1; }
+                return fs_string_wrap(bytes, written, largest < 128);
+            }
+            if written < length - length / 4 {
+                let exact: StringChars = [0; written];
+                array_copy(StringChars, StringChars, exact, 0, output, 0, written);
+                output = exact;
+            }
+            return fs_string_wrap(output, written, 0);
+        }
+        // UTF-8 decoder from the Encoding Standard. Invalid continuation bytes
+        // are restored to the input: each maximal subpart yields one U+FFFD.
+        fn fs_codec_decode_utf8(state: FsCodecDecoder, storage: anyref, offset: i32, length: i32, stream: i32) -> String {
+            let linear: i32 = ref_test!(storage, LinearBytes);
+            let address: i32 = 0;
+            let input: ArrayBufferBytes = fs_empty_binary_bytes;
+            if linear { address = (storage as LinearBytes).address + offset; }
+            else { input = storage as ArrayBufferBytes; }
+            let needed: i32 = state.needed;
+            let seen: i32 = state.seen;
+            let code: i32 = state.code;
+            let lower: i32 = state.lower;
+            let upper: i32 = state.upper;
+            let bom_seen: i32 = state.bom_seen;
+            let at: i32 = 0;
+            // The whole ASCII run becomes a one-byte string by bulk copy.
+            if needed == 0 {
+                at = fs_codec_ascii_prefix(storage, offset, length);
+                if at == length {
+                    if length == 0 { return create_empty_string(); }
+                    let ascii: StringBytes = [0; length];
+                    if linear {
+                        let i: i32 = 0;
+                        while i < length { ascii[i] = (memory::<i8>[address + i] & 255); i += 1; }
+                    } else { array_copy(StringBytes, ArrayBufferBytes, ascii, 0, input, offset, length); }
+                    state.bom_seen = 1;
+                    return fs_string_wrap(ascii, length, 1);
+                }
+            }
+            if needed == 0 {
+                let fast: anyref = fs_codec_decode_utf8_valid(state, storage, offset, length);
+                if !ref_test!(fast, null) { return fast as String; }
+            }
+            let capacity: i32 = length + 2;
+            if capacity < length { fs_codec_error(1); }
+            let narrow: StringBytes = [0; capacity];
+            let wide: StringChars = fs_codec_empty_chars;
+            let width: i32 = 0;
+            let written: i32 = 0;
+            let largest: i32 = 0;
+            // Preserve the scanned ASCII prefix without decoding it again.
+            if at != 0 {
+                if linear {
+                    let prefix: i32 = 0;
+                    while prefix < at { narrow[prefix] = (memory::<i8>[address + prefix] & 255); prefix += 1; }
+                } else { array_copy(StringBytes, ArrayBufferBytes, narrow, 0, input, offset, at); }
+                written = at; largest = 127; bom_seen = 1;
+            }
+            while at < length || (!stream && needed != 0) {
+                let point: i32 = -1;
+                if at == length {
+                    needed = 0; seen = 0; code = 0; lower = 128; upper = 191;
+                    if state.fatal { fs_codec_decoder_fail(state); }
+                    point = 0xfffd;
+                } else {
+                    let byte: i32 = 0;
+                    if linear { byte = (memory::<i8>[address + at] & 255); } else { byte = input[offset + at]; }
+                    if needed == 0 {
+                        at += 1;
+                        if byte < 128 { point = byte; }
+                        else if byte >= 0xc2 && byte <= 0xdf { needed = 1; code = byte & 31; }
+                        else if byte >= 0xe0 && byte <= 0xef {
+                            needed = 2; code = byte & 15;
+                            if byte == 0xe0 { lower = 0xa0; }
+                            if byte == 0xed { upper = 0x9f; }
+                        } else if byte >= 0xf0 && byte <= 0xf4 {
+                            needed = 3; code = byte & 7;
+                            if byte == 0xf0 { lower = 0x90; }
+                            if byte == 0xf4 { upper = 0x8f; }
+                        } else {
+                            if state.fatal { fs_codec_decoder_fail(state); }
+                            point = 0xfffd;
+                        }
+                    } else if byte < lower || byte > upper {
+                        needed = 0; seen = 0; code = 0; lower = 128; upper = 191;
+                        if state.fatal { fs_codec_decoder_fail(state); }
+                        point = 0xfffd;
+                    } else {
+                        at += 1; lower = 128; upper = 191;
+                        code = (code << 6) | (byte & 63); seen += 1;
+                        if seen == needed { point = code; needed = 0; seen = 0; code = 0; }
+                    }
+                }
+                if point >= 0 {
+                    let emit: i32 = 1;
+                    if !bom_seen {
+                        bom_seen = 1;
+                        if !state.ignore_bom && point == 0xfeff { emit = 0; }
+                    }
+                    if emit {
+                        if point > largest { largest = point; }
+                        if width == 0 && point > 255 {
+                            wide = [0; capacity];
+                            let copy: i32 = 0;
+                            while copy < written { wide[copy] = narrow[copy]; copy += 1; }
+                            width = 1;
+                        }
+                        if width {
+                            if point > 0xffff {
+                                wide[written] = 0xd800 | ((point - 0x10000) >> 10);
+                                written += 1; point = 0xdc00 | ((point - 0x10000) & 1023);
+                            }
+                            wide[written] = point;
+                        } else { narrow[written] = point; }
+                        written += 1;
+                    }
+                }
+            }
+            state.needed = needed; state.seen = seen; state.code = code;
+            state.lower = lower; state.upper = upper; state.bom_seen = bom_seen;
+            if written == 0 { return create_empty_string(); }
+            // Don't let a tiny decoded prefix retain a large scratch buffer.
+            if width {
+                if written < capacity / 2 {
+                    let exact: StringChars = [0; written];
+                    array_copy(StringChars, StringChars, exact, 0, wide, 0, written);
+                    wide = exact;
+                }
+                return fs_string_wrap(wide, written, 0);
+            }
+            if written < capacity / 2 {
+                let exact_bytes: StringBytes = [0; written];
+                array_copy(StringBytes, StringBytes, exact_bytes, 0, narrow, 0, written);
+                narrow = exact_bytes;
+            }
+            return fs_string_wrap(narrow, written, largest < 128);
+        }
+        // UTF-16LE shares streaming/BOM/error policy but keeps at most one
+        // unmatched byte and one leading surrogate between calls.
+        fn fs_codec_decode_utf16(state: FsCodecDecoder, storage: anyref, offset: i32, length: i32, stream: i32) -> String {
+            let linear: i32 = ref_test!(storage, LinearBytes);
+            let address: i32 = 0;
+            let input: ArrayBufferBytes = fs_empty_binary_bytes;
+            if linear { address = (storage as LinearBytes).address + offset; }
+            else { input = storage as ArrayBufferBytes; }
+            if length == 0 && state.pending_byte < 0 && state.pending_high == 0 { return create_empty_string(); }
+            let output: StringChars = [0; length / 2 + 2];
+            let at: i32 = 0;
+            let written: i32 = 0;
+            let pending: i32 = state.pending_byte;
+            let high: i32 = state.pending_high;
+            let bom_seen: i32 = state.bom_seen;
+            let largest: i32 = 0;
+            while at < length || (!stream && (pending >= 0 || high != 0)) {
+                let point: i32 = -1;
+                if at == length {
+                    pending = -1; high = 0;
+                    if state.fatal { state.pending_byte = -1; state.pending_high = 0; fs_codec_decoder_fail(state); }
+                    point = 0xfffd;
+                } else {
+                    let lo: i32 = pending;
+                    if lo < 0 {
+                        if linear { lo = memory::<i8>[address + at] & 255; }
+                        else { lo = input[offset + at]; }
+                        at += 1;
+                        if at == length { pending = lo; continue; }
+                    }
+                    let hi: i32 = 0;
+                    if linear { hi = memory::<i8>[address + at] & 255; }
+                    else { hi = input[offset + at]; }
+                    at += 1; pending = -1;
+                    let unit: i32 = lo | (hi << 8);
+                    if high != 0 {
+                        if unit >= 0xdc00 && unit <= 0xdfff {
+                            output[written] = high; written += 1;
+                            point = unit; high = 0;
+                        } else {
+                            high = 0;
+                            if state.fatal { state.pending_high = 0; state.pending_byte = -1; fs_codec_decoder_fail(state); }
+                            output[written] = 0xfffd; written += 1; largest = 0xfffd; bom_seen = 1;
+                        }
+                    }
+                    if point < 0 {
+                        if unit >= 0xd800 && unit <= 0xdbff { high = unit; }
+                        else if unit >= 0xdc00 && unit <= 0xdfff {
+                            if state.fatal { fs_codec_decoder_fail(state); }
+                            point = 0xfffd;
+                        } else { point = unit; }
+                    }
+                }
+                if point >= 0 {
+                    let emit: i32 = 1;
+                    if !bom_seen {
+                        bom_seen = 1;
+                        if !state.ignore_bom && point == 0xfeff { emit = 0; }
+                    }
+                    if emit { output[written] = point; written += 1; if point > largest { largest = point; } }
+                }
+            }
+            state.pending_byte = pending; state.pending_high = high; state.bom_seen = bom_seen;
+            if written == 0 { return create_empty_string(); }
+            if largest < 256 {
+                let narrow: StringBytes = [0; written];
+                let copy: i32 = 0;
+                while copy < written { narrow[copy] = output[copy]; copy += 1; }
+                return fs_string_wrap(narrow, written, largest < 128);
+            }
+            return fs_string_wrap(output, written, 0);
+        }
+        // Decode only the requested range of wide GC storage. Reading a tiny
+        // view must not materialize/retain a byte copy of its entire buffer.
+        fn fs_codec_wide_bytes(storage: anyref, offset: i32, length: i32) -> ArrayBufferBytes {
+            let bytes: ArrayBufferBytes = [0; length];
+            let i: i32 = 0;
+            if ref_test!(storage, I64Array) {
+                let words: I64Array = storage as I64Array;
+                while i < length {
+                    let at: i32 = offset + i;
+                    bytes[i] = (words[at >> 3] >> (((at & 7) * 8) as i64)) as i32;
+                    i += 1;
+                }
+            } else {
+                let words32: I32Array = storage as I32Array;
+                while i < length {
+                    let at: i32 = offset + i;
+                    bytes[i] = words32[at >> 2] >> ((at & 3) * 8);
+                    i += 1;
+                }
+            }
+            return bytes;
+        }
+        fn fs_codec_decoder_decode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: FsCodecDecoder = fs_codec_decoder_this(this);
+            if state.encoding < 0 {
+                return call_function(get_property_value(state.delegate, fs_codec_text(10)), state.delegate, arguments, null);
+            }
+            let source: anyref = first_argument_or_null(arguments);
+            let options: anyref = second_argument_or_null(arguments);
+            fs_codec_options(options);
+            let stream: i32 = fs_codec_option(options, fs_codec_text(15));
+            let buffer: anyref = null;
+            let offset: i32 = 0;
+            let length: i32 = 0;
+            let storage: anyref = fs_empty_binary_bytes;
+            if !ref_test!(source, null) {
+                if !ref_test!(source, Object) { fs_codec_error(0); }
+                let value: anyref = (source as Object).value;
+                if ref_test!(value, ArrayBufferRecord) {
+                    buffer = source;
+                    let record: ArrayBufferRecord = value as ArrayBufferRecord;
+                    if !record.detached { length = fs_buffer_byte_length(record); }
+                } else if ref_test!(value, Uint8ArrayRecord) {
+                    let view: Uint8ArrayRecord = value as Uint8ArrayRecord;
+                    buffer = view.buffer; offset = view.byte_offset;
+                    let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                    if record.detached != 1 {
+                        let size: i32 = 0;
+                        if record.detached == 2 { size = fs_shared_byte_length(fs_shared_record(view.buffer)); }
+                        else { size = fs_buffer_byte_length(record); }
+                        if offset <= size {
+                            if (view.length_tracking & 1) != 0 {
+                                length = size - offset;
+                                if (view.length_tracking & 8) == 0 {
+                                    let width: i32 = fs_uint8array_element_size(view);
+                                    length = (length / width) * width;
+                                }
+                            } else if view.byte_length <= size - offset { length = view.byte_length; }
+                        }
+                    }
+                } else if ref_test!(value, SharedArrayBufferRecord) {
+                    buffer = source; length = fs_shared_byte_length(value as SharedArrayBufferRecord);
+                } else { fs_codec_error(0); }
+            }
+            // Read the input after options conversion, which can resize/detach it.
+            if !ref_test!(buffer, null) && length > 0 {
+                let record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
+                if record.detached == 1 { length = 0; }
+                else if record.detached == 2 {
+                    let bytes: ArrayBufferBytes = [0; length];
+                    fs_shared_copy(0, bytes, 0, fs_shared_record(buffer).base + offset, length);
+                    storage = bytes; offset = 0;
+                } else {
+                    let available: i32 = fs_buffer_byte_length(record);
+                    if offset > available || length > available - offset { length = 0; }
+                    storage = record.storage;
+                    if ref_test!(storage, ExternalBytes) {
+                        let snapshot: ArrayBufferBytes = [0; length];
+                        fs_external_call_read((storage as ExternalBytes).base, snapshot, 0, offset, length);
+                        storage = snapshot; offset = 0;
+                    } else if !ref_test!(storage, LinearBytes) && !ref_test!(storage, ArrayBufferBytes) {
+                        storage = fs_codec_wide_bytes(storage, offset, length); offset = 0;
+                    }
+                }
+            }
+            if length == 0 { offset = 0; storage = fs_empty_binary_bytes; }
+            if !state.streaming { fs_codec_decoder_reset(state); }
+            state.streaming = stream;
+            if state.encoding == 1 { return fs_codec_decode_utf16(state, storage, offset, length, stream); }
+            return fs_codec_decode_utf8(state, storage, offset, length, stream);
+        }
+        fn fs_codec_install_decoder() {
+            let scope: Scope = global_scope as Scope;
+            let prototype: Object = fs_codec_prototype(new_function(scope, fs_codec_decoder_constructor, null), 1);
+            fs_codec_method(prototype, 10, new_function(scope, fs_codec_decoder_decode, null), 0);
+            fs_codec_getter(prototype, 3, 4, new_function(scope, fs_codec_decoder_encoding, null));
+            fs_codec_getter(prototype, 11, 12, new_function(scope, fs_codec_decoder_fatal, null));
+            fs_codec_getter(prototype, 13, 14, new_function(scope, fs_codec_decoder_ignore_bom, null));
         }
     };
     add_decimal_table(&mut module);

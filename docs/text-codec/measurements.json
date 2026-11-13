@@ -1,0 +1,1970 @@
+{
+  "implementation_commit": "ffee38ba596b203613eba4b906da5aeea878be46",
+  "baseline_commit": "5524de0546cf3d3a620842078f780c4ca0d2572e",
+  "profile": "test262",
+  "cpu": 16,
+  "microbench": [
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 83.61623875,
+          "ns_per_unit": 4.0625,
+          "counts": [
+            33976428,
+            301548392
+          ]
+        },
+        {
+          "instructions_per_unit": 83.6156440625,
+          "ns_per_unit": 4.0625,
+          "counts": [
+            33971598,
+            301541659
+          ]
+        },
+        {
+          "instructions_per_unit": 83.61085,
+          "ns_per_unit": 4.6875,
+          "counts": [
+            33990638,
+            301545358
+          ]
+        }
+      ],
+      "load": "17.19 7.70 5.92 8/5140 3522864"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 172.71004375,
+          "ns_per_unit": 13.4375,
+          "counts": [
+            33883203,
+            586555343
+          ]
+        },
+        {
+          "instructions_per_unit": 172.7076003125,
+          "ns_per_unit": 7.8125,
+          "counts": [
+            33888501,
+            586552822
+          ]
+        },
+        {
+          "instructions_per_unit": 172.7018384375,
+          "ns_per_unit": 12.1875,
+          "counts": [
+            33890247,
+            586536130
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 31/5077 3523178"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 252.2527559375,
+          "ns_per_unit": 12.8125,
+          "counts": [
+            128795924,
+            936004743
+          ]
+        },
+        {
+          "instructions_per_unit": 251.1725453125,
+          "ns_per_unit": 22.1875,
+          "counts": [
+            142918989,
+            946671134
+          ]
+        },
+        {
+          "instructions_per_unit": 249.4751084375,
+          "ns_per_unit": 12.5,
+          "counts": [
+            135841561,
+            934161908
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 8/5088 3523259"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 113.3604446875,
+          "ns_per_unit": 5.625,
+          "counts": [
+            33988789,
+            396742212
+          ]
+        },
+        {
+          "instructions_per_unit": 113.364029375,
+          "ns_per_unit": 5.3125,
+          "counts": [
+            33984453,
+            396749347
+          ]
+        },
+        {
+          "instructions_per_unit": 113.3666190625,
+          "ns_per_unit": 7.1875,
+          "counts": [
+            33974517,
+            396747698
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 8/5088 3523363"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 215.0004703125,
+          "ns_per_unit": 17.1875,
+          "counts": [
+            33893370,
+            721894875
+          ]
+        },
+        {
+          "instructions_per_unit": 214.9961290625,
+          "ns_per_unit": 17.5,
+          "counts": [
+            33893117,
+            721880730
+          ]
+        },
+        {
+          "instructions_per_unit": 215.0062821875,
+          "ns_per_unit": 13.75,
+          "counts": [
+            33885006,
+            721905109
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 31/5085 3523414"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 55.8825725,
+          "ns_per_unit": 4.375,
+          "counts": [
+            126758978,
+            305583210
+          ]
+        },
+        {
+          "instructions_per_unit": 57.3579453125,
+          "ns_per_unit": 4.0625,
+          "counts": [
+            128881051,
+            312426476
+          ]
+        },
+        {
+          "instructions_per_unit": 58.4347259375,
+          "ns_per_unit": 5.625,
+          "counts": [
+            127504970,
+            314496093
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 29/5086 3523485"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 93.7178140625,
+          "ns_per_unit": 8.125,
+          "counts": [
+            33983792,
+            333880797
+          ]
+        },
+        {
+          "instructions_per_unit": 93.7265725,
+          "ns_per_unit": 8.125,
+          "counts": [
+            33971379,
+            333896411
+          ]
+        },
+        {
+          "instructions_per_unit": 93.7192840625,
+          "ns_per_unit": 5.9375,
+          "counts": [
+            33983283,
+            333884992
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 32/5092 3523594"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 191.4860171875,
+          "ns_per_unit": 8.75,
+          "counts": [
+            33880904,
+            646636159
+          ]
+        },
+        {
+          "instructions_per_unit": 191.4867265625,
+          "ns_per_unit": 8.4375,
+          "counts": [
+            33887749,
+            646645274
+          ]
+        },
+        {
+          "instructions_per_unit": 191.48461875,
+          "ns_per_unit": 8.4375,
+          "counts": [
+            33888369,
+            646639149
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 4/5093 3523629"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 91.2031946875,
+          "ns_per_unit": 5.0,
+          "counts": [
+            131244010,
+            423094233
+          ]
+        },
+        {
+          "instructions_per_unit": 85.6339290625,
+          "ns_per_unit": 4.6875,
+          "counts": [
+            125218590,
+            399247163
+          ]
+        },
+        {
+          "instructions_per_unit": 105.161765625,
+          "ns_per_unit": 5.3125,
+          "counts": [
+            131896664,
+            468414314
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 3/5051 3523694"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 160.372369375,
+          "ns_per_unit": 8.75,
+          "counts": [
+            34054492,
+            547246074
+          ]
+        },
+        {
+          "instructions_per_unit": 160.3702234375,
+          "ns_per_unit": 6.5625,
+          "counts": [
+            34062876,
+            547247591
+          ]
+        },
+        {
+          "instructions_per_unit": 160.37278125,
+          "ns_per_unit": 6.875,
+          "counts": [
+            34056991,
+            547249891
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 3/5051 3523797"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 249.466956875,
+          "ns_per_unit": 10.0,
+          "counts": [
+            33971866,
+            832266128
+          ]
+        },
+        {
+          "instructions_per_unit": 249.46529625,
+          "ns_per_unit": 10.3125,
+          "counts": [
+            33967611,
+            832256559
+          ]
+        },
+        {
+          "instructions_per_unit": 249.4672628125,
+          "ns_per_unit": 10.625,
+          "counts": [
+            33971580,
+            832266821
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 4/5053 3523833"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 287.159146875,
+          "ns_per_unit": 13.4375,
+          "counts": [
+            127598159,
+            1046507429
+          ]
+        },
+        {
+          "instructions_per_unit": 287.80487625,
+          "ns_per_unit": 13.75,
+          "counts": [
+            126284568,
+            1047260172
+          ]
+        },
+        {
+          "instructions_per_unit": 288.8489596875,
+          "ns_per_unit": 13.125,
+          "counts": [
+            127710682,
+            1052027353
+          ]
+        }
+      ],
+      "load": "17.17 7.85 5.98 4/5053 3523900"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 167.487491875,
+          "ns_per_unit": 7.1875,
+          "counts": [
+            34077693,
+            570037667
+          ]
+        },
+        {
+          "instructions_per_unit": 167.49183625,
+          "ns_per_unit": 7.1875,
+          "counts": [
+            34073386,
+            570047262
+          ]
+        },
+        {
+          "instructions_per_unit": 167.4916134375,
+          "ns_per_unit": 9.375,
+          "counts": [
+            34075911,
+            570049074
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 30/5052 3524007"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 269.11559625,
+          "ns_per_unit": 17.8125,
+          "counts": [
+            33990783,
+            895160691
+          ]
+        },
+        {
+          "instructions_per_unit": 269.1203646875,
+          "ns_per_unit": 11.5625,
+          "counts": [
+            33987004,
+            895172171
+          ]
+        },
+        {
+          "instructions_per_unit": 269.1172134375,
+          "ns_per_unit": 11.25,
+          "counts": [
+            33986606,
+            895161689
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 4/5052 3524099"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 84.5915503125,
+          "ns_per_unit": 3.75,
+          "counts": [
+            132932705,
+            403625666
+          ]
+        },
+        {
+          "instructions_per_unit": 79.799839375,
+          "ns_per_unit": 3.75,
+          "counts": [
+            128952778,
+            384312264
+          ]
+        },
+        {
+          "instructions_per_unit": 81.8279534375,
+          "ns_per_unit": 3.75,
+          "counts": [
+            129109608,
+            390959059
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 4/5053 3524162"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 167.7374440625,
+          "ns_per_unit": 7.1875,
+          "counts": [
+            34067693,
+            570827514
+          ]
+        },
+        {
+          "instructions_per_unit": 167.73534625,
+          "ns_per_unit": 7.1875,
+          "counts": [
+            34071301,
+            570824409
+          ]
+        },
+        {
+          "instructions_per_unit": 167.73972125,
+          "ns_per_unit": 13.4375,
+          "counts": [
+            34065323,
+            570832431
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 30/5047 3524267"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 265.5148371875,
+          "ns_per_unit": 11.5625,
+          "counts": [
+            33977922,
+            883625401
+          ]
+        },
+        {
+          "instructions_per_unit": 265.51378,
+          "ns_per_unit": 14.0625,
+          "counts": [
+            33972424,
+            883616520
+          ]
+        },
+        {
+          "instructions_per_unit": 265.51196375,
+          "ns_per_unit": 13.75,
+          "counts": [
+            33979200,
+            883617484
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 6/5049 3524304"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 16,
+      "iterations": 200000,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 192.2913853125,
+          "ns_per_unit": 8.4375,
+          "counts": [
+            128939243,
+            744271676
+          ]
+        },
+        {
+          "instructions_per_unit": 192.889445,
+          "ns_per_unit": 8.75,
+          "counts": [
+            124950058,
+            742196282
+          ]
+        },
+        {
+          "instructions_per_unit": 195.4505909375,
+          "ns_per_unit": 8.75,
+          "counts": [
+            126392698,
+            751834589
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 4/5049 3524375"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 1.5469191074371338,
+          "ns_per_unit": 0.11920928955078125,
+          "counts": [
+            33968809,
+            85874801
+          ]
+        },
+        {
+          "instructions_per_unit": 1.5472550690174103,
+          "ns_per_unit": 0.14901161193847656,
+          "counts": [
+            33970486,
+            85887751
+          ]
+        },
+        {
+          "instructions_per_unit": 1.547652244567871,
+          "ns_per_unit": 0.2086162567138672,
+          "counts": [
+            33960604,
+            85891196
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 29/5048 3524477"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 2.940821349620819,
+          "ns_per_unit": 0.32782554626464844,
+          "counts": [
+            33884754,
+            132562344
+          ]
+        },
+        {
+          "instructions_per_unit": 2.940255045890808,
+          "ns_per_unit": 0.17881393432617188,
+          "counts": [
+            33886135,
+            132544723
+          ]
+        },
+        {
+          "instructions_per_unit": 2.9415566325187683,
+          "ns_per_unit": 0.17881393432617188,
+          "counts": [
+            33881092,
+            132583354
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 4/5040 3524511"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 21.25592404603958,
+          "ns_per_unit": 1.0132789611816406,
+          "counts": [
+            133015272,
+            846245730
+          ]
+        },
+        {
+          "instructions_per_unit": 21.31475991010666,
+          "ns_per_unit": 0.9834766387939453,
+          "counts": [
+            128362269,
+            843566931
+          ]
+        },
+        {
+          "instructions_per_unit": 21.076332837343216,
+          "ns_per_unit": 1.043081283569336,
+          "counts": [
+            135518549,
+            842722926
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 4/5036 3524583"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 1.899770975112915,
+          "ns_per_unit": 0.11920928955078125,
+          "counts": [
+            33972435,
+            97718171
+          ]
+        },
+        {
+          "instructions_per_unit": 1.8998515605926514,
+          "ns_per_unit": 0.14901161193847656,
+          "counts": [
+            33974314,
+            97722754
+          ]
+        },
+        {
+          "instructions_per_unit": 1.89918252825737,
+          "ns_per_unit": 0.14901161193847656,
+          "counts": [
+            33976743,
+            97702734
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 3/5032 3524687"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 3.487221211194992,
+          "ns_per_unit": 0.2086162567138672,
+          "counts": [
+            33890682,
+            150902409
+          ]
+        },
+        {
+          "instructions_per_unit": 3.4879046380519867,
+          "ns_per_unit": 0.35762786865234375,
+          "counts": [
+            33888153,
+            150922812
+          ]
+        },
+        {
+          "instructions_per_unit": 3.4876138865947723,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            33901844,
+            150926747
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 29/5031 3524721"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 12.466570734977722,
+          "ns_per_unit": 0.5364418029785156,
+          "counts": [
+            128340892,
+            546649592
+          ]
+        },
+        {
+          "instructions_per_unit": 11.87124165892601,
+          "ns_per_unit": 0.5066394805908203,
+          "counts": [
+            138484571,
+            536817342
+          ]
+        },
+        {
+          "instructions_per_unit": 12.09031093120575,
+          "ns_per_unit": 0.5066394805908203,
+          "counts": [
+            129083505,
+            534767021
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 3/5025 3524784"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 8.965867906808853,
+          "ns_per_unit": 0.4172325134277344,
+          "counts": [
+            33967183,
+            334811788
+          ]
+        },
+        {
+          "instructions_per_unit": 8.966092556715012,
+          "ns_per_unit": 0.4172325134277344,
+          "counts": [
+            33965737,
+            334817880
+          ]
+        },
+        {
+          "instructions_per_unit": 8.965869158506393,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            33971274,
+            334815921
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 3/5031 3524893"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 10.495762944221497,
+          "ns_per_unit": 0.5662441253662109,
+          "counts": [
+            33890878,
+            386070242
+          ]
+        },
+        {
+          "instructions_per_unit": 10.495666950941086,
+          "ns_per_unit": 0.4470348358154297,
+          "counts": [
+            33885740,
+            386061883
+          ]
+        },
+        {
+          "instructions_per_unit": 10.495385974645615,
+          "ns_per_unit": 0.476837158203125,
+          "counts": [
+            33895859,
+            386062574
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 3/5030 3524927"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 4.466902136802673,
+          "ns_per_unit": 0.2682209014892578,
+          "counts": [
+            135070899,
+            284955263
+          ]
+        },
+        {
+          "instructions_per_unit": 3.441206306219101,
+          "ns_per_unit": 0.2682209014892578,
+          "counts": [
+            125852215,
+            241319938
+          ]
+        },
+        {
+          "instructions_per_unit": 3.4048591554164886,
+          "ns_per_unit": 0.2384185791015625,
+          "counts": [
+            124578016,
+            238826131
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 5/5031 3524991"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 79.88034752011299,
+          "ns_per_unit": 2.8908252716064453,
+          "counts": [
+            34145900,
+            2714485589
+          ]
+        },
+        {
+          "instructions_per_unit": 79.88028666377068,
+          "ns_per_unit": 2.8908252716064453,
+          "counts": [
+            34144885,
+            2714482532
+          ]
+        },
+        {
+          "instructions_per_unit": 79.88033640384674,
+          "ns_per_unit": 3.039836883544922,
+          "counts": [
+            34144161,
+            2714483477
+          ]
+        }
+      ],
+      "load": "16.44 7.85 5.99 3/5028 3525115"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 81.27601370215416,
+          "ns_per_unit": 3.069639205932617,
+          "counts": [
+            34052500,
+            2761222975
+          ]
+        },
+        {
+          "instructions_per_unit": 81.27539736032486,
+          "ns_per_unit": 3.0100345611572266,
+          "counts": [
+            34053653,
+            2761203447
+          ]
+        },
+        {
+          "instructions_per_unit": 81.27540239691734,
+          "ns_per_unit": 2.950429916381836,
+          "counts": [
+            34060939,
+            2761210902
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 4/5022 3525209"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 56.38795059919357,
+          "ns_per_unit": 2.115964889526367,
+          "counts": [
+            135009671,
+            2027075325
+          ]
+        },
+        {
+          "instructions_per_unit": 56.453932762145996,
+          "ns_per_unit": 2.115964889526367,
+          "counts": [
+            128195057,
+            2022474705
+          ]
+        },
+        {
+          "instructions_per_unit": 56.46334132552147,
+          "ns_per_unit": 2.115964889526367,
+          "counts": [
+            127649833,
+            2022245180
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 7/5022 3525280"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 59.54317927360535,
+          "ns_per_unit": 2.1457672119140625,
+          "counts": [
+            34161739,
+            2032099299
+          ]
+        },
+        {
+          "instructions_per_unit": 59.54314544796944,
+          "ns_per_unit": 2.115964889526367,
+          "counts": [
+            34154874,
+            2032091299
+          ]
+        },
+        {
+          "instructions_per_unit": 59.54353800415993,
+          "ns_per_unit": 2.115964889526367,
+          "counts": [
+            34146264,
+            2032095861
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5007 3525383"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 61.131355702877045,
+          "ns_per_unit": 3.159046173095703,
+          "counts": [
+            34057477,
+            2085285395
+          ]
+        },
+        {
+          "instructions_per_unit": 61.13128158450127,
+          "ns_per_unit": 2.205371856689453,
+          "counts": [
+            34069975,
+            2085295406
+          ]
+        },
+        {
+          "instructions_per_unit": 61.13096532225609,
+          "ns_per_unit": 2.2351741790771484,
+          "counts": [
+            34078650,
+            2085293469
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5006 3525419"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 36.2834175825119,
+          "ns_per_unit": 1.1920928955078125,
+          "counts": [
+            135570320,
+            1353039788
+          ]
+        },
+        {
+          "instructions_per_unit": 36.498308807611465,
+          "ns_per_unit": 1.7881393432617188,
+          "counts": [
+            130591550,
+            1355271571
+          ]
+        },
+        {
+          "instructions_per_unit": 36.31127408146858,
+          "ns_per_unit": 1.1920928955078125,
+          "counts": [
+            136117685,
+            1354521862
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5007 3525502"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 69.36257830262184,
+          "ns_per_unit": 2.6226043701171875,
+          "counts": [
+            34149839,
+            2361571756
+          ]
+        },
+        {
+          "instructions_per_unit": 69.36228641867638,
+          "ns_per_unit": 3.427267074584961,
+          "counts": [
+            34146865,
+            2361558988
+          ]
+        },
+        {
+          "instructions_per_unit": 69.36282268166542,
+          "ns_per_unit": 2.7120113372802734,
+          "counts": [
+            34145391,
+            2361575508
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5000 3525606"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 70.90595433115959,
+          "ns_per_unit": 2.7120113372802734,
+          "counts": [
+            34057667,
+            2413266690
+          ]
+        },
+        {
+          "instructions_per_unit": 70.90555068850517,
+          "ns_per_unit": 2.7120113372802734,
+          "counts": [
+            34062287,
+            2413257766
+          ]
+        },
+        {
+          "instructions_per_unit": 70.9055603146553,
+          "ns_per_unit": 3.9339065551757812,
+          "counts": [
+            34068499,
+            2413264301
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 4/5006 3525649"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1024,
+      "iterations": 32768,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 13.143973112106323,
+          "ns_per_unit": 1.1920928955078125,
+          "counts": [
+            130698233,
+            571736785
+          ]
+        },
+        {
+          "instructions_per_unit": 12.964826136827469,
+          "ns_per_unit": 1.0132789611816406,
+          "counts": [
+            138512423,
+            573539800
+          ]
+        },
+        {
+          "instructions_per_unit": 13.268193304538727,
+          "ns_per_unit": 1.0132789611816406,
+          "counts": [
+            125691946,
+            570898636
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5007 3525714"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 11.103787079453468,
+          "ns_per_unit": 0.7897615432739258,
+          "counts": [
+            45583423,
+            790745960
+          ]
+        },
+        {
+          "instructions_per_unit": 11.103879749774933,
+          "ns_per_unit": 0.7748603820800781,
+          "counts": [
+            45580688,
+            790749444
+          ]
+        },
+        {
+          "instructions_per_unit": 11.103897675871849,
+          "ns_per_unit": 0.7748603820800781,
+          "counts": [
+            45576947,
+            790746906
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5007 3525823"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 11.105395555496216,
+          "ns_per_unit": 0.7748603820800781,
+          "counts": [
+            45481657,
+            790752137
+          ]
+        },
+        {
+          "instructions_per_unit": 11.1055206656456,
+          "ns_per_unit": 1.087784767150879,
+          "counts": [
+            45480103,
+            790758979
+          ]
+        },
+        {
+          "instructions_per_unit": 11.105155304074287,
+          "ns_per_unit": 0.908970832824707,
+          "counts": [
+            45482222,
+            790736579
+          ]
+        }
+      ],
+      "load": "17.45 8.20 6.11 3/5006 3525857"
+    },
+    {
+      "operation": "encode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 16.564247950911522,
+          "ns_per_unit": 0.9834766387939453,
+          "counts": [
+            148535322,
+            1260143185
+          ]
+        },
+        {
+          "instructions_per_unit": 16.70422327518463,
+          "ns_per_unit": 0.998377799987793,
+          "counts": [
+            144564265,
+            1265565713
+          ]
+        },
+        {
+          "instructions_per_unit": 16.694186985492706,
+          "ns_per_unit": 0.9834766387939453,
+          "counts": [
+            144663945,
+            1264991869
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 3/5007 3525980"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 11.001972779631615,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            45579581,
+            783909476
+          ]
+        },
+        {
+          "instructions_per_unit": 11.002072095870972,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            45576518,
+            783913078
+          ]
+        },
+        {
+          "instructions_per_unit": 11.001731842756271,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            45585376,
+            783899102
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 3/5007 3526082"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 11.003556668758392,
+          "ns_per_unit": 0.3725290298461914,
+          "counts": [
+            45481057,
+            783917245
+          ]
+        },
+        {
+          "instructions_per_unit": 11.003551095724106,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            45489782,
+            783925596
+          ]
+        },
+        {
+          "instructions_per_unit": 11.003370091319084,
+          "ns_per_unit": 0.4023313522338867,
+          "counts": [
+            45494852,
+            783918519
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 3/5007 3526117"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 10.983804523944855,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            145426145,
+            882536789
+          ]
+        },
+        {
+          "instructions_per_unit": 10.944542333483696,
+          "ns_per_unit": 0.38743019104003906,
+          "counts": [
+            150154577,
+            884630380
+          ]
+        },
+        {
+          "instructions_per_unit": 11.031400993466377,
+          "ns_per_unit": 0.3725290298461914,
+          "counts": [
+            150029689,
+            890334478
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 5/5008 3526180"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 17.89607425034046,
+          "ns_per_unit": 0.7748603820800781,
+          "counts": [
+            45563859,
+            1246549072
+          ]
+        },
+        {
+          "instructions_per_unit": 17.89597873389721,
+          "ns_per_unit": 0.7897615432739258,
+          "counts": [
+            45574726,
+            1246553529
+          ]
+        },
+        {
+          "instructions_per_unit": 17.89587891101837,
+          "ns_per_unit": 1.0579824447631836,
+          "counts": [
+            45579706,
+            1246551810
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 4/5008 3526284"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 17.99832548201084,
+          "ns_per_unit": 0.8046627044677734,
+          "counts": [
+            45488439,
+            1253335616
+          ]
+        },
+        {
+          "instructions_per_unit": 17.998302310705185,
+          "ns_per_unit": 0.7897615432739258,
+          "counts": [
+            45492670,
+            1253338292
+          ]
+        },
+        {
+          "instructions_per_unit": 17.998300328850746,
+          "ns_per_unit": 0.8046627044677734,
+          "counts": [
+            45485380,
+            1253330869
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 5/5009 3526326"
+    },
+    {
+      "operation": "decode",
+      "kind": "ascii",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 0.6316185593605042,
+          "ns_per_unit": 0.6109476089477539,
+          "counts": [
+            146180239,
+            188567443
+          ]
+        },
+        {
+          "instructions_per_unit": 0.7656241953372955,
+          "ns_per_unit": 0.46193599700927734,
+          "counts": [
+            154614098,
+            205994268
+          ]
+        },
+        {
+          "instructions_per_unit": 0.6219744086265564,
+          "ns_per_unit": 0.476837158203125,
+          "counts": [
+            153831249,
+            195571245
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 3/5009 3526389"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 70.986801892519,
+          "ns_per_unit": 3.9339065551757812,
+          "counts": [
+            108732086,
+            4872575720
+          ]
+        },
+        {
+          "instructions_per_unit": 70.98683713376522,
+          "ns_per_unit": 4.51505184173584,
+          "counts": [
+            108741366,
+            4872587365
+          ]
+        },
+        {
+          "instructions_per_unit": 70.98691442608833,
+          "ns_per_unit": 3.9339065551757812,
+          "counts": [
+            108735086,
+            4872586272
+          ]
+        }
+      ],
+      "load": "16.37 8.13 6.10 4/5001 3526500"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 70.98811230063438,
+          "ns_per_unit": 3.3676624298095703,
+          "counts": [
+            108658495,
+            4872590069
+          ]
+        },
+        {
+          "instructions_per_unit": 70.98847302794456,
+          "ns_per_unit": 3.3974647521972656,
+          "counts": [
+            108639643,
+            4872595425
+          ]
+        },
+        {
+          "instructions_per_unit": 70.98828196525574,
+          "ns_per_unit": 4.06801700592041,
+          "counts": [
+            108645638,
+            4872588598
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 30/5004 3526551"
+    },
+    {
+      "operation": "encode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 51.8504773825407,
+          "ns_per_unit": 2.3245811462402344,
+          "counts": [
+            189749836,
+            3669376471
+          ]
+        },
+        {
+          "instructions_per_unit": 52.39640048146248,
+          "ns_per_unit": 3.1441450119018555,
+          "counts": [
+            184117759,
+            3700380673
+          ]
+        },
+        {
+          "instructions_per_unit": 51.90272395312786,
+          "ns_per_unit": 2.3245811462402344,
+          "counts": [
+            181979677,
+            3665112520
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 3/5003 3526680"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 50.20190526545048,
+          "ns_per_unit": 1.862645149230957,
+          "counts": [
+            108749527,
+            3477742360
+          ]
+        },
+        {
+          "instructions_per_unit": 50.20191742479801,
+          "ns_per_unit": 1.9222497940063477,
+          "counts": [
+            108739920,
+            3477733569
+          ]
+        },
+        {
+          "instructions_per_unit": 50.20174138247967,
+          "ns_per_unit": 1.817941665649414,
+          "counts": [
+            108738305,
+            3477720140
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 3/5004 3526793"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 50.20326013863087,
+          "ns_per_unit": 2.697110176086426,
+          "counts": [
+            108664987,
+            3477748744
+          ]
+        },
+        {
+          "instructions_per_unit": 50.203614339232445,
+          "ns_per_unit": 1.8477439880371094,
+          "counts": [
+            108643628,
+            3477751155
+          ]
+        },
+        {
+          "instructions_per_unit": 50.203575521707535,
+          "ns_per_unit": 1.8030405044555664,
+          "counts": [
+            108641990,
+            3477746912
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 3/5002 3526836"
+    },
+    {
+      "operation": "encodeInto",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 35.48660899698734,
+          "ns_per_unit": 1.5050172805786133,
+          "counts": [
+            181481013,
+            2562947030
+          ]
+        },
+        {
+          "instructions_per_unit": 35.37874612212181,
+          "ns_per_unit": 1.3560056686401367,
+          "counts": [
+            185434545,
+            2559662007
+          ]
+        },
+        {
+          "instructions_per_unit": 35.35026842355728,
+          "ns_per_unit": 1.1622905731201172,
+          "counts": [
+            187575821,
+            2559892177
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 6/5002 3526907"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "native",
+      "samples": [
+        {
+          "instructions_per_unit": 60.76474592089653,
+          "ns_per_unit": 4.038214683532715,
+          "counts": [
+            108725034,
+            4186578104
+          ]
+        },
+        {
+          "instructions_per_unit": 60.76484127342701,
+          "ns_per_unit": 2.7567148208618164,
+          "counts": [
+            108727032,
+            4186586501
+          ]
+        },
+        {
+          "instructions_per_unit": 60.76460757851601,
+          "ns_per_unit": 2.7567148208618164,
+          "counts": [
+            108729767,
+            4186573553
+          ]
+        }
+      ],
+      "load": "15.38 8.07 6.09 3/5003 3527022"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "interpreter",
+      "samples": [
+        {
+          "instructions_per_unit": 60.27515371143818,
+          "ns_per_unit": 3.7997961044311523,
+          "counts": [
+            108650157,
+            4153647250
+          ]
+        },
+        {
+          "instructions_per_unit": 60.27499531209469,
+          "ns_per_unit": 2.7567148208618164,
+          "counts": [
+            108644566,
+            4153631029
+          ]
+        },
+        {
+          "instructions_per_unit": 60.2752003967762,
+          "ns_per_unit": 3.2633543014526367,
+          "counts": [
+            108641418,
+            4153641644
+          ]
+        }
+      ],
+      "load": "14.79 8.06 6.10 29/5002 3527115"
+    },
+    {
+      "operation": "decode",
+      "kind": "mixed",
+      "units": 1048576,
+      "iterations": 64,
+      "mode": "node",
+      "samples": [
+        {
+          "instructions_per_unit": 8.67536073923111,
+          "ns_per_unit": 1.5497207641601562,
+          "counts": [
+            185556033,
+            767749637
+          ]
+        },
+        {
+          "instructions_per_unit": 8.744932845234871,
+          "ns_per_unit": 1.6093254089355469,
+          "counts": [
+            181583562,
+            768446071
+          ]
+        },
+        {
+          "instructions_per_unit": 8.678550213575363,
+          "ns_per_unit": 1.5944242477416992,
+          "counts": [
+            191864511,
+            774272157
+          ]
+        }
+      ],
+      "load": "14.79 8.06 6.10 3/5009 3527188"
+    }
+  ],
+  "presence": {
+    "sizes": {
+      "baseline": {
+        "wasm_bytes": 1707650,
+        "native_text_bytes": 8269824,
+        "runtime_wasm": "/data/ferro-agents/agents/text-codec/target/text-codec/recorded-presence/baseline/cache/runtimes/runtime-v15-script-7ff-pfbbd1690f23c61bb-b579e9688eb1c1dbb-direct-window.wasm",
+        "runtime_native": "/data/ferro-agents/agents/text-codec/target/text-codec/recorded-presence/baseline/cache/runtimes/runtime-v15-script-7ff-pfbbd1690f23c61bb-b579e9688eb1c1dbb-direct-window-754e0785a3b2f151-8b1a3952294ad11e.cwasm",
+        "native_artifact_bytes": 12223632
+      },
+      "candidate": {
+        "wasm_bytes": 1721065,
+        "native_text_bytes": 8335360,
+        "runtime_wasm": "/data/ferro-agents/agents/text-codec/target/text-codec/recorded-presence/candidate/cache/runtimes/runtime-v15-script-fff-p5658a9419226efa7-b195cc7a9b38c5831-direct-window.wasm",
+        "runtime_native": "/data/ferro-agents/agents/text-codec/target/text-codec/recorded-presence/candidate/cache/runtimes/runtime-v15-script-fff-p5658a9419226efa7-b195cc7a9b38c5831-direct-window-6b05028088b6de29-8b1a3952294ad11e.cwasm",
+        "native_artifact_bytes": 12321888
+      }
+    },
+    "visits": [
+      {
+        "engine": "baseline",
+        "repeat": 0,
+        "wall_ns": 81650187,
+        "counters": {
+          "instructions:u": 155423253,
+          "page-faults:u": 4054,
+          "minor-faults:u": 3991,
+          "major-faults:u": 63
+        },
+        "load": "16.81 10.00 6.99 2/5082 3530768"
+      },
+      {
+        "engine": "candidate",
+        "repeat": 0,
+        "wall_ns": 35937294,
+        "counters": {
+          "instructions:u": 155637941,
+          "page-faults:u": 4004,
+          "minor-faults:u": 4004,
+          "major-faults:u": 0
+        },
+        "load": "16.81 10.00 6.99 2/5082 3530772"
+      },
+      {
+        "engine": "baseline",
+        "repeat": 1,
+        "wall_ns": 36731289,
+        "counters": {
+          "instructions:u": 155431930,
+          "page-faults:u": 4018,
+          "minor-faults:u": 4018,
+          "major-faults:u": 0
+        },
+        "load": "16.81 10.00 6.99 2/5082 3530776"
+      },
+      {
+        "engine": "candidate",
+        "repeat": 1,
+        "wall_ns": 39130426,
+        "counters": {
+          "instructions:u": 155619281,
+          "page-faults:u": 3998,
+          "minor-faults:u": 3998,
+          "major-faults:u": 0
+        },
+        "load": "16.81 10.00 6.99 3/5079 3530780"
+      },
+      {
+        "engine": "baseline",
+        "repeat": 2,
+        "wall_ns": 37786900,
+        "counters": {
+          "instructions:u": 155457025,
+          "page-faults:u": 4018,
+          "minor-faults:u": 4018,
+          "major-faults:u": 0
+        },
+        "load": "16.81 10.00 6.99 7/5086 3530791"
+      },
+      {
+        "engine": "candidate",
+        "repeat": 2,
+        "wall_ns": 37083945,
+        "counters": {
+          "instructions:u": 155636103,
+          "page-faults:u": 4021,
+          "minor-faults:u": 4021,
+          "major-faults:u": 0
+        },
+        "load": "16.81 10.00 6.99 6/5085 3530802"
+      }
+    ]
+  },
+  "isolated_runtime_cost": {
+    "false": {
+      "wasm_bytes": 1707841,
+      "native_text_bytes": 8269824,
+      "native_artifact_bytes": 12223880,
+      "wasm_sha256": "a182d67f794b8998035b66f8b7b5aec2af129c4c7cd230a989c38ac161463b3f"
+    },
+    "true": {
+      "wasm_bytes": 1721065,
+      "native_text_bytes": 8335360,
+      "native_artifact_bytes": 12321888,
+      "wasm_sha256": "e683d913eb2c7c6202e8eb8e4e4afe18e4fb51a2db7ce0e5d56723388e6245f0"
+    }
+  },
+  "empty_startup_gc_heap": {
+    "false": {
+      "allocated": 484088,
+      "live_after_gc": 366056
+    },
+    "true": {
+      "allocated": 486432,
+      "live_after_gc": 368040
+    }
+  },
+  "compiler_executable": {
+    "baseline": {
+      "text_bytes": 57631312,
+      "file_bytes": 108961632
+    },
+    "final": {
+      "text_bytes": 58183280,
+      "file_bytes": 109593248
+    }
+  }
+}

@@ -1,0 +1,147 @@
+metadata TextDecoder 0 utf-8 false false true [object TextDecoder]
+decode decode 0 true true true
+encoding get encoding 0 true true undefined
+fatal get fatal 0 true true undefined
+ignoreBOM get ignoreBOM 0 true true undefined
+global true false true
+prototype true true false
+tag {"value":"TextDecoder","writable":false,"enumerable":false,"configurable":true}
+label utf-8
+label utf-8
+label utf-8
+label utf-8
+label utf-8
+label utf-8
+label utf-8
+bad label RangeError
+bad label RangeError
+bad label RangeError
+bad label RangeError
+bad label RangeError
+bad label RangeError
+bad label TypeError
+constructor TypeError true true
+options TypeError TypeError
+options TypeError TypeError
+options TypeError TypeError
+options TypeError TypeError
+options none none
+options none none
+brand TypeError TypeError
+input TypeError
+input TypeError
+input TypeError
+input TypeError
+input TypeError
+empty "" ""
+invalid   none
+invalid 65 41 none
+invalid 128 fffd TypeError
+invalid 191 fffd TypeError
+invalid 192,175 fffd,fffd TypeError
+invalid 193,191 fffd,fffd TypeError
+invalid 194 fffd TypeError
+invalid 194,32 fffd,20 TypeError
+invalid 194,128 80 none
+invalid 223,191 7ff none
+invalid 224 fffd TypeError
+invalid 224,160 fffd TypeError
+invalid 224,159,128 fffd,fffd,fffd TypeError
+invalid 224,160,128 800 none
+invalid 225,128 fffd TypeError
+invalid 225,128,65 fffd,41 TypeError
+invalid 225,65,128 fffd,41,fffd TypeError
+invalid 237,159,191 d7ff none
+invalid 237,160,128 fffd,fffd,fffd TypeError
+invalid 237,191,191 fffd,fffd,fffd TypeError
+invalid 239,191,191 ffff none
+invalid 240 fffd TypeError
+invalid 240,144 fffd TypeError
+invalid 240,144,128 fffd TypeError
+invalid 240,143,191,191 fffd,fffd,fffd,fffd TypeError
+invalid 240,144,128,128 10000 none
+invalid 241,128,65,128 fffd,41,fffd TypeError
+invalid 244,143,191,191 10ffff none
+invalid 244,144,128,128 fffd,fffd,fffd,fffd TypeError
+invalid 245,128,128,128 fffd,fffd,fffd,fffd TypeError
+invalid 248,128,128,128,128 fffd,fffd,fffd,fffd,fffd TypeError
+invalid 255 fffd TypeError
+invalid 254 fffd TypeError
+invalid 225,128,194,160 fffd,a0 TypeError
+invalid 239,187,191  none
+invalid 239,187,191,239,187,191,65 feff,41 none
+single bytes 0;1;2;3;4;5;6;7;8;9;a;b;c;d;e;f;10;11;12;13;14;15;16;17;18;19;1a;1b;1c;1d;1e;1f;20;21;22;23;24;25;26;27;28;29;2a;2b;2c;2d;2e;2f;30;31;32;33;34;35;36;37;38;39;3a;3b;3c;3d;3e;3f;40;41;42;43;44;45;46;47;48;49;4a;4b;4c;4d;4e;4f;50;51;52;53;54;55;56;57;58;59;5a;5b;5c;5d;5e;5f;60;61;62;63;64;65;66;67;68;69;6a;6b;6c;6d;6e;6f;70;71;72;73;74;75;76;77;78;79;7a;7b;7c;7d;7e;7f;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;fffd;
+split 0 41,e9,4e2d,1f600,5a
+split 1 41,e9,4e2d,1f600,5a
+split 2 41,e9,4e2d,1f600,5a
+split 3 41,e9,4e2d,1f600,5a
+split 4 41,e9,4e2d,1f600,5a
+split 5 41,e9,4e2d,1f600,5a
+split 6 41,e9,4e2d,1f600,5a
+split 7 41,e9,4e2d,1f600,5a
+split 8 41,e9,4e2d,1f600,5a
+split 9 41,e9,4e2d,1f600,5a
+split 10 41,e9,4e2d,1f600,5a
+split 11 41,e9,4e2d,1f600,5a
+invalid splits ok
+bom false 41,feff,42 41,feff,42 41,feff,42
+bom true feff,41,feff,42 feff,41,feff,42 feff,41,feff,42
+flush false "" none 41
+recover false none 42
+flush true "" TypeError 41
+recover true TypeError 42
+views 41,e9,4e2d,1f600,5a 41,e9,4e2d,1f600,5a
+buffer source 41,42,43,44
+buffer source 41,42,43,44
+buffer source 41,42,43,44
+buffer source 41,42,43,44
+buffer source 42,43
+detached buffer ""
+detached typed ""
+detached data ""
+large 1048576 aaaaa
+large 327680 Aé中😀
+subclass true A
+replace 42
+decoder ok
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16 label utf-16le
+utf16   none
+utf16 65,0 41 none
+utf16 233,0 e9 none
+utf16 45,78 4e2d none
+utf16 61,216,0,222 1f600 none
+utf16 0,216 fffd TypeError
+utf16 0,220 fffd TypeError
+utf16 0,216,1 fffd TypeError
+utf16 0,216,65,0 fffd,41 TypeError
+utf16 0,216,0,216 fffd,fffd TypeError
+utf16 255 fffd TypeError
+utf16 255,254,65,0 41 none
+utf16 255,254,255,254,65,0 feff,41 none
+utf16 splits ok
+stream getter write 42,41,41,41
+stream getter detach 
+stream getter grow 41,41,41,41,0,0,0,0
+stream getter shrink 41,41
+out of bounds typed ""
+out of bounds data ""
+shared 41,e9,42,43 e9 e9
+random splits -937423343
+wide storage 0,0,fffd,3f,0,0,0,40 3f,0,0
+wide storage 0,0,0,0,0,0,fffd,3f,0,0,0,0,0,0,0,40 0,0,0
+wide storage 44,43,42,41,48,47,46,45 41,48,47
+utf16 fatal recovery TypeError 41
+constructor prototype true true A
+bound decoder true A
+null prototype decoder true A
+fatal bom recovery utf8 false TypeError 42
+fatal bom recovery utf8 true TypeError feff,42
+fatal bom recovery utf-16le false TypeError 42
+fatal bom recovery utf-16le true TypeError feff,42
