@@ -82,7 +82,7 @@ fn fallback(variant: Variant, box_number: &str) -> String {
                  local.get $fs_result br_on_cast $fs_number anyref (ref $Number)
                  drop br $fs_other)
                struct.get $Number $value ref.null any return)
-             f64.const 0 local.get $fs_result",
+             f64.const 0 local.get $fs_result call $fs_element_other",
         );
     } else {
         text.push_str("return_call $fs_call_scalar");

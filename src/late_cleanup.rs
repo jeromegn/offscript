@@ -245,7 +245,7 @@ const TRUTHINESS: &str = "$cast_ref_to_i32_bool";
 
 /// The comparison functions, whose results are the i31 booleans 0 and 1
 /// (never null, which `i31.get_u` would trap on), and their negations.
-fn comparison(name: &str) -> Option<Option<&'static str>> {
+pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
     // A unit's own copy of a helper (numeric_locals::localize).
     let local = name.strip_prefix("$fs_local_").map(|rest| format!("${rest}"));
     let name = local.as_deref().unwrap_or(name);
@@ -289,14 +289,66 @@ fn boolean_i32(w: &W) -> bool {
     }
 }
 
+/// Locals whose every write is a canonical JS Boolean. Copies stay general:
+/// their source could still hold its default null on an uninitialized path.
+/// `boolean_tests_assigned` separately proves initialization
+/// at each read; no initialization facts escape a nested control-flow list.
+fn boolean_locals(function: &WatFunction) -> crate::name_collections::NameSet {
+    use crate::name_collections::NameSet;
+    fn scan(list: &[W], bad: &mut NameSet) -> bool {
+        let mut opaque = false;
+        for (index, instruction) in list.iter().enumerate() {
+            opaque |= matches!(instruction, W::Identifier(_));
+            if let W::LocalSet(name) | W::LocalTee(name) = instruction {
+                let value = index.checked_sub(1).and_then(|at| list.get(at));
+                let boolean = match value {
+                    Some(W::Call(name)) => comparison(name).is_some()
+                        || matches!(name.as_str(), "$ToBoolean" | "$logical_not"),
+                    Some(W::RefI31) => index >= 2 && boolean_i32(&list[index - 2]),
+                    _ => false,
+                };
+                if !boolean { bad.insert(name.clone()); }
+            }
+            for_each_list(instruction, |child| opaque |= scan(child, bad));
+        }
+        opaque
+    }
+    let mut candidates: NameSet = function.locals.keys().cloned().collect();
+    let mut bad = NameSet::default();
+    if scan(&function.body.borrow(), &mut bad) { return NameSet::default(); }
+    candidates.retain(|name| !bad.contains(name));
+    candidates
+}
+
 /// `cast_ref_to_i32_bool` of a comparison becomes `i31.get_u` (a negated
 /// one, the comparison and `i32.eqz`), and of `ref.i31` of an i32 boolean
 /// nothing.
+#[cfg(test)]
 fn boolean_tests(list: &mut InstructionsList) -> usize {
+    boolean_tests_assigned(list, &Default::default(), Default::default(), true)
+}
+
+fn boolean_tests_assigned(
+    list: &mut InstructionsList,
+    booleans: &crate::name_collections::NameSet,
+    mut assigned: crate::name_collections::NameSet,
+    within: bool,
+) -> usize {
     let mut count = 0;
     let mut output: InstructionsList = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
-        for_each_list(&instruction, |child| count += boolean_tests(child));
+        let nested = within || matches!(&instruction, W::Loop { .. });
+        for_each_list(&instruction, |child| {
+            count += boolean_tests_assigned(child, booleans, assigned.clone(), nested);
+        });
+        if let W::LocalSet(name) | W::LocalTee(name) = &instruction {
+            if booleans.contains(name) { assigned.insert(name.clone()); }
+        }
+        // An unconditional exit cannot establish initialization for a later
+        // instruction in this list, even when that instruction is unreachable.
+        if matches!(&instruction, W::Br(_) | W::Return | W::Throw(_) | W::ReturnCall(_)) {
+            assigned.clear();
+        }
         if matches!(&instruction, W::Call(name) if name == TRUTHINESS) {
             // ToBoolean and logical_not already return canonical booleans.
             // Branches can consume the original value's truthiness directly,
@@ -313,6 +365,13 @@ fn boolean_tests(list: &mut InstructionsList) -> usize {
                 count += 1;
             }
             match output.as_slice() {
+                [.., W::LocalGet(name) | W::LocalTee(name)]
+                    if within && booleans.contains(name) && assigned.contains(name) =>
+                {
+                    output.push(W::ref_cast(WasmType::r#ref("i31")));
+                    output.push(W::I31GetU);
+                    count += 1;
+                }
                 [.., W::Call(name)] if comparison(name).is_some() => {
                     if let Some(Some(positive)) = comparison(name) {
                         *output.last_mut().unwrap() = W::call(positive);
@@ -428,7 +487,13 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         if remove_unused_new_target(function) {
             stats.new_target += 1;
         }
-        stats.boolean_tests += boolean_tests(&mut function.body.borrow_mut());
+        let booleans = boolean_locals(function);
+        // In a function containing loops, do not change a cold outer guard's
+        // register allocation throughout its hot loops. Its repeated Boolean
+        // reads still specialize inside the loops. Loop-free functions keep
+        // the optimization throughout.
+        let within = !crate::type_hints::contains_loop(&function.body.borrow());
+        stats.boolean_tests += boolean_tests_assigned(&mut function.body.borrow_mut(), &booleans, Default::default(), within);
         let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;

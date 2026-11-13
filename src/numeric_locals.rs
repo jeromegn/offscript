@@ -3203,8 +3203,7 @@ const LOCAL_PREFIX: &str = "fs_local_";
 /// runtime's body exactly).
 fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
     let bare = name.strip_prefix('$')?;
-    let mut function = {
-        let rest = bare.strip_prefix("fs_unboxed_")?;
+    let mut function = if let Some(rest) = bare.strip_prefix("fs_unboxed_") {
         let (operation_name, mask) = rest.rsplit_once('_')?;
         let mask: u8 = mask.parse().ok()?;
         let operation_name = format!("${operation_name}");
@@ -3215,6 +3214,25 @@ fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
         } else {
             return None;
         }
+    } else {
+        // Comparisons of split reads and lazy locals are as small as the
+        // unboxed-operand helpers; their imported ABI can cost more than
+        // their guarded numeric fast path.
+        let rest = bare.strip_prefix("fs_pair_")?.strip_suffix("_value")?;
+        let (op, inputs) = rest.rsplit_once('_')?;
+        let operation_name = format!("${op}");
+        if !matches!(operation(&operation_name),
+            Some(W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge))
+        {
+            return None;
+        }
+        let repr = |code| Some(match code {
+            b'r' => Repr::Boxed, b'n' => Repr::Number, b's' => Repr::Sum,
+            b't' => Repr::Tagged, b'e' => Repr::Element, b'l' => Repr::Lazy,
+            _ => return None,
+        });
+        let [a, b] = inputs.as_bytes() else { return None; };
+        PairHelper { operation: operation_name, inputs: [repr(*a)?, repr(*b)?], split_result: false }.function()
     };
     let generated = format!("${}", function.name);
     if generated != name {
