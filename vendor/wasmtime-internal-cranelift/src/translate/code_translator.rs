@@ -772,6 +772,14 @@ pub fn translate_operator(
                 environ.stacks.push1(result);
                 return Ok(());
             }
+            if let Some(codec) = environ.ferroscript_codec_call(function_index) {
+                let count = codec.args();
+                let args = environ.stacks.peekn(count).to_vec();
+                let result = environ.translate_ferroscript_codec(builder, codec, &args)?;
+                environ.stacks.popn(count);
+                if let Some(result) = result { environ.stacks.push1(result); }
+                return Ok(());
+            }
             if let Some(search) = environ.ferroscript_array_search_call(function_index) {
                 let args = environ.stacks.peekn(4).to_vec();
                 let result =

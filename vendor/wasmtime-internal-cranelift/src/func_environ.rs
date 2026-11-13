@@ -256,6 +256,7 @@ pub struct FuncEnvironment<'module_environment> {
 
     /// Ferroscript: this module's `fs_units_index_of_u8` and `_u16`
     /// (`ferroscript_array_search_functions`), looked up at the first call.
+    ferroscript_codec: Option<text_codec::Primitives>,
     ferroscript_array_search: Option<[Option<(FuncIndex, ModuleInternedTypeIndex)>; 2]>,
 
     /// Function-local support for translating stack-switching operations.
@@ -344,6 +345,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
 
             stack_limit_at_function_entry: None,
             ferroscript_small_integer: None,
+            ferroscript_codec: None,
             ferroscript_array_search: None,
 
             stack_switching: StackSwitchingSupport::default(),
@@ -7150,3 +7152,7 @@ pub(crate) fn ferroscript_array_search_functions(
         find(1, "func/fs_units_index_of_u16", WasmStorageType::I16),
     ]
 }
+
+
+mod text_codec;
+pub(crate) use text_codec::{ferroscript_codec_functions, ferroscript_codec_bulk_enabled};

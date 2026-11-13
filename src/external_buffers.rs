@@ -46,6 +46,8 @@ const ACCESSORS: &str = r#"(module
   (func (export "fill") (param $offset i32) (param $byte i32) (param $count i32)
     (memory.fill $external (local.get $offset) (local.get $byte) (local.get $count)))
   (func (export "read") (param $bytes (ref $bytes)) (param $index i32) (param $offset i32) (param $count i32)
+    (call $fs_codec_copy_from_external_memory (local.get $bytes) (local.get $index) (local.get $offset) (local.get $count)))
+  (func $fs_codec_copy_from_external_memory (param $bytes (ref $bytes)) (param $index i32) (param $offset i32) (param $count i32)
     (local $i i32)
     (block $done
       (loop $next
@@ -55,6 +57,8 @@ const ACCESSORS: &str = r#"(module
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $next))))
   (func (export "write") (param $bytes (ref $bytes)) (param $index i32) (param $offset i32) (param $count i32)
+    (call $fs_codec_copy_to_external_memory (local.get $bytes) (local.get $index) (local.get $offset) (local.get $count)))
+  (func $fs_codec_copy_to_external_memory (param $bytes (ref $bytes)) (param $index i32) (param $offset i32) (param $count i32)
     (local $i i32)
     (block $done
       (loop $next
@@ -460,6 +464,8 @@ globalThis.ordinaryViews = views(ordinaryBuffer);
         assert!(output.contains(&format!("first {}", first.join(","))), "{output}");
         let output = fixture.run(include_str!("../tests/js/text-codec-external.js"));
         assert_eq!(output, include_str!("../tests/js/text-codec-external.stdout"));
+        let output = fixture.run(include_str!("../tests/js/text-codec-runs.js"));
+        assert_eq!(output, include_str!("../tests/js/text-codec-runs.stdout"));
         // Growth from the module's side, then the host detaches and makes a
         // new buffer, as WebAssembly.Memory specifies.
         let grow = fixture.page.get_typed_func::<(), i32>(&mut fixture.store, "grow").unwrap();

@@ -46492,6 +46492,21 @@ pub fn generate_module() -> WatModule {
         // disabling the feature removes its data as well as its code.
         struct FsCodecEncoder { brand: i32, reserved: i32, marker: i64 }
         static fs_codec_empty_chars: StringChars = [];
+        // Intrinsic identities and their immutable own prototype properties.
+        // Replacing the globals does not change these; other newTargets still
+        // perform the observable prototype lookup through the general path.
+        static mut fs_codec_encoder_intrinsic: anyref = null;
+        static mut fs_codec_encoder_prototype: anyref = null;
+        static mut fs_codec_decoder_intrinsic: anyref = null;
+        static mut fs_codec_decoder_prototype: anyref = null;
+        static fs_codec_encoder_brand: FsCodecEncoder = FsCodecEncoder { brand: 1, reserved: 0, marker: 0 as i64 };
+        fn fs_codec_new_prototype(meta: anyref, intrinsic: anyref, prototype: anyref) -> anyref {
+            let target: anyref = (meta as FunctionMetadata).new_target;
+            if ref_test!(target, Function) && ref_test!(intrinsic, Function) {
+                if (target as Function) == (intrinsic as Function) { return prototype; }
+            }
+            return fs_binary_prototype(meta, global_object_prototype);
+        }
         fn fs_codec_text(index: i32) -> i32 { return 0; }
         fn fs_codec_error(range: i32) {
             let name: i32 = data!("TypeError");
@@ -46506,7 +46521,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_codec_encoder_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !is_new_target(meta) { fs_codec_error(0); }
-            return fs_new_object(fs_binary_prototype(meta, global_object_prototype), FsCodecEncoder { brand: 1, reserved: 0, marker: 0 as i64 });
+            return fs_new_object(fs_codec_new_prototype(meta, fs_codec_encoder_intrinsic, fs_codec_encoder_prototype), fs_codec_encoder_brand);
         }
         // Two immutable names, materialized on the first encoding getter. No
         // name-table scan or new wrapper on subsequent reads; lifetime is the
@@ -46532,6 +46547,72 @@ pub fn generate_module() -> WatModule {
         }
         // Both GC arrays have the same packed-byte layout. Cross-array copy
         // is a single array.copy. External writes cross once per operation.
+        // Portable bodies. The vendored compiler lowers direct calls to these
+        // exact signatures to checked bulk primitives (no embedder imports).
+        fn fs_codec_copy_from_memory(bytes: StringBytes, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { bytes[start + i] = memory::<i8>[address + i]; i += 1; }
+        }
+        fn fs_codec_copy_to_memory(bytes: StringBytes, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { memory::<i8>[address + i] = bytes[start + i]; i += 1; }
+        }
+        fn fs_codec_ascii_gc(bytes: ArrayBufferBytes, offset: i32, unused: i32, length: i32) -> i32 {
+            let at: i32 = 0;
+            while at <= length - 8 {
+                let from: i32 = offset + at;
+                let bits: i32 = bytes[from] | bytes[from + 1] | bytes[from + 2] | bytes[from + 3] |
+                    bytes[from + 4] | bytes[from + 5] | bytes[from + 6] | bytes[from + 7];
+                if bits >= 128 { break; }
+                at += 8;
+            }
+            while at < length { if bytes[offset + at] >= 128 { break; } at += 1; }
+            return at;
+        }
+        fn fs_codec_write_bytes(output: ArrayBufferBytes, start: i32, word: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { output[start + i] = word >> (i * 8); i += 1; }
+        }
+        fn fs_codec_write_units(output: StringChars, start: i32, word: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { output[start + i] = word >> (i * 16); i += 1; }
+        }
+        fn fs_codec_read_bytes(input: ArrayBufferBytes, start: i32, unused: i32, count: i32) -> i32 {
+            let i: i32 = 0; let word: i32 = 0;
+            while i < count { word = word | (input[start + i] << (i * 8)); i += 1; }
+            return word;
+        }
+        fn fs_codec_widen_memory(output: StringChars, target: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { output[target + i] = memory::<i8>[address + i] & 255; i += 1; }
+        }
+        fn fs_codec_widen_gc(output: StringChars, target: i32, input: ArrayBufferBytes, start: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { output[target + i] = input[start + i]; i += 1; }
+        }
+        fn fs_codec_narrow_memory(input: StringChars, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { memory::<i8>[address + i] = input[start + i]; i += 1; }
+        }
+        fn fs_codec_narrow_gc(output: ArrayBufferBytes, target: i32, input: StringChars, start: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { output[target + i] = input[start + i]; i += 1; }
+        }
+        fn fs_codec_ascii_chars(input: StringChars, start: i32, unused: i32, count: i32) -> i32 {
+            let i: i32 = 0;
+            while i <= count - 4 {
+                let at: i32 = start + i;
+                if (input[at] | input[at + 1] | input[at + 2] | input[at + 3]) >= 128 { break; }
+                i += 4;
+            }
+            while i < count { if input[start + i] >= 128 { break; } i += 1; }
+            return i;
+        }
+        fn fs_codec_ascii_memory(address: i32, length: i32) -> i32 {
+            let at: i32 = 0;
+            while at < length { if (memory::<i8>[address + at] & 128) != 0 { break; } at += 1; }
+            return at;
+        }
         fn fs_codec_copy_ascii(storage: anyref, offset: i32, source: StringBytes, start: i32, count: i32) {
             if count <= 0 { return; }
             if ref_test!(storage, ArrayBufferBytes) {
@@ -46541,8 +46622,7 @@ pub fn generate_module() -> WatModule {
                 fs_external_call_write((storage as ExternalBytes).base, raw as ArrayBufferBytes, start, offset, count);
             } else {
                 let address: i32 = (storage as LinearBytes).address + offset;
-                let i: i32 = 0;
-                while i < count { memory::<i8>[address + i] = source[start + i]; i += 1; }
+                fs_codec_copy_to_memory(source, start, address, count);
             }
         }
         // Counting does no destination work. Latin-1 needs just one extra byte
@@ -46602,7 +46682,49 @@ pub fn generate_module() -> WatModule {
             while read < length {
                 let code: i32 = 0;
                 if narrow { code = bytes[start + read]; } else { code = chars[start + read]; }
+                if code < 0x80 {
+                    let next: i32 = -1;
+                    if capacity - written >= 16 && length - read >= 16 {
+                        if narrow { next = bytes[start + read + 1]; }
+                        else { next = chars[start + read + 1]; }
+                        if next < 128 {
+                            let available: i32 = length - read;
+                            if available > capacity - written { available = capacity - written; }
+                            let run: i32 = 0;
+                            if narrow {
+                                let raw: anyref = bytes;
+                                run = fs_codec_ascii_gc(raw as ArrayBufferBytes, start + read, 0, available);
+                            } else { run = fs_codec_ascii_chars(chars, start + read, 0, available); }
+                            if run >= 16 {
+                                if narrow { fs_codec_copy_ascii(storage, offset + written, bytes, start + read, run); }
+                                else if linear { fs_codec_narrow_memory(chars, start + read, address + written, run); }
+                                else { fs_codec_narrow_gc(output, offset + written, chars, start + read, run); }
+                                read += run; written += run;
+                                continue;
+                            }
+                        }
+                    }
+                    if written == capacity { break; }
+                    if linear { memory::<i8>[address + written] = code; }
+                    else { output[offset + written] = code; }
+                    written += 1;
+                    read += 1;
+                    if read == length || written == capacity { break; }
+                    if next >= 0 { code = next; }
+                    else if narrow { code = bytes[start + read]; } else { code = chars[start + read]; }
+                    if code < 128 { continue; }
+                }
                 let units: i32 = 1;
+                let target: i32 = offset + written;
+                if code < 0x800 {
+                    if capacity - written < 2 { break; }
+                    let word: i32 = (0xc0 | (code >> 6)) | ((0x80 | (code & 63)) << 8);
+                    if linear {
+                        memory::<i8>[address + written] = 0xc0 | (code >> 6);
+                        memory::<i8>[address + written + 1] = 0x80 | (code & 63);
+                    } else { fs_codec_write_bytes(output, target, word, 2); }
+                    written += 2;
+                } else {
                 if code >= 0xd800 && code <= 0xdfff {
                     let low: i32 = 0;
                     if code < 0xdc00 && read + 1 < length { low = chars[start + read + 1]; }
@@ -46611,52 +46733,52 @@ pub fn generate_module() -> WatModule {
                         units = 2;
                     } else { code = 0xfffd; }
                 }
-                let target: i32 = offset + written;
-                if code < 0x80 {
-                    if written == capacity { break; }
-                    if linear { memory::<i8>[address + written] = code; }
-                    else { output[target] = code; }
-                    written += 1;
-                } else if code < 0x800 {
-                    if capacity - written < 2 { break; }
-                    if linear {
-                        memory::<i8>[address + written] = 0xc0 | (code >> 6);
-                        memory::<i8>[address + written + 1] = 0x80 | (code & 63);
-                    } else {
-                        output[target] = 0xc0 | (code >> 6);
-                        output[target + 1] = 0x80 | (code & 63);
-                    }
-                    written += 2;
-                } else if code < 0x10000 {
+                if code < 0x10000 {
                     if capacity - written < 3 { break; }
+                    let word: i32 = (0xe0 | (code >> 12)) | ((0x80 | ((code >> 6) & 63)) << 8) | ((0x80 | (code & 63)) << 16);
                     if linear {
                         memory::<i8>[address + written] = 0xe0 | (code >> 12);
                         memory::<i8>[address + written + 1] = 0x80 | ((code >> 6) & 63);
                         memory::<i8>[address + written + 2] = 0x80 | (code & 63);
-                    } else {
-                        output[target] = 0xe0 | (code >> 12);
-                        output[target + 1] = 0x80 | ((code >> 6) & 63);
-                        output[target + 2] = 0x80 | (code & 63);
-                    }
+                    } else { fs_codec_write_bytes(output, target, word, 3); }
                     written += 3;
                 } else {
                     if capacity - written < 4 { break; }
+                    let word: i32 = (0xf0 | (code >> 18)) | ((0x80 | ((code >> 12) & 63)) << 8) |
+                        ((0x80 | ((code >> 6) & 63)) << 16) | ((0x80 | (code & 63)) << 24);
                     if linear {
                         memory::<i8>[address + written] = 0xf0 | (code >> 18);
                         memory::<i8>[address + written + 1] = 0x80 | ((code >> 12) & 63);
                         memory::<i8>[address + written + 2] = 0x80 | ((code >> 6) & 63);
                         memory::<i8>[address + written + 3] = 0x80 | (code & 63);
-                    } else {
-                        output[target] = 0xf0 | (code >> 18);
-                        output[target + 1] = 0x80 | ((code >> 12) & 63);
-                        output[target + 2] = 0x80 | ((code >> 6) & 63);
-                        output[target + 3] = 0x80 | (code & 63);
-                    }
+                    } else { fs_codec_write_bytes(output, target, word, 4); }
                     written += 4;
+                }
                 }
                 read += units;
             }
             return ((read as i64) << (32 as i64)) | (written as i64);
+        }
+        // The two own data properties have one immutable shape. As for
+        // fs_iterator_result, share that metadata but allocate fresh values
+        // and a fresh ordinary object for every call.
+        static mut fs_codec_result_shape: Nullable<PropertyShape> = null;
+        fn fs_codec_encode_result(counts: i64) -> Object {
+            let read: anyref = new_number((counts >> (32 as i64)) as f64);
+            let written: anyref = new_number((counts as i32) as f64);
+            if fs_compact_properties_enabled && !ref_test!(fs_codec_result_shape, null) {
+                let values: PropertyValuesArray = [read, written];
+                return Object {
+                    key_filter: 0, entries: fs_empty_property_entries, size: 2,
+                    interner: null, identity: 0, shape: fs_codec_result_shape,
+                    values: values, own_prototype: global_object_prototype, value: null,
+                };
+            }
+            let result: Object = create_object();
+            fs_define_literal_named(result, fs_codec_text(7), read);
+            fs_define_literal_named(result, fs_codec_text(8), written);
+            fs_codec_result_shape = result.shape;
+            return result;
         }
         fn fs_codec_encoder_encode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -46664,9 +46786,33 @@ pub fn generate_module() -> WatModule {
             let input: anyref = first_argument_or_null(arguments);
             let text: String = create_empty_string();
             if !ref_test!(input, null) { text = ToString(input); }
-            let length: i32 = fs_codec_encoded_length(text);
+            let flat: anyref = null;
+            if (text.info & FS_STRING_ASCII) == 0 {
+                flat = fs_string_flat(text);
+                if (text.info & FS_STRING_ASCII) == 0 && ref_test!(flat, StringBytes) {
+                    let raw: anyref = flat;
+                    if fs_codec_ascii_gc(raw as ArrayBufferBytes, fs_string_start(text), 0, text.length) == text.length {
+                        text.info = text.info | FS_STRING_ASCII;
+                    }
+                }
+            }
+            if (text.info & FS_STRING_ASCII) != 0 || text.length > 715827882 {
+                let length: i32 = text.length;
+                if (text.info & FS_STRING_ASCII) == 0 { length = fs_codec_encoded_length(text); }
+                let buffer: Object = fs_typedarray_new_buffer(length, 0);
+                if length > 0 { fs_codec_encode(text, (buffer.value as ArrayBufferRecord).storage, 0, length); }
+                return fs_uint8array_wrap(buffer, 0, length, 0, global_uint8array_prototype);
+            }
+            // One pass with a private UTF-8 upper bound, followed by an exact
+            // final allocation. No excess capacity escapes through .buffer.
+            let capacity: i32 = text.length * 3;
+            if ref_test!(flat, StringBytes) { capacity = text.length * 2; }
+            let scratch: StringBytes = [0; capacity];
+            let raw: anyref = scratch;
+            let counts: i64 = fs_codec_encode(text, raw as ArrayBufferBytes, 0, capacity);
+            let length: i32 = counts as i32;
             let buffer: Object = fs_typedarray_new_buffer(length, 0);
-            fs_codec_encode(text, (buffer.value as ArrayBufferRecord).storage, 0, length);
+            fs_codec_copy_ascii((buffer.value as ArrayBufferRecord).storage, 0, scratch, 0, length);
             return fs_uint8array_wrap(buffer, 0, length, 0, global_uint8array_prototype);
         }
         fn fs_codec_encoder_encode_into(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -46688,7 +46834,8 @@ pub fn generate_module() -> WatModule {
                     if (text.info & FS_STRING_ASCII) == 0 && ref_test!(flat, StringBytes) {
                         // A Latin-1 slice can contain only ASCII even when its
                         // parent didn't. Discover this once and retain the bit.
-                        if fs_codec_ascii_prefix(flat, fs_string_start(text), text.length) == text.length {
+                        let raw: anyref = flat;
+                        if fs_codec_ascii_gc(raw as ArrayBufferBytes, fs_string_start(text), 0, text.length) == text.length {
                             text.info = text.info | FS_STRING_ASCII;
                         }
                     }
@@ -46711,10 +46858,7 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
-            let result: Object = create_object();
-            set_property(result, fs_codec_text(7), create_property(new_number((counts >> (32 as i64)) as f64)));
-            set_property(result, fs_codec_text(8), create_property(new_number(written as f64)));
-            return result;
+            return fs_codec_encode_result(counts);
         }
         fn fs_codec_method(target: Object, index: i32, function: Function, arity: i32) {
             set_property(target, fs_codec_text(index), Property {
@@ -46737,6 +46881,8 @@ pub fn generate_module() -> WatModule {
             constructor.strict = constructor.strict | 140;
             let prototype: Object = create_object();
             set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            if index == 0 { fs_codec_encoder_intrinsic = constructor; fs_codec_encoder_prototype = prototype; }
+            else { fs_codec_decoder_intrinsic = constructor; fs_codec_decoder_prototype = prototype; }
             set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_codec_text(index), fs_codec_text_length(index)), flags: PROPERTY_CONFIGURABLE, key: 0 });
             set_property(global_this, fs_codec_text(index), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
@@ -46784,6 +46930,38 @@ pub fn generate_module() -> WatModule {
         fn fs_codec_label_space(code: i32) -> i32 {
             return code == 9 || code == 10 || code == 12 || code == 13 || code == 32;
         }
+        // -1 means the existing normalization/alias/factory path. Only
+        // primitive strings qualify: objects must run ToString exactly once.
+        fn fs_codec_fast_label(label: anyref) -> i32 {
+            if ref_test!(label, StaticString) {
+                let literal: StaticString = label as StaticString;
+                let n: i32 = literal.length;
+                let at: i32 = literal.offset;
+                if n == 5 {
+                    if memory::<i32>[at] == 7602293 && memory::<i32>[at + 4] == 2949222 && memory::<u16>[at + 8] == 56 { return 0; }
+                } else if n == 4 {
+                    if memory::<i32>[at] == 7602293 && memory::<i32>[at + 4] == 3670118 { return 0; }
+                } else if n == 8 {
+                    if memory::<i32>[at] == 7602293 && memory::<i32>[at + 4] == 2949222 && memory::<i32>[at + 8] == 3538993 && memory::<i32>[at + 8 + 4] == 6619244 { return 1; }
+                }
+                return -1;
+            }
+            if ref_test!(label, String) {
+                let text: String = label as String;
+                let n: i32 = text.length;
+                let index: i32 = -1;
+                if n == 5 { index = 2; }
+                else if n == 4 { index = 17; }
+                else if n == 8 { index = 22; }
+                if index >= 0 {
+                    if fs_string_equals_memory(text, fs_codec_text(index)) {
+                        if n == 8 { return 1; }
+                        return 0;
+                    }
+                }
+            }
+            return -1;
+        }
         fn fs_codec_label(label: anyref) -> String {
             let text: String = ToString(label);
             let start: i32 = 0;
@@ -46812,13 +46990,15 @@ pub fn generate_module() -> WatModule {
         fn fs_codec_text_length(index: i32) -> i32 { return 0; }
         fn fs_codec_decoder_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !is_new_target(meta) { fs_codec_error(0); }
-            let prototype: anyref = fs_binary_prototype(meta, global_object_prototype);
+            let prototype: anyref = fs_codec_new_prototype(meta, fs_codec_decoder_intrinsic, fs_codec_decoder_prototype);
             let label: anyref = first_argument_or_null(arguments);
             let options: anyref = second_argument_or_null(arguments);
             let encoding: i32 = 0;
             let delegate: anyref = null;
             let name: anyref = null;
-            if !ref_test!(label, null) {
+            if !ref_test!(label, null) { encoding = fs_codec_fast_label(label); }
+            if encoding < 0 {
+                encoding = 0;
                 let normalized: String = fs_codec_label(label);
                 let found: i32 = fs_codec_label_is(normalized, 2);
                 let index: i32 = 17;
@@ -46846,7 +47026,7 @@ pub fn generate_module() -> WatModule {
             if encoding < 0 {
                 fatal = cast_ref_to_i32_bool(get_property_value(delegate, fs_codec_text(11)));
                 ignore = cast_ref_to_i32_bool(get_property_value(delegate, fs_codec_text(13)));
-            } else {
+            } else if !ref_test!(options, null) {
                 fs_codec_options(options);
                 fatal = fs_codec_option(options, fs_codec_text(11));
                 ignore = fs_codec_option(options, fs_codec_text(13));
@@ -46884,108 +47064,98 @@ pub fn generate_module() -> WatModule {
             state.pending_byte = -1; state.pending_high = 0;
             fs_codec_error(0);
         }
-        fn fs_codec_ascii_prefix(storage: anyref, offset: i32, length: i32) -> i32 {
-            let at: i32 = 0;
-            if ref_test!(storage, LinearBytes) {
-                let address: i32 = (storage as LinearBytes).address + offset;
-                while at <= length - 4 {
-                    if (memory::<i32>[address + at] & (-2139062144)) != 0 { break; }
-                    at += 4;
-                }
-                while at < length {
-                    if (memory::<i8>[address + at] & 128) != 0 { break; }
-                    at += 1;
-                }
-            } else {
-                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
-                while at <= length - 8 {
-                    let from: i32 = offset + at;
-                    let bits: i32 = bytes[from] | bytes[from + 1] | bytes[from + 2] | bytes[from + 3] |
-                        bytes[from + 4] | bytes[from + 5] | bytes[from + 6] | bytes[from + 7];
-                    if bits >= 128 { break; }
-                    at += 8;
-                }
-                while at < length { if bytes[offset + at] >= 128 { break; } at += 1; }
-            }
-            return at;
-        }
         // A validated whole-scalar fast path. It commits state only on success;
         // malformed/truncated input falls back to the exact streaming machine.
-        fn fs_codec_decode_utf8_valid(state: FsCodecDecoder, storage: anyref, offset: i32, length: i32) -> anyref {
-            let linear: i32 = ref_test!(storage, LinearBytes);
-            let address: i32 = 0;
-            let input: ArrayBufferBytes = fs_empty_binary_bytes;
-            if linear { address = (storage as LinearBytes).address + offset; }
-            else { input = storage as ArrayBufferBytes; }
-            let output: StringChars = [0; length];
+        // The caller validates and selects storage once. A negative address
+        // means GC bytes; otherwise it is the already-offset linear address.
+        fn fs_codec_utf8_kernel(input: ArrayBufferBytes, offset: i32, address: i32, length: i32, output: StringChars) -> i64 {
+            let linear: i32 = address >= 0;
             let at: i32 = 0;
             let written: i32 = 0;
             let largest: i32 = 0;
-            let bom_seen: i32 = state.bom_seen;
             while at < length {
                 let a: i32 = 0;
                 if linear { a = memory::<i8>[address + at] & 255; } else { a = input[offset + at]; }
                 let point: i32 = a;
-                if a < 128 { at += 1; }
+                if a < 128 {
+                    // Probe only when two ASCII units suggest a run. Single
+                    // ASCII separators in mixed text stay in this tight loop.
+                    if length - at >= 16 {
+                        let next: i32 = 0;
+                        if linear { next = memory::<i8>[address + at + 1] & 255; }
+                        else { next = input[offset + at + 1]; }
+                        if next < 128 {
+                            let run: i32 = 0;
+                            if linear { run = fs_codec_ascii_memory(address + at, length - at); }
+                            else { run = fs_codec_ascii_gc(input, offset + at, 0, length - at); }
+                            if run >= 16 {
+                                if linear { fs_codec_widen_memory(output, written, address + at, run); }
+                                else { fs_codec_widen_gc(output, written, input, offset + at, run); }
+                                at += run; written += run; largest = largest | 127;
+                                continue;
+                            }
+                        }
+                    }
+                    at += 1;
+                }
                 else if a >= 0xc2 && a < 0xe0 {
-                    if length - at < 2 { return null; }
+                    if length - at < 2 { return -1 as i64; }
                     let b: i32 = 0;
                     if linear { b = memory::<i8>[address + at + 1] & 255; }
                     else { b = input[offset + at + 1]; }
-                    if (b & 0xc0) != 0x80 { return null; }
+                    if (b & 0xc0) != 0x80 { return -1 as i64; }
                     point = ((a & 31) << 6) | (b & 63);
                     at += 2;
                 } else if a >= 0xe0 && a < 0xf0 {
-                    if length - at < 3 { return null; }
-                    let b: i32 = 0;
-                    let c: i32 = 0;
-                    if linear {
-                        b = memory::<i8>[address + at + 1] & 255;
-                        c = memory::<i8>[address + at + 2] & 255;
-                    } else {
-                        b = input[offset + at + 1]; c = input[offset + at + 2];
-                    }
-                    if (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 { return null; }
-                    point = ((a & 15) << 12) | ((b & 63) << 6) | (c & 63);
-                    if point < 0x800 || (point >= 0xd800 && point <= 0xdfff) { return null; }
+                    if length - at < 3 { return -1 as i64; }
+                    let pair: i32 = 0;
+                    if linear { pair = memory::<u16>[address + at + 1]; }
+                    else { pair = fs_codec_read_bytes(input, offset + at + 1, 0, 2); }
+                    if (pair & 0xc0c0) != 0x8080 { return -1 as i64; }
+                    point = ((a & 15) << 12) | ((pair & 63) << 6) | ((pair >> 8) & 63);
+                    if point < 0x800 || (point >= 0xd800 && point <= 0xdfff) { return -1 as i64; }
                     at += 3;
                 } else if a >= 0xf0 && a <= 0xf4 {
-                    if length - at < 4 { return null; }
-                    let b: i32 = 0;
-                    let c: i32 = 0;
-                    let d: i32 = 0;
-                    if linear {
-                        b = memory::<i8>[address + at + 1] & 255;
-                        c = memory::<i8>[address + at + 2] & 255;
-                        d = memory::<i8>[address + at + 3] & 255;
-                    } else {
-                        b = input[offset + at + 1]; c = input[offset + at + 2]; d = input[offset + at + 3];
-                    }
-                    if (b & 0xc0) != 0x80 || (c & 0xc0) != 0x80 || (d & 0xc0) != 0x80 { return null; }
-                    point = ((a & 7) << 18) | ((b & 63) << 12) | ((c & 63) << 6) | (d & 63);
-                    if point < 0x10000 || point > 0x10ffff { return null; }
+                    if length - at < 4 { return -1 as i64; }
+                    let word: i32 = 0;
+                    if linear { word = memory::<i32>[address + at]; }
+                    else { word = fs_codec_read_bytes(input, offset + at, 0, 4); }
+                    if (word & -1061109760) != -2139062272 { return -1 as i64; }
+                    point = ((a & 7) << 18) | (((word >> 8) & 63) << 12) | (((word >> 16) & 63) << 6) | ((word >> 24) & 63);
+                    if point < 0x10000 || point > 0x10ffff { return -1 as i64; }
                     at += 4;
-                } else { return null; }
-                let emit: i32 = 1;
-                if !bom_seen {
-                    bom_seen = 1;
-                    if !state.ignore_bom && point == 0xfeff { emit = 0; }
-                }
-                if emit {
-                    if point > largest { largest = point; }
-                    if point > 0xffff {
-                        output[written] = 0xd800 | ((point - 0x10000) >> 10);
-                        written += 1; point = 0xdc00 | ((point - 0x10000) & 1023);
-                    }
-                    output[written] = point; written += 1;
-                }
+                } else { return -1 as i64; }
+                largest = largest | point;
+                if point > 0xffff {
+                    let pair: i32 = (0xd800 | ((point - 0x10000) >> 10)) | ((0xdc00 | ((point - 0x10000) & 1023)) << 16);
+                    fs_codec_write_units(output, written, pair, 2);
+                    written += 2;
+                } else { output[written] = point; written += 1; }
             }
-            state.bom_seen = bom_seen;
+            return ((largest as i64) << (32 as i64)) | (written as i64);
+        }
+        fn fs_codec_decode_utf8_valid(state: FsCodecDecoder, input: ArrayBufferBytes, offset: i32, address: i32, length: i32) -> anyref {
+            let linear: i32 = address >= 0;
+            let output: StringChars = [0; length];
+            let at: i32 = 0;
+            if !state.bom_seen && !state.ignore_bom && length >= 3 {
+                let a: i32 = 0; let b: i32 = 0; let c: i32 = 0;
+                if linear { a = memory::<i8>[address] & 255; b = memory::<i8>[address + 1] & 255; c = memory::<i8>[address + 2] & 255; }
+                else { a = input[offset]; b = input[offset + 1]; c = input[offset + 2]; }
+                if a == 0xef && b == 0xbb && c == 0xbf { at = 3; }
+            }
+            let start_address: i32 = -1;
+            if linear { start_address = address + at; }
+            let counts: i64 = fs_codec_utf8_kernel(input, offset + at, start_address, length - at, output);
+            if counts < (0 as i64) { return null; }
+            let written: i32 = counts as i32;
+            let largest: i32 = (counts >> (32 as i64)) as i32;
+            if length != 0 { state.bom_seen = 1; }
             if written == 0 { return create_empty_string(); }
             if largest < 256 {
                 let bytes: StringBytes = [0; written];
-                let i: i32 = 0;
-                while i < written { bytes[i] = output[i]; i += 1; }
+                let raw: anyref = bytes;
+                fs_codec_narrow_gc(raw as ArrayBufferBytes, 0, output, 0, written);
                 return fs_string_wrap(bytes, written, largest < 128);
             }
             if written < length - length / 4 {
@@ -46999,7 +47169,7 @@ pub fn generate_module() -> WatModule {
         // are restored to the input: each maximal subpart yields one U+FFFD.
         fn fs_codec_decode_utf8(state: FsCodecDecoder, storage: anyref, offset: i32, length: i32, stream: i32) -> String {
             let linear: i32 = ref_test!(storage, LinearBytes);
-            let address: i32 = 0;
+            let address: i32 = -1;
             let input: ArrayBufferBytes = fs_empty_binary_bytes;
             if linear { address = (storage as LinearBytes).address + offset; }
             else { input = storage as ArrayBufferBytes; }
@@ -47012,20 +47182,20 @@ pub fn generate_module() -> WatModule {
             let at: i32 = 0;
             // The whole ASCII run becomes a one-byte string by bulk copy.
             if needed == 0 {
-                at = fs_codec_ascii_prefix(storage, offset, length);
+                if linear { at = fs_codec_ascii_memory(address, length); }
+                else { at = fs_codec_ascii_gc(input, offset, 0, length); }
                 if at == length {
                     if length == 0 { return create_empty_string(); }
                     let ascii: StringBytes = [0; length];
                     if linear {
-                        let i: i32 = 0;
-                        while i < length { ascii[i] = (memory::<i8>[address + i] & 255); i += 1; }
+                        fs_codec_copy_from_memory(ascii, 0, address, length);
                     } else { array_copy(StringBytes, ArrayBufferBytes, ascii, 0, input, offset, length); }
                     state.bom_seen = 1;
                     return fs_string_wrap(ascii, length, 1);
                 }
             }
             if needed == 0 {
-                let fast: anyref = fs_codec_decode_utf8_valid(state, storage, offset, length);
+                let fast: anyref = fs_codec_decode_utf8_valid(state, input, offset, address, length);
                 if !ref_test!(fast, null) { return fast as String; }
             }
             let capacity: i32 = length + 2;
@@ -47038,8 +47208,7 @@ pub fn generate_module() -> WatModule {
             // Preserve the scanned ASCII prefix without decoding it again.
             if at != 0 {
                 if linear {
-                    let prefix: i32 = 0;
-                    while prefix < at { narrow[prefix] = (memory::<i8>[address + prefix] & 255); prefix += 1; }
+                    fs_codec_copy_from_memory(narrow, 0, address, at);
                 } else { array_copy(StringBytes, ArrayBufferBytes, narrow, 0, input, offset, at); }
                 written = at; largest = 127; bom_seen = 1;
             }
@@ -47224,8 +47393,11 @@ pub fn generate_module() -> WatModule {
             }
             let source: anyref = first_argument_or_null(arguments);
             let options: anyref = second_argument_or_null(arguments);
-            fs_codec_options(options);
-            let stream: i32 = fs_codec_option(options, fs_codec_text(15));
+            let stream: i32 = 0;
+            if !ref_test!(options, null) {
+                fs_codec_options(options);
+                stream = fs_codec_option(options, fs_codec_text(15));
+            }
             let buffer: anyref = null;
             let offset: i32 = 0;
             let length: i32 = 0;
@@ -47283,6 +47455,11 @@ pub fn generate_module() -> WatModule {
             if length == 0 { offset = 0; storage = fs_empty_binary_bytes; }
             if !state.streaming { fs_codec_decoder_reset(state); }
             state.streaming = stream;
+            // Pending streaming prefixes must still flush or throw. Otherwise
+            // an empty input requires neither storage selection nor scratch.
+            if length == 0 && state.needed == 0 && state.pending_byte < 0 && state.pending_high == 0 {
+                return create_empty_string();
+            }
             if state.encoding == 1 { return fs_codec_decode_utf16(state, storage, offset, length, stream); }
             return fs_codec_decode_utf8(state, storage, offset, length, stream);
         }

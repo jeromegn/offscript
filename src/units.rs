@@ -1035,6 +1035,13 @@ fn describe(
     }
     let exports: Vec<_> = functions
         .keys()
+        // Codec functions are internal to the runtime. JavaScript entrypoints
+        // are captured by ref.func when installed; units never import these
+        // kernels. Keeping them private avoids host-entry trampolines and
+        // export bookkeeping for these guest-only functions.
+        .filter(|name| {
+            !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
+        })
         .map(|name| (format!("func/{}", &name[1..]), "func", name.clone()))
         .chain(
             globals

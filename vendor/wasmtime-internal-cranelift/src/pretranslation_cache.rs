@@ -131,6 +131,7 @@ impl Metadata {
         // search (`ferroscript_array_search_functions`), so that is part of
         // the callee's fingerprint.
         let searches = crate::func_environ::ferroscript_array_search_functions(t, types);
+        let codecs = crate::func_environ::ferroscript_codec_functions(t, types);
         let functions: Vec<_> = m
             .functions
             .iter()
@@ -145,6 +146,7 @@ impl Metadata {
                     signatures[f.signature.unwrap_module_type_index().as_u32() as usize].unwrap(),
                     import_offset,
                     search,
+                    codecs.iter().position(|entry| entry.is_some_and(|entry| entry.index == i)),
                 ))
             })
             .collect();
@@ -385,6 +387,9 @@ impl Entry {
 pub(crate) fn engine_key(compiler: &Compiler, emit_debug_checks: bool) -> Key {
     let isa = compiler.isa();
     let mut hash = HashState(Sha256::new());
+    // The diagnostic fallback changes direct-call lowering even with module-
+    // wide inlining, whose exact-module key does not use callee metadata.
+    crate::func_environ::ferroscript_codec_bulk_enabled().hash(&mut hash);
     // A separate namespace and exact vendored compiler/runtime ABI revision.
     hash.write(b"ferroscript.pretranslation.v2\0");
     hash.write(include_bytes!(concat!(
