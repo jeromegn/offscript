@@ -118,6 +118,8 @@ struct Emit {
     box_number: &'static str,
     /// The shared boxes of 0..255.
     small_numbers: bool,
+    /// Unit copies can read flat UTF-16 without importing fs_string_code.
+    flat_wide: bool,
     /// The code indices of the intrinsic's built-ins, in its order.
     codes: Vec<usize>,
 }
@@ -261,6 +263,17 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
         ("charCodeAt", 1) => {
             let mut locals = string_locals();
             locals.extend([("$i0", T::I32), ("$code", T::I32)]);
+            let wide = if emit.flat_wide { format!(
+                "block $fs_rope
+                   block $fs_chars (result (ref $StringChars))
+                     local.get $text struct.get $String $data
+                     br_on_cast $fs_chars anyref (ref $StringChars)
+                     drop br $fs_rope
+                   end
+                   local.get $text struct.get $String $info i32.const 536870911 i32.and
+                   local.get $i0 i32.add array.get_u $StringChars local.set $code
+                   {}
+                 end", emit.unsigned_result("$code")) } else { String::new() };
             let string = format!(
                 "local.get $i0 local.get $text struct.get $String $length i32.ge_u br_if $fs_slow
                  (block $fs_wide
@@ -271,6 +284,7 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                    local.get $text struct.get $String $info i32.const 536870911 i32.and
                    local.get $i0 i32.add array.get_u $StringBytes local.set $code
                    {})
+                 {wide}
                  local.get $text ref.as_non_null local.get $i0 call $fs_string_code local.set $code
                  {}",
                 emit.unsigned_result("$code"),
@@ -287,6 +301,26 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 locals,
                 text: format!("{}{}{}", emit.number(0), integer(0), receiver(&string, &literal)),
             }
+        }
+        ("codePointAt", 1) if crate::native_ops::enabled("STRING") => {
+            let mut locals = string_locals();
+            locals.extend([("$subject", T::Anyref), ("$length", T::I32),
+                ("$i0", T::I32), ("$code", T::I32), ("$second", T::I32)]);
+            Body { locals, text: format!(
+                "{}{}{} local.get $i0 local.get $length i32.ge_u br_if $fs_slow
+                 local.get $subject local.get $i0 call $fs_regex_string_code local.set $code
+                 local.get $code i32.const 55296 i32.ge_u
+                 local.get $code i32.const 56319 i32.le_u i32.and
+                 local.get $i0 i32.const 1 i32.add local.get $length i32.lt_u i32.and
+                 if
+                   local.get $subject local.get $i0 i32.const 1 i32.add call $fs_regex_string_code local.set $second
+                   local.get $second i32.const 56320 i32.ge_u
+                   local.get $second i32.const 57343 i32.le_u i32.and
+                   if
+                     local.get $code i32.const 55296 i32.sub i32.const 10 i32.shl
+                     local.get $second i32.add i32.const 9216 i32.add local.set $code
+                   end
+                 end {}", emit.number(0), integer(0), SUBJECT, emit.unsigned_result("$code")) }
         }
         ("charAt", 1) => {
             let mut locals = string_locals();
@@ -661,7 +695,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             .map(|builtin| entries.iter().position(|entry| entry == builtin))
             .collect();
         let Some(codes) = codes else { continue };
-        let emit = Emit { variant, box_number, small_numbers, codes: codes.clone() };
+        let emit = Emit { variant, box_number, small_numbers, flat_wide: false, codes: codes.clone() };
         let Some(body) = fast(intrinsic, &emit) else { continue };
         let Some(stub) = module.get_function(name.trim_start_matches('$')) else { continue };
         ensure!(stub.params.len() == intrinsic.arity + 2, "intrinsic signature changed");
@@ -702,4 +736,49 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         stats.lowered += 1;
     }
     Ok(stats)
+}
+
+
+/// Unit-local primitive string intrinsics expose their guarded numeric path to
+/// Cranelift. The callee was read before the arguments, exactly as before;
+/// all misses tail-call the original variant with those same evaluated values.
+pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function_tables::RuntimeEntries) {
+    if !crate::native_ops::enabled("STRING") { return; }
+    fn visit(list: &mut Vec<W>, looping: bool, used: &mut std::collections::BTreeSet<String>) {
+        for w in list {
+            if let W::Call(name) = w {
+                if looping && ["$fs_intrinsic_charCodeAt_1", "$fs_intrinsic_charAt_1", "$fs_intrinsic_codePointAt_1"].iter()
+                    .any(|prefix| name.starts_with(prefix)) {
+                    used.insert(name.to_string());
+                    *name = format!("$fs_native_{}", name.trim_start_matches('$')).into();
+                }
+            } else {
+                let looping = looping || matches!(w, W::Loop { .. });
+                for l in tarnik_ast::rewrite::nested_lists(w) { visit(&mut l.borrow_mut(), looping, used); }
+            }
+        }
+    }
+    let mut used = std::collections::BTreeSet::new();
+    for f in module.functions_mut() { visit(&mut f.body.borrow_mut(), false, &mut used); }
+    for (intrinsic, name, variant) in variants().filter(|(_, name, _)| used.contains(*name)) {
+        let codes: Option<Vec<usize>> = intrinsic.builtins.iter().map(|name| entries.get(name).map(|n| n as usize)).collect();
+        let codes = codes.expect("string intrinsic code entry");
+        let emit = Emit { variant, box_number: "struct.new $Number", small_numbers: false, flat_wide: true, codes: codes.clone() };
+        let body = fast(intrinsic, &emit).expect("string intrinsic body");
+        let mut f = signature(&format!("$fs_native_{}", name.trim_start_matches('$')), variant);
+        f.add_local_exact("$function", T::r#ref("$Function"));
+        for (local, ty) in body.locals { f.add_local_exact(local, ty); }
+        let check = format!("local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_slow", codes[0]);
+        let arguments = (0..variant.arity).map(|i| format!("local.get ${}{i}", if variant.unboxed { "x" } else { "a" })).collect::<Vec<_>>().join(" ");
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "block $fs_slow
+               block $fs_code (result (ref $Function))
+                 local.get $func br_on_cast $fs_code anyref (ref $Function)
+                 drop br $fs_slow
+               end
+               local.set $function {check} {}
+             end
+             local.get $func local.get $this {arguments} return_call {name}", body.text))));
+        module.add_function(f);
+    }
 }

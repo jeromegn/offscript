@@ -638,6 +638,7 @@ fn finish_partition(
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;
+    crate::native_ops::install(&mut module);
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
     if compact_native {
         time("native runtime reachability", || crate::native_runtime::prune(&mut module))?;

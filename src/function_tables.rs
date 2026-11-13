@@ -42,6 +42,10 @@ fn contains_code_reference(ty: &T) -> bool {
 pub(crate) struct RuntimeEntries(HashMap<Name, i32>);
 
 impl RuntimeEntries {
+    pub(crate) fn get(&self, name: &str) -> Option<i32> {
+        self.0.get(tarnik_ast::NameText::new(name)).copied()
+    }
+
     pub(crate) fn new<N: AsRef<str>>(entries: impl ExactSizeIterator<Item = N>) -> Result<Self> {
         let mut indices = HashMap::with_capacity(entries.len());
         for (index, name) in entries.enumerate() {

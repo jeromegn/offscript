@@ -1,0 +1,82 @@
+[
+  {
+    "label": "nativeops-ab0",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1722288,
+    "unit_wasm": 16566,
+    "runtime_cwasm": 12351576,
+    "runtime_text": 8355840,
+    "unit_cwasm": 65176,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-ab0",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1722288,
+    "unit_wasm": 16687,
+    "runtime_cwasm": 12351576,
+    "runtime_text": 8355840,
+    "unit_cwasm": 65232,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-ab1",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1722497,
+    "unit_wasm": 17113,
+    "runtime_cwasm": 12355936,
+    "runtime_text": 8359936,
+    "unit_cwasm": 65328,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-ab1",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1722497,
+    "unit_wasm": 17234,
+    "runtime_cwasm": 12355936,
+    "runtime_text": 8359936,
+    "unit_cwasm": 65384,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-ab3",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 17743,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 69864,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-ab3",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 17864,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 69920,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-ab7",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18864,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70496,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-ab7",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18985,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70560,
+    "unit_text": 36864
+  }
+]

@@ -1,0 +1,432 @@
+[
+  {
+    "label": "nativeops-base",
+    "file": "app-classes.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 111007,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 573776,
+    "unit_text": 356352
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-functional.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 87587,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 383536,
+    "unit_text": 237568
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-json.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 63031,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 251096,
+    "unit_text": 155648
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-mapset.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 79751,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 325648,
+    "unit_text": 200704
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-objects.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 60417,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 252600,
+    "unit_text": 155648
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-text.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 71808,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 276536,
+    "unit_text": 167936
+  },
+  {
+    "label": "nativeops-base",
+    "file": "app-vdom.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 108971,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 488072,
+    "unit_text": 315392
+  },
+  {
+    "label": "nativeops-base",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 16566,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 65176,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-base",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 16687,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 65232,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-base",
+    "file": "encode-mixed-long.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 16517,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 65128,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-base",
+    "file": "encode-mixed-short.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 16638,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 65184,
+    "unit_text": 32768
+  },
+  {
+    "label": "nativeops-base",
+    "file": "fill-ascii-long.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 13279,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 50720,
+    "unit_text": 24576
+  },
+  {
+    "label": "nativeops-base",
+    "file": "hex-ascii-long.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 13112,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 45736,
+    "unit_text": 20480
+  },
+  {
+    "label": "nativeops-base",
+    "file": "length.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 12243,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 45432,
+    "unit_text": 20480
+  },
+  {
+    "label": "nativeops-base",
+    "file": "page.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 14657511,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 72927592,
+    "unit_text": 48799744
+  },
+  {
+    "label": "nativeops-base",
+    "file": "scan-ascii-long.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 13324,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 50712,
+    "unit_text": 24576
+  },
+  {
+    "label": "nativeops-base",
+    "file": "tooling-acorn.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 1121196,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 3068248,
+    "unit_text": 1708032
+  },
+  {
+    "label": "nativeops-base",
+    "file": "tooling-prettier.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 2878811,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 13613312,
+    "unit_text": 9203712
+  },
+  {
+    "label": "nativeops-base",
+    "file": "zoo-deltablue.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 113247,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 549808,
+    "unit_text": 356352
+  },
+  {
+    "label": "nativeops-base",
+    "file": "zoo-navier-stokes.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 91736,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 447368,
+    "unit_text": 286720
+  },
+  {
+    "label": "nativeops-base",
+    "file": "zoo-raytrace.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 157356,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 703144,
+    "unit_text": 458752
+  },
+  {
+    "label": "nativeops-base",
+    "file": "zoo-richards.n.js",
+    "runtime_wasm": 1708559,
+    "unit_wasm": 91503,
+    "runtime_cwasm": 12248456,
+    "runtime_text": 8290304,
+    "unit_cwasm": 440872,
+    "unit_text": 282624
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-classes.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 112236,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 574248,
+    "unit_text": 356352
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-functional.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 88820,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 384168,
+    "unit_text": 237568
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-json.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 64337,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 251712,
+    "unit_text": 155648
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-mapset.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 81489,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 326464,
+    "unit_text": 200704
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-objects.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 61631,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 257232,
+    "unit_text": 159744
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-text.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 73838,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 285696,
+    "unit_text": 176128
+  },
+  {
+    "label": "nativeops-final",
+    "file": "app-vdom.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 111553,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 493256,
+    "unit_text": 319488
+  },
+  {
+    "label": "nativeops-final",
+    "file": "encode-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18864,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70496,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-final",
+    "file": "encode-ascii-short.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18985,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70560,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-final",
+    "file": "encode-mixed-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18815,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70448,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-final",
+    "file": "encode-mixed-short.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 18936,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 70512,
+    "unit_text": 36864
+  },
+  {
+    "label": "nativeops-final",
+    "file": "fill-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 14352,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 51184,
+    "unit_text": 24576
+  },
+  {
+    "label": "nativeops-final",
+    "file": "hex-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 13823,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 50304,
+    "unit_text": 24576
+  },
+  {
+    "label": "nativeops-final",
+    "file": "page.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 14661515,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 72937336,
+    "unit_text": 48807936
+  },
+  {
+    "label": "nativeops-final",
+    "file": "scan-ascii-long.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 14505,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 51312,
+    "unit_text": 24576
+  },
+  {
+    "label": "nativeops-final",
+    "file": "tooling-acorn.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 1126332,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 3073688,
+    "unit_text": 1712128
+  },
+  {
+    "label": "nativeops-final",
+    "file": "tooling-prettier.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 2885386,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 13660800,
+    "unit_text": 9240576
+  },
+  {
+    "label": "nativeops-final",
+    "file": "zoo-deltablue.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 114385,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 550216,
+    "unit_text": 356352
+  },
+  {
+    "label": "nativeops-final",
+    "file": "zoo-navier-stokes.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 92198,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 447472,
+    "unit_text": 286720
+  },
+  {
+    "label": "nativeops-final",
+    "file": "zoo-raytrace.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 157908,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 703272,
+    "unit_text": 458752
+  },
+  {
+    "label": "nativeops-final",
+    "file": "zoo-richards.n.js",
+    "runtime_wasm": 1723695,
+    "unit_wasm": 91971,
+    "runtime_cwasm": 12360272,
+    "runtime_text": 8364032,
+    "unit_cwasm": 440968,
+    "unit_text": 282624
+  }
+]

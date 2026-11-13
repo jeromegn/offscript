@@ -316,6 +316,11 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
     let top = crate::backend::top_level(module);
     let relocatable=module.unit_data_base.is_some();
     let length = length_name(module);
+    let native_string_methods: std::collections::BTreeSet<i32> = if crate::native_ops::enabled("STRING") {
+        ["charCodeAt", "charAt", "codePointAt"].into_iter()
+            .filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
+            .filter_map(|offset| i32::try_from(offset).ok()).collect()
+    } else { Default::default() };
     let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith", "endsWith", "includes"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
@@ -330,6 +335,7 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
             .map(|key| module.get_function_by_key_unchecked(key).name.clone())
             .collect::<std::collections::HashSet<_>>()
     });
+    let mut native_strings = false;
     let mut strings = false;
     let mut splits = false;
     let mut cursor = module.cursor();
@@ -341,10 +347,11 @@ pub(crate) fn place_read_sites(module: &mut WatModule, functions: &[String], sta
             continue;
         }
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut next, relocatable, &string_methods, length, &mut strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut next, relocatable, &string_methods, &native_string_methods, length, &mut strings, &mut native_strings, &mut splits, inline)?;
     }
     drop(cursor);
     if strings { module.add_function(string_method_path()); }
+    if native_strings { module.add_function(crate::native_ops::string_method_entry()); }
     if splits { module.add_function(crate::element_reads::property_split_at()); }
     if relocatable {for address in (start..next).step_by(SITE_BYTES) {let _=module.data_address(i32::try_from(address)?);}}
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
@@ -368,9 +375,15 @@ pub(crate) fn place_read_sites_placed(
     let mut next = start;
     let top = crate::backend::top_level(module);
     let length = length_name(module);
+    let native_string_methods: std::collections::BTreeSet<i32> = if crate::native_ops::enabled("STRING") {
+        ["charCodeAt", "charAt", "codePointAt"].into_iter()
+            .filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
+            .filter_map(|offset| i32::try_from(offset).ok()).collect()
+    } else { Default::default() };
     let string_methods: std::collections::BTreeSet<i32> = ["charCodeAt", "charAt", "slice", "substring", "indexOf", "startsWith", "endsWith", "includes"]
         .into_iter().filter_map(|name| module.data_offset_of(&name.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()))
         .filter_map(|offset| i32::try_from(offset).ok()).collect();
+    let mut native_strings = false;
     let mut strings = false;
     let mut splits = false;
     let mut blocks = Vec::new();
@@ -393,9 +406,10 @@ pub(crate) fn place_read_sites_placed(
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
         let inline = inline_mode(&cursor);
-        sites(&mut cursor, &mut address, false, &string_methods, length, &mut strings, &mut splits, inline)?;
+        sites(&mut cursor, &mut address, false, &string_methods, &native_string_methods, length, &mut strings, &mut native_strings, &mut splits, inline)?;
     }
     if strings { module.add_function(string_method_path()); }
+    if native_strings { module.add_function(crate::native_ops::string_method_entry()); }
     if splits { module.add_function(crate::element_reads::property_split_at()); }
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     Ok((next, blocks))
@@ -494,7 +508,7 @@ pub(crate) const LENGTH_SPLIT_AT: &str = "$fs_length_split_at";
 const LENGTH_TYPED_READ: &str = "$fs_length_typed_read";
 const LENGTH_TYPED_SPLIT: &str = "$fs_length_typed_split";
 
-fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
+fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, native_string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, native_strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
     while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
         let site = match instruction {
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
@@ -510,7 +524,10 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             let position = cursor.current_position();
             let previous = cursor.current_instructions_list().borrow()
                 .get(position.wrapping_sub(1)).and_then(|w| match w { W::I32Const(name) => Some(*name), _ => None });
-            if previous.is_some_and(|name| string_methods.contains(&name)) {
+            if previous.is_some_and(|name| native_string_methods.contains(&name)) {
+                *native_strings = true;
+                site = Some("$fs_native_string_method_at");
+            } else if previous.is_some_and(|name| string_methods.contains(&name)) {
                 *strings = true;
                 site = Some("$fs_local_string_method_at");
             }
@@ -545,7 +562,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
             let inner = if typed_copy { inline.map(|_| true) } else { inline };
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                sites(cursor, next, relocatable, string_methods, length, strings, splits, inner)?;
+                sites(cursor, next, relocatable, string_methods, native_string_methods, length, strings, native_strings, splits, inner)?;
             }
             cursor.exit_block();
         }
@@ -562,11 +579,19 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// instead (`local_read_entry`), which Wasmtime inlines into them; without
 /// it they keep the runtime's. After the sites are placed.
 pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local_splits: bool) -> usize {
+    crate::native_ops::localize_byte_stores(module);
     let mut total = 0;
     let mut lengths = false;
+    let mut hoisted_lengths = false;
+    let mut local_string_methods = false;
+    let native_lengths = crate::native_ops::enabled("LENGTH");
+    let native_strings = crate::native_ops::enabled("STRING");
     let (mut local_entry, mut local_store, mut local_split) = (false, false, false);
     for function in module.functions_mut() {
-        lengths |= local_loop_lengths(&mut function.body.borrow_mut(), false);
+        let function_lengths = local_loop_lengths(&mut function.body.borrow_mut(), false);
+        lengths |= function_lengths;
+        if native_lengths { hoisted_lengths |= crate::native_ops::hoist_lengths(function); }
+        if native_strings { local_string_methods |= crate::native_ops::localize_string_methods(function); }
         let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
         // Wasmtime inlines the unit's own entries into a small function,
         // but only the first few calls of one with many loop sites: their
@@ -597,6 +622,12 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
     if local_split { module.add_function(local_split_entry()); }
     if local_store { module.add_function(local_store_entry()); }
     if lengths { local_length_helpers(module); }
+    if hoisted_lengths { module.add_function(crate::native_ops::length_probe()); }
+    if local_string_methods {
+        let mut helper = crate::native_ops::string_method_entry();
+        helper.name = "fs_unit_string_method_at".into();
+        module.add_function(helper);
+    }
     total
 }
 
@@ -629,8 +660,12 @@ fn local_loop_lengths(list: &mut tarnik_ast::InstructionsList, looping: bool) ->
 }
 
 fn local_length_helpers(module: &mut WatModule) {
-    module.add_function(length_split_entry("$fs_local_length_split_at", "$fs_local_length_typed_split"));
-    module.add_function(length_typed_entry("$fs_local_length_typed_split", true));
+    if crate::native_ops::enabled("LENGTH") {
+        module.add_function(crate::native_ops::length_entry());
+    } else {
+        module.add_function(length_split_entry("$fs_local_length_split_at", "$fs_local_length_typed_split"));
+        module.add_function(length_typed_entry("$fs_local_length_typed_split", true));
+    }
 }
 
 fn length_typed_case(typed: &str) -> String {

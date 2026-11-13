@@ -75,6 +75,7 @@ pub mod modules;
 mod musl_math;
 mod musl_math_tables;
 pub mod native_allocator;
+mod native_ops;
 mod numeric_helpers;
 mod numeric_arguments;
 mod numeric_locals;

@@ -1535,6 +1535,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
             time("scalar call arguments", || crate::call_arguments::lower(module, Some(base), None))?;
         }
         if let Some(feedback) = feedback { crate::call_feedback::external_entries(module, feedback); }
+        crate::intrinsics::localize_strings(module, runtime.code_entries()?);
         // Reuse basic-block temporaries before direct-call fast paths add
         // conditional arms which make the same values appear cross-block.
         time("local slots before call protocol", || crate::local_slots::run(module));
@@ -5371,7 +5372,7 @@ fn uncached_build_tokens() -> Option<(String, String)> {
         let _ = write!(identity, ":{}:{}", metadata.dev(), metadata.ino());
     }
     let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
-    let current = format!("{owner}b{:016x}", fnv(identity.as_bytes()));
+    let current = format!("{owner}b{:016x}{}", fnv(identity.as_bytes()), crate::native_ops::cache_tag());
     Some((owner, current))
 }
 

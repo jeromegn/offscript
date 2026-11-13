@@ -54,6 +54,7 @@ macro_rules! intrinsic {
 pub const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("charCodeAt", 1, ["$String_charCodeAt"], unboxed: true, split: true),
     intrinsic!("charAt", 1, ["$String_charAt"], unboxed: true, split: false),
+    intrinsic!("codePointAt", 1, ["$String_codePointAt"], unboxed: true, split: true),
     intrinsic!("slice", 1, ["$String_slice"], unboxed: true, split: false),
     intrinsic!("slice", 2, ["$String_slice"], unboxed: true, split: false),
     intrinsic!("substring", 1, ["$String_substring"], unboxed: true, split: false),
