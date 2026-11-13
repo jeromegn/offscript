@@ -175,6 +175,21 @@ pub struct JavascriptOptions {
     /// Include the guest-only WHATWG text codecs (docs/text-codec.md).
     #[serde(default = "text_codecs_default")]
     pub text_codecs: bool,
+    /// Guest-only DOMException (docs/web-builtins.md).
+    #[serde(default = "text_codecs_default")]
+    pub web_exceptions: bool,
+    /// Guest-only HTML atob/btoa.
+    #[serde(default = "text_codecs_default")]
+    pub web_base64: bool,
+    /// None selects Script on / Browser off; Some overrides that default.
+    #[serde(default)]
+    pub web_events: Option<bool>,
+    /// None selects Script on / Browser off; includes private event support.
+    #[serde(default)]
+    pub web_abort: Option<bool>,
+    /// Include HTML structuredClone in Script and Browser runtimes.
+    #[serde(default = "text_codecs_default")]
+    pub web_clone: bool,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -239,6 +254,11 @@ impl JavascriptOptions {
     /// Every optional optimization pass disabled.
     pub const UNOPTIMIZED: Self = Self {
         text_codecs: true,
+        web_exceptions: true,
+        web_base64: true,
+        web_events: None,
+        web_abort: None,
+        web_clone: true,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -259,6 +279,11 @@ impl Default for JavascriptOptions {
     fn default() -> Self {
         Self {
             text_codecs: true,
+            web_exceptions: true,
+            web_base64: true,
+            web_events: None,
+            web_abort: None,
+            web_clone: true,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -654,3 +679,4 @@ mod name_collections;
 mod function_cache_tests;
 
 mod text_codec;
+mod web_builtins;

@@ -1,0 +1,46 @@
+DOMException 0 true
+Error message 0 true true [object DOMException]
+IndexSizeError message 1 true true [object DOMException]
+DOMStringSizeError message 0 true true [object DOMException]
+HierarchyRequestError message 3 true true [object DOMException]
+WrongDocumentError message 4 true true [object DOMException]
+InvalidCharacterError message 5 true true [object DOMException]
+NoDataAllowedError message 0 true true [object DOMException]
+NoModificationAllowedError message 7 true true [object DOMException]
+NotFoundError message 8 true true [object DOMException]
+NotSupportedError message 9 true true [object DOMException]
+InUseAttributeError message 10 true true [object DOMException]
+InvalidStateError message 11 true true [object DOMException]
+SyntaxError message 12 true true [object DOMException]
+InvalidModificationError message 13 true true [object DOMException]
+NamespaceError message 14 true true [object DOMException]
+InvalidAccessError message 15 true true [object DOMException]
+ValidationError message 0 true true [object DOMException]
+TypeMismatchError message 17 true true [object DOMException]
+SecurityError message 18 true true [object DOMException]
+NetworkError message 19 true true [object DOMException]
+AbortError message 20 true true [object DOMException]
+URLMismatchError message 21 true true [object DOMException]
+QuotaExceededError message 22 true true [object DOMException]
+TimeoutError message 23 true true [object DOMException]
+InvalidNodeTypeError message 24 true true [object DOMException]
+DataCloneError message 25 true true [object DOMException]
+Unknown message 0 true true [object DOMException]
+"" Error 0 Error
+INDEX_SIZE_ERR,DOMSTRING_SIZE_ERR,HIERARCHY_REQUEST_ERR,WRONG_DOCUMENT_ERR,INVALID_CHARACTER_ERR,NO_DATA_ALLOWED_ERR,NO_MODIFICATION_ALLOWED_ERR,NOT_FOUND_ERR,NOT_SUPPORTED_ERR,INUSE_ATTRIBUTE_ERR,INVALID_STATE_ERR,SYNTAX_ERR,INVALID_MODIFICATION_ERR,NAMESPACE_ERR,INVALID_ACCESS_ERR,VALIDATION_ERR,TYPE_MISMATCH_ERR,SECURITY_ERR,NETWORK_ERR,ABORT_ERR,URL_MISMATCH_ERR,QUOTA_EXCEEDED_ERR,TIMEOUT_ERR,INVALID_NODE_TYPE_ERR,DATA_CLONE_ERR
+false,false,false true,false,true
+name get name 0 true true true
+TypeError
+message get message 0 true true true
+TypeError
+code get code 0 true true true
+TypeError
+TypeError
+TypeError
+object name conversion checked
+true true AbortError 20
+undefined undefined false
+
+123
+restored
+native reflection checked

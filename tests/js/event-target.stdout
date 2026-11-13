@@ -1,0 +1,48 @@
+EventTarget 0 false [object EventTarget]
+Event 1 false [object Event]
+CustomEvent 1 false [object CustomEvent]
+true true
+hello true true true false true false false null null 0 0 number true
+NONE 0 false true false
+CAPTURING_PHASE 1 false true false
+AT_TARGET 2 false true false
+BUBBLING_PHASE 3 false true false
+type get type 0 true true TypeError
+target get target 0 true true TypeError
+currentTarget get currentTarget 0 true true TypeError
+eventPhase get eventPhase 0 true true TypeError
+bubbles get bubbles 0 true true TypeError
+cancelable get cancelable 0 true true TypeError
+defaultPrevented get defaultPrevented 0 true true TypeError
+composed get composed 0 true true TypeError
+timeStamp get timeStamp 0 true true TypeError
+returnValue get returnValue 0 true true TypeError
+cancelBubble get cancelBubble 0 true true TypeError
+srcElement get srcElement 0 true true TypeError
+addEventListener addEventListener 2 true true true
+removeEventListener removeEventListener 2 true true true
+dispatchEvent dispatchEvent 1 true true true
+preventDefault preventDefault 0
+stopPropagation stopPropagation 0
+stopImmediatePropagation stopImmediatePropagation 0
+composedPath composedPath 0
+initEvent initEvent 1
+true true true
+TypeError TypeError TypeError TypeError TypeError TypeError
+custom 1 false false false [object CustomEvent]
+dispatch true first:true:2:true:true:true:1|second true null 0 0
+second
+lazy handle checked
+object:true:obj
+mutation1 first
+mutation2 first,added
+nested once once,regular,regular
+passive true false
+cancel false true false
+uncancelable true false
+stop a,true,b
+immediate a
+recursive checked x
+init reset true false false null 0
+standard capture, legacy, conversion, unforgeable and reporting checks
+native reflection checked

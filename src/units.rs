@@ -77,6 +77,13 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
         options.optimize_call_arguments,
         options.optimize_properties,
         options.text_codecs,
+        options.web_exceptions,
+        options.web_base64,
+        options.web_events.is_some(),
+        options.web_events == Some(true),
+        options.web_abort.is_some(),
+        options.web_abort == Some(true),
+        options.web_clone,
     ]
     .iter()
     .enumerate()
@@ -526,6 +533,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     // units may use async iteration.
     translator.has_async_iteration = true;
     crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262)?;
+    crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
@@ -620,7 +628,12 @@ fn unit_baseline_from(
     translator.native_async_locals = forwarding;
     translator.optimize_scalar_arguments = scalar;
     translator.legacy_timers = true;
-    crate::timings::time("install", || install(&mut translator, variant, options))?;
+    // Both full-body diagnostic views and signature-only views configure
+    // installers as unit views. Immutable runtime data is already in manifest;
+    // it must not be emitted again merely because the input retained a body.
+    tarnik_ast::with_body_filter(baseline_body, || {
+        crate::timings::time("install", || install(&mut translator, variant, options))
+    })?;
     let data_end = manifest.data_end as usize;
     ensure!(
         translator.module.data.iter().all(|(offset, _)| *offset < data_end),
@@ -1041,6 +1054,7 @@ fn describe(
         // export bookkeeping for these guest-only functions.
         .filter(|name| {
             !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
+                && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_")
         })
         .map(|name| (format!("func/{}", &name[1..]), "func", name.clone()))
         .chain(
@@ -3764,7 +3778,11 @@ impl Runtime {
         }))
     }
     pub(crate) fn independent_layout(&self)->(u32,usize) {
-        (((self.manifest.data_end as u64).div_ceil(65536)*65536) as u32,
+        // The encoded runtime may reserve another page after its name/data
+        // payload. Originating an independent unit inside that reservation
+        // forces every descriptor pointer to relocate on an ordinary visit.
+        ((u64::from(self.manifest.data_end).div_ceil(65536)
+            .max(u64::from(self.manifest.memory_pages)) * 65536) as u32,
           self.manifest.tables.get("$fs_js_code_table").map_or(0,|table|table.functions.len()))
     }
     pub(crate) fn compile_independent_script(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {self.compile_dynamic_tracked(request,true,true,None)}

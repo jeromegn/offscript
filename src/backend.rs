@@ -472,6 +472,11 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         translator,
         crate::JavascriptOptions {
             text_codecs: true,
+        web_exceptions: true,
+        web_base64: true,
+        web_events: None,
+        web_abort: None,
+        web_clone: true,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -635,6 +640,7 @@ fn finish_partition(
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
     crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
+    crate::web_builtins::configure(&mut module, options, None, compact_native)?;
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;

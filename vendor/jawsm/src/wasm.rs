@@ -12110,6 +12110,33 @@ pub fn generate_module() -> WatModule {
             if stop_when_full != 0 && max_length == 0 { return result; }
 
             let mut index: i32 = 0;
+            // Common complete quartets stay in packed Latin-1 storage. The
+            // generic state machine below still handles whitespace, padding,
+            // partial destinations, strict tails and all other representations.
+            if ref_test!(text, String) {
+                let input_text: String = text as String;
+                let flat: anyref = fs_string_flat(input_text);
+                if ref_test!(flat, StringBytes) {
+                    let input: StringBytes = flat as StringBytes;
+                    let origin: i32 = fs_string_start(input_text);
+                    while length - index >= 4 && max_length - result.written >= 3 {
+                        let a: i32 = fs_base64_sextet(input[origin + index] as i32, alphabet);
+                        let b: i32 = fs_base64_sextet(input[origin + index + 1] as i32, alphabet);
+                        let c: i32 = fs_base64_sextet(input[origin + index + 2] as i32, alphabet);
+                        let d: i32 = fs_base64_sextet(input[origin + index + 3] as i32, alphabet);
+                        if (a | b | c | d) < 0 { break; }
+                        if store_bytes != 0 {
+                            bytes[destination_offset + result.written] = (a << 2) | (b >> 4);
+                            bytes[destination_offset + result.written + 1] = ((b & 15) << 4) | (c >> 2);
+                            bytes[destination_offset + result.written + 2] = ((c & 3) << 6) | d;
+                        }
+                        result.written = result.written + 3;
+                        index += 4;
+                        result.read = index;
+                        if stop_when_full != 0 && result.written == max_length { return result; }
+                    }
+                }
+            }
             let mut chunk_length: i32 = 0;
             let mut q0: i32 = 0;
             let mut q1: i32 = 0;
@@ -12311,6 +12338,12 @@ pub fn generate_module() -> WatModule {
             if byte_length < 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is detached or out of bounds")));
             }
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = fs_view_bytes(buffer, view.byte_offset, byte_length);
+            return fs_base64_encode(bytes, fs_view_origin(buffer, view.byte_offset), byte_length, alphabet, omit_padding);
+        }
+        // Shared bulk encoder for Uint8Array.toBase64 and HTML btoa.
+        fn fs_base64_encode(bytes: ArrayBufferBytes, origin: i32, byte_length: i32, alphabet: i32, omit_padding: i32) -> String {
             let groups: i32 = byte_length / 3;
             if groups > 536870911 {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
@@ -12330,9 +12363,6 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
             }
             let output: StringBytes = [0; output_length];
-            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
-            let bytes: ArrayBufferBytes = fs_view_bytes(buffer, view.byte_offset, byte_length);
-            let origin: i32 = fs_view_origin(buffer, view.byte_offset);
             let mut alphabet_offset: i32 = data!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
             if alphabet != 0 { alphabet_offset = data!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"); }
             let mut input_index: i32 = 0;
@@ -45797,14 +45827,21 @@ pub fn generate_module() -> WatModule {
         // Atomics.waitAsync: pending promises by the id the host knows them by.
         static mut fs_atomics_promises: Nullable<AnyrefArray> = null;
         static mut fs_atomics_waiters: i32 = 0;
+        static mut fs_atomics_next_slot: i32 = 0;
         fn fs_atomics_reserve() -> i32 {
             if ref_test!(fs_atomics_promises, null) { fs_atomics_promises = [null; 8]; }
             let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
-            let i: i32 = 0;
-            while i < len!(promises) {
-                if ref_test!(promises[i], null) { return i; }
+            let i: i32 = fs_atomics_next_slot;
+            if i >= len!(promises) { i = 0; }
+            let visited: i32 = 0;
+            while visited < len!(promises) {
+                if ref_test!(promises[i], null) { fs_atomics_next_slot = i + 1; return i; }
                 i += 1;
+                if i == len!(promises) { i = 0; }
+                visited += 1;
             }
+            i = len!(promises);
+            fs_atomics_next_slot = i + 1;
             let grown: AnyrefArray = [null; i * 2];
             array_copy(AnyrefArray, AnyrefArray, grown, 0, promises, 0, i);
             fs_atomics_promises = grown;
@@ -45857,6 +45894,8 @@ pub fn generate_module() -> WatModule {
             let promise: anyref = promises[slot];
             promises[slot] = null;
             fs_atomics_waiters -= 1;
+            fs_atomics_next_slot = slot;
+            if fs_atomics_waiters == 0 { fs_atomics_promises = null; fs_atomics_next_slot = 0; }
             // A timer's callback reports its exception, as HTML does.
             if ref_test!(promise, Function) { fs_microtask_run(promise); return 1; }
             fs_promise_resolve(promise as Object, fs_atomics_wait_result(code & (3 as i64)));
@@ -47470,6 +47509,1356 @@ pub fn generate_module() -> WatModule {
             fs_codec_getter(prototype, 3, 4, new_function(scope, fs_codec_decoder_encoding, null));
             fs_codec_getter(prototype, 11, 12, new_function(scope, fs_codec_decoder_fatal, null));
             fs_codec_getter(prototype, 13, 14, new_function(scope, fs_codec_decoder_ignore_bom, null));
+        }
+        // Optional web exceptions. No prototype or brand table until first use.
+        struct FsWebException { message: anyref, name: anyref, code: i32 }
+        static mut fs_web_exc_constructor_value: anyref = null;
+        static mut fs_web_exc_prototype: anyref = null;
+        static mut fs_web_exc_brand: anyref = null;
+        fn fs_web_exc_text(index: i32) -> i32 { return 0; }
+        fn fs_web_exc_string(index: i32) -> String { return ToString(offset_to_string(fs_web_exc_text(index))); }
+        fn fs_web_exc_this(this: anyref) -> FsWebException {
+            if is_object(this) && !ref_test!(fs_web_exc_brand, null) {
+                let state: anyref = fs_weak_lookup(fs_web_exc_brand as WeakCollection, this, null);
+                if ref_test!(state, FsWebException) { return state as FsWebException; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10)));
+        }
+        fn fs_web_exc_new(message: anyref, name: anyref, prototype: anyref, meta: anyref) -> Object {
+            fs_web_exc_ensure();
+            let code: i32 = 0;
+            let index: i32 = 1;
+            while index <= 25 {
+                if fs_string_equals_memory(name as String, fs_web_exc_text(11 + index)) { code = index; break; }
+                index += 1;
+            }
+            // Obsolete names have constants but no longer map to legacy codes.
+            if code == 2 || code == 6 || code == 16 { code = 0; }
+            let result: Object = fs_new_object(prototype, null);
+            fs_error_attach(result, meta);
+            let brand: WeakCollection = fs_web_exc_brand as WeakCollection;
+            fs_weak_bind(brand);
+            fs_weak_put(fs_weak_table_for(result), brand, FsWebException { message: message, name: name, code: code });
+            return result;
+        }
+        fn fs_web_exc_throw(index: i32) {
+            fs_web_exc_ensure();
+            throw!(JSException, fs_web_exc_new(create_empty_string(), fs_web_exc_string(index), fs_web_exc_prototype, null));
+        }
+        fn fs_web_exc_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10))); }
+            let message: anyref = first_argument_or_null(arguments);
+            if ref_test!(message, null) { message = create_empty_string(); } else { message = ToString(message); }
+            let name: anyref = second_argument_or_null(arguments);
+            if ref_test!(name, null) { name = fs_web_exc_string(9); } else { name = ToString(name); }
+            let prototype: anyref = fs_web_exc_prototype;
+            let target: anyref = (meta as FunctionMetadata).new_target;
+            if !is_true(strict_equal(target, fs_web_exc_constructor_value)) {
+                let candidate: anyref = get_property_value(target, data!("prototype"));
+                if is_object(candidate) { prototype = candidate; }
+            }
+            return fs_web_exc_new(message, name, prototype, meta);
+        }
+        fn fs_web_exc_name(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); return fs_web_exc_this(this).name;
+        }
+        fn fs_web_exc_message(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); return fs_web_exc_this(this).message;
+        }
+        fn fs_web_exc_code(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); return new_number(fs_web_exc_this(this).code as f64);
+        }
+        fn fs_web_exc_getter(target: Object, index: i32, getter_name: i32, callable: Function) {
+            set_property(target, fs_web_exc_text(index), Property {
+                value: AccessorMethod { get: fs_named_builtin(callable, fs_web_exc_text(getter_name), 0), set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+        fn fs_web_exc_ensure() -> Function {
+            if !ref_test!(fs_web_exc_constructor_value, null) { return fs_web_exc_constructor_value as Function; }
+            let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, fs_web_exc_constructor, null), fs_web_exc_text(0), 0);
+            constructor.builtin = constructor.builtin & -3;
+            constructor.strict = constructor.strict | 140;
+            let prototype: Object = fs_new_object(fs_error_prototype, null);
+            fs_web_exc_constructor_value = constructor;
+            fs_web_exc_prototype = prototype;
+            if ref_test!(fs_web_exc_brand, null) { fs_web_exc_brand = WeakCollection { slot: -1, generation: 0, kind: 0, sentinel: null }; }
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: fs_web_exc_string(0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            fs_web_exc_getter(prototype, 1, 4, new_function(global_scope as Scope, fs_web_exc_name, null));
+            fs_web_exc_getter(prototype, 2, 5, new_function(global_scope as Scope, fs_web_exc_message, null));
+            fs_web_exc_getter(prototype, 3, 6, new_function(global_scope as Scope, fs_web_exc_code, null));
+            let index: i32 = 1;
+            while index <= 25 {
+                let constant: Property = Property { value: new_number(index as f64), flags: PROPERTY_ENUMERABLE, key: 0 };
+                set_property(constructor, fs_web_exc_text(36 + index), constant);
+                set_property(prototype, fs_web_exc_text(36 + index), constant);
+                index += 1;
+            }
+            return constructor;
+        }
+        fn fs_web_exc_global_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let constructor: Function = fs_web_exc_ensure();
+            set_property(global_this, fs_web_exc_text(0), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return constructor;
+        }
+        fn fs_web_exc_global_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            set_property(this, fs_web_exc_text(0), Property { value: first_argument_or_null(arguments), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return null;
+        }
+        fn fs_web_exc_install() {
+            set_property(global_this, fs_web_exc_text(0), Property {
+                value: AccessorMethod {
+                    get: fs_named_builtin(new_function(global_scope as Scope, fs_web_exc_global_get, null), fs_web_exc_text(7), 0),
+                    set: fs_named_builtin(new_function(global_scope as Scope, fs_web_exc_global_set, null), fs_web_exc_text(8), 1)
+                }, flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+        fn fs_web_b64_text(index: i32) -> i32 { return 0; }
+        fn fs_web_b64_required(arguments: JSArgs) {
+            if len!(arguments) == 0 { throw!(JSException, create_error(data!("TypeError"), create_empty_string())); }
+        }
+        fn fs_web_b64_atob(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); fs_web_b64_required(arguments);
+            let text: String = ToString(first_argument_or_null(arguments));
+            fs_string_flat(text);
+            let result: Base64DecodeResult = fs_base64_decode(text, 0, 0, 2147483647, 1, 0, null, 0);
+            if result.error != 0 { fs_web_exc_throw(16); }
+            if result.written == 0 { return create_empty_string(); }
+            let raw: anyref = result.bytes;
+            let bytes: StringBytes = raw as StringBytes;
+            // A whitespace-heavy input must not retain its decoded upper bound.
+            if result.written != len!(bytes) {
+                let exact: StringBytes = [0; result.written];
+                array_copy(StringBytes, StringBytes, exact, 0, bytes, 0, result.written);
+                bytes = exact;
+            }
+            return fs_string_wrap(bytes, result.written, 0);
+        }
+        fn fs_web_b64_btoa(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); fs_web_b64_required(arguments);
+            let text: String = ToString(first_argument_or_null(arguments));
+            let flat: anyref = fs_string_flat(text);
+            let start: i32 = fs_string_start(text);
+            if ref_test!(flat, StringBytes) {
+                // Immutable Latin-1 storage is already the HTML binary string.
+                return fs_base64_encode(flat as ArrayBufferBytes, start, text.length, 0, 0);
+            }
+            let chars: StringChars = flat as StringChars;
+            let bytes: ArrayBufferBytes = [0; text.length];
+            let at: i32 = 0;
+            while at < text.length {
+                let code: i32 = chars[start + at] as i32;
+                if code > 255 { fs_web_exc_throw(16); }
+                bytes[at] = code;
+                at += 1;
+            }
+            return fs_base64_encode(bytes, 0, text.length, 0, 0);
+        }
+        fn fs_web_b64_install() {
+            set_property(global_this, fs_web_b64_text(0), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, fs_web_b64_atob, null), fs_web_b64_text(0), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(global_this, fs_web_b64_text(1), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, fs_web_b64_btoa, null), fs_web_b64_text(1), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+        // Tree-free DOM events. Listener snapshots use tail markers, so
+        // dispatch allocates no snapshot array. Tombstones survive nested
+        // dispatches and are swept only when the outermost dispatch returns.
+        struct FsWebTarget {
+            head: mut anyref, tail: mut anyref, depth: mut i32,
+            count: mut i32, captures: mut i32, dirty: mut i32, signal: mut anyref,
+        }
+        struct FsWebListener {
+            next: mut anyref, callback: mut anyref, type_name: String,
+            flags: mut i32, signal: mut anyref, target: mut anyref, algorithm: mut anyref,
+        }
+        struct FsWebEvent {
+            type_name: mut String, target: mut anyref, current: mut anyref,
+            flags: mut i32, timestamp: f64, detail: mut anyref,
+        }
+        static mut fs_web_evt_target_ctor: anyref = null;
+        static mut fs_web_evt_event_ctor: anyref = null;
+        static mut fs_web_evt_custom_ctor: anyref = null;
+        static mut fs_web_evt_target_proto: anyref = null;
+        static mut fs_web_evt_event_proto: anyref = null;
+        static mut fs_web_evt_custom_proto: anyref = null;
+        static mut fs_web_evt_trusted_property: anyref = null;
+        static mut fs_web_evt_clock_hook: anyref = null;
+        static mut fs_web_evt_report_hook: anyref = null;
+        static mut fs_web_evt_origin: f64 = -1.0;
+        static mut fs_web_evt_last_time: f64 = 0.0;
+        fn fs_web_evt_null() -> i31ref { let value: i31ref = 2 as i31ref; return value; }
+        fn fs_web_evt_text(index: i32) -> i32 { return 0; }
+        fn fs_web_evt_host_now() -> f64 { return 0.0; }
+        fn fs_web_evt_type_error() { throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10))); }
+        fn fs_web_evt_state(this: anyref) -> FsWebEvent {
+            if ref_test!(this, Object) {
+                let record: anyref = (this as Object).value;
+                if ref_test!(record, FsWebEvent) { return record as FsWebEvent; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10)));
+        }
+        fn fs_web_evt_target(this: anyref) -> FsWebTarget {
+            if ref_test!(this, Object) {
+                let record: anyref = (this as Object).value;
+                if ref_test!(record, FsWebTarget) { return record as FsWebTarget; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10)));
+        }
+        fn fs_web_evt_kind(scope: Scope) -> i32 {
+            let entries: EntriesArray = scope.entries;
+            return (entries[0] as i31ref) as i32;
+        }
+        // Global getters/setters and constructors share three immutable
+        // discriminator scopes. No per-global-pair duplicate capture objects.
+        static mut fs_web_evt_scope0: anyref = null;
+        static mut fs_web_evt_scope1: anyref = null;
+        static mut fs_web_evt_scope2: anyref = null;
+        fn fs_web_evt_scope(kind: i32) -> Scope {
+            let cached: anyref = null;
+            if kind == 0 { cached = fs_web_evt_scope0; }
+            if kind == 1 { cached = fs_web_evt_scope1; }
+            if kind == 2 { cached = fs_web_evt_scope2; }
+            if !ref_test!(cached, null) { return cached as Scope; }
+            let word: i31ref = kind as i31ref;
+            let entries: EntriesArray = [word];
+            let scope: Scope = Scope { parent: global_scope, entries: entries, size: 0, index: null };
+            if kind == 0 { fs_web_evt_scope0 = scope; }
+            if kind == 1 { fs_web_evt_scope1 = scope; }
+            if kind == 2 { fs_web_evt_scope2 = scope; }
+            return scope;
+        }
+        fn fs_web_evt_function(body: i32, kind: i32, name: i32, arity: i32) -> Function {
+            let scope: Scope = global_scope as Scope;
+            if kind >= 0 { scope = fs_web_evt_scope(kind); }
+            let selected: anyref = null;
+            if body == 0 { selected = new_function(scope, fs_web_evt_constructor, null); }
+            else if body == 2 { selected = new_function(scope, fs_web_evt_set, null); }
+            else if body == 3 { selected = new_function(scope, fs_web_evt_method, null); }
+            else if body == 4 { selected = new_function(scope, fs_web_evt_add, null); }
+            else if body == 5 { selected = new_function(scope, fs_web_evt_remove_listener, null); }
+            else if body == 6 { selected = new_function(scope, fs_web_evt_dispatch_method, null); }
+            else if body == 7 { selected = new_function(scope, fs_web_evt_hooks, null); }
+            else if body == 8 { selected = new_function(scope, fs_web_evt_global_get, null); }
+            else if body == 9 { selected = new_function(scope, fs_web_evt_global_set, null); }
+            else { selected = new_function(scope, fs_web_evt_get, null); }
+            let callable: Function = selected as Function;
+            fs_named_builtin(callable, fs_web_evt_text(name), arity);
+            return callable;
+        }
+        fn fs_web_evt_ctor(kind: i32) -> anyref {
+            if kind == 0 { return fs_web_evt_target_ctor; }
+            if kind == 1 { return fs_web_evt_event_ctor; }
+            return fs_web_evt_custom_ctor;
+        }
+        fn fs_web_evt_proto(kind: i32) -> anyref {
+            if kind == 0 { return fs_web_evt_target_proto; }
+            if kind == 1 { return fs_web_evt_event_proto; }
+            return fs_web_evt_custom_proto;
+        }
+        fn fs_web_evt_new_target() -> FsWebTarget {
+            return FsWebTarget { head: null, tail: null, depth: 0, count: 0, captures: 0, dirty: 0, signal: null };
+        }
+        fn fs_web_evt_clock() -> f64 {
+            if !ref_test!(fs_web_evt_clock_hook, null) {
+                let value: f64 = (ToNumber(call_function(fs_web_evt_clock_hook, null, create_arguments_0(), null))).value;
+                if !(value >= fs_web_evt_last_time) { value = fs_web_evt_last_time; }
+                fs_web_evt_last_time = value;
+                return value;
+            }
+            let now: f64 = fs_web_evt_host_now();
+            if fs_web_evt_origin < 0.0 { fs_web_evt_origin = now; }
+            let elapsed: f64 = now - fs_web_evt_origin;
+            if elapsed < fs_web_evt_last_time { elapsed = fs_web_evt_last_time; }
+            fs_web_evt_last_time = elapsed;
+            return elapsed;
+        }
+        fn fs_web_evt_hooks(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let options: anyref = first_argument_or_null(arguments);
+            if !is_null_or_undefined(options) && !is_object(options) { fs_web_evt_type_error(); }
+            let clock: anyref = null;
+            let reporter: anyref = null;
+            if !is_null_or_undefined(options) {
+                clock = get_property_value(options, data!("now"));
+                reporter = get_property_value(options, fs_web_evt_text(57));
+            }
+            if is_null_or_undefined(clock) { clock = null; }
+            if is_null_or_undefined(reporter) { reporter = null; }
+            if !ref_test!(clock, null) && !ref_test!(clock, Function) { fs_web_evt_type_error(); }
+            if !ref_test!(reporter, null) && !ref_test!(reporter, Function) { fs_web_evt_type_error(); }
+            fs_web_evt_clock_hook = clock;
+            fs_web_evt_report_hook = reporter;
+            let zero: f64 = 0 as f64;
+            let negative: f64 = zero - (1 as f64);
+            fs_web_evt_origin = negative;
+            fs_web_evt_last_time = zero;
+            return null;
+        }
+        fn fs_web_evt_report(error: anyref) {
+            if ref_test!(fs_web_evt_report_hook, null) { fs_report_exception(error); return; }
+            try { call_function(fs_web_evt_report_hook, null, create_arguments_1(error), null); }
+            catch(JSException, secondary: anyref) { fs_report_exception(secondary); }
+        }
+        fn fs_web_evt_option(options: anyref, index: i32) -> i32 {
+            if is_null_or_undefined(options) { return 0; }
+            return cast_ref_to_i32_bool(get_property_value(options, fs_web_evt_text(index)));
+        }
+        fn fs_web_evt_new_event(type_name: String, flags: i32, detail: anyref, prototype: anyref) -> Object {
+            fs_web_evt_ensure();
+            let null_value: anyref = fs_web_evt_null();
+            let object: Object = fs_new_object(prototype, FsWebEvent {
+                type_name: type_name, target: null_value, current: null_value,
+                flags: flags | 256, timestamp: fs_web_evt_clock(), detail: detail
+            });
+            set_property(object, fs_web_evt_text(11), fs_web_evt_trusted_property as Property);
+            return object;
+        }
+        fn fs_web_evt_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { fs_web_evt_type_error(); }
+            let kind: i32 = fs_web_evt_kind(scope);
+            let type_name: String = create_empty_string();
+            let flags: i32 = 0;
+            let detail: anyref = fs_web_evt_null();
+            if kind != 0 {
+                if len!(arguments) == 0 { fs_web_evt_type_error(); }
+                type_name = ToString(first_argument_or_null(arguments));
+                let options: anyref = second_argument_or_null(arguments);
+                if !is_null_or_undefined(options) && !is_object(options) { fs_web_evt_type_error(); }
+                flags = fs_web_evt_option(options, 7) | (fs_web_evt_option(options, 8) << 1) | (fs_web_evt_option(options, 10) << 2);
+                if kind == 2 {
+                    flags = flags | 1024;
+                    if !is_null_or_undefined(options) {
+                        detail = get_property_value(options, fs_web_evt_text(16));
+                        if ref_test!(detail, null) { detail = fs_web_evt_null(); }
+                    }
+                }
+            }
+            let prototype: anyref = fs_web_evt_proto(kind);
+            let target: anyref = (meta as FunctionMetadata).new_target;
+            if !((target as Function) == (fs_web_evt_ctor(kind) as Function)) {
+                let candidate: anyref = get_property_value(target, data!("prototype"));
+                if is_object(candidate) { prototype = candidate; }
+            }
+            if kind == 0 { return fs_new_object(prototype, fs_web_evt_new_target()); }
+            return fs_web_evt_new_event(type_name, flags, detail, prototype);
+        }
+        fn fs_web_evt_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let event: FsWebEvent = fs_web_evt_state(this);
+            let kind: i32 = fs_web_evt_kind(scope);
+            if kind == 0 { return event.type_name; }
+            if kind == 1 || kind == 12 { return event.target; }
+            if kind == 2 { return event.current; }
+            if kind == 3 { if event.flags & 64 != 0 { return new_number(2.0); } return new_number(0.0); }
+            if kind == 4 { return new_boolean(event.flags & 1 != 0); }
+            if kind == 5 { return new_boolean(event.flags & 2 != 0); }
+            if kind == 6 { return new_boolean(event.flags & 8 != 0); }
+            if kind == 7 { return new_boolean(event.flags & 4 != 0); }
+            if kind == 8 { return new_boolean(event.flags & 512 != 0); }
+            if kind == 9 { return new_number(event.timestamp); }
+            if kind == 10 { return new_boolean(event.flags & 8 == 0); }
+            if kind == 11 { return new_boolean(event.flags & 16 != 0); }
+            if event.flags & 1024 == 0 { fs_web_evt_type_error(); }
+            return event.detail;
+        }
+        fn fs_web_evt_cancel(event: FsWebEvent) {
+            if event.flags & 2 != 0 && event.flags & 128 == 0 { event.flags = event.flags | 8; }
+        }
+        fn fs_web_evt_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let event: FsWebEvent = fs_web_evt_state(this);
+            let truth: i32 = cast_ref_to_i32_bool(first_argument_or_null(arguments));
+            if fs_web_evt_kind(scope) == 10 { if !truth { fs_web_evt_cancel(event); } }
+            else { if truth { event.flags = event.flags | 16; } }
+            return null;
+        }
+        fn fs_web_evt_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let event: FsWebEvent = fs_web_evt_state(this);
+            let kind: i32 = fs_web_evt_kind(scope);
+            if kind == 0 { event.flags = event.flags | 16; return null; }
+            if kind == 1 { event.flags = event.flags | 48; return null; }
+            if kind == 2 { fs_web_evt_cancel(event); return null; }
+            if kind == 3 {
+                let path: Array = create_array(0);
+                if event.flags & 64 != 0 { array_set_length(path, 1); let cells: AnyrefArray = fs_array_cells(path); cells[0] = event.target; }
+                return path;
+            }
+            if kind == 5 && event.flags & 1024 == 0 { fs_web_evt_type_error(); }
+            if len!(arguments) == 0 { fs_web_evt_type_error(); }
+            let type_name: String = ToString(first_argument_or_null(arguments));
+            let bubbles: i32 = cast_ref_to_i32_bool(second_argument_or_null(arguments));
+            let cancelable: i32 = cast_ref_to_i32_bool(get_arguments_element(arguments, 2));
+            let detail: anyref = get_arguments_element(arguments, 3);
+            if ref_test!(detail, null) { detail = fs_web_evt_null(); }
+            if event.flags & 64 != 0 { return null; }
+            event.flags = (event.flags & 1028) | 256 | bubbles | (cancelable << 1);
+            event.type_name = type_name;
+            event.target = fs_web_evt_null();
+            if kind == 5 { event.detail = detail; }
+            return null;
+        }
+        // Replaced with private AbortSignal integration when that group is on.
+        fn fs_web_evt_signal_aborted(signal: anyref) -> i32 { fs_web_evt_type_error(); return 0; }
+        fn fs_web_evt_signal_attach(signal: anyref, target: anyref, listener: FsWebListener) { }
+        fn fs_web_evt_signal_detach(listener: FsWebListener) { }
+        fn fs_web_evt_target_changed(target: anyref) { }
+        fn fs_web_evt_remove(target_object: anyref, node: FsWebListener) {
+            if node.flags & 8 != 0 { return; }
+            let target: FsWebTarget = fs_web_evt_target(target_object);
+            target.count = target.count - 1;
+            if node.flags & 1 != 0 { target.captures = target.captures - 1; }
+            node.flags = node.flags | 8;
+            fs_web_evt_signal_detach(node);
+            node.callback = null;
+            node.signal = null;
+            node.target = null;
+            node.algorithm = null;
+            target.dirty = 1;
+            if target.depth == 0 { fs_web_evt_sweep(target); }
+            fs_web_evt_target_changed(target_object);
+        }
+        fn fs_web_evt_sweep(target: FsWebTarget) {
+            if !target.dirty { return; }
+            let previous: anyref = null;
+            let current: anyref = target.head;
+            while !ref_test!(current, null) {
+                let node: FsWebListener = current as FsWebListener;
+                let next: anyref = node.next;
+                if node.flags & 8 != 0 {
+                    if ref_test!(previous, null) { target.head = next; } else { (previous as FsWebListener).next = next; }
+                    node.next = null;
+                } else { previous = current; }
+                current = next;
+            }
+            target.tail = previous;
+            target.dirty = 0;
+        }
+        fn fs_web_evt_add_node(target_object: anyref, type_name: String, callback: anyref, flags: i32, signal: anyref) -> FsWebListener {
+            let target: FsWebTarget = fs_web_evt_target(target_object);
+            let node: FsWebListener = FsWebListener { next: null, callback: callback, type_name: type_name, flags: flags, signal: signal, target: null, algorithm: null };
+            if ref_test!(target.tail, null) { target.head = node; }
+            else { (target.tail as FsWebListener).next = node; }
+            target.tail = node;
+            target.count = target.count + 1;
+            if flags & 1 != 0 { target.captures = target.captures + 1; }
+            if !ref_test!(signal, null) { fs_web_evt_signal_attach(signal, target_object, node); }
+            fs_web_evt_target_changed(target_object);
+            return node;
+        }
+        fn fs_web_evt_find(target: FsWebTarget, type_name: String, callback: anyref, capture: i32) -> anyref {
+            let current: anyref = target.head;
+            while !ref_test!(current, null) {
+                let node: FsWebListener = current as FsWebListener;
+                if node.flags & 24 == 0 && (node.flags & 1) == capture && fs_string_equals(node.type_name, type_name) && is_true(strict_equal(node.callback, callback)) { return node; }
+                current = node.next;
+            }
+            return null;
+        }
+        fn fs_web_evt_add(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: FsWebTarget = fs_web_evt_target(this);
+            if len!(arguments) < 2 { fs_web_evt_type_error(); }
+            let type_name: String = ToString(first_argument_or_null(arguments));
+            let callback: anyref = second_argument_or_null(arguments);
+            if !is_null_or_undefined(callback) && !is_object(callback) { fs_web_evt_type_error(); }
+            let options: anyref = get_arguments_element(arguments, 2);
+            let capture: i32 = 0;
+            let once: i32 = 0;
+            let passive: i32 = 0;
+            let signal: anyref = null;
+            if is_object(options) {
+                capture = fs_web_evt_option(options, 24);
+                once = fs_web_evt_option(options, 25);
+                passive = fs_web_evt_option(options, 26);
+                signal = get_property_value(options, fs_web_evt_text(27));
+            } else { capture = cast_ref_to_i32_bool(options); }
+            if !ref_test!(signal, null) { if fs_web_evt_signal_aborted(signal) { return null; } }
+            if is_null_or_undefined(callback) { return null; }
+            if !ref_test!(fs_web_evt_find(target, type_name, callback, capture), null) { return null; }
+            fs_web_evt_add_node(this, type_name, callback, capture | (once << 1) | (passive << 2), signal);
+            return null;
+        }
+        fn fs_web_evt_remove_listener(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: FsWebTarget = fs_web_evt_target(this);
+            if len!(arguments) < 2 { fs_web_evt_type_error(); }
+            let type_name: String = ToString(first_argument_or_null(arguments));
+            let callback: anyref = second_argument_or_null(arguments);
+            if !is_null_or_undefined(callback) && !is_object(callback) { fs_web_evt_type_error(); }
+            let options: anyref = get_arguments_element(arguments, 2);
+            let capture: i32 = 0;
+            if is_object(options) { capture = fs_web_evt_option(options, 24); }
+            else { capture = cast_ref_to_i32_bool(options); }
+            let node: anyref = fs_web_evt_find(target, type_name, callback, capture);
+            if !ref_test!(node, null) { fs_web_evt_remove(this, node as FsWebListener); }
+            return null;
+        }
+        fn fs_web_evt_invoke(target_object: anyref, event_object: anyref, event: FsWebEvent, capture: i32) {
+            let target: FsWebTarget = fs_web_evt_target(target_object);
+            if event.flags & 16 != 0 { return; }
+            let end: anyref = target.tail;
+            let current: anyref = target.head;
+            while !ref_test!(current, null) {
+                let node: FsWebListener = current as FsWebListener;
+                if node.flags & 8 == 0 && (node.flags & 1) == capture && fs_string_equals(node.type_name, event.type_name) {
+                    let callback: anyref = node.callback;
+                    let flags: i32 = node.flags;
+                    if flags & 2 != 0 { fs_web_evt_remove(target_object, node); }
+                    if flags & 4 != 0 { event.flags = event.flags | 128; }
+                    try {
+                        let result: anyref = null;
+                        if ref_test!(callback, Function) { result = call_function(callback, target_object, create_arguments_1(event_object), null); }
+                        else {
+                            let method: anyref = get_property_value(callback, fs_web_evt_text(28));
+                            result = call_function(method, callback, create_arguments_1(event_object), null);
+                        }
+                        if flags & 16 != 0 && !cast_ref_to_i32_bool(result) && is_boolean(result) { fs_web_evt_cancel(event); }
+                    } catch(JSException, error: anyref) { fs_web_evt_report(error); }
+                    event.flags = event.flags & -129;
+                    if event.flags & 32 != 0 { break; }
+                }
+                if node == (end as FsWebListener) { break; }
+                current = node.next;
+            }
+        }
+        fn fs_web_evt_dispatch(target_object: anyref, event_object: anyref, trusted: i32) -> anyref {
+            let target: FsWebTarget = fs_web_evt_target(target_object);
+            let event: FsWebEvent = fs_web_evt_state(event_object);
+            if event.flags & 64 != 0 || event.flags & 256 == 0 { fs_web_exc_throw(22); }
+            event.flags = (event.flags | 64) & -513;
+            if trusted { event.flags = event.flags | 512; }
+            event.target = target_object;
+            event.current = target_object;
+            target.depth = target.depth + 1;
+            if target.captures > 0 { fs_web_evt_invoke(target_object, event_object, event, 1); }
+            if target.count > target.captures { fs_web_evt_invoke(target_object, event_object, event, 0); }
+            target.depth = target.depth - 1;
+            if target.depth == 0 { fs_web_evt_sweep(target); }
+            event.current = fs_web_evt_null();
+            event.flags = event.flags & -241;
+            return new_boolean(event.flags & 8 == 0);
+        }
+        fn fs_web_evt_dispatch_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_web_evt_target(this);
+            if len!(arguments) == 0 { fs_web_evt_type_error(); }
+            return fs_web_evt_dispatch(this, first_argument_or_null(arguments), 0);
+        }
+        fn fs_web_evt_getter(prototype: Object, property: i32, name: i32, kind: i32, setter_name: i32) {
+            let getter: Function = fs_web_evt_function(1, kind, name, 0);
+            let setter: Nullable<Function> = null;
+            let flags: i32 = PROPERTY_IS_GETTER | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+            if setter_name >= 0 { setter = fs_web_evt_function(2, kind, setter_name, 1); flags = flags | PROPERTY_IS_SETTER; }
+            set_property(prototype, fs_web_evt_text(property), Property { value: AccessorMethod { get: getter, set: setter }, flags: flags, key: 0 });
+        }
+        fn fs_web_evt_named_method(prototype: Object, property: i32, kind: i32, arity: i32) {
+            set_property(prototype, fs_web_evt_text(property), Property { value: fs_web_evt_function(3, kind, property, arity), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+        fn fs_web_evt_class(kind: i32, name: i32, parent: anyref, arity: i32) {
+            let constructor: Function = fs_web_evt_function(0, kind, name, arity);
+            constructor.builtin = constructor.builtin & -3;
+            constructor.strict = constructor.strict | 140;
+            let prototype: Object = fs_new_object(parent, null);
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: ToString(offset_to_string(fs_web_evt_text(name))), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            if kind == 0 { fs_web_evt_target_ctor = constructor; fs_web_evt_target_proto = prototype; }
+            if kind == 1 { fs_web_evt_event_ctor = constructor; fs_web_evt_event_proto = prototype; }
+            if kind == 2 { fs_web_evt_custom_ctor = constructor; fs_web_evt_custom_proto = prototype; constructor.own_prototype = fs_web_evt_event_ctor; }
+        }
+        fn fs_web_evt_install_trusted() {
+            let getter: Function = fs_web_evt_function(1, 8, 49, 0);
+            fs_web_evt_trusted_property = Property { value: AccessorMethod { get: getter, set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_ENUMERABLE, key: 0 };
+        }
+        fn fs_web_evt_target_method(prototype: Object, property: i32, body: i32, arity: i32) {
+            set_property(prototype, fs_web_evt_text(property), Property { value: fs_web_evt_function(body, -1, property, arity), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+        fn fs_web_evt_constant(name: i32, value: i32) {
+            let property: Property = Property { value: new_number(value as f64), flags: PROPERTY_ENUMERABLE, key: 0 };
+            set_property(fs_web_evt_event_ctor, fs_web_evt_text(name), property);
+            set_property(fs_web_evt_event_proto, fs_web_evt_text(name), property);
+        }
+        fn fs_web_evt_ensure() {
+            if !ref_test!(fs_web_evt_target_ctor, null) { return; }
+            fs_web_evt_class(0, 0, global_object_prototype, 0);
+            fs_web_evt_class(1, 1, global_object_prototype, 1);
+            fs_web_evt_class(2, 2, fs_web_evt_event_proto, 1);
+            fs_web_evt_finish_prototypes();
+            let namespace: anyref = get_property_value(global_this, data!("JAWSM"));
+            if is_object(namespace) {
+                set_property(namespace, fs_web_evt_text(56), Property { value: fs_web_evt_function(7, -1, 56, 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            }
+        }
+        // Filled with immutable per-interface descriptor metadata by the installer.
+        fn fs_web_evt_finish_prototypes() { }
+        fn fs_web_evt_global_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_web_evt_ensure();
+            let kind: i32 = fs_web_evt_kind(scope);
+            let constructor: anyref = fs_web_evt_ctor(kind);
+            set_property(global_this, fs_web_evt_text(kind), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return constructor;
+        }
+        fn fs_web_evt_global_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            set_property(this, fs_web_evt_text(fs_web_evt_kind(scope)), Property { value: first_argument_or_null(arguments), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return null;
+        }
+        fn fs_web_evt_install() {
+            let kind: i32 = 0;
+            while kind < 3 {
+                set_property(global_this, fs_web_evt_text(kind), Property { value: AccessorMethod {
+                    get: fs_web_evt_function(8, kind, 29 + kind * 2, 0),
+                    set: fs_web_evt_function(9, kind, 30 + kind * 2, 1)
+                }, flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0 });
+                kind += 1;
+            }
+        }
+        // Weak dependent edges refer to cells, not to signal objects. Only
+        // observed dependent/timeout cells hold an owner. The signal alone owns
+        // its death sentinel, so unobserved signals can die through these edges.
+        struct FsWebAbortCell {
+            flags: mut i32, reason: mut anyref, id: mut i64, owner: mut anyref,
+            source_head: mut anyref, source_tail: mut anyref,
+            dependent_head: mut anyref, dependent_tail: mut anyref,
+            source_count: mut i32, dependent_count: mut i32, remaining: mut i64,
+        }
+        struct FsWebAbortRecord {
+            cell: FsWebAbortCell, sentinel: mut anyref,
+            algorithms_head: mut anyref, algorithms_tail: mut anyref,
+            algorithms_count: mut i32, onabort: mut anyref,
+        }
+        struct FsWebAbortController { signal: anyref }
+        struct FsWebAbortLink {
+            source: mut anyref, dependent: mut anyref,
+            source_previous: mut anyref, source_next: mut anyref,
+            dependent_previous: mut anyref, dependent_next: mut anyref,
+        }
+        struct FsWebAbortAlgorithm {
+            previous: mut anyref, next: mut anyref,
+            target: mut anyref, signal: mut anyref, listener: mut anyref,
+        }
+        static mut fs_web_abort_controller_ctor: anyref = null;
+        static mut fs_web_abort_signal_ctor: anyref = null;
+        static mut fs_web_abort_controller_proto: anyref = null;
+        static mut fs_web_abort_signal_proto: anyref = null;
+        static mut fs_web_abort_registry: anyref = null;
+        static mut fs_web_abort_serial: i64 = 0 as i64;
+        static mut fs_web_abort_pending_watchers: i32 = 0;
+        static mut fs_web_abort_timer_hook: anyref = null;
+        static mut fs_web_abort_event_type: anyref = null;
+        fn fs_web_abort_text(index: i32) -> i32 { return 0; }
+        // Installed as unsigned conversion/chunk helpers, preserving all 64 bits.
+        fn fs_web_abort_id_limit() -> i64 { return 0 as i64; }
+        fn fs_web_abort_duration(value: f64) -> i64 { return value as i64; }
+        fn fs_web_abort_chunk(cell: FsWebAbortCell) -> f64 { return 0.0; }
+        fn fs_web_abort_record(this: anyref) -> FsWebAbortRecord {
+            let target: FsWebTarget = fs_web_evt_target(this);
+            if ref_test!(target.signal, FsWebAbortRecord) {
+                let record: FsWebAbortRecord = target.signal as FsWebAbortRecord;
+                if record.cell.flags & 1 != 0 { record.sentinel = null; }
+                return record;
+            }
+            throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10)));
+        }
+        fn fs_web_abort_controller(this: anyref) -> FsWebAbortController {
+            if ref_test!(this, Object) && ref_test!((this as Object).value, FsWebAbortController) { return (this as Object).value as FsWebAbortController; }
+            throw!(JSException, create_error(data!("TypeError"), fs_web_exc_string(10)));
+        }
+        fn fs_web_abort_function(kind: i32, name: i32, arity: i32) -> Function {
+            let callable: Function = fs_named_builtin(new_function(fs_web_evt_scope(kind), fs_web_abort_call, null), fs_web_abort_text(name), arity);
+            return callable;
+        }
+        fn fs_web_abort_new(flags: i32, reason: anyref) -> Object {
+            fs_web_abort_ensure();
+            let zero: i64 = 0 as i64;
+            let cell: FsWebAbortCell = FsWebAbortCell { flags: flags, reason: reason, id: zero, owner: null,
+                source_head: null, source_tail: null, dependent_head: null, dependent_tail: null,
+                source_count: 0, dependent_count: 0, remaining: zero };
+            let record: FsWebAbortRecord = FsWebAbortRecord { cell: cell, sentinel: null,
+                algorithms_head: null, algorithms_tail: null, algorithms_count: 0, onabort: null };
+            let target: FsWebTarget = fs_web_evt_new_target();
+            target.signal = record;
+            return fs_new_object(fs_web_abort_signal_proto, target);
+        }
+        fn fs_web_abort_watch(signal: anyref, record: FsWebAbortRecord) {
+            let cell: FsWebAbortCell = record.cell;
+            if cell.id != (0 as i64) { return; }
+            if fs_web_abort_serial >= fs_web_abort_id_limit() {
+                throw!(JSException, create_error(data!("RangeError"), create_empty_string()));
+            }
+            fs_web_abort_serial = fs_web_abort_serial + (1 as i64);
+            cell.id = fs_web_abort_serial;
+            // No registry entry can reach record/signal unless DOM requires a
+            // strong owner for an observed dependent or timeout.
+            record.sentinel = fs_weak_sentinel(-2, cell.id as f64, cell.id as f64);
+            fs_web_abort_pending_watchers += 1;
+            if ref_test!(fs_web_abort_registry, null) { fs_web_abort_registry = fs_new_object(global_object_prototype, fs_collection_table(0)); }
+            let registry: Object = fs_web_abort_registry as Object;
+            fs_collection_put(registry, registry.value as CollectionTable, new_number(cell.id as f64), cell);
+        }
+        fn fs_web_abort_unwatch(cell: FsWebAbortCell) {
+            if cell.id == (0 as i64) { return; }
+            let key: Number = new_number(cell.id as f64);
+            cell.id = 0 as i64;
+            if ref_test!(fs_web_abort_registry, null) { return; }
+            let registry: Object = fs_web_abort_registry as Object;
+            fs_collection_remove(registry, registry.value as CollectionTable, key);
+            if (registry.value as CollectionTable).size == 0 { fs_web_abort_registry = null; }
+        }
+        fn fs_web_abort_unwatch_unused(cell: FsWebAbortCell) {
+            // Unaborted root watches are reused for the source object's
+            // lifetime. They retain only its cell, never the source object.
+            if cell.flags & 9 != 0 || (cell.flags & 2 != 0 && cell.source_count == 0 && cell.dependent_count == 0 && cell.flags & 4 == 0) { fs_web_abort_unwatch(cell); }
+        }
+        fn fs_web_abort_owner(signal: anyref) {
+            let record: FsWebAbortRecord = fs_web_abort_record(signal);
+            let cell: FsWebAbortCell = record.cell;
+            let observed: i32 = record.algorithms_count > 0;
+            if cell.flags & 1 == 0 && (cell.source_count > 0 || cell.flags & 4 != 0) {
+                if !observed {
+                    let node: anyref = fs_web_evt_target(signal).head;
+                    while !ref_test!(node, null) {
+                        let listener: FsWebListener = node as FsWebListener;
+                        if listener.flags & 8 == 0 && fs_string_equals(listener.type_name, fs_web_abort_event_type as String) { observed = 1; break; }
+                        node = listener.next;
+                    }
+                }
+                if observed { cell.owner = signal; return; }
+            }
+            cell.owner = null;
+        }
+        fn fs_web_abort_target_changed(target: anyref) {
+            let state: FsWebTarget = fs_web_evt_target(target);
+            if !ref_test!(state.signal, null) { fs_web_abort_owner(target); }
+        }
+        fn fs_web_abort_unlink(link: FsWebAbortLink) {
+            if ref_test!(link.source, null) { return; }
+            let source: FsWebAbortCell = link.source as FsWebAbortCell;
+            let dependent: FsWebAbortCell = link.dependent as FsWebAbortCell;
+            if ref_test!(link.source_previous, null) { source.dependent_head = link.source_next; }
+            else { (link.source_previous as FsWebAbortLink).source_next = link.source_next; }
+            if ref_test!(link.source_next, null) { source.dependent_tail = link.source_previous; }
+            else { (link.source_next as FsWebAbortLink).source_previous = link.source_previous; }
+            if ref_test!(link.dependent_previous, null) { dependent.source_head = link.dependent_next; }
+            else { (link.dependent_previous as FsWebAbortLink).dependent_next = link.dependent_next; }
+            if ref_test!(link.dependent_next, null) { dependent.source_tail = link.dependent_previous; }
+            else { (link.dependent_next as FsWebAbortLink).dependent_previous = link.dependent_previous; }
+            source.dependent_count = source.dependent_count - 1;
+            dependent.source_count = dependent.source_count - 1;
+            link.source = null; link.dependent = null;
+            link.source_previous = null; link.source_next = null; link.dependent_previous = null; link.dependent_next = null;
+            if dependent.source_count == 0 && dependent.flags & 4 == 0 { dependent.owner = null; }
+            fs_web_abort_unwatch_unused(source);
+            fs_web_abort_unwatch_unused(dependent);
+        }
+        fn fs_web_abort_link(source: FsWebAbortCell, dependent: FsWebAbortCell) {
+            let current: anyref = dependent.source_head;
+            while !ref_test!(current, null) {
+                let link: FsWebAbortLink = current as FsWebAbortLink;
+                if (link.source as FsWebAbortCell) == source { return; }
+                current = link.dependent_next;
+            }
+            let link: FsWebAbortLink = FsWebAbortLink { source: source, dependent: dependent,
+                source_previous: source.dependent_tail, source_next: null,
+                dependent_previous: dependent.source_tail, dependent_next: null };
+            if ref_test!(source.dependent_tail, null) { source.dependent_head = link; }
+            else { (source.dependent_tail as FsWebAbortLink).source_next = link; }
+            source.dependent_tail = link;
+            if ref_test!(dependent.source_tail, null) { dependent.source_head = link; }
+            else { (dependent.source_tail as FsWebAbortLink).dependent_next = link; }
+            dependent.source_tail = link;
+            source.dependent_count = source.dependent_count + 1;
+            dependent.source_count = dependent.source_count + 1;
+        }
+        fn fs_web_abort_poll() {
+            if fs_web_abort_pending_watchers == 0 { return; }
+            let id: f64 = fs_weak_pop_cell(-2);
+            while id >= 0.0 {
+                fs_web_abort_pending_watchers -= 1;
+                if !ref_test!(fs_web_abort_registry, null) {
+                    let registry: Object = fs_web_abort_registry as Object;
+                    let table: CollectionTable = registry.value as CollectionTable;
+                    let key: Number = new_number(id);
+                    let position: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+                    if position >= 0 {
+                        let entries: AnyrefArray = table.entries;
+                        let cell: FsWebAbortCell = entries[position * 2 + 1] as FsWebAbortCell;
+                        cell.owner = null;
+                        cell.flags = cell.flags | 8;
+                        while !ref_test!(cell.source_head, null) { fs_web_abort_unlink(cell.source_head as FsWebAbortLink); }
+                        // Pending timeout tasks may still deliver to dependents
+                        // after their otherwise unobserved source object died.
+                        if cell.flags & 4 == 0 {
+                            while !ref_test!(cell.dependent_head, null) { fs_web_abort_unlink(cell.dependent_head as FsWebAbortLink); }
+                        }
+                        fs_web_abort_unwatch(cell);
+                    }
+                }
+                id = fs_weak_pop_cell(-2);
+            }
+        }
+        fn fs_web_abort_signal_aborted(signal: anyref) -> i32 {
+            fs_web_abort_poll();
+            return fs_web_abort_record(signal).cell.flags & 1 != 0;
+        }
+        fn fs_web_abort_attach(signal: anyref, target: anyref, listener: FsWebListener) {
+            let record: FsWebAbortRecord = fs_web_abort_record(signal);
+            let algorithm: FsWebAbortAlgorithm = FsWebAbortAlgorithm { previous: record.algorithms_tail, next: null, target: target, signal: signal, listener: listener };
+            if ref_test!(record.algorithms_tail, null) { record.algorithms_head = algorithm; }
+            else { (record.algorithms_tail as FsWebAbortAlgorithm).next = algorithm; }
+            record.algorithms_tail = algorithm;
+            record.algorithms_count = record.algorithms_count + 1;
+            listener.target = target;
+            listener.algorithm = algorithm;
+            fs_web_abort_owner(signal);
+        }
+        fn fs_web_abort_detach(listener: FsWebListener) {
+            if ref_test!(listener.algorithm, null) { return; }
+            let algorithm: FsWebAbortAlgorithm = listener.algorithm as FsWebAbortAlgorithm;
+            let signal: anyref = algorithm.signal;
+            let record: FsWebAbortRecord = fs_web_abort_record(signal);
+            if ref_test!(algorithm.previous, null) { record.algorithms_head = algorithm.next; }
+            else { (algorithm.previous as FsWebAbortAlgorithm).next = algorithm.next; }
+            if ref_test!(algorithm.next, null) { record.algorithms_tail = algorithm.previous; }
+            else { (algorithm.next as FsWebAbortAlgorithm).previous = algorithm.previous; }
+            record.algorithms_count = record.algorithms_count - 1;
+            listener.algorithm = null;
+            algorithm.previous = null; algorithm.next = null; algorithm.signal = null; algorithm.target = null; algorithm.listener = null;
+            fs_web_abort_owner(signal);
+        }
+        fn fs_web_abort_reason(reason: anyref, timeout: i32) -> anyref {
+            if !ref_test!(reason, null) { return reason; }
+            fs_web_exc_ensure();
+            let name: i32 = 31;
+            if timeout { name = 34; }
+            return fs_web_exc_new(create_empty_string(), fs_web_exc_string(name), fs_web_exc_prototype, null);
+        }
+        fn fs_web_abort_steps(signal: anyref) {
+            if ref_test!(signal, null) { return; }
+            let record: FsWebAbortRecord = fs_web_abort_record(signal);
+            while !ref_test!(record.algorithms_head, null) {
+                let algorithm: FsWebAbortAlgorithm = record.algorithms_head as FsWebAbortAlgorithm;
+                fs_web_evt_remove(algorithm.target, algorithm.listener as FsWebListener);
+            }
+            let event: Object = fs_web_evt_new_event(fs_web_abort_event_type as String, 512, fs_web_evt_null(), fs_web_evt_event_proto);
+            fs_web_evt_dispatch(signal, event, 1);
+            record.cell.owner = null;
+            record.sentinel = null;
+        }
+        fn fs_web_abort_abort(cell: FsWebAbortCell, signal: anyref, reason: anyref) {
+            if cell.flags & 1 != 0 { return; }
+            cell.flags = (cell.flags | 1) & -5;
+            cell.reason = reason;
+            let queue: AnyrefArray = fs_empty_array_elements;
+            if cell.dependent_count > 0 { queue = [null; cell.dependent_count * 2]; }
+            let count: i32 = 0;
+            // Mark all reasons before invoking any abort algorithm or listener.
+            while !ref_test!(cell.dependent_head, null) {
+                let link: FsWebAbortLink = cell.dependent_head as FsWebAbortLink;
+                let dependent: FsWebAbortCell = link.dependent as FsWebAbortCell;
+                if dependent.flags & 1 == 0 {
+                    dependent.flags = dependent.flags | 1;
+                    dependent.reason = reason;
+                    queue[count] = dependent;
+                    queue[count + 1] = dependent.owner;
+                    count += 2;
+                    while !ref_test!(dependent.source_head, null) { fs_web_abort_unlink(dependent.source_head as FsWebAbortLink); }
+                    fs_web_abort_unwatch(dependent);
+                } else { fs_web_abort_unlink(link); }
+            }
+            fs_web_abort_unwatch(cell);
+            fs_web_abort_steps(signal);
+            let at: i32 = 0;
+            while at < count {
+                fs_web_abort_steps(queue[at + 1]);
+                (queue[at] as FsWebAbortCell).owner = null;
+                queue[at] = null; queue[at + 1] = null;
+                at += 2;
+            }
+            cell.owner = null;
+        }
+        fn fs_web_abort_any(signals: anyref) -> Object {
+            if !is_object(signals) { fs_web_evt_type_error(); }
+            let iterator: anyref = get_iterator(signals);
+            let next: anyref = get_iterator_next_method(iterator);
+            let inputs: Array = create_array(0);
+            while 1 {
+                let step: anyref = get_iterator_next(iterator, next);
+                if is_iterator_done(step) { break; }
+                // Web IDL sequence conversion propagates IteratorStepValue or
+                // element conversion failures without IteratorClose.
+                let signal: anyref = get_iterator_result_value(step);
+                fs_web_abort_record(signal);
+                let length: i32 = inputs.length;
+                array_set_length(inputs, length + 1);
+                let elements: AnyrefArray = fs_array_cells(inputs); elements[length] = signal;
+            }
+            let result: Object = fs_web_abort_new(2, null);
+            let record: FsWebAbortRecord = fs_web_abort_record(result);
+            let elements: AnyrefArray = fs_array_cells(inputs);
+            let i: i32 = 0;
+            while i < inputs.length {
+                let cell: FsWebAbortCell = fs_web_abort_record(elements[i]).cell;
+                if cell.flags & 1 != 0 { record.cell.flags = 3; record.cell.reason = cell.reason; return result; }
+                i += 1;
+            }
+            i = 0;
+            while i < inputs.length {
+                let source_object: anyref = elements[i];
+                let source_record: FsWebAbortRecord = fs_web_abort_record(source_object);
+                let source: FsWebAbortCell = source_record.cell;
+                if source.flags & 2 == 0 {
+                    fs_web_abort_watch(result, record);
+                    fs_web_abort_watch(source_object, source_record);
+                    fs_web_abort_link(source, record.cell);
+                } else {
+                    let current: anyref = source.source_head;
+                    while !ref_test!(current, null) {
+                        fs_web_abort_watch(result, record);
+                        let link: FsWebAbortLink = current as FsWebAbortLink;
+                        fs_web_abort_link(link.source as FsWebAbortCell, record.cell);
+                        current = link.dependent_next;
+                    }
+                }
+                i += 1;
+            }
+            return result;
+        }
+        fn fs_web_abort_schedule(cell: FsWebAbortCell) {
+            let delay: f64 = fs_web_abort_chunk(cell);
+            let entries: EntriesArray = [cell];
+            let scope: Scope = Scope { parent: global_scope, entries: entries, size: 0, index: null };
+            let callback: Function = new_function(scope, fs_web_abort_timer_fire, null);
+            let duration: Number = new_number(delay);
+            if ref_test!(fs_web_abort_timer_hook, null) { set_timeout(callback, duration); }
+            else { call_function(fs_web_abort_timer_hook, null, create_arguments_2(callback, duration), null); }
+        }
+        fn fs_web_abort_timer_fire(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_web_abort_poll();
+            let entries: EntriesArray = scope.entries;
+            let cell: FsWebAbortCell = entries[0] as FsWebAbortCell;
+            if cell.flags & 8 != 0 && cell.dependent_count == 0 { cell.flags = cell.flags & -5; fs_web_abort_unwatch(cell); return null; }
+            if cell.remaining != (0 as i64) { fs_web_abort_schedule(cell); return null; }
+            fs_web_abort_abort(cell, cell.owner, fs_web_abort_reason(null, 1));
+            return null;
+        }
+        fn fs_web_abort_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_web_abort_poll();
+            let kind: i32 = fs_web_evt_kind(scope);
+            if kind == 0 {
+                if !is_new_target(meta) { fs_web_evt_type_error(); }
+                let prototype: anyref = fs_web_abort_controller_proto;
+                let new_target: Function = (meta as FunctionMetadata).new_target as Function;
+                if !(new_target == (fs_web_abort_controller_ctor as Function)) {
+                    let candidate: anyref = get_property_value(new_target, data!("prototype"));
+                    if is_object(candidate) { prototype = candidate; }
+                }
+                return fs_new_object(prototype, FsWebAbortController { signal: fs_web_abort_new(0, null) });
+            }
+            if kind == 1 { fs_web_evt_type_error(); }
+            fs_require_call(meta);
+            if kind == 12 || kind == 13 {
+                fs_web_abort_ensure();
+                let value: anyref = fs_web_abort_controller_ctor;
+                if kind == 13 { value = fs_web_abort_signal_ctor; }
+                set_property(global_this, fs_web_abort_text(kind - 12), Property { value: value, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+                return value;
+            }
+            if kind == 14 || kind == 15 {
+                set_property(this, fs_web_abort_text(kind - 14), Property { value: first_argument_or_null(arguments), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+                return null;
+            }
+            if kind == 16 {
+                let hook: anyref = first_argument_or_null(arguments);
+                if is_null_or_undefined(hook) { hook = null; }
+                if !ref_test!(hook, null) && !ref_test!(hook, Function) { fs_web_evt_type_error(); }
+                fs_web_abort_timer_hook = hook;
+                return null;
+            }
+            if kind == 9 { return fs_web_abort_new(1, fs_web_abort_reason(first_argument_or_null(arguments), 0)); }
+            if kind == 10 { if len!(arguments) == 0 { fs_web_evt_type_error(); } return fs_web_abort_any(first_argument_or_null(arguments)); }
+            if kind == 11 {
+                if len!(arguments) == 0 { fs_web_evt_type_error(); }
+                let number: f64 = ToNumber(first_argument_or_null(arguments)).value;
+                number = trunc!(number);
+                if !(number >= 0.0 && number <= SAFE_INTEGER) { fs_web_evt_type_error(); }
+                let signal: Object = fs_web_abort_new(4, null);
+                let record: FsWebAbortRecord = fs_web_abort_record(signal);
+                fs_web_abort_watch(signal, record);
+                record.cell.remaining = fs_web_abort_duration(number);
+                fs_web_abort_schedule(record.cell);
+                return signal;
+            }
+            if kind == 2 { return fs_web_abort_controller(this).signal; }
+            if kind == 7 {
+                let signal: anyref = fs_web_abort_controller(this).signal;
+                let cell: FsWebAbortCell = fs_web_abort_record(signal).cell;
+                if cell.flags & 1 == 0 { fs_web_abort_abort(cell, signal, fs_web_abort_reason(first_argument_or_null(arguments), 0)); }
+                return null;
+            }
+            let record: FsWebAbortRecord = fs_web_abort_record(this);
+            if kind == 3 { return new_boolean(record.cell.flags & 1 != 0); }
+            if kind == 4 { return record.cell.reason; }
+            if kind == 5 {
+                if ref_test!(record.onabort, null) { return fs_web_evt_null(); }
+                return (record.onabort as FsWebListener).callback;
+            }
+            if kind == 6 { if record.cell.flags & 1 != 0 { throw!(JSException, record.cell.reason); } return null; }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) { callback = null; }
+            if ref_test!(callback, null) {
+                if !ref_test!(record.onabort, null) { let node: FsWebListener = record.onabort as FsWebListener; record.onabort = null; fs_web_evt_remove(this, node); }
+            } else {
+                if ref_test!(record.onabort, null) { record.onabort = fs_web_evt_add_node(this, fs_web_abort_event_type as String, callback, 16, null); }
+                else { (record.onabort as FsWebListener).callback = callback; }
+            }
+            fs_web_abort_owner(this);
+            return null;
+        }
+        fn fs_web_abort_ensure() {
+            if !ref_test!(fs_web_abort_controller_ctor, null) { return; }
+            fs_web_evt_ensure();
+            fs_web_abort_event_type = ToString(offset_to_string(fs_web_abort_text(3)));
+            let controller: Function = fs_web_abort_function(0, 0, 0);
+            let signal: Function = fs_web_abort_function(1, 1, 0);
+            controller.builtin = controller.builtin & -3; controller.strict = controller.strict | 140;
+            signal.builtin = signal.builtin & -3; signal.strict = signal.strict | 140; signal.own_prototype = fs_web_evt_target_ctor;
+            let controller_proto: Object = create_object();
+            let signal_proto: Object = fs_new_object(fs_web_evt_target_proto, null);
+            fs_web_abort_controller_ctor = controller; fs_web_abort_signal_ctor = signal;
+            fs_web_abort_controller_proto = controller_proto; fs_web_abort_signal_proto = signal_proto;
+            set_property(controller, data!("prototype"), create_bare_property(controller_proto));
+            set_property(signal, data!("prototype"), create_bare_property(signal_proto));
+            set_property(controller_proto, data!("constructor"), Property { value: controller, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(signal_proto, data!("constructor"), Property { value: signal, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(controller_proto, symbol_to_string_tag as Symbol, Property { value: ToString(offset_to_string(fs_web_abort_text(0))), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(signal_proto, symbol_to_string_tag as Symbol, Property { value: ToString(offset_to_string(fs_web_abort_text(1))), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            fs_web_abort_metadata();
+            let namespace: anyref = get_property_value(global_this, data!("JAWSM"));
+            if is_object(namespace) { set_property(namespace, fs_web_abort_text(22), Property { value: fs_web_abort_function(16, 22, 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 }); }
+        }
+        fn fs_web_abort_metadata() { }
+        fn fs_web_abort_property(target: anyref, property: i32, kind: i32, name: i32, arity: i32) {
+            set_property(target, fs_web_abort_text(property), Property { value: fs_web_abort_function(kind, name, arity), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+        fn fs_web_abort_getter(target: anyref, property: i32, kind: i32, getter_name: i32, setter_name: i32) {
+            let setter: Nullable<Function> = null;
+            let flags: i32 = PROPERTY_IS_GETTER | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+            if setter_name >= 0 { setter = fs_web_abort_function(8, setter_name, 1); flags = flags | PROPERTY_IS_SETTER; }
+            set_property(target, fs_web_abort_text(property), Property { value: AccessorMethod { get: fs_web_abort_function(kind, getter_name, 0), set: setter }, flags: flags, key: 0 });
+        }
+        fn fs_web_abort_install() {
+            let index: i32 = 0;
+            while index < 2 {
+                set_property(global_this, fs_web_abort_text(index), Property { value: AccessorMethod {
+                    get: fs_web_abort_function(12 + index, 18 + index * 2, 0),
+                    set: fs_web_abort_function(14 + index, 19 + index * 2, 1)
+                }, flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0 });
+                index += 1;
+            }
+        }
+        // Per-invocation graph state. No global graph roots or native recursion
+        // proportional to object depth; frames implement the serialization DFS.
+        struct FsWebCloneContext { seen: Object, stack: mut anyref }
+        struct FsWebCloneFrame {
+            parent: anyref, source: anyref, target: anyref, data: anyref,
+            index: mut i32, kind: i32, pending: mut anyref,
+        }
+        fn fs_web_clone_text(index: i32) -> i32 { return 0; }
+        fn fs_web_clone_fail() { fs_web_exc_throw(36); }
+        fn fs_web_clone_type_error() { throw!(JSException, create_error(data!("TypeError"), create_empty_string())); }
+        fn fs_web_clone_seen(context: FsWebCloneContext, value: anyref) -> anyref {
+            let table: CollectionTable = context.seen.value as CollectionTable;
+            let at: i32 = fs_collection_find(table, value, fs_collection_hash(value));
+            if at >= 0 { let entries: AnyrefArray = table.entries; return entries[at * 2 + 1]; }
+            return null;
+        }
+        fn fs_web_clone_remember(context: FsWebCloneContext, value: anyref, result: anyref) {
+            fs_collection_put(context.seen, context.seen.value as CollectionTable, value, result);
+        }
+        fn fs_web_clone_push(context: FsWebCloneContext, source: anyref, target: anyref, data: anyref, kind: i32) {
+            context.stack = FsWebCloneFrame { parent: context.stack, source: source, target: target, data: data, index: 0, kind: kind, pending: null };
+        }
+        // The prelude intrinsic registry is pinned before user code. Its order
+        // is src/realms.rs JS_INTRINSICS: Map=0, Set=1, Date=6.
+        fn fs_web_clone_intrinsic(index: i32) -> anyref {
+            let entries: AnyrefArray = fs_js_intrinsics;
+            if index * 2 + 1 < len!(entries) { return entries[index * 2 + 1]; }
+            return global_object_prototype;
+        }
+        fn fs_web_clone_buffer(source: Object) -> Object {
+            let record: ArrayBufferRecord = source.value as ArrayBufferRecord;
+            if record.detached != 0 { fs_web_clone_fail(); }
+            let length: i32 = fs_buffer_byte_length(record);
+            let storage: anyref = fs_empty_binary_bytes;
+            // Preserve wide packed storage: a typed-array-created buffer must
+            // not be narrowed with a per-byte loop merely to clone its bytes.
+            if ref_test!(record.storage, I64Array) {
+                let original_words: I64Array = record.storage as I64Array;
+                let copied_words: I64Array = [0 as i64; len!(original_words)];
+                array_copy(I64Array, I64Array, copied_words, 0, original_words, 0, len!(original_words));
+                storage = copied_words;
+            } else if ref_test!(record.storage, I32Array) {
+                let original_quads: I32Array = record.storage as I32Array;
+                let copied_quads: I32Array = [0; len!(original_quads)];
+                array_copy(I32Array, I32Array, copied_quads, 0, original_quads, 0, len!(original_quads));
+                storage = copied_quads;
+            } else {
+                if record.resizable != 0 { let bytes: ArrayBufferBytes = [0; length]; storage = bytes; }
+                else { storage = fs_fixed_bytes(length); }
+                fs_storage_copy_bytes(storage, 0, record.storage, 0, length);
+            }
+            return fs_new_object(global_arraybuffer_prototype, ArrayBufferRecord {
+                storage: storage, max_byte_length: record.max_byte_length, resizable: record.resizable, detached: 0 });
+        }
+        fn fs_web_clone_error(context: FsWebCloneContext, source: Object) -> Object {
+            let name: anyref = get_property_value(source, data!("name"));
+            let prototype: anyref = fs_error_prototype;
+            if ref_test!(name, String) || ref_test!(name, StaticString) {
+                let text: String = ToString(name);
+                if fs_string_equals_memory(text, data!("EvalError")) { prototype = fs_eval_error_prototype; }
+                else if fs_string_equals_memory(text, data!("RangeError")) { prototype = fs_range_error_prototype; }
+                else if fs_string_equals_memory(text, data!("ReferenceError")) { prototype = fs_reference_error_prototype; }
+                else if fs_string_equals_memory(text, data!("SyntaxError")) { prototype = fs_syntax_error_prototype; }
+                else if fs_string_equals_memory(text, data!("TypeError")) { prototype = fs_type_error_prototype; }
+                else if fs_string_equals_memory(text, data!("URIError")) { prototype = fs_uri_error_prototype; }
+            }
+            let message: anyref = null;
+            let property: Nullable<Property> = get_own_property(source, data!("message"));
+            if !ref_test!(property, null) && (property as Property).flags & 24 == 0 { message = ToString((property as Property).value); }
+            // Stack is implementation-defined; preserve the engine's own stack
+            // getter/custom stack string, without capturing a new call stack.
+            let stack: anyref = get_property_value(source, data!("stack"));
+            if !ref_test!(stack, String) && !ref_test!(stack, StaticString) { stack = null; }
+            let target: Object = fs_new_object(prototype, fs_error_data_marker);
+            if !ref_test!(message, null) { set_property(target, data!("message"), Property { value: message, flags: 5, key: 0 }); }
+            set_property(target, data!("stack"), Property { value: stack, flags: 5, key: 0 });
+            fs_web_clone_remember(context, source, target);
+            let cause: Nullable<Property> = get_own_property(source, data!("cause"));
+            if !ref_test!(cause, null) && (cause as Property).flags & 24 == 0 {
+                let values: AnyrefArray = [(cause as Property).value];
+                fs_web_clone_push(context, source, target, values, 3);
+            }
+            return target;
+        }
+        fn fs_web_clone_value(context: FsWebCloneContext, value: anyref) -> anyref {
+            if is_primitive(value) {
+                if ref_test!(value, Symbol) { fs_web_clone_fail(); }
+                return value;
+            }
+            if ref_test!(value, Function) { fs_web_clone_fail(); }
+            let previous: anyref = fs_web_clone_seen(context, value);
+            if !ref_test!(previous, null) { return previous; }
+            if ref_test!(value, Array) {
+                let array_source: Array = value as Array;
+                let array_target: Array = create_array(0);
+                fs_web_clone_remember(context, value, array_target);
+                // Identity hashing can materialize an otherwise empty property
+                // map. Only actual own string properties block the bulk path.
+                let plain: i32 = 1;
+                if !ref_test!(array_source.properties, null) { if (array_source.properties as PropertyMap).size != 0 { plain = 0; } }
+                let numeric_storage: Nullable<F64Array> = array_source.numbers;
+                let source_cells: AnyrefArray = array_source.array;
+                if plain && !ref_test!(numeric_storage, null) && len!(numeric_storage) >= array_source.length {
+                    let numbers: F64Array = [0.0; array_source.length];
+                    array_copy(F64Array, F64Array, numbers, 0, array_source.numbers, 0, array_source.length);
+                    array_target.numbers = numbers; array_target.length = array_source.length;
+                    return array_target;
+                }
+                if plain && ref_test!(numeric_storage, null) && len!(source_cells) >= array_source.length {
+                    let elements: AnyrefArray = array_source.array;
+                    let at: i32 = 0;
+                    while at < array_source.length {
+                        let entry: anyref = elements[at];
+                        if !is_primitive(entry) || ref_test!(entry, Symbol) { plain = 0; break; }
+                        at += 1;
+                    }
+                    if plain {
+                        let cells: AnyrefArray = [null; array_source.length | 3];
+                        array_copy(AnyrefArray, AnyrefArray, cells, 0, elements, 0, array_source.length);
+                        array_target.array = cells; array_target.length = array_source.length;
+                        return array_target;
+                    }
+                }
+                array_set_length(array_target, array_source.length);
+                fs_web_clone_push(context, array_source, array_target, fs_own_enumerable_names_shared(array_source), 0);
+                return array_target;
+            }
+            if !ref_test!(value, Object) { fs_web_clone_fail(); }
+            let source: Object = value as Object;
+            let record: anyref = source.value;
+            if ref_test!(record, null) {
+                let plain_target: Object = create_object();
+                fs_web_clone_remember(context, source, plain_target);
+                fs_web_clone_push(context, source, plain_target, fs_own_enumerable_names_shared(source), 0);
+                return plain_target;
+            }
+            let target: anyref = null;
+            if ref_test!(record, Number) { target = fs_box_number_object(record as Number, global_number_prototype); }
+            else if is_boolean(record) { target = fs_box_boolean(record, global_boolean_prototype); }
+            else if ref_test!(record, String) || ref_test!(record, StaticString) { target = fs_new_object(global_string_prototype, record); }
+            else if ref_test!(record, BigInt) { target = fs_new_object(global_bigint_prototype, record); }
+            else if ref_test!(record, DateRecord) {
+                let date: DateRecord = record as DateRecord;
+                target = fs_new_object(fs_web_clone_intrinsic(6), DateRecord { time_value: date.time_value, brand_tag: date.brand_tag, brand_guard: null });
+            } else if ref_test!(record, RegExpRecord) {
+                let regex: RegExpRecord = record as RegExpRecord;
+                target = fs_regexp_from_record(RegExpRecord { source: regex.source, flags: regex.flags, bits: regex.bits, handle: regex.handle, groups: regex.groups, names: regex.names });
+            } else if ref_test!(record, ArrayBufferRecord) { target = fs_web_clone_buffer(source); }
+            else if ref_test!(record, SharedArrayBufferRecord) {
+                // Same agent/cluster, immutable wrapper metadata and a shared
+                // host block handle. Growable lengths remain live in its header.
+                target = fs_new_object(global_sharedarraybuffer_prototype, record);
+            } else if ref_test!(record, Uint8ArrayRecord) && (record as Uint8ArrayRecord).length_tracking & 8 == 0 {
+                let typed_view: Uint8ArrayRecord = record as Uint8ArrayRecord;
+                if fs_typedarray_live_length(typed_view) < 0 { fs_web_clone_fail(); }
+                let buffer: Object = fs_web_clone_value(context, typed_view.buffer) as Object;
+                target = fs_uint8array_wrap(buffer, typed_view.byte_offset, typed_view.byte_length, typed_view.length_tracking, fs_typedarray_prototype_for_kind(fs_typedarray_kind(typed_view)));
+            } else if ref_test!(record, DataViewRecord) && (record as DataViewRecord).length_tracking & 8 != 0 {
+                let data_view: DataViewRecord = record as DataViewRecord;
+                let size: i32 = 0;
+                if fs_is_shared_buffer(data_view.buffer) { size = fs_shared_byte_length(fs_shared_record(data_view.buffer)); }
+                else {
+                    let source_owner: ArrayBufferRecord = fs_arraybuffer_record(data_view.buffer);
+                    if source_owner.detached != 0 { fs_web_clone_fail(); }
+                    size = fs_buffer_byte_length(source_owner);
+                }
+                if data_view.byte_offset > size || (data_view.length_tracking & 1 == 0 && data_view.byte_length > size - data_view.byte_offset) { fs_web_clone_fail(); }
+                let buffer: Object = fs_web_clone_value(context, data_view.buffer) as Object;
+                let owner: Nullable<ArrayBufferRecord> = null;
+                if ref_test!(buffer.value, ArrayBufferRecord) { owner = buffer.value as ArrayBufferRecord; }
+                target = fs_new_object(global_dataview_prototype, DataViewRecord { buffer: buffer, byte_offset: data_view.byte_offset, byte_length: data_view.byte_length, length_tracking: data_view.length_tracking, owner: owner });
+            } else if ref_test!(record, CollectionTable) {
+                let table: CollectionTable = record as CollectionTable;
+                let set: i32 = table.flags & 1;
+                let result: Object = fs_new_object(fs_web_clone_intrinsic(set), fs_collection_table(set));
+                fs_web_clone_remember(context, source, result);
+                let count: i32 = table.used * (2 - set);
+                let entries: AnyrefArray = [null; count];
+                array_copy(AnyrefArray, AnyrefArray, entries, 0, table.entries, 0, count);
+                fs_web_clone_push(context, source, result, entries, 1 + set);
+                return result;
+            } else {
+                // DOMException's ErrorData is also present, so its serializable
+                // platform brand takes precedence over native Error handling.
+                if !ref_test!(fs_web_exc_brand, null) {
+                    let exception: anyref = fs_weak_lookup(fs_web_exc_brand as WeakCollection, source, null);
+                    if ref_test!(exception, FsWebException) {
+                        let state: FsWebException = exception as FsWebException;
+                        fs_web_exc_ensure();
+                        target = fs_web_exc_new(state.message, state.name, fs_web_exc_prototype, null);
+                    }
+                }
+                if ref_test!(target, null) {
+                    if fs_is_error(source) { return fs_web_clone_error(context, source); }
+                    fs_web_clone_fail();
+                }
+            }
+            fs_web_clone_remember(context, value, target);
+            return target;
+        }
+        fn fs_web_clone_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if len!(arguments) == 0 { fs_web_clone_type_error(); }
+            let input: anyref = first_argument_or_null(arguments);
+            let options: anyref = second_argument_or_null(arguments);
+            if !is_null_or_undefined(options) && !is_object(options) { fs_web_clone_type_error(); }
+            let requested: anyref = null;
+            if !is_null_or_undefined(options) { requested = get_property_value(options, fs_web_clone_text(1)); }
+            let transfers: anyref = null;
+            if !ref_test!(requested, null) {
+                if !is_object(requested) { fs_web_clone_type_error(); }
+                let values: Array = create_array(0);
+                let iterator: anyref = get_iterator(requested);
+                let next: anyref = get_iterator_next_method(iterator);
+                while 1 {
+                    let step: anyref = get_iterator_next(iterator, next);
+                    if is_iterator_done(step) { break; }
+                    let value: anyref = get_iterator_result_value(step);
+                    if !is_object(value) { fs_web_clone_type_error(); }
+                    let index: i32 = values.length;
+                    array_set_length(values, index + 1);
+                    let cells: AnyrefArray = fs_array_cells(values); cells[index] = value;
+                }
+                transfers = values;
+            }
+            if ref_test!(transfers, null) && is_primitive(input) {
+                if ref_test!(input, Symbol) { fs_web_clone_fail(); }
+                return input;
+            }
+            let context: FsWebCloneContext = FsWebCloneContext { seen: fs_new_object(global_object_prototype, fs_collection_table(0)), stack: null };
+            if !ref_test!(transfers, null) {
+                let values: Array = transfers as Array;
+                let cells: AnyrefArray = fs_array_cells(values);
+                let index: i32 = 0;
+                while index < values.length {
+                    let transfer_source: anyref = cells[index];
+                    if !ref_test!(transfer_source, Object) || !ref_test!((transfer_source as Object).value, ArrayBufferRecord) { fs_web_clone_fail(); }
+                    if !ref_test!(fs_web_clone_seen(context, transfer_source), null) { fs_web_clone_fail(); }
+                    let record: ArrayBufferRecord = (transfer_source as Object).value as ArrayBufferRecord;
+                    let target: Object = fs_new_object(global_arraybuffer_prototype, ArrayBufferRecord { storage: fs_empty_binary_bytes, max_byte_length: record.max_byte_length, resizable: record.resizable, detached: 0 });
+                    fs_web_clone_remember(context, transfer_source, target);
+                    index += 1;
+                }
+            }
+            let result: anyref = fs_web_clone_value(context, input);
+            while !ref_test!(context.stack, null) {
+                let frame: FsWebCloneFrame = context.stack as FsWebCloneFrame;
+                let value: anyref = null;
+                let key: anyref = null;
+                if frame.kind == 0 {
+                    let names: StringArray = frame.data as StringArray;
+                    if frame.index >= len!(names) { context.stack = frame.parent; continue; }
+                    key = names[frame.index]; frame.index = frame.index + 1;
+                    if !fs_has_own_key(frame.source, key) { continue; }
+                    value = get_property_value_str(frame.source, key as String);
+                } else {
+                    let frame_values: AnyrefArray = frame.data as AnyrefArray;
+                    if frame.index >= len!(frame_values) { context.stack = frame.parent; continue; }
+                    value = frame_values[frame.index]; frame.index = frame.index + 1;
+                    if frame.kind == 1 && frame.index & 1 != 0 && is_empty(value) { frame.index = frame.index + 1; continue; }
+                    if frame.kind == 2 && is_empty(value) { continue; }
+                }
+                let output: anyref = fs_web_clone_value(context, value);
+                if frame.kind == 0 {
+                    if ref_test!(frame.target, Object) { fs_define_literal_property(frame.target as Object, key, output); }
+                    else { fs_define_class_field(frame.target, key, output); }
+                } else if frame.kind == 3 { set_property(frame.target, data!("cause"), Property { value: output, flags: 5, key: 0 }); }
+                else if frame.kind == 1 && frame.index & 1 != 0 { frame.pending = output; }
+                else {
+                    let object: Object = frame.target as Object;
+                    let table: CollectionTable = object.value as CollectionTable;
+                    if frame.kind == 1 { fs_collection_put(object, table, frame.pending, output); frame.pending = null; }
+                    else { fs_collection_put(object, table, output, output); }
+                }
+            }
+            if !ref_test!(transfers, null) {
+                let values: Array = transfers as Array;
+                let cells: AnyrefArray = fs_array_cells(values);
+                let index: i32 = 0;
+                while index < values.length {
+                    let source: Object = cells[index] as Object;
+                    let record: ArrayBufferRecord = source.value as ArrayBufferRecord;
+                    if record.detached != 0 { fs_web_clone_fail(); }
+                    if ref_test!(record.storage, ExternalBytes) { fs_web_clone_type_error(); }
+                    let target: Object = fs_web_clone_seen(context, source) as Object;
+                    (target.value as ArrayBufferRecord).storage = record.storage;
+                    fs_arraybuffer_detach(record);
+                    index += 1;
+                }
+            }
+            return result;
+        }
+        fn fs_web_clone_install() {
+            set_property(global_this, fs_web_clone_text(0), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, fs_web_clone_call, null), fs_web_clone_text(0), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0 });
         }
     };
     add_decimal_table(&mut module);

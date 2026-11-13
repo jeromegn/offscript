@@ -1,0 +1,52 @@
+atob 1 btoa 1
+atob true true true
+btoa true true true
+ true true
+Zg== true true
+Zm8= true true
+Zm9v true true
+Zm9vYg== true true
+Zm9vYmE= true true
+Zm9vYmFy true true
+AH+A/w== true true
+/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w== true true
+"Zg==" "f"
+"Zg" "f"
+" Z\tg\r=\n=\f" "f"
+"Zh==" "f"
+"Zm8" "fo"
+"Zm9=" "fo"
+"YWJj" "abc"
+"\t \n\f\r" ""
+"AA==" "\u0000"
+"/w==" "ÿ"
+bad "A" InvalidCharacterError,true,5
+bad "A=" InvalidCharacterError,true,5
+bad "AA=" InvalidCharacterError,true,5
+bad "AA===" InvalidCharacterError,true,5
+bad "A===" InvalidCharacterError,true,5
+bad "====" InvalidCharacterError,true,5
+bad "Zg=" InvalidCharacterError,true,5
+bad "Zg===" InvalidCharacterError,true,5
+bad "Zg==x" InvalidCharacterError,true,5
+bad "Zg==\u000b" InvalidCharacterError,true,5
+bad "Zg== " InvalidCharacterError,true,5
+bad "Zm8==" InvalidCharacterError,true,5
+bad "YWJj=" InvalidCharacterError,true,5
+bad "-_==" InvalidCharacterError,true,5
+bad "éé" InvalidCharacterError,true,5
+bad "\ud800" InvalidCharacterError,true,5
+wide InvalidCharacterError,true,5
+wide InvalidCharacterError,true,5
+wide InvalidCharacterError,true,5
+wide InvalidCharacterError,true,5
+dW5kZWZpbmVk bnVsbA== MTIz dHJ1ZQ==
+TypeError,false,0 TypeError,false,0 TypeError,false,0 TypeError,false,0
+6Q== coerce
+nonconstructor standard checks
+true InvalidCharacterError 5
+typed array kernels checked
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==
+195,191
+forgiving matrix 1555 -1689008664
+native reflection checked

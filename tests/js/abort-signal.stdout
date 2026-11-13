@@ -1,0 +1,32 @@
+AbortController 0 AbortSignal 0
+true true
+abort abort 0
+throwIfAborted throwIfAborted 0
+abort abort 0
+any any 1
+timeout timeout 1
+signal get signal 0 true TypeError
+aborted get aborted 0 true TypeError
+reason get reason 0 true TypeError
+onabort get onabort 0 true TypeError
+true true true false undefined null [object AbortSignal]
+TypeError TypeError TypeError TypeError
+true true
+true reason before,handler:true:abort:true,after
+thrown identity true
+undefined
+AbortError 20 true
+true AbortError 20
+true object
+true
+true
+clear handler 0 null
+signal option 1
+once cleanup 2
+TypeError TypeError
+true true true source:true:true,combined,chained
+early a false TypeError
+standard sequence, handler identity, attributes and timeout checks
+native reflection checked
+timeout true TimeoutError 23 true
+weak dependent cleanup checked

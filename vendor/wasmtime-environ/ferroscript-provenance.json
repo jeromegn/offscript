@@ -102,9 +102,10 @@
     "src/module.rs",
     "src/tunables.rs",
     "src/vmtypes.rs",
-    "src/compile/module_environ.rs"
+    "src/compile/module_environ.rs",
+    "src/string_pool.rs"
   ],
-  "patch_sha256": "65a3ce0fe64f1c722b8eb6751a161bd349a2a171df79e650de34b53331a15e5f",
+  "patch_sha256": "a7c5fceba7615c8a18bd31b1fb859f529c5fc228231188a3a88415b27c82867e",
   "patched_sha256": {
     "src/compile/mod.rs": "dfac6da583e7c6208737197b6801eb0ea5bb6995c4bea4cd43a48fe0b9438695",
     "src/compile/module_environ.rs": "753fb7a2b3355e1bc133864c649f737981a6536e9cc4f8ae26dd46432c572a7d",
@@ -113,7 +114,8 @@
     "src/module.rs": "c9a0cd2a74ad90c9571a2ae0fd758dc54c795b72cbddee2a2b1b31f8f53501ec",
     "src/non_collecting.rs": "7c2a5575d219f3dbe7d68b32efc9d1a4fb7530f4413b863ceffa9e014d5493d0",
     "src/tunables.rs": "11bfa4408c996db279f4431dd66c39d3928eeaa83dbfc20eb1262adb977cdbbf",
-    "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a"
+    "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a",
+    "src/string_pool.rs": "ab07f7204c09e3b6e0afc9f04c8fa96b3c93b05160278fcd5ce5f3bbea1c59c1"
   },
   "added_files": [
     "src/non_collecting.rs"

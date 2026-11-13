@@ -1,0 +1,374 @@
+[
+  {
+    "mode": "native",
+    "operation": "btoa",
+    "size": 16,
+    "iterations": 200000,
+    "samples": [
+      {
+        "counts": [
+          33986056,
+          270904547
+        ],
+        "instructions_per_input_character": 74.0370284375
+      },
+      {
+        "counts": [
+          33999568,
+          270906667
+        ],
+        "instructions_per_input_character": 74.0334684375
+      },
+      {
+        "counts": [
+          33992313,
+          270907758
+        ],
+        "instructions_per_input_character": 74.0360765625
+      }
+    ],
+    "median": 74.0360765625,
+    "load": "3.91 5.20 14.84 4/5404 1401536"
+  },
+  {
+    "mode": "node",
+    "operation": "btoa",
+    "size": 16,
+    "iterations": 200000,
+    "samples": [
+      {
+        "counts": [
+          143693872,
+          356423948
+        ],
+        "instructions_per_input_character": 66.47814875
+      },
+      {
+        "counts": [
+          134017906,
+          340062064
+        ],
+        "instructions_per_input_character": 64.388799375
+      },
+      {
+        "counts": [
+          129377782,
+          334586760
+        ],
+        "instructions_per_input_character": 64.127805625
+      }
+    ],
+    "median": 64.388799375,
+    "load": "3.91 5.20 14.84 3/5403 1401599"
+  },
+  {
+    "mode": "native",
+    "operation": "atob",
+    "size": 16,
+    "iterations": 200000,
+    "samples": [
+      {
+        "counts": [
+          34004077,
+          338305253
+        ],
+        "instructions_per_input_character": 95.0941175
+      },
+      {
+        "counts": [
+          33996798,
+          338298649
+        ],
+        "instructions_per_input_character": 95.0943284375
+      },
+      {
+        "counts": [
+          33990125,
+          338304563
+        ],
+        "instructions_per_input_character": 95.098261875
+      }
+    ],
+    "median": 95.0943284375,
+    "load": "3.91 5.20 14.84 3/5403 1401708"
+  },
+  {
+    "mode": "node",
+    "operation": "atob",
+    "size": 16,
+    "iterations": 200000,
+    "samples": [
+      {
+        "counts": [
+          132964775,
+          369376348
+        ],
+        "instructions_per_input_character": 73.8786165625
+      },
+      {
+        "counts": [
+          132751303,
+          417706562
+        ],
+        "instructions_per_input_character": 89.0485184375
+      },
+      {
+        "counts": [
+          131240598,
+          375293167
+        ],
+        "instructions_per_input_character": 76.2664278125
+      }
+    ],
+    "median": 76.2664278125,
+    "load": "3.91 5.20 14.84 3/5402 1401782"
+  },
+  {
+    "mode": "native",
+    "operation": "btoa",
+    "size": 1024,
+    "iterations": 32768,
+    "samples": [
+      {
+        "counts": [
+          33991286,
+          861231701
+        ],
+        "instructions_per_input_character": 24.65368553996086
+      },
+      {
+        "counts": [
+          33977595,
+          861241398
+        ],
+        "instructions_per_input_character": 24.654382556676865
+      },
+      {
+        "counts": [
+          34000115,
+          861240680
+        ],
+        "instructions_per_input_character": 24.65369001030922
+      }
+    ],
+    "median": 24.65369001030922,
+    "load": "3.91 5.20 14.84 3/5400 1401951"
+  },
+  {
+    "mode": "node",
+    "operation": "btoa",
+    "size": 1024,
+    "iterations": 32768,
+    "samples": [
+      {
+        "counts": [
+          129298392,
+          257685554
+        ],
+        "instructions_per_input_character": 3.826235592365265
+      },
+      {
+        "counts": [
+          132492149,
+          249581434
+        ],
+        "instructions_per_input_character": 3.489532619714737
+      },
+      {
+        "counts": [
+          127799229,
+          264272022
+        ],
+        "instructions_per_input_character": 4.067206174135208
+      }
+    ],
+    "median": 3.826235592365265,
+    "load": "3.91 5.20 14.84 1/5400 1402013"
+  },
+  {
+    "mode": "native",
+    "operation": "atob",
+    "size": 1024,
+    "iterations": 32768,
+    "samples": [
+      {
+        "counts": [
+          33990150,
+          1377308664
+        ],
+        "instructions_per_input_character": 40.0340114235878
+      },
+      {
+        "counts": [
+          34002016,
+          1377321143
+        ],
+        "instructions_per_input_character": 40.03402969241142
+      },
+      {
+        "counts": [
+          33986647,
+          1377307491
+        ],
+        "instructions_per_input_character": 40.03408086299896
+      }
+    ],
+    "median": 40.03402969241142,
+    "load": "3.91 5.20 14.84 1/5400 1402116"
+  },
+  {
+    "mode": "node",
+    "operation": "atob",
+    "size": 1024,
+    "iterations": 32768,
+    "samples": [
+      {
+        "counts": [
+          130246456,
+          249658795
+        ],
+        "instructions_per_input_character": 3.558765023946762
+      },
+      {
+        "counts": [
+          130986636,
+          249763320
+        ],
+        "instructions_per_input_character": 3.5398210287094116
+      },
+      {
+        "counts": [
+          129489076,
+          232841277
+        ],
+        "instructions_per_input_character": 3.080135613679886
+      }
+    ],
+    "median": 3.5398210287094116,
+    "load": "3.91 5.20 14.84 3/5392 1402178"
+  },
+  {
+    "mode": "native",
+    "operation": "btoa",
+    "size": 1048576,
+    "iterations": 32,
+    "samples": [
+      {
+        "counts": [
+          34051467,
+          847936031
+        ],
+        "instructions_per_input_character": 24.25565016269684
+      },
+      {
+        "counts": [
+          34053431,
+          847939493
+        ],
+        "instructions_per_input_character": 24.255694806575775
+      },
+      {
+        "counts": [
+          34051125,
+          847926369
+        ],
+        "instructions_per_input_character": 24.255372405052185
+      }
+    ],
+    "median": 24.25565016269684,
+    "load": "3.91 5.20 14.84 1/5399 1402296"
+  },
+  {
+    "mode": "node",
+    "operation": "btoa",
+    "size": 1048576,
+    "iterations": 32,
+    "samples": [
+      {
+        "counts": [
+          129633897,
+          173805942
+        ],
+        "instructions_per_input_character": 1.3164295256137848
+      },
+      {
+        "counts": [
+          136594023,
+          166924137
+        ],
+        "instructions_per_input_character": 0.903907835483551
+      },
+      {
+        "counts": [
+          126913095,
+          169889114
+        ],
+        "instructions_per_input_character": 1.2807851731777191
+      }
+    ],
+    "median": 1.2807851731777191,
+    "load": "3.91 5.20 14.84 3/5399 1402359"
+  },
+  {
+    "mode": "native",
+    "operation": "atob",
+    "size": 1048576,
+    "iterations": 32,
+    "samples": [
+      {
+        "counts": [
+          34064069,
+          1347440081
+        ],
+        "instructions_per_input_character": 39.14165532588959
+      },
+      {
+        "counts": [
+          34065715,
+          1347431846
+        ],
+        "instructions_per_input_character": 39.141360849142075
+      },
+      {
+        "counts": [
+          34061537,
+          1347443936
+        ],
+        "instructions_per_input_character": 39.14184567332268
+      }
+    ],
+    "median": 39.14165532588959,
+    "load": "3.91 5.20 14.84 6/5399 1402476"
+  },
+  {
+    "mode": "node",
+    "operation": "atob",
+    "size": 1048576,
+    "iterations": 32,
+    "samples": [
+      {
+        "counts": [
+          126995816,
+          167429214
+        ],
+        "instructions_per_input_character": 1.2050091624259949
+      },
+      {
+        "counts": [
+          130018664,
+          172109152
+        ],
+        "instructions_per_input_character": 1.254394292831421
+      },
+      {
+        "counts": [
+          131073392,
+          170563025
+        ],
+        "instructions_per_input_character": 1.1768827736377716
+      }
+    ],
+    "median": 1.2050091624259949,
+    "load": "3.91 5.20 14.84 5/5401 1402542"
+  }
+]

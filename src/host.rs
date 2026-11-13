@@ -128,7 +128,10 @@ impl WeakDeaths {
         let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
         // Earliest registration first, so callbacks run in registration order
         // whatever ids the guest reuses.
-        let cell = cells.get_mut(&kind)?.pop().map(|std::cmp::Reverse((_, id))| id);
+        let heap = cells.get_mut(&kind)?;
+        let cell = heap.pop().map(|std::cmp::Reverse((_, id))| id);
+        // Keep a small reusable queue, not the capacity of a completed burst.
+        if heap.is_empty() && heap.capacity() > 64 { heap.shrink_to(16); }
         if cell.is_some() {
             self.queued_cells.fetch_sub(1, SeqCst);
             self.retained.fetch_sub(1, Relaxed);

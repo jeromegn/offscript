@@ -1,0 +1,194 @@
+[
+  {
+    "mode": "native",
+    "operation": "number-array",
+    "units": 1000,
+    "unit": "element",
+    "iterations": 2048,
+    "samples": [
+      {
+        "counts": [
+          34525983,
+          43534799
+        ],
+        "instructions_per_unit": 4.3988359375
+      },
+      {
+        "counts": [
+          34510434,
+          43520217
+        ],
+        "instructions_per_unit": 4.39930810546875
+      },
+      {
+        "counts": [
+          34513750,
+          43520346
+        ],
+        "instructions_per_unit": 4.397751953125
+      }
+    ],
+    "median": 4.3988359375,
+    "load": "1.32 4.17 5.82 2/5031 2012158"
+  },
+  {
+    "mode": "node",
+    "operation": "number-array",
+    "units": 1000,
+    "unit": "element",
+    "iterations": 2048,
+    "samples": [
+      {
+        "counts": [
+          129361806,
+          806597012
+        ],
+        "instructions_per_unit": 330.6812529296875
+      },
+      {
+        "counts": [
+          128597114,
+          803020222
+        ],
+        "instructions_per_unit": 329.308158203125
+      },
+      {
+        "counts": [
+          127709391,
+          801586302
+        ],
+        "instructions_per_unit": 329.04146044921873
+      }
+    ],
+    "median": 329.308158203125,
+    "load": "1.37 4.13 5.79 3/5038 2012227"
+  },
+  {
+    "mode": "native",
+    "operation": "array-buffer",
+    "units": 102400,
+    "unit": "byte",
+    "iterations": 512,
+    "samples": [
+      {
+        "counts": [
+          32971142,
+          44332412
+        ],
+        "instructions_per_unit": 0.2166990280151367
+      },
+      {
+        "counts": [
+          32969486,
+          44332353
+        ],
+        "instructions_per_unit": 0.21672948837280273
+      },
+      {
+        "counts": [
+          32973770,
+          44334510
+        ],
+        "instructions_per_unit": 0.2166889190673828
+      }
+    ],
+    "median": 0.2166990280151367,
+    "load": "1.37 4.13 5.79 2/5038 2012329"
+  },
+  {
+    "mode": "node",
+    "operation": "array-buffer",
+    "units": 102400,
+    "unit": "byte",
+    "iterations": 512,
+    "samples": [
+      {
+        "counts": [
+          136248327,
+          146830658
+        ],
+        "instructions_per_unit": 0.20184194564819335
+      },
+      {
+        "counts": [
+          133097981,
+          146586991
+        ],
+        "instructions_per_unit": 0.2572824478149414
+      },
+      {
+        "counts": [
+          132757084,
+          144602682
+        ],
+        "instructions_per_unit": 0.22593685150146484
+      }
+    ],
+    "median": 0.22593685150146484,
+    "load": "1.37 4.13 5.79 3/5042 2012402"
+  },
+  {
+    "mode": "native",
+    "operation": "object-graph",
+    "units": 10000,
+    "unit": "node",
+    "iterations": 16,
+    "samples": [
+      {
+        "counts": [
+          38184409,
+          814283966
+        ],
+        "instructions_per_unit": 4850.62223125
+      },
+      {
+        "counts": [
+          38195086,
+          814280564
+        ],
+        "instructions_per_unit": 4850.5342375
+      },
+      {
+        "counts": [
+          38191556,
+          814288263
+        ],
+        "instructions_per_unit": 4850.60441875
+      }
+    ],
+    "median": 4850.60441875,
+    "load": "1.37 4.13 5.79 2/5046 2012577"
+  },
+  {
+    "mode": "node",
+    "operation": "object-graph",
+    "units": 10000,
+    "unit": "node",
+    "iterations": 16,
+    "samples": [
+      {
+        "counts": [
+          144902430,
+          1026355474
+        ],
+        "instructions_per_unit": 5509.081525
+      },
+      {
+        "counts": [
+          138992050,
+          1021894507
+        ],
+        "instructions_per_unit": 5518.14035625
+      },
+      {
+        "counts": [
+          147372971,
+          1034637979
+        ],
+        "instructions_per_unit": 5545.4063
+      }
+    ],
+    "median": 5518.14035625,
+    "load": "1.37 4.13 5.79 2/5045 2012639"
+  }
+]
