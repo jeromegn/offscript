@@ -19,7 +19,7 @@ Usage:
   ferroscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
   ferroscript run SCRIPT.js --lazy
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
-                      [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--embed-source]
+                      [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--web-linking names|conservative|all] [--embed-source]
                       [--no-type-hints]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
@@ -65,6 +65,8 @@ the guest's stack (docs/stack-overflow.md).
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
+--web-linking names (compile, whole JavaScript; default) selects named web globals.
+conservative preserves capability analysis; all carries every enabled web group.
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
 --tiered (run, one .js script; experimental) interprets supported straight-line
@@ -146,6 +148,7 @@ struct Options {
     plain_script: std::cell::Cell<bool>,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
+    web_linking: Option<ferroscript::WebLinking>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
     embed_source: bool,
     /// Use TypeScript types as guarded hints in --mode js (on by default).
@@ -189,6 +192,7 @@ impl Options {
             plain_script: std::cell::Cell::new(false),
             regexp_engine: None,
             normalizer: None,
+            web_linking: None,
             embed_source: false,
             type_hints: true,
             lazy: false,
@@ -271,6 +275,9 @@ impl Options {
                             .parse()
                             .context("--normalizer must be auto, always or never")?,
                     );
+                }
+                "--web-linking" if command=="compile" => {
+                    result.web_linking=Some(value()?.parse().context("--web-linking must be names, conservative or all")?);
                 }
                 "--embed-source" if command == "compile" => result.embed_source = true,
                 "--no-type-hints" if command == "compile" || command == "run" => {
@@ -463,6 +470,8 @@ impl Options {
                 || (mode == Mode::Js && self.runtime == Runtime::Script && !self.link_runtime),
             "--regexp-engine and --normalizer apply to JavaScript-mode scripts linked whole"
         );
+        ensure!(self.web_linking.is_none() || (mode==Mode::Js && self.runtime==Runtime::Script && !self.link_runtime),
+            "--web-linking applies to whole-program JavaScript compilation");
         // run links JavaScript-mode scripts and modules against the cached
         // runtime unless --link says otherwise (or a whole-module option is
         // given). Native runs use their source-cache path below; portable
@@ -492,6 +501,7 @@ impl Options {
                 ferroscript::JavascriptOptions {
                     regexp_engine: self.regexp_engine.unwrap_or_default(),
                     normalizer: self.normalizer.unwrap_or_default(),
+                    web_linking: self.web_linking.unwrap_or_default(),
                     ..Default::default()
                 },
             );
@@ -528,6 +538,7 @@ impl Options {
                     ferroscript::JavascriptOptions {
                         regexp_engine: self.regexp_engine.unwrap_or_default(),
                         normalizer: self.normalizer.unwrap_or_default(),
+                    web_linking: self.web_linking.unwrap_or_default(),
                         ..Default::default()
                     },
                 );
@@ -598,6 +609,7 @@ impl Options {
             ferroscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
                 normalizer: self.normalizer.unwrap_or_default(),
+                    web_linking: self.web_linking.unwrap_or_default(),
                 ..Default::default()
             },
             &hints,

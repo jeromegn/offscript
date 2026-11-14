@@ -157,10 +157,6 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     crate::ecmascript::ASYNC_ITERATION_SOURCE,
     crate::temporal::SOURCE,
     crate::intl::SOURCE,
-    crate::web_streams::SOURCE,
-    crate::web_streams::CODEC_SOURCE,
-    crate::web_fetch::SOURCE,
-    crate::web_compression::SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -177,7 +173,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
 /// the list above is retained by every program (the minimal program's output
 /// size shows it).
 pub(crate) fn is_runtime_source(source: &str) -> bool {
-    RUNTIME_SOURCES.iter().any(|runtime| {
+    crate::web_platform::is_runtime_source(source) || RUNTIME_SOURCES.iter().any(|runtime| {
         runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || *runtime == source)
     })
 }
@@ -260,9 +256,10 @@ pub(crate) fn start_scripts_with_hints(
     legacy_timers: bool,
     source: usize,
     hints: &crate::type_hints::TypeHints,
+    web_options: crate::JavascriptOptions,
 ) -> Result<WasmTranslator> {
     let hints = (!hints.is_empty()).then_some((source + 1, hints));
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, None, |_, _| {}, hints)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, None, |_, _| {}, hints, Some(web_options))
 }
 
 /// `start_scripts_with_hook`, also lowering the async generator driver when
@@ -283,7 +280,7 @@ pub(crate) fn start_scripts_with_driver(
     intl: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, temporal, intl, before_script, None)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, temporal, intl, before_script, None, None)
 }
 
 /// The separately compiled runtime's prelude: like `start_scripts_with_driver`
@@ -295,7 +292,7 @@ pub(crate) fn start_runtime_scripts(
     scalar_arguments: bool,
     legacy_timers: bool,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |_, _| {}, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |_, _| {}, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -309,8 +306,9 @@ fn start_scripts_hinted(
     intl: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
+    web_options: Option<crate::JavascriptOptions>,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, intl, before_script, hints)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, intl, before_script, hints, web_options)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -325,12 +323,22 @@ fn start_scripts_options(
     intl: Option<bool>,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
+    web_options: Option<crate::JavascriptOptions>,
 ) -> Result<WasmTranslator> {
     let texts: Vec<_> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied()).collect();
     let arena = oxc_allocator::Allocator::default();
-    let scripts = frontend::scripts(&arena, &texts, runtime)?;
+    let scripts = frontend::scripts(&arena, &texts, runtime, web_options.map_or(crate::WebLinking::Conservative,|o|o.web_linking))?;
     let analysis = crate::timings::phase("feature analysis");
+    let select_web = web_options.is_some() && !runtime;
+    let (web_options, web_mask) = match web_options {
+        Some(options) if !runtime => crate::web_platform::select(options, scripts.iter().fold(0, |m, s| m | s.web_features())),
+        _ => (crate::JavascriptOptions::default(), crate::web_platform::ALL),
+    };
+    if std::env::var_os("FERROSCRIPT_WEB_REASONS").is_some(){eprintln!("web roots: {web_mask:x} {:?}",crate::web_platform::GROUPS.iter().filter(|r|web_mask & crate::web_platform::bit(r.id)!=0).map(|r|r.id).collect::<Vec<_>>());}
+    let mut web_preludes = if select_web {
+        crate::web_platform::preludes(web_options, web_mask).map(|source| frontend::runtime(&arena, source)).collect::<Result<Vec<_>>>()?
+    } else { Vec::new() };
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
     // script, without renumbering the caller's script indices.
@@ -404,16 +412,22 @@ fn start_scripts_options(
         && sources.iter().zip(preludes).all(|(source, prelude)| source == prelude))
     .then(|| texts.iter().enumerate().skip(1).find(|(_, source)| !is_runtime_source(source)).map_or(texts.len(), |(index, _)| index));
     drop(analysis);
-    let mut module = crate::timings::time("generate runtime", jawsm::wasm::generate_module);
-    if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
-        crate::web_streams::configure(&mut module, false, false);
-    }
-    if !sources.iter().any(|source| *source==crate::web_compression::SOURCE) {
-        crate::web_compression::configure(&mut module, false);
-    }
-    if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
-        module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
-        module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
+    let mut module = crate::timings::time("generate runtime", || {
+        if select_web { crate::web_platform::generate_runtime(web_mask) } else { jawsm::wasm::generate_module() }
+    });
+    if select_web {
+        crate::web_platform::prune_kernels(&mut module,web_mask);
+    } else {
+        if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
+            crate::web_streams::configure(&mut module, false, false);
+        }
+        if !sources.iter().any(|source|*source==crate::web_compression::SOURCE) {
+            crate::web_compression::configure(&mut module,false);
+        }
+        if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
+            module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
+            module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
+        }
     }
     // Name resolution through object environments is code only `with`
     // needs; without it the module is exactly as before that runtime existed.
@@ -421,8 +435,9 @@ fn start_scripts_options(
         jawsm::object_environments::strip(&mut module);
     }
     let mut translator = WasmTranslator::new(ferroscript_interner::Interner::default(), module);
+    translator.web_features = if select_web { web_mask } else { u64::MAX };
     translator.may_use_regexp = may_use_regexp;
-    translator.may_use_normalizer = may_use_normalizer;
+    translator.may_use_normalizer = may_use_normalizer || (select_web && web_mask & (crate::web_platform::bit(crate::web_platform::Group::Url) | crate::web_platform::bit(crate::web_platform::Group::Pattern)) != 0);
     translator.may_use_temporal = may_use_temporal;
     translator.may_use_intl = may_use_intl;
     translator.optimize_argument_forwarding = forwarding;
@@ -446,7 +461,7 @@ fn start_scripts_options(
         .find(|(_, text)| !is_runtime_source(text))
         .map_or(texts.len(), |(index, _)| index);
     let script_count = scripts.len();
-    let mut late_preludes: Vec<_> = temporal_prelude.iter_mut().chain(&mut intl_prelude).collect();
+    let mut late_preludes: Vec<_> = web_preludes.iter_mut().chain(temporal_prelude.iter_mut()).chain(&mut intl_prelude).collect();
     let _lowering = crate::timings::phase("lower");
     translator.prelude = true;
     for (index, mut script) in scripts.into_iter().enumerate() {
@@ -505,6 +520,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_fetch: None,
         web_fetch_browser_rules: false,
         web_compression: None,
+        web_linking: crate::WebLinking::Names,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -651,6 +667,9 @@ fn finish_partition(
     mut text_hook: Option<&mut dyn FnMut(&mut String) -> Result<()>>,
     compact_native: bool,
 ) -> Result<crate::Artifact> {
+    let options = if matches!(partition, Partition::Whole) && translator.web_features != u64::MAX {
+        crate::web_platform::select(options, translator.web_features).0
+    } else { options };
     translator.exit_function();
     let scope_type = WasmType::Ref("$Scope".into(), Nullable::False);
     let init = translator.module.get_function_mut("init").unwrap();
@@ -661,16 +680,31 @@ fn finish_partition(
         W::local_set("$scope"),
     ]);
     use crate::timings::time;
+    let selected_web = translator.web_features != u64::MAX && !compact_native;
+    if selected_web {
+        translator.source_table.runtime_was_pruned();
+        // Drop unused native implementations before copying the module. The
+        // translator retains its data map for generator/async source inserts.
+        if translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Console) == 0 {
+            crate::web_platform::console_primitive_only(&mut translator.module);
+        }
+        crate::text_codec::configure(&mut translator.module, options.text_codecs)?;
+        crate::web_builtins::configure(&mut translator.module, options, None, false)?;
+        crate::web_streams::configure(&mut translator.module, options.web_streams, options.text_codecs && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::TextStreams) != 0);
+        crate::web_compression::configure(&mut translator.module,crate::web_compression::enabled(options,None));
+    }
     let mut module = time("copy module", || if compact_native {
         std::mem::take(&mut translator.module)
     } else { translator.module.clone() });
     if options.optimize_lookups && matches!(partition, Partition::Whole) {
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
-    crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
-    crate::web_builtins::configure(&mut module, options, None, compact_native)?;
-    crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
-    crate::web_compression::configure(&mut module, !compact_native && crate::web_compression::enabled(options, None));
+    if !selected_web {
+        crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
+        crate::web_builtins::configure(&mut module, options, None, compact_native)?;
+        crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
+        crate::web_compression::configure(&mut module,!compact_native && crate::web_compression::enabled(options,None));
+    }
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;

@@ -125,3 +125,11 @@ app target changed no other output: whole modules (JavaScript, `--mode js` and
 native TypeScript), linked units (JavaScript and `--mode js`) and eager and lazy
 pages (runtime, unit and deferred descriptors) compiled byte for byte the same
 before and after.
+
+Standalone web APIs default to name-based selection. Set
+`JavascriptOptions { web_linking: WebLinking::Names, ..Default::default() }`
+through `Scripts::options`; `Conservative` and `All` preserve the previous
+capability policy or every enabled group. Per-group opt-outs still apply.
+See [the policy contract and registry row format](web-platform.md#names-policy-for-closed-standalone-programs)
+for run-time-built names, enumeration, dependencies and future API groups.
+Shared-runtime/unit/tiered targets keep their configured full surface.

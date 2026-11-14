@@ -1352,3 +1352,55 @@ fn console_inspects_safely_and_trace_has_native_frames_in_all_modes() {
         assert!(!text.contains("error encountered"), "{text}");
     }
 }
+
+#[test]
+fn standalone_web_groups_follow_reachability_and_keep_minimal_output_small() {
+    let dir = Directory::new();
+    for name in ["unused", "static", "url", "fetch", "clone", "streams", "in", "typeof", "dynamic", "callbacks"] {
+        let stem = format!("web-reachability-{name}");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/js");
+        let source = fs::read(root.join(format!("{stem}.js"))).unwrap();
+        let expected = fs::read_to_string(root.join(format!("{stem}.stdout"))).unwrap();
+        fs::write(dir.0.join("app.js"), source).unwrap();
+        success(dir.call(&["compile", "app.js", "-o", "app.wasm"]));
+        assert_eq!(success(dir.call(&["run", "app.wasm"])), expected, "{name}");
+        if name == "unused" {
+            // 0b99f196: 1,076,548 bytes for exactly print(1) + newline.
+            let bytes = fs::metadata(dir.0.join("app.wasm")).unwrap().len();
+            assert!(bytes <= 1_076_548 * 102 / 100, "minimal standalone: {bytes} bytes");
+        }
+    }
+}
+
+#[test]
+fn standalone_web_linking_policies_and_module_graph_names() {
+    let dir = Directory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/js/web-linking-policy");
+    let fixture = fs::read_to_string(root.with_extension("js")).unwrap();
+    let oracle = fs::read_to_string(root.with_extension("stdout")).unwrap();
+    let cases: Vec<_> = fixture.split("// CASE ").skip(1).map(|case| {
+        let (name,body)=case.split_once('\n').unwrap();
+        (name,body.split_once("// END").unwrap().0)
+    }).collect();
+    for policy in ["names","conservative","all"] {
+        for ((name,source),node) in cases.iter().zip(oracle.lines()) {
+            fs::write(dir.0.join("case.js"),source).unwrap();
+            success(dir.call(&["compile","case.js","--web-linking",policy,"-o","case.wasm"]));
+            let expected = match (*name,policy) {
+                ("runtime-key","names")=>"undefined undefined undefined undefined undefined undefined",
+                ("enumeration","names")=>"false",
+                ("with","names")=>"undefined",
+                _=>node,
+            };
+            assert_eq!(success(dir.call(&["run","case.wasm"])),format!("{expected}\n"),"{policy}: {name}");
+        }
+    }
+    fs::write(dir.0.join("entry.mjs"),"import './dependency.mjs'; console.log(1);").unwrap();
+    fs::write(dir.0.join("dependency.mjs"),"console.log(typeof TextEncoder);").unwrap();
+    for policy in ["names","conservative","all"] {
+        success(dir.call(&["compile","entry.mjs","--web-linking",policy,"-o","graph.wasm"]));
+        assert_eq!(success(dir.call(&["run","graph.wasm"])),"function\n1\n");
+    }
+    assert!(!dir.call(&["compile","case.js","--web-linking","unknown"]).status.success());
+    assert!(!dir.call(&["compile","case.js","--link","runtime","--web-linking","names"]).status.success());
+}

@@ -35,7 +35,9 @@
 //! - dynamic code: `with`, `import()`, `eval`, `Function`, or a call of a
 //!   property named `constructor`.
 mod oxc;
+mod web_aliases;
 pub(crate) use oxc::features as oxc_features;
+pub(crate) use oxc::whole_features;
 
 use std::fmt;
 
@@ -65,6 +67,7 @@ pub(crate) enum Feature {
     /// that reaches them only through a key it assembles at run time still
     /// works, and programs that never name Intl stay byte-identical.
     Intl,
+    Web(crate::web_platform::Group),
 }
 
 impl Feature {
@@ -76,6 +79,7 @@ impl Feature {
             Self::Normalizer => &["normalize", "localeCompare", "URL", "URLPattern"],
             Self::Temporal => &["Temporal", "toTemporalInstant"],
             Self::Intl => &["Intl", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "localeCompare"],
+            Self::Web(group) => crate::web_platform::GROUPS[group as usize].names,
         }
     }
 
@@ -159,7 +163,7 @@ pub(crate) struct Analysis {
 
 impl Feature {
     pub fn index(self) -> usize {
-        match self { Self::RegExp => 0, Self::Normalizer => 1, Self::Temporal => 2, Self::Intl => 3 }
+        match self { Self::RegExp => 0, Self::Normalizer => 1, Self::Temporal => 2, Self::Intl => 3, Self::Web(group) => 4 + group as usize }
     }
 }
 
@@ -518,7 +522,7 @@ mod tests {
             .chain(CONDITIONAL.iter().copied())
             .map(|s| s.to_string())
             .collect();
-        for source in crate::backend::RUNTIME_SOURCES {
+        for source in crate::backend::RUNTIME_SOURCES.iter().chain(crate::web_platform::trusted_sources()) {
             names.extend(with_source(source, |_, scoping| {
                 scoping.iter_bindings_in(scoping.root_scope_id())
                     .map(|symbol| scoping.symbol_name(symbol).to_owned()).collect::<Vec<_>>()
@@ -635,7 +639,7 @@ mod tests {
     /// which it compares and never uses as a key.
     #[test]
     fn runtime_preludes_never_name_the_regexp_entry_points() {
-        for source in crate::backend::RUNTIME_SOURCES {
+        for source in crate::backend::RUNTIME_SOURCES.iter().chain(crate::web_platform::trusted_sources()) {
             let scripts = [*source];
             let intl = *source == crate::intl::SOURCE;
             let found: Vec<_> = analyze_sources(&scripts, Feature::RegExp).unwrap()
@@ -810,7 +814,7 @@ mod tests {
     /// collator, which does not use the normalizer.
     #[test]
     fn runtime_preludes_never_name_the_normalizer_entry_points() {
-        for source in crate::backend::RUNTIME_SOURCES {
+        for source in crate::backend::RUNTIME_SOURCES.iter().chain(crate::web_platform::trusted_sources()) {
             let scripts = [*source];
             let intl = *source == crate::intl::SOURCE;
             let found: Vec<_> = analyze_sources(&scripts, Feature::Normalizer).unwrap()

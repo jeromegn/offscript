@@ -21,22 +21,35 @@ pub(crate) fn features(program: &Program<'_>, scoping: &Scoping, found: [bool; 4
     }
     let mut uses = Uses::<false> {
         found,
+        web: None,
         program,
         scoping,
         numeric: None,
         reports: None,
         write: false,
+        web_receiver: false,
+        function_depth: 0,
+        web_aliases: HashSet::new(),
     };
     uses.visit_program(program);
     uses.found
+}
+
+pub(crate) fn whole_features(program: &Program<'_>, scoping: &Scoping, found: [bool; 4]) -> ([bool; 4], u64) {
+    let mut uses = Uses::<false> { found, web: Some(0), program, scoping, numeric: None, reports: None, write: false, web_receiver: false, function_depth: 0, web_aliases: super::web_aliases::global_aliases(program, scoping) };
+    uses.visit_program(program);
+    (uses.found, uses.web.unwrap())
 }
 
 /// Collect diagnostic reasons using the same proofs as the shipping selector.
 /// The boolean-only instantiation compiles out reason/key collection entirely.
 pub(crate) fn analyze(program: &Program<'_>, scoping: &Scoping) -> Box<[Analysis; 4]> {
     let mut uses = Uses::<true> {
-        program, scoping, found: [false; 4], numeric: None, write: false,
+        program, scoping, found: [false; 4], web: None, numeric: None, write: false,
         reports: Some(Box::new(std::array::from_fn(|_| Analysis::default()))),
+        web_receiver: false,
+        function_depth: 0,
+        web_aliases: HashSet::new(),
     };
     uses.visit_program(program);
     uses.reports.unwrap()
@@ -252,15 +265,46 @@ fn reflect(expression: &Expression<'_>) -> bool {
     matches!(expression.without_parentheses(), Expression::Identifier(id) if id.name == "Reflect")
 }
 
+fn global_root(expression: &Expression<'_>) -> bool {
+    match expression.without_parentheses() {
+        Expression::ThisExpression(_) => true,
+        Expression::Identifier(id) => matches!(id.name.as_str(), "globalThis" | "self" | "Object" | "Array" | "JSON" | "Reflect" | "Math" | "Date" | "console") || crate::web_platform::name_mask(id.name.as_str()) != 0,
+        _ => false,
+    }
+}
+
 struct Uses<'s, 'a, const REPORT: bool> {
     program: &'s Program<'a>,
     found: [bool; 4],
+    web: Option<u64>,
     scoping: &'s Scoping,
     numeric: Option<HashSet<oxc_syntax::symbol::SymbolId>>,
     reports: Option<Box<[Analysis; 4]>>,
     write: bool,
+    web_receiver: bool,
+    function_depth: usize,
+    web_aliases: HashSet<oxc_syntax::symbol::SymbolId>,
 }
 impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
+    fn root(&self, e: &Expression<'_>) -> bool {
+        global_root(e) || matches!(e.without_parentheses(), Expression::Identifier(id) if id.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id()).is_some_and(|s| self.web_aliases.contains(&s)))
+    }
+    fn alias_value(&self, e: &Expression<'_>) -> bool {
+        match e.without_parentheses() {
+            Expression::ThisExpression(_) => self.function_depth == 0,
+            Expression::Identifier(id) => matches!(id.name.as_str(),"globalThis"|"self") || id.reference_id.get().and_then(|r|self.scoping.get_reference(r).symbol_id()).is_some_and(|s|self.web_aliases.contains(&s)),
+            Expression::ConditionalExpression(c) => self.alias_value(&c.consequent) && self.alias_value(&c.alternate),
+            Expression::LogicalExpression(c) => self.alias_value(&c.left) && self.alias_value(&c.right),
+            _ => false,
+        }
+    }
+    fn alias_expression(&mut self, e: &Expression<'a>) {
+        match e.without_parentheses() {
+            Expression::ConditionalExpression(c) => { self.visit_expression(&c.test);self.alias_expression(&c.consequent);self.alias_expression(&c.alternate); }
+            Expression::LogicalExpression(c) => { self.alias_expression(&c.left);self.alias_expression(&c.right); }
+            _ => { let old=std::mem::replace(&mut self.web_receiver,true);self.visit_expression(e);self.web_receiver=old; }
+        }
+    }
     fn numeric_bindings(&mut self) {
         if self.numeric.is_some() {
             return;
@@ -277,6 +321,7 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
 
     #[inline]
     fn reason(&mut self, index: usize, reason: Reason) {
+        if index >= 4 { *self.web.as_mut().unwrap() |= 1 << (index - 4); return; }
         self.found[index] = true;
         if REPORT {
             let report = &mut self.reports.as_mut().unwrap()[index];
@@ -289,8 +334,15 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
     }
     fn dynamic(&mut self, reason: &'static str) {
         for index in 0..4 { self.reason(index, Reason::DynamicCode(reason)); }
+        if self.web.is_some() { self.web = Some(crate::web_platform::ALL); }
     }
     fn name(&mut self, name: &str, usage: Use) {
+        if let Some(mask) = &mut self.web {
+            *mask |= crate::web_platform::name_mask(name);
+            if ["eval", "Function", "JAWSM", "__es"].contains(&name) || (name.starts_with(super::INTERNAL_PREFIX) && !super::HARMLESS_INTERNALS.contains(&name)) {
+                *mask = crate::web_platform::ALL;
+            }
+        }
         for (index, feature) in FEATURES.into_iter().enumerate() {
             if REPORT || !self.found[index] {
                 if let Class::Trigger(name) = classify(name, feature) {
@@ -298,6 +350,9 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
                 }
             }
         }
+        if self.web.is_some() && self.write && matches!(name,"call"|"apply"|"bind"|"keys"|"values"|"entries"|"getOwnPropertyDescriptor"|"getOwnPropertyDescriptors"|"defineProperty"|"defineProperties"|"create"|"assign"|"freeze"|"isFrozen"|"isArray"|"isPrototypeOf"|"hasOwnProperty"|"stringify"|"parse"|"log"|"info"|"warn"|"error") {self.web=Some(crate::web_platform::ALL);}
+        if self.web.is_some() && matches!(name,"__proto__"|"getPrototypeOf"|"getOwnPropertyNames"|"getOwnPropertyDescriptors"|"ownKeys"|"Proxy"|"defineProperty"|"defineProperties"|"create"|"assign"|"__lookupGetter__"|"__lookupSetter__"|"caller"|"callee") {self.web=Some(crate::web_platform::ALL);}
+        if self.web.is_some() && name=="constructor" {self.web=Some(crate::web_platform::ALL);}
         match (classify(name, Feature::RegExp), usage) {
             (Class::Reflect, Use::Value) => self.engines(Reason::Reflection("Reflect")),
             (Class::GetOwnPropertyDescriptor, Use::Value) => self.engines(Reason::Reflection("getOwnPropertyDescriptor")),
@@ -350,6 +405,23 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
         }
     }
     fn key(&mut self, key: &Expression<'_>) {
+        if self.web.is_some() && !self.harmless(key,Feature::RegExp,0) {
+            self.numeric_bindings();
+            if !self.harmless(key,Feature::RegExp,0) {self.web=Some(crate::web_platform::ALL);}
+        }
+        if self.web.is_some() && self.web_receiver && constant(key).is_none() {
+            self.numeric_bindings();
+            if !self.primitive_key(key,0) {self.web=Some(crate::web_platform::ALL);}
+        }
+        if let Some(mask) = self.web.filter(|_| self.web_receiver) {
+            for row in crate::web_platform::GROUPS {
+                let feature = Feature::Web(row.id);
+                if mask & crate::web_platform::bit(row.id) == 0 && !self.harmless(key, feature, 0) {
+                    self.numeric_bindings();
+                    if !self.harmless(key, feature, 0) { self.reason(4 + row.id as usize, Reason::ComputedRead); }
+                }
+            }
+        }
         for (index, feature) in FEATURES[..2].iter().copied().enumerate() {
             if (REPORT || !self.found[index]) && !self.harmless(key, feature, 0) {
                 self.numeric_bindings();
@@ -385,13 +457,20 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
             }
         } else {
             let write = std::mem::replace(&mut self.write, false);
+            let root = self.root(object);
+            let receiver = std::mem::replace(&mut self.web_receiver, root);
             self.visit_expression(object);
             self.write = write;
             if let Some(name) = name {
                 self.name(name, usage);
+                // Reading an application-defined global property can obtain an
+                // unbound callable or an alias exported by another script.
+                if self.web.is_some() && !self.write && matches!(object.without_parentheses(),Expression::Identifier(i) if matches!(i.name.as_str(),"globalThis"|"self") || i.reference_id.get().and_then(|r|self.scoping.get_reference(r).symbol_id()).is_some_and(|s|self.web_aliases.contains(&s))) && (crate::web_platform::name_mask(name)==0 || usage==Use::Value) {self.web=Some(crate::web_platform::ALL);}
+                if self.web.is_some() && self.web_receiver && (matches!(name, "globalThis" | "self") || self.web_aliases.iter().any(|s|self.scoping.symbol_name(*s)==name)) { self.web = Some(crate::web_platform::ALL); }
             } else if let Some(key) = key {
                 self.key(key);
             }
+            self.web_receiver = receiver;
         }
         if let Some(key) = key {
             let write = std::mem::replace(&mut self.write, false);
@@ -400,6 +479,18 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
         }
     }
     fn invoke(&mut self, callee: &Expression<'a>, arguments: &[Argument<'a>], optional: bool) {
+        // Single primitive print arguments cannot enter inspection or formatting.
+        // Do not treat its direct callee as an escaping reference to print.
+        if self.web.is_some() && matches!(callee.without_parentheses(), Expression::Identifier(id) if id.name == "print")
+            && arguments.len() <= 1 && arguments.iter().all(|a| a.as_expression().is_some_and(|e| primitive(e, &mut |_| false, 0)
+                || matches!(e.without_parentheses(), Expression::StringLiteral(_) | Expression::TemplateLiteral(_)) || matches!(e.without_parentheses(),Expression::UnaryExpression(u) if u.operator==UnaryOperator::Typeof))) {
+            for a in arguments { self.visit_argument(a); }
+            return;
+        }
+        if self.web.is_some() && matches!(callee.without_parentheses(),Expression::Identifier(i) if matches!(i.name.as_str(),"Object"|"Array"|"Date") || crate::web_platform::name_mask(i.name.as_str())!=0) {
+            let old=std::mem::replace(&mut self.web_receiver,true);self.visit_expression(callee);self.web_receiver=old;
+            for a in arguments {self.visit_argument(a);}return;
+        }
         if let Some((target, name)) = member(callee) {
             let usage = if name != "constructor" && (optional || optional_member(callee)) { Use::Value } else { Use::Callee };
             self.access(target, Some(name), None, usage);
@@ -422,6 +513,9 @@ impl<'a, const REPORT: bool> Uses<'_, 'a, REPORT> {
         }
     }
     fn key_argument(&mut self, arguments: &[Argument<'_>], index: usize) {
+        if self.web.is_some() {
+            if let Some(key)=arguments.get(index).and_then(Argument::as_expression){if constant(key).is_none(){self.web=Some(crate::web_platform::ALL);}}
+        }
         if arguments
             .iter()
             .take(index + 1)
@@ -476,6 +570,14 @@ impl<'a, const REPORT: bool> Visit<'a> for Uses<'_, 'a, REPORT> {
         }
     }
     fn visit_assignment_expression(&mut self, expression: &AssignmentExpression<'a>) {
+        if self.web.is_some() {
+            if let AssignmentTarget::StaticMemberExpression(m)=&expression.left {
+                if matches!(m.object.without_parentheses(),Expression::Identifier(i) if matches!(i.name.as_str(),"Math"|"Date")) && !matches!(expression.right.without_parentheses(),Expression::FunctionExpression(_)|Expression::ArrowFunctionExpression(_)) {self.web=Some(crate::web_platform::ALL);}
+            }
+        }
+        if self.web.is_some() && matches!(&expression.left, AssignmentTarget::AssignmentTargetIdentifier(_)) && self.alias_value(&expression.right) {
+            self.visit_assignment_target(&expression.left);self.alias_expression(&expression.right);return;
+        }
         if REPORT && expression.operator != AssignmentOperator::Assign {
             // Compound assignments read the old value before writing it.
             if let Some(target) = expression.left.as_simple_assignment_target() {
@@ -495,20 +597,41 @@ impl<'a, const REPORT: bool> Visit<'a> for Uses<'_, 'a, REPORT> {
     }
     fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {
         let write = std::mem::replace(&mut self.write, expression.operator == UnaryOperator::Delete);
+        let receiver = self.web_receiver;
+        if expression.operator == UnaryOperator::Typeof && global_root(&expression.argument) { self.web_receiver = true; }
         walk::walk_unary_expression(self, expression);
+        self.web_receiver = receiver;
         self.write = write;
     }
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if REPORT || !self.found.iter().all(|&f| f) {
+        if REPORT || !self.found.iter().all(|&f| f) || self.web.is_some_and(|m| m != crate::web_platform::ALL) {
             walk::walk_expression(self, expression);
         }
     }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         // Plain identifiers only treat Reflect as a conditional trigger.
         self.string(id.name.as_str());
+        if self.web.is_some() && !self.web_receiver && ((matches!(id.name.as_str(), "globalThis" | "self" | "Object" | "Array" | "JSON" | "Reflect" | "Math" | "Date" | "console") || crate::web_platform::name_mask(id.name.as_str()) != 0) || id.reference_id.get().and_then(|r| self.scoping.get_reference(r).symbol_id()).is_some_and(|s| self.web_aliases.contains(&s))) {
+            self.web = Some(crate::web_platform::ALL);
+        }
         if id.name == "Reflect" {
             self.engines(Reason::Reflection("Reflect"));
         }
+    }
+    fn visit_function(&mut self, f: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        self.function_depth += 1; walk::walk_function(self, f, flags); self.function_depth -= 1;
+    }
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        walk::walk_arrow_function_expression(self, f);
+    }
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if self.web.is_some() {
+            if let Some(e)=&d.init { if self.alias_value(e) {self.visit_binding_pattern(&d.id);self.alias_expression(e);return;} }
+        }
+        walk::walk_variable_declarator(self,d);
+    }
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        if self.web.is_some() { self.web = Some(crate::web_platform::ALL); }
     }
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
         self.string(id.name.as_str());
@@ -519,6 +642,7 @@ impl<'a, const REPORT: bool> Visit<'a> for Uses<'_, 'a, REPORT> {
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         if let Some(text) = literal.value.as_str() {
             self.string(text);
+            if self.web.is_some() && matches!(text,"constructor"|"__proto__"|"getPrototypeOf"|"getOwnPropertyNames"|"getOwnPropertyDescriptors"|"ownKeys"|"Proxy"|"defineProperty"|"defineProperties"|"create"|"assign"|"__lookupGetter__"|"__lookupSetter__"|"caller"|"callee") {self.web=Some(crate::web_platform::ALL);}
         }
     }
     fn visit_template_element(&mut self, element: &TemplateElement<'a>) {

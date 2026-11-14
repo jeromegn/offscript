@@ -177,6 +177,9 @@ pub fn compile_javascript(source: &str) -> Result<Artifact> {
 /// Disabling optimization passes permits A/B comparisons with correctness fixes.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct JavascriptOptions {
+    /// Whole-program web linking; ignored by shared runtimes and script units.
+    #[serde(default)]
+    pub web_linking: WebLinking,
     /// Include the guest-only WHATWG text codecs (docs/text-codec.md).
     #[serde(default = "text_codecs_default")]
     pub text_codecs: bool,
@@ -266,6 +269,26 @@ pub struct JavascriptOptions {
     pub normalizer: Normalizer,
 }
 
+/// Selection of optional web APIs in a closed standalone program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all="lowercase")]
+pub enum WebLinking {
+    /// Select globals named by identifiers, property names or constant strings.
+    #[default]
+    Names,
+    /// Preserve the conservative global-capability proof and its fallbacks.
+    Conservative,
+    /// Carry every group permitted by its existing option.
+    All,
+}
+impl std::str::FromStr for WebLinking {
+    type Err=anyhow::Error;
+    fn from_str(value:&str)->Result<Self> {match value {
+        "names"=>Ok(Self::Names),"conservative"=>Ok(Self::Conservative),"all"=>Ok(Self::All),
+        _=>anyhow::bail!("expected names, conservative or all"),
+    }}
+}
+
 /// Whether a compiled program carries an embedded engine (the regex engine,
 /// docs/regexp-elision.md, or the Unicode normalizer, docs/string-normalize.md).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -321,6 +344,7 @@ impl JavascriptOptions {
         web_fetch: None,
         web_fetch_browser_rules: false,
         web_compression: None,
+        web_linking: WebLinking::Names,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -360,6 +384,7 @@ impl Default for JavascriptOptions {
         web_fetch: None,
         web_fetch_browser_rules: false,
         web_compression: None,
+        web_linking: WebLinking::Names,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -398,7 +423,7 @@ pub fn compile_javascript_with_hints(
             .name("ferroscript-javascript".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let mut sources = vec![
+                let sources = [
                     include_str!("javascript.js"),
                     ecmascript::SOURCE,
                     include_str!("iterables.js"),
@@ -406,16 +431,14 @@ pub fn compile_javascript_with_hints(
                     source,
                     "__fsDrain();",
                 ];
-                if web_fetch::fetch(options,None) { sources.insert(4,web_fetch::SOURCE); }
-                if web_compression::enabled(options,None) { sources.insert(4,web_compression::SOURCE); }
-                if options.web_streams { sources.insert(4, web_streams::source(options.text_codecs)); }
                 let mut translator = backend::start_scripts_with_hints(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
-                    4 + usize::from(options.web_streams) + usize::from(web_fetch::fetch(options,None)) + usize::from(web_compression::enabled(options,None)),
+                    4,
                     hints,
+                    options,
                 )?;
                 javascript::install(&mut translator)?;
                 ecmascript::install(&mut translator, false)?;
@@ -760,6 +783,7 @@ mod function_cache_tests;
 mod text_codec;
 mod web_builtins;
 mod web_streams;
+mod web_platform;
 mod web_fetch;
 mod web_compression;
 mod web_global;

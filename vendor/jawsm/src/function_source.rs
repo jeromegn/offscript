@@ -130,6 +130,15 @@ pub struct SourceTable {
 }
 
 impl SourceTable {
+    /// Native runtime functions were removed before source placement. Their
+    /// original count is no longer a prefix length in the retained function
+    /// list. Scan all remaining bodies: native bodies contain no source-site
+    /// placeholders, and source-defined functions must never be skipped.
+    /// Shared unit views keep their original prefix and avoid this scan.
+    pub fn runtime_was_pruned(&mut self) {
+        self.runtime_functions = 0;
+    }
+
     /// Leave the functions of the script with `identity` out of
     /// `frame_sites`: support code, not the program's.
     pub fn hide_script(&mut self, identity: (u64, u32)) {

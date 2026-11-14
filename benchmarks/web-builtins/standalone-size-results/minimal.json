@@ -1,0 +1,80 @@
+{
+  "0b99f196": [
+    {
+      "cpu_s": 0.379598,
+      "instructions": 3009475639,
+      "bytes": 1076548,
+      "page_faults": 21406,
+      "peak_rss_kib": 126988,
+      "wall_s": 0.3815612269099802
+    },
+    {
+      "cpu_s": 0.361934,
+      "instructions": 3009347203,
+      "bytes": 1076548,
+      "page_faults": 21467,
+      "peak_rss_kib": 126608,
+      "wall_s": 0.3549100090749562
+    },
+    {
+      "cpu_s": 0.39479799999999987,
+      "instructions": 3009175390,
+      "bytes": 1076548,
+      "page_faults": 21481,
+      "peak_rss_kib": 126816,
+      "wall_s": 0.38871632190421224
+    }
+  ],
+  "de890303": [
+    {
+      "cpu_s": 0.660484,
+      "instructions": 4910689955,
+      "bytes": 1594628,
+      "page_faults": 25215,
+      "peak_rss_kib": 145252,
+      "wall_s": 0.7220532540231943
+    },
+    {
+      "cpu_s": 0.5876559999999998,
+      "instructions": 4911606359,
+      "bytes": 1594628,
+      "page_faults": 25041,
+      "peak_rss_kib": 144400,
+      "wall_s": 0.5464855420868844
+    },
+    {
+      "cpu_s": 0.5962090000000002,
+      "instructions": 4911599895,
+      "bytes": 1594628,
+      "page_faults": 24703,
+      "peak_rss_kib": 145464,
+      "wall_s": 0.5523039028048515
+    }
+  ],
+  "fixed": [
+    {
+      "cpu_s": 0.37774300000000005,
+      "instructions": 3019149529,
+      "bytes": 1036213,
+      "page_faults": 21386,
+      "peak_rss_kib": 128348,
+      "wall_s": 0.37073894194327295
+    },
+    {
+      "cpu_s": 0.3871600000000001,
+      "instructions": 3019544301,
+      "bytes": 1036213,
+      "page_faults": 21694,
+      "peak_rss_kib": 129196,
+      "wall_s": 0.38006581203080714
+    },
+    {
+      "cpu_s": 0.357189,
+      "instructions": 3019268072,
+      "bytes": 1036213,
+      "page_faults": 21454,
+      "peak_rss_kib": 128604,
+      "wall_s": 0.3503118201624602
+    }
+  ]
+}

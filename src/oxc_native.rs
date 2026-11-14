@@ -24,6 +24,7 @@ pub(crate) struct Script<'a> {
     pub static_names: Option<crate::function_catalog::StaticNames>,
     retain_source: bool,
     pub features: Option<[bool; 4]>,
+    pub web_features: u64,
     identity: Option<(u64, u32)>,
     pub tiered_eval: Option<Vec<crate::tier0::EvalBody>>,
 }
@@ -45,7 +46,11 @@ impl<'a> Script<'a> {
     }
 
     pub fn prepare_whole(arena: &'a oxc_allocator::Allocator, source: &'a str, found: [bool; 4]) -> Result<Option<Self>> {
-        Self::prepare_mode(arena, source, false, Some(found))
+        Self::prepare_whole_policy(arena,source,found,crate::WebLinking::Names)
+    }
+
+    pub fn prepare_whole_policy(arena:&'a oxc_allocator::Allocator, source:&'a str, found:[bool;4], policy:crate::WebLinking)->Result<Option<Self>> {
+        Self::prepare_context(arena,source,false,Some((found,policy)),Default::default(),false)
     }
 
     pub fn prepare_eval(arena: &'a oxc_allocator::Allocator, source: &'a str, context: crate::early_errors::Context<'_>) -> Result<Option<Self>> {
@@ -83,10 +88,10 @@ impl<'a> Script<'a> {
     }
 
     fn prepare_mode(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>) -> Result<Option<Self>> {
-        Self::prepare_context(arena, source, track, features, Default::default(), false)
+        Self::prepare_context(arena, source, track, features.map(|f|(f,crate::WebLinking::Names)), Default::default(), false)
     }
 
-    fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<[bool; 4]>, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
+    fn prepare_context(arena: &'a oxc_allocator::Allocator, source: &'a str, track: bool, features: Option<([bool; 4],crate::WebLinking)>, context: crate::early_errors::Context<'_>, tiered: bool) -> Result<Option<Self>> {
         let parsed = oxc_parser::Parser::new(arena, source, oxc_span::SourceType::script())
             .with_options(crate::early_errors::options(context)).parse();
         if let Some(error) = parsed.diagnostics.first() {
@@ -106,7 +111,8 @@ impl<'a> Script<'a> {
             return Err(Syntax(error).into());
         }
         crate::syntax_support::check_oxc(&parsed.program, features.is_none())?;
-        let features = features.map(|found| crate::feature_use::oxc_features(&parsed.program, checked.semantic.scoping(), found));
+        let mut web_features = 0;
+        let features = features.map(|(found,policy)| { let (features, web) = crate::web_platform::features(&parsed.program, checked.semantic.scoping(), found,policy); web_features = web; features });
         let (mut catalog, static_names) = if track {
             let (catalog, names) = FunctionCatalog::build_native_with_names(source, &parsed.program, checked.semantic.scoping());
             let (names, _) = names.into_names(&catalog);
@@ -121,7 +127,7 @@ impl<'a> Script<'a> {
             crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
                 .or_else(|| crate::tier0::eval_tree_bodies(&parsed.program, checked.semantic.scoping(), &catalog))
         } else { None };
-        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, identity: None, tiered_eval }))
+        Ok(Some(Self { program: parsed.program, catalog, source, static_names, retain_source: true, features, web_features, identity: None, tiered_eval }))
     }
 
     /// Probes introduce references that may capture an existing local binding.

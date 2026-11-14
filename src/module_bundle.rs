@@ -146,6 +146,8 @@ struct Needs {
     normalizer: bool,
     temporal: bool,
     intl: bool,
+    web: u64,
+    policy:crate::WebLinking,
 }
 
 /// Parse and check one module, and record what it needs.
@@ -202,7 +204,8 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
     // Linked graphs use the precompiled runtime; these flags only select the
     // optional engines of a whole-module bundle.
     if !units {
-        let [regexp, normalizer, temporal, intl] = crate::feature_use::oxc_features(&parsed.program, checked.semantic.scoping(), [needs.regexp, needs.normalizer, needs.temporal, needs.intl]);
+        let ([regexp, normalizer, temporal, intl], web) = crate::web_platform::features(&parsed.program, checked.semantic.scoping(), [needs.regexp, needs.normalizer, needs.temporal, needs.intl],needs.policy);
+        needs.web |= web;
         needs.regexp |= regexp;
         needs.normalizer |= normalizer;
         needs.temporal |= temporal;
@@ -213,13 +216,13 @@ fn analyze(source: &str, name: &str, units: bool, discover_requests: bool, needs
 
 /// Read and check the graph; returns its modules (entry first), the loader
 /// table from (referrer key, specifier, type) to key, and what it needs.
-fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+fn graph(entry: &Path, units: bool, policy:crate::WebLinking) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
     let entry = std::fs::canonicalize(entry).with_context(|| format!("reading {}", entry.display()))?;
     let base = entry.parent().context("entry directory")?.to_path_buf();
     let mut modules = Vec::new();
     let mut table = BTreeMap::new();
     let mut seen = std::collections::HashSet::new();
-    let mut needs = Needs::default();
+    let mut needs = Needs{policy,..Default::default()};
     let mut queue = VecDeque::from([(entry.clone(), 0u8)]);
     let entry_key = relative(&base, &entry);
     seen.insert(entry_key.clone());
@@ -297,7 +300,7 @@ const RESOLVE: &str = r#"function __fsBundleResolve(referrer, specifier) {
 /// the runtime (`compile --link runtime`): the graph's sources are embedded,
 /// and the runtime's compiler compiles each module when it is first loaded.
 pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph(entry, true)?;
+    let (modules, table, _) = graph(entry, true,crate::WebLinking::Names)?;
     let base = std::fs::canonicalize(entry)?
         .parent()
         .map(|dir| format!("{}/", dir.display()))
@@ -351,7 +354,7 @@ __es.module_set_file_urls({base});
 
 /// Compile the module graph at `entry` into one whole module.
 pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph(entry, false)?;
+    let (modules, table, needs) = graph(entry, false,options.web_linking)?;
     // import.meta.url: the compile-time location of each module.
     let base = std::fs::canonicalize(entry)?
         .parent()
@@ -371,8 +374,8 @@ pub struct Graph {
 }
 
 impl Graph {
-    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
-        let mut needs = Needs::default();
+    fn prepare(self, units: bool, policy:crate::WebLinking) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
+        let mut needs = Needs{policy,..Default::default()};
         let mut modules = Vec::new();
         for (key, source) in self.modules {
             analyze(&source, &key, units, false, &mut needs)?;
@@ -389,13 +392,13 @@ impl Graph {
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs, base) = graph.prepare(false)?;
+    let (modules, table, needs, base) = graph.prepare(false,options.web_linking)?;
     compile_whole(modules, table, needs, &base, options)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
 pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
-    let (modules, table, _, base) = graph.prepare(true)?;
+    let (modules, table, _, base) = graph.prepare(true,crate::WebLinking::Names)?;
     linked(modules, table, &base)
 }
 
@@ -407,6 +410,10 @@ fn compile_whole(
     options: crate::JavascriptOptions,
 ) -> Result<crate::Artifact> {
     let asynchronous = needs.asynchronous;
+    // Imported bindings can move global aliases/callables between lexical
+    // scopes; retain all rows until that cross-module flow is proven.
+    let roots = if options.web_linking==crate::WebLinking::Conservative && modules.len() > 1 { crate::web_platform::ALL } else { needs.web };
+    let (selected_web, web_mask) = crate::web_platform::select(options, roots);
     let sections: Vec<&str> = [("meta", needs.meta), ("namespace", needs.namespace), ("async", asynchronous), ("import", needs.import)]
         .into_iter()
         .filter_map(|(name, needed)| needed.then_some(name))
@@ -427,9 +434,8 @@ fn compile_whole(
                     prelude.as_str(),
                     loader.as_str(),
                 ];
-                if crate::web_fetch::fetch(options,None) { sources.insert(4,crate::web_fetch::SOURCE); }
-                if crate::web_compression::enabled(options,None) { sources.insert(4,crate::web_compression::SOURCE); }
-                if options.web_streams { sources.insert(4, crate::web_streams::source(options.text_codecs)); }
+                let extra: Vec<_> = crate::web_platform::preludes(selected_web, web_mask).collect();
+                for source in extra.into_iter().rev() { sources.insert(4, source); }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
@@ -478,7 +484,9 @@ fn compile_whole(
                 // The analysis of the program's scripts saw only the bundle's
                 // own support code; the modules decide.
                 translator.may_use_regexp = needs.regexp;
-                translator.may_use_normalizer = needs.normalizer;
+                translator.web_features = web_mask;
+                translator.may_use_normalizer = needs.normalizer || web_mask & (crate::web_platform::bit(crate::web_platform::Group::Url) | crate::web_platform::bit(crate::web_platform::Group::Pattern)) != 0;
+                crate::web_platform::prune_kernels(&mut translator.module,web_mask);
                 translator.may_use_intl = needs.intl;
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;

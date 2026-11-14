@@ -620,6 +620,8 @@ pub struct WasmTranslator {
     /// installs its natives and links its engine (docs/intl.md); analysed
     /// and defaulted like `may_use_regexp`.
     pub may_use_intl: bool,
+    /// Whole-program optional platform roots; shared/opaque modules default to all.
+    pub web_features: u64,
     pub function_name_counters: tarnik_ast::OverlayMap<u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
@@ -876,6 +878,7 @@ impl WasmTranslator {
             may_use_normalizer: true,
             may_use_temporal: true,
             may_use_intl: true,
+            web_features: u64::MAX,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             program_functions: None,
