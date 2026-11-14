@@ -1,0 +1,62 @@
+default default::false:200::true::false
+empty :false:
+text text/plain;charset=UTF-8:false:hello:true
+used TypeError:true
+utf8 a�é
+bytes [195,169]
+snapshot AB
+body init text/plain:abc
+body init application/x-www-form-urlencoded;charset=UTF-8:a=%C3%A9+b
+body init null:AB
+json 201:application/json:42
+status 0 RangeError
+status 199 RangeError
+status 600 RangeError
+status NaN RangeError
+status -1 RangeError
+status 204 TypeError
+status 205 TypeError
+status 304 TypeError
+status text TypeError
+json undefined TypeError
+invalid json SyntaxError
+error error:0:false::TypeError
+redirect 307:https://example.org/a#x::TypeError
+clone false:false:copy:copy
+clone used TypeError
+tee AB:AB
+locked false:TypeError:TypeError
+unlocked abc:true:true
+bad chunk TypeError
+stream error true
+multipart ["v\r\nx","f\".bin",1048576,"application/octet-stream",7,7]
+urlencoded [["a","1 2"],["a","é"],["b","�"]]
+request https://example.org/a#x:POST:y:cors:include:no-store:manual::no-referrer:sha256-x:true:half:
+request body abc
+method get TypeError
+method head TypeError
+method patch none
+method DELETE none
+method trace TypeError
+method connect TypeError
+method track TypeError
+method a b TypeError
+method é TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+request init TypeError
+relative TypeError
+credentials url TypeError
+move true:true:false:move
+request tee A:A
+duplex required TypeError
+stream keepalive TypeError
+signal true
+conversion body,headers,status
+native and primordials true

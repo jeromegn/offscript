@@ -35,7 +35,7 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 15;
+const VERSION: u32 = 17;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -63,7 +63,7 @@ impl Variant {
     }
 }
 
-pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
+pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
     [
         options.optimize_bindings,
         options.optimize_numbers,
@@ -97,10 +97,18 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
         options.web_navigator == Some(true),
         options.web_messaging.is_some(),
         options.web_messaging == Some(true),
+        options.web_headers.is_some(),
+        options.web_headers == Some(true),
+        options.web_blob.is_some(),
+        options.web_blob == Some(true),
+        options.web_form_data.is_some(),
+        options.web_form_data == Some(true),
+        options.web_fetch.is_some(),
+        options.web_fetch == Some(true),
     ]
     .iter()
     .enumerate()
-    .map(|(bit, enabled)| u32::from(*enabled) << bit)
+    .map(|(bit, enabled)| u64::from(*enabled) << bit)
     .sum()
 }
 
@@ -111,7 +119,7 @@ pub struct Manifest<E = Entities, S = ManifestText, T = Table> {
     /// Portable script exception boundary; native views remain lazy.
     pub entry: Option<entry_recipe::EntryRecipe>,
     pub variant: String,
-    pub options: u32,
+    pub options: u64,
     /// The runtime state every unit compilation regenerates (`unit_baseline`).
     pub fingerprint: String,
     /// Function-name counters after the runtime's passes, so unit names
@@ -533,6 +541,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     // Keep established prelude names/data stable; optional cold code follows
     // the existing runtime sources and their late Temporal/Intl layers.
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
+    if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
         // Shared browser bindings are translated here, before install() can
@@ -1094,7 +1103,9 @@ fn describe(
                 // diagnostics only in library-test builds. Prelude new-site
                 // caches are private too: units begin at manifest.new_sites
                 // and allocate their own distinct cache globals.
-                .filter(|name| !name.starts_with("$fs_new_site_module_")
+                .filter(|name| !name.starts_with("$fs_constant_number_")
+                    && !name.starts_with("$fs_constant_string_")
+                    && !name.starts_with("$fs_new_site_module_")
                     && (cfg!(test) || !name.starts_with("$fs_web_") && !name.starts_with("$fs_codec_")))
                 .map(|name| (format!("global/{}", &name[1..]), "global", name.clone())),
         )
@@ -1120,6 +1131,11 @@ fn describe(
     let exported: HashSet<&str> = module.exports.iter()
         .filter(|(_, kind, _)| kind == "func").map(|(_, _, target)| target.as_str()).collect();
     functions.retain(|name, _| exported.contains(name.as_str()));
+    // Primitive caches are implementation storage, not imports. A unit's
+    // literal pools can own equivalent immutable Number/String primitives;
+    // sharing their host Global handles adds loading/linking work even for a
+    // program that never reads a new runtime API.
+    globals.retain(|name,_| !name.starts_with("$fs_constant_number_") && !name.starts_with("$fs_constant_string_"));
     let types = module
         .types
         .iter()
@@ -5148,7 +5164,7 @@ pub fn instantiate<T: 'static>(
 }
 
 thread_local! {
-    static RUNTIMES: std::cell::RefCell<HashMap<(Variant, u32, bool), std::rc::Rc<Runtime>>> =
+    static RUNTIMES: std::cell::RefCell<HashMap<(Variant, u64, bool), std::rc::Rc<Runtime>>> =
         Default::default();
 }
 
@@ -5288,7 +5304,7 @@ type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::syn
 /// One slot per configuration, filled once per process: threads asking for a
 /// runtime that another is building wait for it instead of building their
 /// own. At most one entry per variant and option set, for the process's life.
-static BUILT: std::sync::Mutex<Option<HashMap<(Variant, u32), BuiltSlot>>> = std::sync::Mutex::new(None);
+static BUILT: std::sync::Mutex<Option<HashMap<(Variant, u64), BuiltSlot>>> = std::sync::Mutex::new(None);
 
 /// Runtime builds take gigabytes; one at a time per process.
 static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -6650,7 +6666,7 @@ pub(crate) mod testing {
     /// The runtime for this configuration, compiled once per process.
     /// Compiling a runtime takes about a gigabyte, so one at a time.
     pub(crate) fn linked(variant: Variant, options: crate::JavascriptOptions) -> Arc<Linked> {
-        static LINKED: Mutex<Option<HashMap<(Variant, u32), LinkedSlot>>> = Mutex::new(None);
+        static LINKED: Mutex<Option<HashMap<(Variant, u64), LinkedSlot>>> = Mutex::new(None);
         static COMPILING: Mutex<()> = Mutex::new(());
         let slot = {
             let mut linked = LINKED.lock().unwrap_or_else(|error| error.into_inner());

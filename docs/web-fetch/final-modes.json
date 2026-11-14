@@ -1,0 +1,77 @@
+[
+  {
+    "group": "web-headers",
+    "mode": "native",
+    "exit": 0
+  },
+  {
+    "group": "web-headers",
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "group": "web-headers",
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "group": "web-blob-file",
+    "mode": "native",
+    "exit": 0
+  },
+  {
+    "group": "web-blob-file",
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "group": "web-blob-file",
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "group": "web-form-data",
+    "mode": "native",
+    "exit": 0
+  },
+  {
+    "group": "web-form-data",
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "group": "web-form-data",
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "group": "web-request-response",
+    "mode": "native",
+    "exit": 0
+  },
+  {
+    "group": "web-request-response",
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "group": "web-request-response",
+    "mode": "interpreter",
+    "exit": 0
+  },
+  {
+    "group": "web-fetch",
+    "mode": "native",
+    "exit": 0
+  },
+  {
+    "group": "web-fetch",
+    "mode": "tiered",
+    "exit": 0
+  },
+  {
+    "group": "web-fetch",
+    "mode": "interpreter",
+    "exit": 0
+  }
+]

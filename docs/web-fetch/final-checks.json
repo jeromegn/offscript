@@ -1,0 +1,111 @@
+[
+  {
+    "check": "used-after-heap",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--lib",
+      "--",
+      "web_fetch::tests::cli_empty_live_heap",
+      "--ignored",
+      "--nocapture"
+    ],
+    "exit": 0,
+    "seconds": 21.54753954312764,
+    "timeout": 600
+  },
+  {
+    "check": "fetch-modes-wpt",
+    "command": [
+      "python3",
+      "target/web-fetch/fetch-validation.py"
+    ],
+    "exit": 0,
+    "seconds": 9.196363802999258,
+    "timeout": 1800
+  },
+  {
+    "check": "all-modes-wpt",
+    "command": [
+      "python3",
+      "target/web-fetch/final-groups.py"
+    ],
+    "exit": 0,
+    "seconds": 13.570136589929461,
+    "timeout": 1800
+  },
+  {
+    "check": "presence",
+    "command": [
+      "python3",
+      "benchmarks/web-builtins/presence.py",
+      "--baseline",
+      "target/web-fetch/baseline/ferroscript",
+      "--out",
+      "target/web-fetch/bookkeeping-presence",
+      "--sample-interval",
+      ".0002"
+    ],
+    "exit": 0,
+    "seconds": 16.068407334852964,
+    "timeout": 1800
+  },
+  {
+    "check": "benchmarks",
+    "command": [
+      "python3",
+      "target/web-fetch/final-benchmarks.py"
+    ],
+    "exit": 0,
+    "seconds": 25.734438495943323,
+    "timeout": 2400
+  },
+  {
+    "check": "js-regressions",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--test",
+      "js_regressions"
+    ],
+    "exit": 0,
+    "seconds": 588.4176657719072,
+    "timeout": 3600
+  },
+  {
+    "check": "lib",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--lib"
+    ],
+    "exit": 0,
+    "seconds": 135.58521963399835,
+    "timeout": 1800
+  },
+  {
+    "check": "cli",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--test",
+      "cli"
+    ],
+    "exit": 0,
+    "seconds": 22.220626404043287,
+    "timeout": 1200
+  },
+  {
+    "check": "agents",
+    "command": [
+      "python3",
+      "scripts/agents.py",
+      "check",
+      "--path",
+      "."
+    ],
+    "exit": 0,
+    "seconds": 0.07686297502368689,
+    "timeout": 180
+  }
+]

@@ -1508,3 +1508,96 @@ loading. Hints use the existing 512 MiB unit-cache budget, LRU/eviction, build
 retirement and 64 MiB per-source limit. Missing storage, old/truncated/malformed
 hints, a mismatch, or disabled reuse falls back to ordinary full hashing. Keep
 normal Store/source lifetime release and memory-pressure entry points unchanged.
+
+## Server Fetch transport: `JAWSM.setFetchHandler`
+
+The `web_fetch` runtime group supplies Request, Response and fetch. Script
+runtimes include it by default; Browser and Test262 runtimes omit it. It requires
+Headers, FormData, Blob/File, Streams, URL, text codecs and the structured-clone
+option. Disabling a dependency
+removes the dependent group. `JavascriptOptions.web_fetch = Some(false)` removes
+this group; regenerate precompiled runtime/cache artifacts with matching options.
+All public globals are writable/configurable and may be replaced by an embedder.
+See [Fetch implementation and measurements](web-fetch.md).
+
+There is one optional, per-realm transport hook:
+
+```js
+JAWSM.setFetchHandler(handler); // callable; null/undefined uninstalls it
+```
+
+No socket, TLS, DNS, HTTP, cookie jar or cache implementation is included. With
+no handler, HTTP(S) fetch rejects with `TypeError("no fetch handler is installed")`.
+The runtime handles data: and its own blob: URLs without calling the handler;
+other schemes reject. Installing a handler does not materialize the classes.
+
+The handler is called with undefined as this and one ordinary request record:
+
+```js
+{
+  method: "POST", url: "https://example.test/path", // normalized, no fragment
+  headers: ["accept", "*/*", "content-type", "text/plain;charset=UTF-8"],
+  body: readableStreamOrNull, // Uint8Array chunks; only one consumer
+  signal: abortSignal,
+  redirect: "follow", cache: "default", credentials: "same-origin", mode: "cors",
+  referrer: "about:client", referrerPolicy: "", integrity: "",
+  keepalive: false, duplex: "half"
+}
+```
+
+Headers are a flat alternating name/value list, sorted and combined by Fetch's
+header rules, with Set-Cookie entries kept separate. The list is a snapshot;
+changing it cannot change a Request. The URL is absolute. Header validation,
+request guards, method validation, bad-port checks, duplex and the per-realm
+64 KiB aggregate keepalive-body limit run before dispatch. The runtime supplies
+Accept, Accept-Language, User-Agent and known Content-Length defaults. It never
+adds Origin: server runtimes have no browser origin, as required by WinterTC's
+explicit deviation note. Browser origin/CORS/cookie behavior is why this group
+is off in the Browser variant.
+
+The handler returns a promise (or thenable/value) resolving to this plain record:
+
+```js
+{
+  status: 200, statusText: "OK",
+  headers: ["content-type", "application/octet-stream"],
+  body: readableStreamOrBufferSourceOrNull,
+  url: "https://example.test/final", redirected: false
+}
+```
+
+Only status is required: it must be an integer in 200..999. The other defaults
+are empty statusText, empty headers, null body, the request URL and false.
+statusText is a ByteString without CR/LF. Headers use the same flat list format.
+Bytes are snapshotted on acceptance; streams transfer their consumption to the
+runtime, and enqueued Uint8Array backing buffers may be transferred/detached.
+Do not reuse a returned chunk or mutate response bytes after handing them over.
+Request bodies must be consumed or canceled by the handler, including early
+responses. The handler owns upload completion and must honor the signal for
+network work and uploads that outlive response headers. A network stream must
+error with TypeError on transport failure. Do not call replaceable public stream
+methods from native integrations; use the documented JAWSM.streams bridge.
+
+A thrown/rejected handler result or invalid record makes fetch reject with
+TypeError. Abort before or during dispatch rejects with the built-in signal's
+exact reason; after headers it errors the response body with that reason.
+Response headers are immutable and basic-filtered (Set-Cookie/Set-Cookie2 removed).
+Successful responses have type basic; HEAD and null-body statuses discard/cancel
+provided bodies. Manual redirects become opaque-redirect responses; error mode
+rejects redirects. Final URLs lose fragments.
+
+The handler implements network redirect following, the 20-redirect limit,
+redirect method/body/header rewrites, cache, credentials/cookies, referrer policy
+and integrity verification for HTTP(S). `redirect: "follow"` means return the
+final response and its final URL/redirected flag. The runtime does not retry or
+redispatch a returned redirect. Streaming request replay is consequently the
+handler's responsibility. No browser-origin policy is invented by the runtime.
+Local-URL integrity verification is currently unsupported and rejects nonempty
+integrity metadata with TypeError. These boundaries are intentional and explicit;
+this is not a claim of complete Fetch Standard implementation.
+
+The hook adds no host import. It uses existing stream, weak-lifetime and promise
+support. Embedders must continue draining microtasks/weak deaths as described
+above. Completed requests release native watches, abort registrations, payload
+roots and upload bookkeeping; discarded unread responses are cleaned up after
+GC. Active readers and stream tee branches retain their required source data.

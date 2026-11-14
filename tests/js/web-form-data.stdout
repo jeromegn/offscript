@@ -1,0 +1,28 @@
+strings [["a","1"],["a","null"],["b","undefined"],["�","�"]]
+get 1
+all ["1","null"]
+has true
+set [["a","replacement"],["b","undefined"],["�","�"]]
+delete [["a","replacement"],["�","�"]]
+file identity true
+undefined filename true
+renamed renamed:123:text/plain
+blob blob:abc
+foreach a:string:true,�:string:true,file:object:true,blob:object:true
+keys ["a","�","file","blob"]
+alias true
+first {"value":["a","1"],"done":false}
+live {"value":["b","2"],"done":false}
+invalid append TypeError
+invalid append TypeError
+invalid append TypeError
+invalid append TypeError
+invalid form TypeError
+invalid form TypeError
+invalid form TypeError
+invalid form TypeError
+receiver TypeError
+construct TypeError
+subclass true
+tag [object FormData]
+native true

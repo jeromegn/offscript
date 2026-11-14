@@ -9,7 +9,8 @@
 //! about 40% of the minimal program. By default only those two subsections are
 //! dropped; module, function, type, field, global and tag names stay.
 //! `FERROSCRIPT_WASM_NAMES=all` keeps every name, for reading the output with a
-//! disassembler.
+//! disassembler. Runtime/whole-program images additionally omit global and
+//! data-segment debug names; script units keep them for relocation diagnostics.
 use anyhow::{Context, Result, ensure};
 use std::ops::Range;
 use wasmparser::BinaryReader;
@@ -31,7 +32,19 @@ pub(crate) fn prune(module: Vec<u8>) -> Result<Vec<u8>> {
     prune_names(module)
 }
 
-fn prune_names(mut module: Vec<u8>) -> Result<Vec<u8>> {
+/// Runtime and whole-program images need function/type/field names for
+/// diagnostics, but never inspect global/data debug names at execution time.
+/// Script units retain those names for relocation diagnostics and tooling.
+pub(crate) fn prune_runtime(module: Vec<u8>) -> Result<Vec<u8>> {
+    if keep_all() { return Ok(module); }
+    prune_selected_names(module, true)
+}
+
+fn prune_names(module: Vec<u8>) -> Result<Vec<u8>> {
+    prune_selected_names(module, false)
+}
+
+fn prune_selected_names(mut module: Vec<u8>, runtime: bool) -> Result<Vec<u8>> {
     let Some((section, subsections)) = name_section(&module)? else {
         return Ok(module);
     };
@@ -46,7 +59,7 @@ fn prune_names(mut module: Vec<u8>) -> Result<Vec<u8>> {
         let (size, length) = read_u32(&module[offset + 1..subsections.end])?;
         offset += 1 + length + size as usize;
         ensure!(offset <= subsections.end, "truncated name subsection");
-        if id == LOCAL_NAMES || id == LABEL_NAMES {
+        if id == LOCAL_NAMES || id == LABEL_NAMES || (runtime && (id == 7 || id == 9)) {
             dropped = true;
         } else {
             payload.extend_from_slice(&module[start..offset]);
@@ -463,6 +476,9 @@ mod tests {
             ["module", "function", "type", "global", "field"]
         );
         assert!(pruned.len() < wasm.len());
+        let runtime = prune_selected_names(wasm.clone(), true).unwrap();
+        assert_eq!(subsections(&runtime), ["module", "function", "type", "field"]);
+        assert!(runtime.len() < pruned.len());
 
         // Wasmtime validates the module and still reads its module name.
         let engine = wasmtime::Engine::default();

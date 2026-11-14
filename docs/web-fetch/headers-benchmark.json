@@ -1,0 +1,104 @@
+{
+  "visits": [
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 0,
+      "instructions": 33536600,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 1/4669 3677099"
+    },
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 1,
+      "instructions": 33540749,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 1/4669 3677103"
+    },
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 2,
+      "instructions": 33536083,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 1/4669 3677107"
+    },
+    {
+      "engine": "ferro",
+      "n": 10000,
+      "rep": 0,
+      "instructions": 658490253,
+      "stdout": "20000 31",
+      "load": "1.57 2.47 2.74 1/4673 3677168"
+    },
+    {
+      "engine": "ferro",
+      "n": 10000,
+      "rep": 1,
+      "instructions": 658493450,
+      "stdout": "20000 30",
+      "load": "1.57 2.47 2.74 1/4673 3677172"
+    },
+    {
+      "engine": "ferro",
+      "n": 10000,
+      "rep": 2,
+      "instructions": 658495098,
+      "stdout": "20000 31",
+      "load": "1.57 2.47 2.74 1/4673 3677176"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 0,
+      "instructions": 129057822,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 2/4673 3677191"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 1,
+      "instructions": 127518918,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 1/4673 3677199"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 2,
+      "instructions": 134141288,
+      "stdout": "0 0",
+      "load": "1.57 2.47 2.74 1/4673 3677207"
+    },
+    {
+      "engine": "node",
+      "n": 10000,
+      "rep": 0,
+      "instructions": 818062622,
+      "stdout": "20000 50",
+      "load": "1.57 2.47 2.74 1/4673 3677222"
+    },
+    {
+      "engine": "node",
+      "n": 10000,
+      "rep": 1,
+      "instructions": 824090570,
+      "stdout": "20000 51",
+      "load": "1.57 2.47 2.74 1/4673 3677230"
+    },
+    {
+      "engine": "node",
+      "n": 10000,
+      "rep": 2,
+      "instructions": 833168100,
+      "stdout": "20000 51",
+      "load": "1.57 2.47 2.74 1/4673 3677239"
+    }
+  ],
+  "instructions_per_operation": {
+    "ferro": 62495.685,
+    "node": 69503.2748
+  }
+}

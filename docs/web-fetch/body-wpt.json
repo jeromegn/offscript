@@ -1,0 +1,162 @@
+[
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-init-001.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 9,
+    "passed": 9,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-init-002.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 8,
+    "passed": 8,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-init-contenttype.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 18,
+    "passed": 18,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-static-error.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 2,
+    "passed": 2,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-static-redirect.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 11,
+    "passed": 11,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-static-json.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 16,
+    "passed": 16,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-clone.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 19,
+    "passed": 19,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 2
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-consume-empty.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 13,
+    "passed": 13,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 1
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-stream-bad-chunk.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 6,
+    "passed": 6,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-from-stream.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 3,
+    "passed": 3,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-stream-with-broken-then.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 6,
+    "passed": 6,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/body/mime-type.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 20,
+    "passed": 20,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/request/request-constructor-init-body-override.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 2,
+    "passed": 2,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/request/request-clone-readable-stream-body.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 1,
+    "passed": 1,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/body/formdata.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 3,
+    "passed": 3,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/fetch/api/response/response-error.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 10,
+    "passed": 10,
+    "failed": 0,
+    "pending": 0,
+    "skipped": 0
+  }
+]

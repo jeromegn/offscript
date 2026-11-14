@@ -1,0 +1,266 @@
+// Fetch's object and promise state machines, compiled into the shared runtime.
+// Original implementation. Native Wasm owns validation and all byte paths.
+(function(){
+'use strict';
+const streamStateOp=__es.streams_state;let op;
+const create=Object.create, ownNames=Object.getOwnPropertyNames, getDescriptor=Object.getOwnPropertyDescriptor;
+const defineIntrinsic=Object.defineProperty, setPrototype=Object.setPrototypeOf;
+const call0=__es.call0, call1=__es.call1, call2=__es.call2, index=__es.define_array_data_property;
+const newPromise=__es.promise_new, fulfill=__es.promise_fulfill, resolvePromise=__es.promise_resolve, rejectPromise=__es.promise_reject;
+const promiseResolve=__es.promise_resolve_intrinsic, performThen=__es.promise_perform_then;
+const abortOp=__es.streams_abort, parse=JSON.parse, stringify=JSON.stringify;
+const TypeErrorCtor=TypeError, RangeErrorCtor=RangeError;
+const tag=Symbol.toStringTag;
+function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
+let classes;
+function initialize(){
+if(classes!==undefined)return classes;
+
+const initFields=['body','cache','credentials','duplex','headers','integrity','keepalive','method','mode','priority','redirect','referrer','referrerPolicy','signal','window'];
+const copyFields=['cache','credentials','integrity','keepalive','mode','redirect','referrerPolicy'];
+const recordFields=['kind','url','urlRecord','scheme','method','headers','body','signal','mode','credentials','cache','redirect','referrer','referrerPolicy','integrity','keepalive','duplex','destination','isReloadNavigation','isHistoryNavigation'];
+const cacheValues=['default','no-store','reload','no-cache','force-cache','only-if-cached'],credentialValues=['omit','same-origin','include'],modeValues=['navigate','same-origin','no-cors','cors'],redirectValues=['follow','error','manual'],priorityValues=['high','low','auto'],duplexValues=['half'];
+const policyValues=['','no-referrer','no-referrer-when-downgrade','origin','origin-when-cross-origin','same-origin','strict-origin','strict-origin-when-cross-origin','unsafe-url'];
+function rejected(e){const p=newPromise();rejectPromise(p,e);return p}
+function resolved(v){const p=newPromise();resolvePromise(p,v);return p}
+function chain(p,ok,bad){const q=newPromise();performThen(p,ok,bad,q,undefined,undefined);return q}
+function react(p,ok,bad){performThen(p,ok,bad,undefined,undefined,undefined)}
+function state(v,kind){const s=op(70,v,undefined);if(s===undefined||(kind!==undefined&&s.kind!==kind))op(47,'Incompatible Fetch receiver',undefined);return s}
+function probe(v){const s=op(70,v,undefined);return s}
+function streamState(v){const s=streamStateOp(v,undefined);return s!==undefined&&s.kind==='readable'?s:undefined}
+let streamMethods;
+function streamMethod(n){if(streamMethods===undefined)streamMethods=create(null);if(streamMethods[n]===undefined)streamMethods[n]=op(16,n,undefined);return streamMethods[n]}
+function invokeStream(n,self,arg){return call1(streamMethod(n),self,arg)}
+function unusable(b){if(b===null)return false;if(b.stream!==undefined){const s=streamState(b.stream);return s.disturbed||s.reader!==undefined}return b.used}
+function used(b){return b!==null&&(b.stream!==undefined?streamState(b.stream).disturbed:b.used)}
+function body(source,stream,type){return {source:source,stream:stream,type:type,used:false,known:source!==undefined,length:undefined,fetchCell:undefined}}
+function bodyValue(v){if(v===null||v===undefined||streamState(v)!==undefined)return v;return op(37,v,undefined)}
+function extract(v){
+ if(v===null||v===undefined)return null;
+ if(streamState(v)!==undefined){if(unusable(body(undefined,v,null)))op(47,'Body stream is disturbed or locked',undefined);return body(undefined,v,null)}
+ if(typeof v==='string')return body(v,undefined,'text/plain;charset=UTF-8');
+ const blob=op(7,v,undefined);return body(blob,undefined,op(11,blob,undefined)||null);
+}
+function bodyStream(b){if(b===null)return null;if(b.stream===undefined){if(!b.used&&b.fetchCell!==undefined){const cell=b.fetchCell;b.stream=fetchStream(cell);b.source=undefined;cell.body=undefined;watchFetchStream(b.stream,cell);b.fetchCell=undefined;return b.stream}b.stream=op(12,op(7,b.used?'':b.source,undefined),undefined);b.source=undefined;if(b.used){const ss=streamState(b.stream);invokeStream(10,ss.c.object,undefined);invokeStream(0,b.stream,undefined);ss.disturbed=true}}return b.stream}
+function copyBody(b){if(b===null)return null;if(b.fetchCell!==undefined&&b.stream===undefined)bodyStream(b);if(unusable(b))op(47,'Body is disturbed or locked',undefined);if(b.stream===undefined){const clone=body(b.source,undefined,b.type);clone.length=b.length;clone.fetchCell=b.fetchCell;return clone;}const pair=op(41,b.stream,function(value){return op(42,value,undefined)});b.stream=pair[0];const clone=body(undefined,pair[1],b.type);clone.known=b.known;clone.length=b.length;clone.fetchCell=b.fetchCell;return clone}
+function mime(s){return op(2,s.headers,'content-type')}
+function convert(source,kind,s){
+ if(kind===0)return op(6,source,0);
+ if(kind===1)return op(6,source,1);
+ if(kind===2)return op(6,source,2);
+ if(kind===3)return op(8,source,mime(s));
+ if(kind===4)return op(10,op(6,source,2),mime(s));
+ return call1(parse,undefined,op(6,source,0));
+}
+function consume(self,kind){
+ let s,b;
+ try{s=state(self);b=s.body;if(b!==null&&!b.known&&b.stream===undefined&&b.fetchCell!==undefined)bodyStream(b);if(unusable(b))op(47,'Body is disturbed or locked',undefined);if(b===null)return resolved(convert('',kind,s));b.used=true;
+  if(b.stream===undefined){const source=b.source;b.source=undefined;const cell=b.fetchCell;try{if(cell!==undefined&&cell.aborted)throw cell.error;return resolved(convert(source,kind,s))}finally{if(cell!==undefined){finishFetch(cell);b.fetchCell=undefined}}}
+ }catch(e){return rejected(e)}
+ let builder=op(14,undefined,undefined);
+ const promise=op(33,b.stream,function(chunk){op(14,builder,chunk)});
+ return chain(promise,function(){const blob=op(15,builder,undefined);builder=undefined;return convert(blob,kind,s)},function(e){builder=undefined;throw e});
+}
+
+function bodyAccess(self,which){const b=state(self).body;return which===0?bodyStream(b):used(b)}
+function installBody(proto){
+ const names=['text','arrayBuffer','bytes','blob','formData','json'];
+ for(let i=0;i<names.length;i++)define(proto,names[i],{value:op(43,i,undefined),writable:true,configurable:true,enumerable:true});
+ define(proto,'body',{get:op(43,6,undefined),enumerable:true,configurable:true});
+ define(proto,'bodyUsed',{get:op(43,7,undefined),enumerable:true,configurable:true});
+}
+
+function initBody(s,value){s.body=extract(value);if(s.body!==null&&s.body.type!==null&&op(2,s.headers,'content-type')===null)op(3,s.headers,['content-type',s.body.type])}
+function requestRecord(){return {kind:0,url:'',urlRecord:undefined,scheme:'',method:'GET',headers:undefined,body:null,signal:undefined,mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',referrer:'about:client',referrerPolicy:'',integrity:'',keepalive:false,duplex:'half',destination:'',isReloadNavigation:false,isHistoryNavigation:false}}
+function copyRequest(s){const r=requestRecord();for(let i=0;i<recordFields.length;i++)r[recordFields[i]]=s[recordFields[i]];return r}
+function readRequestInit(init){
+ const d=op(44,init,undefined),o=create(null);o.present=false;if(d===undefined)return o;const names=initFields;
+ for(let i=0;i<names.length;i++){const k=names[i],v=(d===undefined?undefined:d[k]);if(v===undefined)continue;o.present=true;
+  if(k==='cache')o[k]=op(45,v,cacheValues);
+  else if(k==='credentials')o[k]=op(45,v,credentialValues);
+  else if(k==='duplex')o[k]=op(45,v,duplexValues);
+  else if(k==='mode')o[k]=op(45,v,modeValues);
+  else if(k==='priority')o[k]=op(45,v,priorityValues);
+  else if(k==='redirect')o[k]=op(45,v,redirectValues);
+  else if(k==='referrerPolicy')o[k]=op(45,v,policyValues);
+  else if(k==='body')o[k]=bodyValue(v);
+  else if(k==='headers')o[k]=op(36,v,undefined);
+  else if(k==='signal'){if(v!==null)abortOp(2,v,undefined);o[k]=v}
+  else if(k==='method')o[k]=op(18,v,undefined);
+  else if(k==='referrer')o[k]=op(5,v,undefined);
+  else if(k==='integrity')o[k]=op(30,v,undefined);
+  else if(k==='keepalive')o[k]=!!v;
+  else o[k]=v;
+ }return o;
+}
+class Request {
+ constructor(input,init=undefined){
+  if(arguments.length===0)op(47,'Request input is required',undefined);let original=probe(input);if(original!==undefined&&original.kind!==0)original=undefined;
+  const inputString=original===undefined?op(5,input,undefined):undefined;const o=readRequestInit(init);const url=original===undefined?op(20,inputString,undefined):undefined;const s=original===undefined?requestRecord():copyRequest(original);
+  if(url!==undefined){s.url=url[0];s.scheme=url[1];s.urlRecord=url[4];if(url[2]!==''||url[3]!=='')op(47,'Request URL contains credentials',undefined)}
+  if(o.window!==undefined&&o.window!==null)op(47,'window must be null',undefined);
+  if(o.mode==='navigate')op(47,'navigate mode is not constructible',undefined);
+  if(o.present){s.referrer='about:client';s.referrerPolicy=''}
+  const names=copyFields;for(let i=0;i<names.length;i++){const k=names[i];if(o[k]!==undefined)s[k]=o[k]}
+  if(s.cache==='only-if-cached'&&s.mode!=='same-origin')op(47,'only-if-cached requires same-origin',undefined);
+  if(o.referrer!==undefined){if(o.referrer===''||o.referrer==='about:client')s.referrer=o.referrer;else{s.referrer=op(20,o.referrer,undefined)[0]}}
+  if(o.method!==undefined)s.method=op(19,o.method,undefined);
+  if(s.mode==='no-cors'&&s.method!=='GET'&&s.method!=='HEAD'&&s.method!=='POST')op(47,'Method is not safelisted',undefined);
+  s.headers=o.headers!==undefined?op(35,o.headers,s.mode==='no-cors'?3:2):original!==undefined?op(28,original.headers,s.mode==='no-cors'?3:2):op(0,undefined,s.mode==='no-cors'?3:2);
+  s.signal=op(17,o.signal!==undefined?o.signal:original===undefined?null:original.signal,undefined);
+  const supplied=o.body!==undefined&&o.body!==null;
+  if((s.method==='GET'||s.method==='HEAD')&&(supplied||(original!==undefined&&original.body!==null)))op(47,'GET/HEAD cannot have a body',undefined);
+  if(supplied){initBody(s,o.body);if(s.body.known)s.body.length=op(61,s.body.source,undefined);if(s.body.stream!==undefined){if(s.keepalive)op(47,'Stream body cannot use keepalive',undefined);if(o.duplex===undefined)op(47,'Stream body requires duplex half',undefined);if(s.mode!=='same-origin'&&s.mode!=='cors')op(47,'Stream body requires cors or same-origin',undefined)}}
+  else if(original!==undefined&&original.body!==null){if(!original.body.known&&s.mode!=='cors'&&s.mode!=='same-origin')op(47,'Stream body requires cors or same-origin',undefined);if(unusable(original.body))op(47,'Input Request body is disturbed or locked',undefined);s.body=original.body;if(s.body.stream===undefined){s.body=body(original.body.source,undefined,original.body.type);s.body.length=original.body.length;original.body.used=true;original.body.source=undefined}else{const Transform=op(34,0,undefined),transform=new Transform(),ts=streamStateOp(transform,undefined);const proxy=invokeStream(9,original.body.stream,{readable:ts.readable,writable:ts.writable});s.body=body(undefined,proxy,original.body.type);s.body.known=original.body.known;s.body.length=original.body.length}}
+  else s.body=null;
+  op(70,this,s);
+ }
+ clone(){const s=state(this,0);const r=copyRequest(s);r.headers=op(28,s.headers,s.mode==='no-cors'?3:2);r.body=copyBody(s.body);r.signal=op(17,s.signal,undefined);const result=create(Request.prototype);op(70,result,r);return result}
+}
+function responseRecord(){return {kind:1,type:'default',url:'',redirected:false,status:200,statusText:'',headers:undefined,body:null}}
+function readResponseInit(init){const d=op(44,init,undefined),r=create(null);const headers=(d===undefined?undefined:d['headers']);if(headers!==undefined)r.headers=op(36,headers,undefined);const status=(d===undefined?undefined:d['status']);if(status!==undefined)r.status=op(22,status,undefined);const text=(d===undefined?undefined:d['statusText']);if(text!==undefined)r.statusText=op(18,text,undefined);return r}
+function responseInit(s,o){if(o.status!==undefined)s.status=o.status;if(o.statusText!==undefined)s.statusText=o.statusText;op(38,s.statusText,undefined);s.headers=o.headers===undefined?op(0,undefined,4):op(35,o.headers,4)}
+function nullStatus(n){return n===101||n===103||n===204||n===205||n===304}
+class Response {
+ constructor(value=undefined,init=undefined){value=bodyValue(value);const o=readResponseInit(init),s=responseRecord();responseInit(s,o);if(value!==null&&value!==undefined&&nullStatus(s.status))op(47,'Status cannot have a body',undefined);initBody(s,value);op(70,this,s)}
+ clone(){const s=state(this,1);const r=responseRecord();r.type=s.type;r.url=s.url;r.redirected=s.redirected;r.status=s.status;r.statusText=s.statusText;r.headers=op(28,s.headers,op(32,s.headers,undefined));r.body=copyBody(s.body);const result=create(Response.prototype);op(70,result,r);return result}
+ get ok(){const s=state(this,1);return s.status>=200&&s.status<=299}
+ static error(){const s=responseRecord();s.type='error';s.status=0;s.headers=op(0,undefined,1);const result=create(Response.prototype);op(70,result,s);return result}
+ static redirect(url,status=302){const input=op(5,url,undefined),n=op(31,status,undefined),u=op(20,input,undefined)[0];if(n!==301&&n!==302&&n!==303&&n!==307&&n!==308)throw new RangeErrorCtor('Invalid redirect status');const s=responseRecord();s.status=n;s.headers=op(0,undefined,0);op(3,s.headers,['location',u]);op(1,s.headers,1);const result=create(Response.prototype);op(70,result,s);return result}
+ static json(data,init=undefined){if(arguments.length===0)op(47,'JSON data is required',undefined);const o=readResponseInit(init);const text=call1(stringify,undefined,data);if(text===undefined)op(47,'Data is not JSON serializable',undefined);const s=responseRecord();responseInit(s,o);if(nullStatus(s.status))op(47,'Status cannot have a body',undefined);s.body=body(text,undefined,'application/json');if(op(2,s.headers,'content-type')===null)op(3,s.headers,['content-type','application/json']);const result=create(Response.prototype);op(70,result,s);return result}
+}
+installBody(Request.prototype);installBody(Response.prototype);
+function getters(proto,kind,names){for(let i=0;i<names.length;i++){const name=names[i],getter=function(){return state(this,kind)[name]};op(40,getter,undefined);define(getter,'name',{value:'get '+name,configurable:true});define(proto,name,{get:getter,enumerable:true,configurable:true})}}
+getters(Request.prototype,0,['method','url','headers','signal','destination','referrer','referrerPolicy','mode','credentials','cache','redirect','integrity','keepalive','duplex','isReloadNavigation','isHistoryNavigation']);
+getters(Response.prototype,1,['type','url','redirected','status','statusText','headers']);
+function finishClass(C,name){define(C.prototype,tag,{value:name,configurable:true});for(let part=0;part<2;part++){const target=part===0?C:C.prototype;const names=ownNames(target);for(let i=0;i<names.length;i++){const key=names[i];if(key==='constructor'||key==='name'||key==='length'||key==='prototype')continue;const d=getDescriptor(target,key);d.enumerable=true;define(target,key,d)}}}
+finishClass(Request,'Request');finishClass(Response,'Response');
+let inflightKeepaliveBytes=0;
+function watchFetch(target,cell){if(cell.finished)return;const id=op(71,target,cell);cell.owners++;if(cell.watch1===undefined)cell.watch1=id;else cell.watch2=id}
+function fetchReleased(cell){return function(){collectFetch(cell)}}
+function watchFetchStream(stream,cell){watchFetch(stream,cell);if(!cell.finished)streamState(stream).c.fetchRelease=fetchReleased(cell)}
+function abandonFetch(cell){if(cell.finished)return;cell.owners--;collectFetch(cell)}
+function collectFetch(cell){if(cell.finished||cell.owners!==0)return;if(cell.controller!==undefined&&streamStateOp(cell.controller,undefined).stream.reader!==undefined)return;if(cell.upstream!==undefined&&!streamState(cell.upstream).reader)ignore(invokeStream(8,cell.upstream,undefined));if(cell.reader!==undefined)ignore(invokeStream(4,cell.reader,undefined));finishFetch(cell)}
+function finishFetch(cell){
+ if(cell.finished)return;cell.finished=true;
+ if(cell.watch1!==undefined){op(72,cell.watch1,undefined);cell.watch1=undefined}if(cell.watch2!==undefined){op(72,cell.watch2,undefined);cell.watch2=undefined}cell.owners=0;
+ if(cell.token!==undefined){abortOp(5,cell.token,undefined);cell.token=undefined}
+ if(cell.keepaliveBytes){inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}
+ if(cell.reader!==undefined){try{invokeStream(3,cell.reader,undefined)}catch(e){}cell.reader=undefined}
+ if(cell.body!==undefined){cell.body.source=undefined;if(!cell.aborted||cell.body.used)cell.body.fetchCell=undefined}
+ cell.body=undefined;cell.upstream=undefined;cell.controller=undefined;cell.signal=undefined;cell.promise=undefined;cell.blob=undefined;cell.request=undefined;cell.upload=null;
+}
+function ignoreFailure(){}
+function ignore(p){if(p!==undefined)react(p,undefined,ignoreFailure)}
+function fetchAbortCallback(cell){return function(){abortFetch(cell)}}
+function abortFetch(cell){
+ if(cell.finished)return;cell.aborted=true;cell.error=abortOp(3,cell.signal,undefined);
+ const error=cell.error,p=cell.promise;
+ if(p!==undefined){cell.promise=undefined;rejectPromise(p,error)}
+ if(cell.controller!==undefined){try{invokeStream(12,cell.controller,error)}catch(e){}}
+ if(cell.reader!==undefined)ignore(invokeStream(4,cell.reader,error));
+ else if(cell.upstream!==undefined&&!streamState(cell.upstream).reader)ignore(invokeStream(8,cell.upstream,error));
+ if(cell.upload!==null)ignore(op(74,cell.upload,error));
+ if(cell.blob!==undefined)op(68,cell.blob,undefined);
+ cell.upload=null;finishFetch(cell);
+}
+function fetchStream(cell){
+ const C=op(34,7,undefined);
+ const source={type:'bytes',start(controller){
+   if(cell.aborted){invokeStream(12,controller,cell.error);return}cell.controller=controller;
+  },pull(controller){
+   if(cell.aborted){invokeStream(12,controller,cell.error);return}
+   let reading;try{if(cell.reader===undefined){if(cell.upstream===undefined)cell.upstream=op(12,cell.blob,undefined);cell.reader=invokeStream(0,cell.upstream,undefined)}reading=op(52,cell.reader,undefined)}catch(error){finishFetch(cell);throw error}
+   return chain(reading,function(record){
+    if(cell.aborted)return;
+    try{if(record.done){invokeStream(10,controller,undefined);finishFetch(cell);return}
+     op(53,record.value,undefined);invokeStream(11,controller,record.value);
+    }catch(error){finishFetch(cell);throw error}
+   },function(error){if(!cell.aborted){invokeStream(12,controller,error);finishFetch(cell)}});
+  },cancel(reason){
+   let p;try{p=cell.reader===undefined?cell.upstream===undefined?resolved(undefined):invokeStream(8,cell.upstream,reason):invokeStream(4,cell.reader,reason)}catch(e){p=rejected(e)}
+   finishFetch(cell);return p;
+  }};
+ setPrototype(source,null);return new C(source);
+}
+function fetchResponse(record,request,cell,local){
+ record=op(44,record,undefined);if(record===undefined)op(47,'Fetch handler must return a response record',undefined);
+ const status=record.status;
+ if(typeof status!=='number'||status<200||status>999||status%1!==0)op(47,'Invalid fetch response status',undefined);
+ const text=op(18,record.statusText===undefined?'':record.statusText,undefined);op(38,text,undefined);
+ const s=responseRecord();s.type='basic';s.status=status;s.statusText=text;s.url=op(63,record.url===undefined?request.urlRecord:op(20,op(5,record.url,undefined),undefined)[4],undefined);s.redirected=!!record.redirected;
+ s.headers=op(58,record.headers,undefined);
+ let value=record.body;
+ if(value!==null&&value!==undefined&&streamState(value)===undefined&&!op(56,value,undefined))op(47,'Fetch response body must be bytes, a ReadableStream, or null',undefined);
+ const redirect=status===301||status===302||status===303||status===307||status===308;
+ if(!local&&redirect&&request.redirect==='error')op(47,'Redirect mode is error',undefined);
+ if(!local&&redirect&&request.redirect==='manual'){
+  s.type='opaqueredirect';s.status=0;s.statusText='';s.headers=op(0,undefined,1);s.body=null;
+  if(streamState(value)!==undefined)ignore(invokeStream(8,value,undefined));finishFetch(cell);
+ }else if(request.method==='HEAD'||nullStatus(status)){
+  s.body=null;if(streamState(value)!==undefined)ignore(invokeStream(8,value,undefined));finishFetch(cell);
+ }else if(value===null||value===undefined){s.body=null;finishFetch(cell)}
+ else{
+  const stream=streamState(value);
+  if(stream!==undefined){if(stream.disturbed||stream.reader!==undefined)op(47,'Fetch response stream is unusable',undefined);s.body=body(undefined,undefined,null);cell.upstream=value}
+  else{s.body=body(op(7,value,undefined),undefined,null);cell.blob=s.body.source}
+  s.body.fetchCell=cell;cell.body=s.body;
+ }
+ const response=create(Response.prototype);op(70,response,s);watchFetch(response,cell);return response;
+}
+function networkError(cell,error){if(cell.aborted)return;if(cell.upload!==null)ignore(op(74,cell.upload,error));if(cell.promise!==undefined){const p=cell.promise;cell.promise=undefined;rejectPromise(p,new TypeErrorCtor(error===undefined?'Fetch network error':error))}finishFetch(cell)}
+function attachFetchResult(promise,cell){
+ react(promise,function(value){
+  cell.upload=null;if(cell.keepaliveBytes){inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}if(cell.aborted)return;
+  const request=cell.request;cell.request=undefined;const p=cell.promise;
+  try{const response=fetchResponse(value,request,cell,false);if(!cell.aborted){cell.promise=undefined;resolvePromise(p,response)}}
+  catch(e){if(!cell.aborted){cell.promise=undefined;rejectPromise(p,e instanceof TypeErrorCtor?e:new TypeErrorCtor('Invalid fetch response'));finishFetch(cell)}}
+ },function(){networkError(cell)});
+}
+function fetch(input,init=undefined){
+ let request,s;
+ try{if(arguments.length===0)op(47,'Fetch input is required',undefined);request=new Request(input,init);s=state(request,0)}catch(e){return rejected(e)}
+ const result=newPromise();
+ const cell={signal:s.signal,promise:result,token:undefined,finished:false,aborted:false,error:undefined,keepaliveBytes:0,owners:0,watch1:undefined,watch2:undefined,body:undefined,reader:undefined,upstream:undefined,controller:undefined,upload:null,blob:undefined,request:undefined};
+ cell.upload=s.body===null||s.body.stream===undefined?null:s.body.stream;
+ if(abortOp(2,s.signal,undefined)){const error=abortOp(3,s.signal,undefined);if(cell.upload!==null)ignore(op(74,cell.upload,error));rejectPromise(result,error);return result}
+ cell.token=abortOp(4,s.signal,fetchAbortCallback(cell));
+
+ try{
+  if((s.scheme==='data'||s.scheme==='blob')&&s.integrity!=='')op(47,'Local URL integrity verification is not implemented',undefined);
+  if(s.scheme==='data'){
+   const data=op(54,s.urlRecord,undefined);const bytes=data[0];
+   // Local records use owned immutable storage; do not copy it into a hook record.
+   const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.statusText='OK';response.headers=op(0,undefined,0);op(60,response.headers,['content-type',data[1]]);op(1,response.headers,1);
+   if(s.method!=='HEAD'){response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes}else finishFetch(cell);
+   const value=create(Response.prototype);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
+  }
+  if(s.scheme==='blob'){
+   if(s.method!=='GET')op(47,'Blob URLs require GET',undefined);const data=op(55,s.url,op(2,s.headers,'range'));
+   const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.status=data[4];response.statusText=data[4]===206?'Partial Content':'OK';response.headers=op(0,undefined,0);
+   op(60,response.headers,['content-type',data[1]]);op(60,response.headers,['content-length',data[2]]);if(data[3]!==null)op(60,response.headers,['content-range',data[3]]);op(1,response.headers,1);
+   const bytes=op(69,data[0],undefined);response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes;
+   const value=create(Response.prototype);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
+  }
+  if(s.scheme!=='http'&&s.scheme!=='https')op(47,'Unsupported fetch URL scheme',undefined);
+  if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
+  const handler=op(26,undefined,undefined);if(handler===undefined){networkError(cell,'no fetch handler is installed');return result}
+  if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
+  if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);
+  if(op(2,s.headers,'user-agent')===null)op(60,s.headers,['user-agent',op(59,undefined,undefined)]);
+  if(s.body!==null&&s.body.length!==undefined)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
+  else if(s.body===null&&(s.method==='POST'||s.method==='PUT'))op(60,s.headers,['content-length','0']);
+  if(s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;inflightKeepaliveBytes+=s.body.length}
+  cell.upload=bodyStream(s.body);
+  const record={method:s.method,url:op(63,s.urlRecord,undefined),headers:op(4,s.headers,undefined),body:cell.upload,signal:s.signal,redirect:s.redirect,cache:s.cache,credentials:s.credentials,mode:s.mode,referrer:s.referrer,referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex};
+  cell.request={method:s.method,urlRecord:s.urlRecord,redirect:s.redirect};
+  const promise=promiseResolve(call1(handler,undefined,record));attachFetchResult(promise,cell);
+ }catch(e){if(!cell.aborted){if(cell.upload!==null)ignore(op(74,cell.upload,e));const p=cell.promise;cell.promise=undefined;if(p!==undefined)rejectPromise(p,e instanceof TypeErrorCtor?e:new TypeErrorCtor('Fetch network error'));finishFetch(cell)}}
+ return result;
+}
+
+op(73,abandonFetch,undefined);op(40,fetch,undefined);classes=[Request,Response,fetch,consume,bodyAccess];setPrototype(classes,null);return classes;
+}
+op=__es.fetch_register(initialize);
+delete __es.fetch_register;
+})();

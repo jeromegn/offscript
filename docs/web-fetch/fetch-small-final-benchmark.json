@@ -1,0 +1,106 @@
+{
+  "visits": [
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 0,
+      "instructions": 34347455,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4723 15777"
+    },
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 1,
+      "instructions": 34347211,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4723 15781"
+    },
+    {
+      "engine": "ferro",
+      "n": 0,
+      "rep": 2,
+      "instructions": 34345915,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4723 15785"
+    },
+    {
+      "engine": "ferro",
+      "n": 3000,
+      "rep": 0,
+      "instructions": 963684571,
+      "stdout": "3072000 60",
+      "load": "4.68 3.25 4.63 1/4730 15835"
+    },
+    {
+      "engine": "ferro",
+      "n": 3000,
+      "rep": 1,
+      "instructions": 963692418,
+      "stdout": "3072000 60",
+      "load": "4.68 3.25 4.63 1/4730 15839"
+    },
+    {
+      "engine": "ferro",
+      "n": 3000,
+      "rep": 2,
+      "instructions": 963682400,
+      "stdout": "3072000 61",
+      "load": "4.68 3.25 4.63 1/4730 15843"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 0,
+      "instructions": 136512375,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4730 15858"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 1,
+      "instructions": 130100267,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4730 15866"
+    },
+    {
+      "engine": "node",
+      "n": 0,
+      "rep": 2,
+      "instructions": 126406320,
+      "stdout": "0 0",
+      "load": "4.68 3.25 4.63 1/4730 15874"
+    },
+    {
+      "engine": "node",
+      "n": 3000,
+      "rep": 0,
+      "instructions": 2891490006,
+      "stdout": "3072000 389",
+      "load": "4.68 3.25 4.63 1/4730 15890"
+    },
+    {
+      "engine": "node",
+      "n": 3000,
+      "rep": 1,
+      "instructions": 2921951745,
+      "stdout": "3072000 394",
+      "load": "4.68 3.25 4.63 1/4738 15912"
+    },
+    {
+      "engine": "node",
+      "n": 3000,
+      "rep": 2,
+      "instructions": 2920121455,
+      "stdout": "3072000 400",
+      "load": "4.68 3.25 4.63 1/4738 15921"
+    }
+  ],
+  "instructions_per_operation": {
+    "ferro": 309779.12,
+    "node": 930007.0626666667
+  },
+  "n": 3000,
+  "name": "fetch-small"
+}

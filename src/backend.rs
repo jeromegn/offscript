@@ -159,6 +159,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     crate::intl::SOURCE,
     crate::web_streams::SOURCE,
     crate::web_streams::CODEC_SOURCE,
+    crate::web_fetch::SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -406,6 +407,10 @@ fn start_scripts_options(
     if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
         crate::web_streams::configure(&mut module, false, false);
     }
+    if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
+        module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
+        module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
+    }
     // Name resolution through object environments is code only `with`
     // needs; without it the module is exactly as before that runtime existed.
     if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
@@ -490,6 +495,10 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_performance: None,
         web_navigator: None,
         web_messaging: None,
+        web_headers: None,
+        web_blob: None,
+        web_form_data: None,
+        web_fetch: None,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -1039,7 +1048,7 @@ fn finish_partition(
         None => time("WAT to Wasm", || wat::parse_str(&wat))?,
     };
     let wasm = time("link engines and prune names", || {
-        crate::regex_engine::link(wasm).and_then(crate::wasm_names::prune)
+        crate::regex_engine::link(wasm).and_then(crate::wasm_names::prune_runtime)
     })?;
     // A separately compiled runtime has no script functions to locate.
     let wasm = if matches!(partition, Partition::Runtime(_)) {

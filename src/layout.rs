@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use tarnik_ast::{WatFunction, WatInstruction as W, WatModule};
 
 /// The record format; a record of another version is not followed.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 mod rename;
 pub(crate) use rename::{Evidence as SourceFingerprints, collect as source_fingerprints};
@@ -53,7 +53,7 @@ pub struct LayoutRecord {
     /// The runtime the unit was compiled against (`Manifest::id`) and its
     /// options: the numbers mean nothing for another.
     pub runtime: String,
-    pub options: u32,
+    pub options: u64,
     /// The unit's code-table indices start here (the runtime table's length).
     pub table_base: u32,
     /// Each JS function's code-table index.
@@ -187,17 +187,17 @@ pub(crate) struct DataHints {
 /// Start a unit's layout, before it is lowered: the runtime it links against
 /// decides whether the previous record applies, and the share of holes in
 /// its memory whether its placements in memory do.
-pub(crate) fn begin_unit(runtime: &str, options: u32, table_base: usize, data_start: usize, sources: &[&str]) -> Option<DataHints> {
+pub(crate) fn begin_unit(runtime: &str, options: u64, table_base: usize, data_start: usize, sources: &[&str]) -> Option<DataHints> {
     begin_unit_with(runtime, options, table_base, data_start, || rename::collect_sources(sources))
 }
 
 /// The native oxc path reuses its checked syntax for layout fingerprints.
-pub(crate) fn begin_oxc_unit<'a: 'p, 'p>(runtime: &str, options: u32, table_base: usize, data_start: usize,
+pub(crate) fn begin_oxc_unit<'a: 'p, 'p>(runtime: &str, options: u64, table_base: usize, data_start: usize,
     scripts: impl IntoIterator<Item = (&'a str, &'p oxc_ast::ast::Program<'a>)>) -> Option<DataHints> {
     begin_unit_with(runtime, options, table_base, data_start, || rename::collect(scripts))
 }
 
-pub(crate) fn begin_unit_with(runtime: &str, options: u32, table_base: usize, data_start: usize,
+pub(crate) fn begin_unit_with(runtime: &str, options: u64, table_base: usize, data_start: usize,
     renames: impl FnOnce() -> rename::Evidence) -> Option<DataHints> {
     with(|session| {
         session.record.renames = crate::timings::time("layout source fingerprints", renames);

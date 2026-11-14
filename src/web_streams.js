@@ -69,7 +69,7 @@
       const record = {value: value, done: done};
       if (request.internal) fulfill(request.promise, record); else resolvePromise(request.promise, record);
     }
-    function clearReadableAlgorithms(c) { c.pull = undefined; c.cancel = undefined; c.source = undefined; c.size = undefined; }
+    function clearReadableAlgorithms(c) { c.pull = undefined; c.cancel = undefined; c.source = undefined; c.size = undefined; c.fetchRelease = undefined; }
     function readableClose(s) {
       s.status = 'closed';
       if (s.reader === undefined) return;
@@ -152,6 +152,7 @@
       if (s.c.bytes) releaseBYOB(s.c);
       while (r.requests.count) failRead(shift(r.requests), e);
       s.reader = undefined; r.stream = undefined;
+      if(s.c.fetchRelease!==undefined)call0(s.c.fetchRelease,undefined);
     }
     function readDefault(r, internal = false, steps = undefined) {
       const p = steps === undefined ? newPromise() : undefined, request = {promise: p, internal: internal, steps: steps};
@@ -188,7 +189,7 @@
         const s = bind(this, {kind: 'readable', status: 'readable', error: undefined, reader: undefined, disturbed: false, c: undefined});
         const controller = create(type === 'bytes' ? ReadableByteStreamController.prototype : ReadableStreamDefaultController.prototype);
         const c = bind(controller, {kind: type === 'bytes' ? 'byteController' : 'readableController', object: controller, stream: s,
-          bytes: type === 'bytes', internal: false, queue: queue(), pending: queue(), byob: null, auto: auto,
+          bytes: type === 'bytes', internal: false, fetchRelease: undefined, queue: queue(), pending: queue(), byob: null, auto: auto,
           hwm: highWaterMark, size: sizeFn, source: underlyingSource, pull: pull, cancel: cancel,
           started: false, pulling: false, pullAgain: false, closeRequested: false});
         s.c = c;
@@ -507,7 +508,7 @@
       }, {highWaterMark: 0});
       return stream;
     }
-    function tee(s, stream) {
+    function tee(s, stream, cloneForBranch2 = undefined) {
       let reader = new ReadableStreamDefaultReader(stream), reading = false;
       const cancelled = [false, false], reasons = [undefined, undefined], again = [false, false];
       const controllers = [], branches = [], cancelPromise = newPromise();
@@ -565,8 +566,9 @@
                   if (!cancelled[1]) byteEnqueue(state(controllers[1]), cancelled[0] ? result.value : copy);
                 }
               } else {
+                const second=!cancelled[1]&&cloneForBranch2!==undefined?call1(cloneForBranch2,undefined,result.value):result.value;
                 if (!cancelled[0]) defaultEnqueue(state(controllers[0]), result.value);
-                if (!cancelled[1]) defaultEnqueue(state(controllers[1]), result.value);
+                if (!cancelled[1]) defaultEnqueue(state(controllers[1]), second);
               }
             } catch (e) { for (let j = 0; j < 2; j++) readableError(state(branches[j]), e); resolvePromise(cancelPromise, readableCancel(s, e)); }
             reading = false;
@@ -993,7 +995,12 @@
 
     // One internal body bridge, exposed only under JAWSM. This is not another
     // stream API: it reuses the same controllers, requests and ownership rules.
-    function streams(operation, input, action) {
+    function cancelFetch(input,reason) { return readableCancel(state(input,'readable'),reason); }
+    function readFetch(reader) { return readDefault(state(reader,'reader'), true); }
+    function teeFetch(input, clone) { return tee(state(input,'readable'), input, clone); }
+    function consumeFetch(input, action) { return streams('consume', input, action, INTERNAL); }
+    function streams(operation, input, action, token = undefined) {
+      const retainLock=token===INTERNAL;
       if (operation === 'create') {
         if (typeof input !== 'function' || (action !== undefined && typeof action !== 'function')) throw new TypeErrorCtor('Byte source callbacks must be callable');
         return makeReadable({type: 'bytes', autoAllocateChunkSize: 65536,
@@ -1018,33 +1025,34 @@
       try {
         const s = state(input, 'readable');
         if (action !== undefined && typeof action !== 'function') throw new TypeErrorCtor('Byte consumer must be callable');
-        const reader = s.c.bytes ? new ReadableStreamBYOBReader(input) : new ReadableStreamDefaultReader(input);
+        const byteMode=s.c.bytes && !retainLock;
+        const reader = byteMode ? new ReadableStreamBYOBReader(input) : new ReadableStreamDefaultReader(input);
         const r = state(reader), result = newPromise();
-        let buffer = s.c.bytes ? new Uint8(65536) : undefined, total = 0, finished = false, failed = false, error;
+        let buffer = byteMode ? new Uint8(65536) : undefined, total = 0, finished = false, failed = false, error;
         function finish() {
-          if (finished) return; finished = true; buffer = undefined; releaseReader(r);
+          if (finished) return; finished = true; buffer = undefined; if (!retainLock) releaseReader(r);
           if (failed) rejectPromise(result, error); else fulfill(result, total);
         }
         function failure(reason) {
           failed = true; error = reason;
-          react(readableCancel(s, reason), finish, finish);
+          if (retainLock) finish(); else react(readableCancel(s, reason), finish, finish);
         }
         function next() {
           let p;
-          try { p = s.c.bytes ? readInto(r, buffer, undefined, true) : readDefault(r, true); }
+          try { p = byteMode ? readInto(r, buffer, undefined, true) : readDefault(r, true); }
           catch (e) { failure(e); return; }
           react(p, function (record) {
             try {
               if (record.done && record.value === undefined) { finish(); return; }
               const info = viewInfo(record.value);
               if (info.C !== Uint8) throw new TypeErrorCtor('Body chunks must be Uint8Array');
-              if (!s.c.bytes && bytesOp(3, info.buffer)) throw new TypeErrorCtor('Detached body chunk');
+              if (!byteMode && bytesOp(3, info.buffer)) throw new TypeErrorCtor('Detached body chunk');
               if (info.length === 0) { if (record.done) finish(); else next(); return; }
               total += info.length;
               react(invoke(action, undefined, record.value, undefined, 1), function () {
                 if (record.done) finish();
                 else {
-                  if (s.c.bytes) buffer = new Uint8(info.buffer);
+                  if (byteMode) buffer = new Uint8(info.buffer);
                   next();
                 }
               }, failure);

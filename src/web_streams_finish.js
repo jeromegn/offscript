@@ -8,5 +8,9 @@
     define(asyncIteratorPrototype.return, 'name', {value: 'return', configurable: true});
     define(ReadableStream.prototype, asyncIteratorSymbol, {value: ReadableStream.prototype.values, writable: true, configurable: true, enumerable: true});
     define(constructors, 'streams', {value: streams});
+    define(constructors, 'fetchConsume', {value: consumeFetch});
+    define(constructors, 'fetchTee', {value: teeFetch});
+    define(constructors, 'fetchRead', {value: readFetch});
+    define(constructors, 'fetchCancel', {value: cancelFetch});
     return constructors;
   }

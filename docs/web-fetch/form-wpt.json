@@ -1,0 +1,83 @@
+[
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/append.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 7,
+    "passed": 7,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/constructor.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 1,
+    "passed": 1,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/delete.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 3,
+    "passed": 3,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/foreach.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 4,
+    "passed": 4,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/get.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 6,
+    "passed": 6,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/has.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 3,
+    "passed": 3,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/iteration.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 3,
+    "passed": 3,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/set-blob.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 6,
+    "passed": 6,
+    "failed": 0,
+    "pending": 0
+  },
+  {
+    "file": "target/web-fetch/wpt/xhr/formdata/set.any.js",
+    "exit": -15,
+    "stopped_after_completion": true,
+    "registered": 7,
+    "passed": 7,
+    "failed": 0,
+    "pending": 0
+  }
+]

@@ -1,0 +1,1 @@
+JAWSM.setFetchHandler(function(){return Promise.resolve({status:200,body:new Uint8Array(64)})});globalThis.retainedResponses=[];(async function(){for(let i=0;i<1000;i++){const r=await fetch('https://example.test');await r.text();retainedResponses.push(r)}})();

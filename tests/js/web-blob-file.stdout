@@ -1,0 +1,46 @@
+meta 15:text/plain
+text é�ABCDBCtail
+bytes [195,169,239,191,189,65,66,67,68,66,67,116,97,105,108]
+independent é�ABCDBCtail
+slice 15: text/x :é�ABCDBCtail
+slice 4: text/x :tail
+slice 5: text/x :�AB
+slice 0: text/x :
+slice 15: text/x :é�ABCDBCtail
+slice 0: text/x :
+slice 2: text/x :�
+slice 4: text/x :�A
+endings a
+b
+c
+d
+type x/y
+type 
+type 
+type 
+type null
+type 
+invalid TypeError
+invalid TypeError
+invalid TypeError
+invalid TypeError
+file a/b�.txt:-1:application/x:
+inherit true
+file text é�ABCDBCtail
+file slice true
+modified 0
+modified -1
+modified 1
+modified 100000
+file arity TypeError,TypeError
+subclass true
+clone true
+clone data é�ABCDBCtail
+stream [195,169,239,191,189,65,66,67,68,66,67,116,97,105,108]
+byob [195,169,239]
+large stream 1048576
+stream isolation 7
+large BYOB 1048576
+object URL true
+invalid URL TypeError
+native true

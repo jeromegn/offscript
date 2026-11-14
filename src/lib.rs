@@ -218,6 +218,18 @@ pub struct JavascriptOptions {
     /// Same-realm channel messaging and MessageEvent. Script on / Browser off.
     #[serde(default)]
     pub web_messaging: Option<bool>,
+    /// Fetch Headers. Script on / Browser off; Test262 always off.
+    #[serde(default)]
+    pub web_headers: Option<bool>,
+    /// Immutable Blob/File; requires codecs, streams and URL.
+    #[serde(default)]
+    pub web_blob: Option<bool>,
+    /// XHR FormData; requires Blob/File and their dependencies.
+    #[serde(default)]
+    pub web_form_data: Option<bool>,
+    /// Request/Response/Body/fetch; requires Headers, FormData and dependencies.
+    #[serde(default)]
+    pub web_fetch: Option<bool>,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -295,6 +307,10 @@ impl JavascriptOptions {
         web_performance: None,
         web_navigator: None,
         web_messaging: None,
+        web_headers: None,
+        web_blob: None,
+        web_form_data: None,
+        web_fetch: None,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -328,6 +344,10 @@ impl Default for JavascriptOptions {
             web_performance: None,
             web_navigator: None,
             web_messaging: None,
+        web_headers: None,
+        web_blob: None,
+        web_form_data: None,
+        web_fetch: None,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -374,13 +394,14 @@ pub fn compile_javascript_with_hints(
                     source,
                     "__fsDrain();",
                 ];
+                if web_fetch::fetch(options,None) { sources.insert(4,web_fetch::SOURCE); }
                 if options.web_streams { sources.insert(4, web_streams::source(options.text_codecs)); }
                 let mut translator = backend::start_scripts_with_hints(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
-                    4 + usize::from(options.web_streams),
+                    4 + usize::from(options.web_streams) + usize::from(web_fetch::fetch(options,None)),
                     hints,
                 )?;
                 javascript::install(&mut translator)?;
@@ -726,6 +747,7 @@ mod function_cache_tests;
 mod text_codec;
 mod web_builtins;
 mod web_streams;
+mod web_fetch;
 mod web_global;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.

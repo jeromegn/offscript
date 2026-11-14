@@ -241,3 +241,20 @@ No newly merged third-party source/test suite required removal. No Test262 suite
 Zoo gate, push, or external publication was performed. The runtime's fixed code
 growth is explicit above; this is not a claim that the standalone output-size
 gate's 2% budget passes.
+
+## Fetch branch additions
+
+`Headers` is available behind `web_headers` (tri-state: Script on, Browser and
+Test262 off). Native Wasm, lazy configurable global, no host hook. See
+[Fetch, files and forms](web-fetch.md) for API, guard, ownership and measurements.
+Option identities now use u64; Headers occupies bits 32/33. Earlier tables above
+describe the combined base, before this addition.
+
+`Blob`, `File`, `URL.createObjectURL` and `URL.revokeObjectURL` are available
+behind `web_blob` (same defaults), requiring codecs, Streams and URL. They use
+native immutable part lists and no new host import. Bits 34/35 select this group.
+The following paragraphs describe the subsequent completed groups.
+
+FormData is lazy and controlled by `web_form_data` (Script on, Browser/Test262 off), depending on Blob/File, Streams, URL and codecs. It includes native multipart and URL-encoded codecs for the Body mixin. See [Fetch/files/forms](web-fetch.md).
+
+Request/Response and Body are lazy under `web_fetch` (Script on; Browser/Test262 off), depending on Headers, FormData and the structured-clone option plus their dependencies. Native byte/MIME/form kernels back a captured-intrinsic compiled prelude. Fetch uses one optional per-realm `JAWSM.setFetchHandler` transport hook, with data:/blob: handled internally and HTTP(S) failing with TypeError when no handler is installed. The server runtime adds no Origin header. Network redirect following, cache/cookie/referrer policy and HTTP integrity verification belong to the handler; local integrity verification is unsupported. See [Fetch/files/forms](web-fetch.md) and [the transport contract](host-contract.md#server-fetch-transport-jawsmsetfetchhandler).

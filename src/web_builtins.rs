@@ -168,7 +168,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     group(module, "fs_web_b64_", enabled && options.web_base64, BASE64_TEXTS, true);
     group(module, "fs_web_evt_", enabled && (events || abort || global_events || performance || messaging), EVENT_TEXTS, events);
     group(module, "fs_web_abort_", enabled && abort, ABORT_TEXTS, abort_public);
-    group(module, "fs_web_clone_", enabled && (options.web_clone || messaging), CLONE_TEXTS, options.web_clone);
+    group(module, "fs_web_clone_", enabled && (options.web_clone || messaging || crate::web_fetch::fetch(options,variant)), CLONE_TEXTS, options.web_clone);
     group(module, "fs_web_url_", enabled && (options.web_url || options.web_url_pattern), URL_TEXTS, options.web_url);
     group(module, "fs_web_pat_", enabled && options.web_url_pattern, PATTERN_TEXTS, true);
     if enabled && (options.web_url || options.web_url_pattern) && tarnik_ast::keep_body("fs_web_url_idna_data") && module.get_function("fs_web_url_idna_data").is_some() && !module.globals.contains_key("$fs_web_url_idna_configured") {
@@ -194,6 +194,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
         function.set_body(body);
     }
     crate::web_global::configure(module, options, variant, compact)?;
+    crate::web_fetch::configure(module, options, variant, compact)?;
     // The low-level whole-module backend can omit javascript::install; it
     // still uses the same clock contract. Shared runtimes already import it.
     if variant.is_none() && module.get_function("fs_web_evt_host_now").is_some()

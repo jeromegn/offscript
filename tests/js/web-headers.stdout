@@ -1,0 +1,38 @@
+sorted [["a","1, 2"],["empty",""],["set-cookie","a=1"],["set-cookie","b=2"],["z","z"]]
+get 1, 2
+cookie a=1, b=2
+cookies ["a=1","b=2"]
+absent true
+changed [["a","3, 4"],["empty",""],["set-cookie","a=1"],["set-cookie","b=2"]]
+keys ["a","empty","set-cookie","set-cookie"]
+values ["3, 4","","a=1","b=2"]
+has true
+clone [["a","3, 4"],["empty",""],["set-cookie","a=1"],["set-cookie","b=2"]]
+record [["a","2"],["b","null"],["c","undefined"]]
+empty true
+name "" TypeError
+name "a b" TypeError
+name ":x" TypeError
+name "é" TypeError
+name "\u0000" TypeError
+name "Ā" TypeError
+value TypeError
+value TypeError
+value TypeError
+value TypeError
+value TypeError
+byte ÿ
+trim value
+arity TypeError,TypeError,TypeError,TypeError,TypeError
+bad init TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+live foreach bbtrue,cctrue,ddtrue
+first {"value":["b","b"],"done":false}
+next {"value":["d","d"],"done":false}
+done true
+subclass true
+tag [object Headers]
+alias true
+lengths 0,2,1,1,0,1,2,1,0
+native true
+intrinsics ok
+prefix names [["s","3"],["set","1, 2"]]:[]
