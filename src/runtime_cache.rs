@@ -203,7 +203,13 @@ impl FileStore {
     pub(crate) fn write_with(&self, name: &str, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
         ensure!(self.access != Access::ReadOnly, "precompiled directory is read-only");
         ensure!(stored(name), "invalid stored name");
-        let temporary = format!(".{name}.{}.tmp", std::process::id());
+        // The final key can already approach NAME_MAX (source and TypeScript
+        // hint digests plus build/configuration tags). Do not append the PID
+        // to that whole name: an otherwise valid entry would silently fail to
+        // publish. Only the temporary basename is shortened; the final key,
+        // atomic rename and all record identity checks remain unchanged.
+        use sha2::Digest;
+        let temporary = format!(".{:x}.{}.tmp", sha2::Sha256::digest(name.as_bytes()), std::process::id());
         let fd = openat(
             &self.directory,
             &temporary,
@@ -358,6 +364,25 @@ impl Drop for MappedFile {
 #[cfg(test)]
 mod tests {
     use super::FileStore;
+
+    #[test]
+    fn maximum_length_keys_publish_and_replace_atomically() {
+        let root = std::env::current_dir().unwrap().join("target")
+            .join(format!("runtime-long-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let name = format!("unit-{}.wasm", "a".repeat(245));
+        assert_eq!(name.len(), 255);
+        store.write(&name, b"original").unwrap();
+        let held = store.bytes(&name, 1024).unwrap();
+        store.write(&name, b"replacement").unwrap();
+        assert_eq!(held.read().unwrap(), b"original");
+        assert_eq!(store.read(&name, 1024).unwrap(), b"replacement");
+        assert_eq!(std::fs::read_dir(root.join("runtimes")).unwrap().count(), 1);
+        drop(held);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn stored_bytes_survive_replacement_and_eviction() {

@@ -591,7 +591,8 @@ fn linked_typescript_hints_specialize_and_use_distinct_cached_units() {
         }
         for no_hints in order {
             let output = run(no_hints);
-            assert!(String::from_utf8_lossy(&output.stderr).contains("unit: loaded from the cache"));
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unit: loaded from the cache"),
+                "{}", String::from_utf8_lossy(&output.stderr));
             assert_eq!(success(output), "6 x1111\n");
         }
         let units = fs::read_dir(cache.join("runtimes")).unwrap().filter(|entry| {
@@ -610,6 +611,41 @@ fn linked_typescript_hints_specialize_and_use_distinct_cached_units() {
         assert!(stderr.contains("hinted_functions=0"), "{stderr}");
         assert!(String::from_utf8_lossy(&run(false).stderr).contains("unit: loaded from the cache"));
         fs::write(dir.0.join("numeric.ts"), source).unwrap();
+    }
+}
+
+#[test]
+fn linked_javascript_units_reload_without_compilation() {
+    let dir = Directory::new();
+    for extension in ["js", "mjs"] {
+        let cache = dir.0.join(format!("cache-{extension}"));
+        let name = format!("app.{extension}");
+        fs::write(dir.0.join(&name), "function next(x) { return x + 1; } console.log(next(2));\n").unwrap();
+        for warm in [false, true] {
+            let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+                .current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR", &cache)
+                .env("FERROSCRIPT_LOAD_CPU", "1").env("FERROSCRIPT_TIMINGS", "1")
+                .args(["run", &name]).output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            assert_eq!(success(output), "3\n");
+            assert_eq!(stderr.contains("unit: loaded from the cache"), warm, "{name}: {stderr}");
+            if warm {
+                assert!(!stderr.contains("Wasmtime compile"), "{name}: {stderr}");
+                assert!(!stderr.contains("[timings]   compile unit"), "{name}: {stderr}");
+            } else {
+                // A native-by-source hit bypasses the Wasm unit entirely.
+                // Remove just that shortcut, preserving the native-by-Wasm
+                // artifact, to prove the second visit restores the JS unit
+                // without either frontend or Wasmtime compilation.
+                for entry in fs::read_dir(cache.join("runtimes")).unwrap().flatten() {
+                    let file = entry.file_name().to_string_lossy().into_owned();
+                    if file.starts_with("unit-") && file.ends_with(".cwasm")
+                        && file.split('-').any(|part| part.len() == 65 && part.starts_with('s')) {
+                        fs::remove_file(entry.path()).unwrap();
+                    }
+                }
+            }
+        }
     }
 }
 
