@@ -1,0 +1,32 @@
+Symbol(x)
+a Symbol(Symbol.iterator) 1n null undefined { s: Symbol(p) } [ Symbol(q) ]
+Symbol(f) Symbol(g)
+[Object: null prototype] {}
+[Object: null prototype] { a: 1 }
+{ toString: [Function: toString] }
+-0 NaN Infinity -Infinity true false 12345678901234567890n
+{ raw: 'a\nb', quote: "it's fine", double: '"hello"' }
+{ x: [Getter], y: [Setter], z: [Getter/Setter] }
+{ a: 1, Symbol(key): 2 }
+[Function: named] [class Named] Thing { a: 1 }
+[ 1, 'two', null, undefined ] Uint8Array(3) [ 1, 2, 255 ] Int16Array(2) [ -1, 2 ]
+Map(1) { 'x' => 1 } Set(2) { 'x', 2 }
+1970-01-01T00:00:00.000Z Invalid Date /hello/gi
+[Number: 1] [Boolean: true] [String: 'hi'] [BigInt: 1n] [Symbol: Symbol(box)]
+Promise { 1 } Promise { <pending> }
+WeakMap { <items unknown> } WeakSet { <items unknown> } WeakRef {}
+{ a: { b: { c: [Object] } } }
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+Symbol(s) 2.5 3 4.25 9n NaN
+percent % styled text
+{ a: 1 } { b: 'two' }
+only %d
+unmatched %q 1
+123n 123 123n
+-0 0 0
+16 16 0
+prefix:rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr
+Promise { <rejected> Symbol(rejected) }
+Uint16Array(2) [ 0, 16368 ]
+Float64Array(1) [ 1 ]
+BigInt64Array(1) [ -1n ]

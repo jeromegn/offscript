@@ -4,11 +4,11 @@ apply 2
 call 3
 bound 4
 detached 5
-a 0 a,b
-b 1 a,b
+a 0 [ 'a', 'b' ]
+b 1 [ 'a', 'b' ]
 warn 6
 error 7
-dir
+'dir'
 table
 spread 8
 restored
@@ -23,7 +23,6 @@ default: 1
 Count for 'missing' does not exist
 Assertion failed: failed 10
 Assertion failed
-Trace: trace 11
 Timer 'missing' does not exist
 Timer 't' already exists
 function function

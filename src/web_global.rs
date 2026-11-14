@@ -77,6 +77,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     crate::web_builtins::group(module, "fs_web_perf_", !compact && performance(options, variant), PERFORMANCE_TEXTS, true);
     if module.get_function("fs_web_perf_text").is_some() {
         module.get_function_mut("fs_web_evt_default_clock").unwrap().set_body(vec![W::call("$fs_web_perf_event_clock")]);
+        module.get_function_mut("fs_console_now").unwrap().set_body(vec![W::call("$fs_web_perf_now")]);
     }
     crate::web_builtins::group(module, "fs_web_timer_", !compact && timers(options, variant), TIMER_TEXTS, true);
     if module.get_function("fs_web_timer_text").is_some() {
@@ -133,7 +134,7 @@ mod tests {
             store.gc(None).unwrap();
             eprintln!("web-global-events={setting:?}: empty live={}",store.gc_heap_allocated_bytes());
             if setting!=Some(false) {
-                for name in ["fs_web_global_target","fs_web_global_handlers", "fs_web_error_ctor", "fs_web_error_proto", "fs_web_error_rejection_ctor", "fs_web_error_rejection_proto", "fs_web_error_pending", "fs_web_error_tracker", "fs_web_task_head", "fs_web_task_tail", "fs_web_task_spare", "fs_web_perf_value", "fs_web_perf_ctor", "fs_web_perf_proto", "fs_web_perf_clock_hook", "fs_web_perf_origin", "fs_web_nav_value", "fs_web_nav_agent", "fs_web_msg_channel_ctor", "fs_web_msg_port_ctor", "fs_web_msg_event_ctor", "fs_web_msg_channel_proto", "fs_web_msg_port_proto", "fs_web_msg_event_proto", "fs_web_msg_brand", "fs_web_msg_type", "fs_web_msg_error_type", "fs_web_msg_empty"] {
+                for name in ["fs_console_counts", "fs_console_times", "fs_web_global_target","fs_web_global_handlers", "fs_web_error_ctor", "fs_web_error_proto", "fs_web_error_rejection_ctor", "fs_web_error_rejection_proto", "fs_web_error_pending", "fs_web_error_tracker", "fs_web_task_head", "fs_web_task_tail", "fs_web_task_spare", "fs_web_perf_value", "fs_web_perf_ctor", "fs_web_perf_proto", "fs_web_perf_clock_hook", "fs_web_perf_origin", "fs_web_nav_value", "fs_web_nav_agent", "fs_web_msg_channel_ctor", "fs_web_msg_port_ctor", "fs_web_msg_event_ctor", "fs_web_msg_channel_proto", "fs_web_msg_port_proto", "fs_web_msg_event_proto", "fs_web_msg_brand", "fs_web_msg_type", "fs_web_msg_error_type", "fs_web_msg_empty"] {
                     let value=runtime.get_global(&mut store,&format!("global/{name}")).unwrap().get(&mut store);
                     assert!(value.unwrap_anyref().is_none(),"{name} remains unmaterialized");
                 }

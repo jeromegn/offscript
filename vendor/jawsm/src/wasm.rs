@@ -43653,6 +43653,395 @@ pub fn generate_module() -> WatModule {
             fs_console_write(1, arguments);
         }
 
+        // Read a rope without flattening the complete backing string. Rope
+        // depth is already bounded by the string implementation (1024).
+        fn fs_ci_code(value:anyref,index:i32) -> i32 {
+            let current:anyref=value;let position:i32=index;
+            while ref_test!(current,String) {
+                let backing:anyref=(current as String).data;
+                if !ref_test!(backing,StringRope) {break;}
+                let pair:StringRope=backing as StringRope;let left_size:i32=fs_regex_string_length(pair.left);
+                if position<left_size {current=pair.left;}else{position-=left_size;current=pair.right;}
+            }
+            return fs_regex_string_code(current,position);
+        }
+        fn fs_ci_append(builder:RegexBuilder,value:anyref,start:i32,count:i32) {
+            if ref_test!(value,String) && ref_test!((value as String).data,StringRope) {
+                let i:i32=0;while i<count {fs_regex_builder_push(builder,fs_ci_code(value,start+i));i+=1;}return;
+            }
+            fs_regex_builder_append(builder,value,start,count);
+        }
+        fn fs_ci_clip(value: anyref) -> anyref {
+            if fs_regex_string_length(value)<=4096 {return ToString(value);}
+            let builder: RegexBuilder=fs_regex_builder(4096);
+            fs_ci_append(builder,value,0,4096);
+            fs_ci_append(builder,create_string_from_array("..."),0,3);
+            return fs_regex_builder_string(builder);
+        }
+        fn fs_ci_num(value: anyref) -> String { return NumberToString(value as Number,10); }
+        // Bounded, non-observing console inspector. All inputs to string
+        // operations below are primitives produced here, never user objects.
+        fn fs_ci_string(value: anyref) -> anyref {
+            if ref_test!(value, Symbol) {
+                let symbol: Symbol = value as Symbol;
+                let description: anyref = create_empty_string();
+                if !ref_test!(symbol.description, null) { description = fs_ci_clip(symbol.description); }
+                return add_strings(add_strings(create_string_from_array("Symbol("), description as String), create_string_from_array(")"));
+            }
+            if ref_test!(value, BigInt) { let digits: I32Array=(value as BigInt).digits; if len!(digits)>512 {return create_string_from_array("[BigInt]");} return add_strings(BigIntToString(value as BigInt, 10), create_string_from_array("n")); }
+            if ref_test!(value, Number) {
+                let number: f64 = (value as Number).value;
+                if number == 0.0 && (1.0 / number) < 0.0 { return create_string_from_array("-0"); }
+            }
+            if ref_test!(value,Number) {return NumberToString(value as Number,10);}
+            if !is_object(value) { return ToString(value); }
+            return create_string_from_array("[Object]");
+        }
+        fn fs_ci_quote(value: anyref) -> anyref {
+            let length: i32 = fs_regex_string_length(value);
+            let end: i32 = length;
+            if end > 4096 { end = 4096; }
+            let quote: i32 = 39;
+            let has_single: i32 = 0;
+            let has_double: i32 = 0;
+            let i: i32 = 0;
+            while i < end { let c: i32 = fs_ci_code(value, i); if c == 39 { has_single = 1; } if c == 34 { has_double = 1; } i += 1; }
+            if has_single && !has_double { quote = 34; }
+            let builder: RegexBuilder = fs_regex_builder(32);
+            fs_regex_builder_push(builder, quote);
+            i = 0;
+            while i < end {
+                let code: i32 = fs_ci_code(value, i);
+                if code == quote || code == 92 { fs_regex_builder_push(builder, 92); fs_regex_builder_push(builder, code); }
+                else if code == 10 { fs_ci_append(builder, create_string_from_array("\\n"), 0, 2); }
+                else if code == 13 { fs_ci_append(builder, create_string_from_array("\\r"), 0, 2); }
+                else if code == 9 { fs_ci_append(builder, create_string_from_array("\\t"), 0, 2); }
+                else if code < 32 || code == 127 || (code >= 55296 && code <= 57343) {
+                    // Keep valid pairs intact; escape lone surrogates.
+                    if code >= 55296 && code <= 56319 && i + 1 < end && fs_ci_code(value, i + 1) >= 56320 && fs_ci_code(value, i + 1) <= 57343 {
+                        fs_regex_builder_push(builder, code); i += 1; fs_regex_builder_push(builder, fs_ci_code(value, i));
+                    } else {
+                        fs_ci_append(builder, create_string_from_array("\\u"), 0, 2);
+                        let shift: i32 = 12;
+                        while shift >= 0 { let digit: i32 = (code >> shift) & 15; let hex: i32 = 48 + digit; if digit > 9 { hex = 87 + digit; } fs_regex_builder_push(builder, hex); shift -= 4; }
+                    }
+                } else { fs_regex_builder_push(builder, code); }
+                i += 1;
+            }
+            fs_regex_builder_push(builder, quote);
+            if end < length { fs_ci_append(builder, create_string_from_array("..."), 0, 3); }
+            return fs_regex_builder_string(builder);
+        }
+        fn fs_ci_name(value: anyref) -> anyref {
+            if !ref_test!(fs_proxy_record(value), null) { return create_empty_string(); }
+            // Observing a lazy name needs neither the function's full
+            // descriptor map nor its otherwise untouched prototype object.
+            if ref_test!(value,Function) && !ref_test!((value as Function).properties,PropertyMap) {
+                let initial:anyref=fs_function_initial_name(value as Function);
+                if ref_test!(initial,String)||ref_test!(initial,StaticString) {return fs_ci_clip(initial);}
+                return create_empty_string();
+            }
+            let property: Nullable<Property> = get_own_property(value, data!("name"));
+            if !ref_test!(property, null) {
+                let raw: anyref = (property as Property).value;
+                if ref_test!(raw, String) || ref_test!(raw, StaticString) { return fs_ci_clip(raw); }
+            }
+            return create_empty_string();
+        }
+        fn fs_ci_data(value: anyref, key: anyref) -> anyref {
+            let current: anyref = value;
+            let count: i32 = 0;
+            while !is_null_or_undefined(current) && count < 16 {
+                if !ref_test!(fs_proxy_record(current), null) { return null; }
+                let property: Nullable<Property> = get_own_property_str(current, key);
+                if !ref_test!(property, null) {
+                    let raw: anyref = (property as Property).value;
+                    if ref_test!(raw, AccessorMethod) { return null; }
+                    return raw;
+                }
+                current = get_own_prototype(current); count += 1;
+            }
+            return null;
+        }
+        fn fs_ci_key(value: anyref) -> anyref {
+            if ref_test!(value, Symbol) { return fs_ci_string(value); }
+            let length: i32 = fs_regex_string_length(value);
+            let identifier: i32 = length > 0 && length < 256;
+            let i: i32 = 0;
+            while i < length && identifier {
+                let c: i32 = fs_ci_code(value, i);
+                if !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36 || (i > 0 && c >= 48 && c <= 57)) { identifier = 0; }
+                i += 1;
+            }
+            if identifier { return ToString(value); }
+            return fs_ci_quote(value);
+        }
+        fn fs_ci_push(parts_value: anyref, text: anyref) -> anyref {
+            let parts: Array = parts_value as Array;
+            if parts.length >= 104 { return null; }
+            let at: i32 = parts.length; array_set_length(parts, at + 1);
+            let cells: AnyrefArray = fs_array_cells(parts); cells[at] = text;
+            return null;
+        }
+        fn fs_ci_join(prefix: anyref, parts_value: anyref, suffix: anyref) -> anyref {
+            let parts: Array = parts_value as Array;
+            let cells: AnyrefArray = fs_array_cells(parts);
+            let width: i32 = fs_regex_string_length(prefix) + fs_regex_string_length(suffix);
+            let multiline: i32 = 0;
+            let i: i32 = 0;
+            while i < parts.length {
+                width += fs_regex_string_length(cells[i]) + 2;
+                let j: i32 = 0;
+                while j < fs_regex_string_length(cells[i]) { if fs_ci_code(cells[i], j) == 10 { multiline = 1; } j += 1; }
+                i += 1;
+            }
+            if width > 80 { multiline = 1; }
+            let builder: RegexBuilder = fs_regex_builder(64);
+            fs_ci_append(builder, prefix, 0, fs_regex_string_length(prefix));
+            if parts.length > 0 { if multiline { fs_regex_builder_push(builder, 10); } else { fs_regex_builder_push(builder, 32); } }
+            i = 0;
+            while i < parts.length {
+                if i > 0 { fs_regex_builder_push(builder, 44); if multiline { fs_regex_builder_push(builder, 10); } else { fs_regex_builder_push(builder, 32); } }
+                if multiline { fs_ci_append(builder, create_string_from_array("  "), 0, 2); }
+                let text: anyref = cells[i];
+                let j: i32 = 0;
+                while j < fs_regex_string_length(text) {
+                    let c: i32 = fs_ci_code(text, j); fs_regex_builder_push(builder, c);
+                    if multiline && c == 10 { fs_ci_append(builder, create_string_from_array("  "), 0, 2); }
+                    j += 1;
+                }
+                i += 1;
+            }
+            if parts.length > 0 { if multiline { fs_regex_builder_push(builder, 10); } else { fs_regex_builder_push(builder, 32); } }
+            fs_ci_append(builder, suffix, 0, fs_regex_string_length(suffix));
+            return fs_regex_builder_string(builder);
+        }
+        fn fs_ci_property(property_value: anyref, context: anyref, depth: anyref) -> anyref {
+            return fs_ci_raw((property_value as Property).value,context,depth);
+        }
+        fn fs_ci_raw(raw_value:anyref,context:anyref,depth:anyref) -> anyref {
+            if ref_test!(raw_value, AccessorMethod) {
+                let accessor: AccessorMethod = raw_value as AccessorMethod;
+                if !ref_test!(accessor.get, null) && !ref_test!(accessor.set, null) { return create_string_from_array("[Getter/Setter]"); }
+                if !ref_test!(accessor.get, null) { return create_string_from_array("[Getter]"); }
+                return create_string_from_array("[Setter]");
+            }
+            return fs_ci_inspect(raw_value, context, depth);
+        }
+        fn fs_ci_properties(value: anyref, context: anyref, depth: anyref) -> anyref {
+            let parts: Array = create_array(0);
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(value);
+            if ref_test!(maybe_map, null) { return parts; }
+            let map: PropertyMap = maybe_map as PropertyMap;
+            let i: i32 = 0;
+            let total: i32 = map.size;
+            let context_slots: AnyrefArray = context as AnyrefArray;
+            let is_array:i32=ref_test!(value,Array);let is_error_value:i32=fs_is_error(value);
+            while i < total && i < 1024 && parts.length < 100 && (context_slots[0] as i31ref as i32) > 0 {
+                let flags: i32 = 0;
+                let raw: anyref = null;
+                let key: i32 = 0;
+                if !ref_test!(map.shape, null) {
+                    let shape: PropertyShape = map.shape as PropertyShape;
+                    let keys: I32Array = shape.keys; key = keys[i]; flags = fs_shape_flags(shape, i);
+                    let values: PropertyValuesArray = map.values; raw = values[i];
+                } else {
+                    let entries: PropertyEntriesArray = map.entries;
+                    if !ref_test!(entries[i], null) { let property: Property = entries[i] as Property; key = property.key; flags = property.flags; raw = property.value; }
+                }
+                if key != 0 && flags & PROPERTY_ENUMERABLE != 0 {
+                    let name: anyref=null;if key>0 {name=fs_data_name(key);}else{name=get_property_name(map,key);}
+                    let omit:i32=0;
+                    if is_array && fs_regex_string_length(name)<=10 {if fs_array_index_key(ToString(name))>=0 as i64 {omit=1;}}
+                    if is_error_value && fs_regex_string_length(name)==5 && fs_string_equals_memory(ToString(name),data!("stack")) && (ref_test!(raw,String)||ref_test!(raw,StaticString)) {omit=1;}
+                    if omit {i+=1;continue;}
+                    let text: String = add_strings(add_strings(fs_ci_key(name) as String, create_string_from_array(": ")), fs_ci_raw(raw,context,depth) as String);
+                    fs_ci_push(parts,text);
+                }
+                i += 1;
+            }
+            if i < total { fs_ci_push(parts,add_strings(add_strings(create_string_from_array("... "), fs_ci_num(new_number((total-i) as f64))),create_string_from_array(" more items"))); }
+            let cold_value: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(cold_value, null) {
+                let cold: Interner = cold_value as Interner;
+                let own_symbols: SymPropertyEntriesArray = cold.sym_entries;
+                i = 0;
+                while i < cold.sym_size && i < 100 && parts.length < 100 {
+                    if !ref_test!(own_symbols[i], null) {
+                        let entry: SymPropertyMapEntry = own_symbols[i] as SymPropertyMapEntry;
+                        if entry.value.flags & PROPERTY_ENUMERABLE != 0 {
+                            fs_ci_push(parts,add_strings(add_strings(fs_ci_key(entry.key) as String,create_string_from_array(": ")),fs_ci_property(entry.value,context,depth) as String));
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            return parts;
+        }
+        fn fs_ci_inspect(value: anyref, context_value: anyref, depth_value: anyref) -> anyref {
+            let context: AnyrefArray = context_value as AnyrefArray;
+            let budget: i32 = context[0] as i31ref as i32;
+            if budget <= 0 { return create_string_from_array("[Truncated]"); }
+            context[0] = (budget - 1) as i31ref;
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return fs_ci_quote(value); }
+            if !is_object(value) { return fs_ci_string(value); }
+            if !ref_test!(fs_proxy_record(value), null) { return create_string_from_array("Proxy {}"); }
+            if ref_test!(value, Function) {
+                let function_name: String = ToString(fs_ci_name(value));
+                // Classes already own a materialized readonly prototype.
+                let prototype_property:Nullable<Property>=null;
+                if ref_test!((value as Function).properties,PropertyMap) {prototype_property=get_own_property(value,data!("prototype"));}
+                if !ref_test!(prototype_property,null) && (prototype_property as Property).flags&PROPERTY_WRITABLE==0 { return add_strings(add_strings(create_string_from_array("[class "),function_name),create_string_from_array("]")); }
+                if function_name.length == 0 { return create_string_from_array("[Function (anonymous)]"); }
+                return add_strings(add_strings(create_string_from_array("[Function: "), function_name), create_string_from_array("]"));
+            }
+            let depth: i32 = depth_value as i31ref as i32;
+            let path: Array = context[1] as Array;
+            let paths: AnyrefArray = fs_array_cells(path);
+            let i: i32 = 0;
+            while i < path.length { if is_true(strict_equal(paths[i],value)) { return create_string_from_array("[Circular]"); } i += 1; }
+            if depth < 0 { if ref_test!(value, Array) { return create_string_from_array("[Array]"); } return create_string_from_array("[Object]"); }
+            let position: i32 = path.length; array_set_length(path,position+1); paths = fs_array_cells(path); paths[position] = value;
+            let child_depth: anyref = (depth-1) as i31ref;
+            let prefix: String = create_string_from_array("{");
+            let suffix: String = create_string_from_array("}");
+            let parts: anyref = null;
+            let result: anyref = null;
+            if ref_test!(value, Array) {
+                let array: Array = value as Array;
+                let items: Array = create_array(0); parts = items;
+                prefix = create_string_from_array("["); suffix = create_string_from_array("]");
+                i = 0;
+                while i < array.length && i < 100 {
+                    let property: Nullable<Property>=null;
+                    if !ref_test!(array.properties,null) {let key:String=fs_ci_num(new_number(i as f64));property=get_own_property_str(value,key);}
+                    if !ref_test!(property,null) { fs_ci_push(items,fs_ci_property(property,context,child_depth)); }
+                    else if is_array_element_available(array,i) { fs_ci_push(items,fs_ci_inspect(fs_array_cell(array,i),context,child_depth)); }
+                    else { fs_ci_push(items,create_string_from_array("<1 empty item>")); }
+                    i += 1;
+                }
+                if i < array.length { fs_ci_push(items,add_strings(add_strings(create_string_from_array("... "),fs_ci_num(new_number((array.length-i) as f64))),create_string_from_array(" more items"))); }
+                let extras:Array=fs_ci_properties(value,context,child_depth) as Array;let extra_cells:AnyrefArray=fs_array_cells(extras);i=0;while i<extras.length && items.length<100 {fs_ci_push(items,extra_cells[i]);i+=1;}
+            } else if ref_test!(value, Object) {
+                let object: Object = value as Object;
+                let inner: anyref = object.value;
+                if ref_test!(inner, RegExpRecord) {
+                    let regexp: RegExpRecord = inner as RegExpRecord;
+                    result = add_strings(add_strings(add_strings(create_string_from_array("/"),ToString(fs_ci_clip(regexp.source))),create_string_from_array("/")),ToString(regexp.flags));
+                } else if ref_test!(inner, DateRecord) {
+                    let time: f64 = (inner as DateRecord).time_value.value;
+                    if time != time { result = create_string_from_array("Invalid Date"); } else { result = fs_date_format(time,0); }
+                } else if ref_test!(inner, WeakCollection) {
+                    if (inner as WeakCollection).kind == 3 { result = create_string_from_array("WeakMap { <items unknown> }"); }
+                    else { result = create_string_from_array("WeakSet { <items unknown> }"); }
+                } else if ref_test!(inner, CollectionTable) {
+                    let table: CollectionTable = inner as CollectionTable;
+                    let items: Array = create_array(0); parts = items;
+                    prefix = create_string_from_array("Map(");
+                    if table.flags & 1 != 0 { prefix = create_string_from_array("Set("); }
+                    prefix = add_strings(add_strings(prefix,fs_ci_num(new_number(table.size as f64))),create_string_from_array(") {"));
+                    let entries: AnyrefArray = table.entries;
+                    let stride: i32=2-(table.flags&1);
+                    i = table.first;
+                    while i < table.used && i < table.first + 1024 && items.length < 100 {
+                        if !is_empty(entries[i*stride]) {
+                            let item: String = fs_ci_inspect(entries[i*stride],context,child_depth) as String;
+                            if table.flags & 1 == 0 { item = add_strings(add_strings(item,create_string_from_array(" => ")),fs_ci_inspect(entries[i*stride+1],context,child_depth) as String); }
+                            fs_ci_push(items,item);
+                        }
+                        i += 1;
+                    }
+                    if items.length < table.size { fs_ci_push(items,create_string_from_array("... more items")); }
+                } else if ref_test!(inner, ArrayBufferRecord) {
+                    let buffer: ArrayBufferRecord = inner as ArrayBufferRecord;
+                    let items: Array = create_array(0); parts = items;
+                    prefix = create_string_from_array("ArrayBuffer {");
+                    if ref_test!(buffer.storage,ExternalBytes) {result=create_string_from_array("ArrayBuffer { <external> }");parts=null;}
+                    else {fs_ci_push(items,add_strings(create_string_from_array("byteLength: "),fs_ci_num(new_number(fs_buffer_byte_length(buffer) as f64))));}
+                } else if fs_is_uint8array(value) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(value);
+                    let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                    if ref_test!(buffer.storage, ExternalBytes) { result = create_string_from_array("TypedArray { <external> }"); }
+                    else {
+                        let size: i32 = fs_uint8array_length(view); if size < 0 { size = 0; }
+                        let view_name: String = ToString(fs_ci_name(fs_typedarray_constructor_for_kind(fs_typedarray_kind(view))));
+                        prefix = add_strings(add_strings(add_strings(view_name,create_string_from_array("(")),fs_ci_num(new_number(size as f64))),create_string_from_array(") [")); suffix = create_string_from_array("]");
+                        let items: Array = create_array(0); parts = items;
+                        // A cross-width view must not normalize the complete
+                        // backing array merely to print its first 100 values.
+                        let view_width:i32=fs_uint8array_element_size(view);
+                        i=0;while i<size && i<100 {
+                            let view_element:anyref=null;
+                            if buffer.detached==2 {view_element=fs_shared_get_index(view,i as f64);}
+                            else {
+                                let view_bits:i64=0 as i64;let byte_index:i32=0;
+                                while byte_index<view_width {
+                                    view_bits=view_bits|((fs_storage_byte(buffer.storage,view.byte_offset+i*view_width+byte_index) as i64)<<((byte_index*8) as i64));byte_index+=1;
+                                }
+                                if view.length_tracking&768!=0 {view_element=fs_bigint_from_64_bits(view_bits,view.length_tracking&2!=0);}
+                                else {view_element=new_number(fs_typedarray_bits_number(view_bits,view.length_tracking));}
+                            }
+                            fs_ci_push(items,fs_ci_inspect(view_element,context,child_depth));i+=1;
+                        }
+                        if i < size { fs_ci_push(items,add_strings(add_strings(create_string_from_array("... "),fs_ci_num(new_number((size-i) as f64))),create_string_from_array(" more items"))); }
+                    }
+                } else if ref_test!(inner, Number) || ref_test!(inner, String) || ref_test!(inner, StaticString) || is_boolean(inner) || ref_test!(inner, BigInt) || ref_test!(inner, Symbol) {
+                    let kind: String = create_string_from_array("String");
+                    if ref_test!(inner,Number) { kind=create_string_from_array("Number"); } if is_boolean(inner) { kind=create_string_from_array("Boolean"); } if ref_test!(inner,BigInt) { kind=create_string_from_array("BigInt"); } if ref_test!(inner,Symbol) { kind=create_string_from_array("Symbol"); }
+                    let primitive:anyref=null;
+                    if ref_test!(inner,String) || ref_test!(inner,StaticString) {primitive=fs_ci_quote(inner);}else{primitive=fs_ci_string(inner);}
+                    result=add_strings(add_strings(add_strings(add_strings(create_string_from_array("["),kind),create_string_from_array(": ")),primitive as String),create_string_from_array("]"));
+                } else if ref_test!(inner, PromiseRecord) {
+                    let promise: PromiseRecord = inner as PromiseRecord;
+                    let state: i32 = promise.state & 3;
+                    if state == 0 { result = create_string_from_array("Promise { <pending> }"); }
+                    else { let text: String = fs_ci_inspect(promise.result,context,child_depth) as String; if state == 2 { text=add_strings(create_string_from_array("<rejected> "),text); } result=add_strings(add_strings(create_string_from_array("Promise { "),text),create_string_from_array(" }")); }
+                } else if fs_is_error(value) {
+                    let error_name: anyref = fs_ci_data(value,create_string_from_array("name"));
+                    if !ref_test!(error_name,String) && !ref_test!(error_name,StaticString) { error_name=create_string_from_array("Error"); }
+                    let message: anyref = fs_ci_data(value,create_string_from_array("message"));
+                    result=ToString(fs_ci_clip(error_name));
+                    if ref_test!(message,String) || ref_test!(message,StaticString) { if fs_regex_string_length(message)>0 { result=add_strings(add_strings(result as String,create_string_from_array(": ")),ToString(fs_ci_clip(message))); } }
+                    if ref_test!(inner,ErrorStack) {
+                        let stack: ErrorStack = inner as ErrorStack;
+                        if ref_test!(stack.text,String) || ref_test!(stack.text,StaticString) { result=fs_ci_clip(stack.text); }
+                        else {let lines: anyref = fs_stack_frames_text(stack.chain);if ref_test!(lines,String) { result=add_strings(result as String,lines as String); }}
+                    }
+                    let own_stack:Nullable<Property>=get_own_property(value,data!("stack"));
+                    if !ref_test!(own_stack,null) {let raw_stack:anyref=(own_stack as Property).value;if ref_test!(raw_stack,String)||ref_test!(raw_stack,StaticString) {result=fs_ci_clip(raw_stack);}}
+                    let extras: Array = fs_ci_properties(value,context,child_depth) as Array;
+                    let cause: Nullable<Property> = get_own_property(value,data!("cause"));
+                    if !ref_test!(cause,null) && (cause as Property).flags&PROPERTY_ENUMERABLE==0 { fs_ci_push(extras,add_strings(create_string_from_array("[cause]: "),fs_ci_property(cause,context,child_depth) as String)); }
+                    if extras.length>0 { result=add_strings(add_strings(result as String,create_string_from_array(" ")),fs_ci_join(create_string_from_array("{"),extras,create_string_from_array("}")) as String); }
+                }
+                if ref_test!(parts,null) && ref_test!(result,null) {
+                    parts=fs_ci_properties(value,context,child_depth);
+                    if is_null_or_undefined(object.own_prototype) { prefix=create_string_from_array("[Object: null prototype] {"); }
+                    else {
+                        let constructor: anyref = fs_ci_data(object.own_prototype,create_string_from_array("constructor"));
+                        if ref_test!(constructor,Function) {
+                            let class_name: String = ToString(fs_ci_name(constructor));
+                            if class_name.length>0 && !fs_string_equals_memory(class_name,data!("Object")) { prefix=add_strings(class_name,create_string_from_array(" {")); }
+                        }
+                    }
+                }
+            } else if ref_test!(value,Promise) { result=create_string_from_array("Promise {}"); } else { parts=fs_ci_properties(value,context,child_depth); }
+            if ref_test!(result,null) { result=fs_ci_join(prefix,parts,suffix); }
+            paths=fs_array_cells(path); paths[position]=null; array_set_length(path,position);
+            return result;
+        }
+        fn fs_console_inspect(value: anyref) -> anyref {
+            // Primitive diagnostics need no traversal/path allocation.
+            if ref_test!(value,String)||ref_test!(value,StaticString) {return fs_ci_quote(value);}
+            if !is_object(value) {return fs_ci_string(value);}
+            // A fixed node budget bounds the aggregate of intermediate strings
+            // too. No roots survive a completed call.
+            let nodes: i31ref = 512 as i31ref;
+            let context: AnyrefArray = [nodes,create_array(0)];
+            let level: i31ref = 2 as i31ref;
+            return fs_ci_inspect(value,context,level);
+        }
+
         // Whether `value` is the intrinsic console.log.
         fn fs_is_console_log(value: anyref) -> i32 {
             if !ref_test!(value, Function) || ref_test!(fs_console_log, null) { return 0; }
@@ -43708,18 +44097,281 @@ pub fn generate_module() -> WatModule {
 
         // Console output on `fd` (1 stdout, 2 stderr), indented two spaces
         // per open console.group.
-        fn fs_console_write(fd: i32, arguments: JSArgs) {
-            if fs_console_indent == 0 {
-                fs_write_values(fd, arguments);
-                return;
+        fn fs_console_format(arguments_value: anyref) -> anyref {
+            let arguments: JSArgs = arguments_value as JSArgs;
+            if len!(arguments)<2 || len!(arguments)>1024 { return arguments; }
+            let first: anyref = arguments[0];
+            if !ref_test!(first,String) && !ref_test!(first,StaticString) { return arguments; }
+            let size: i32 = fs_regex_string_length(first);
+            if size>65536 { return arguments; }
+            let found: i32 = 0; let i: i32 = 0;
+            while i+1<size { if fs_ci_code(first,i)==37 { found=1; break; } i+=1; }
+            if !found { return arguments; }
+            let builder: RegexBuilder = fs_regex_builder(64);
+            let argument: i32 = 1; i=0;
+            while i<size {
+                let c: i32 = fs_ci_code(first,i);
+                if c==37 && i+1<size {
+                    let code: i32 = fs_ci_code(first,i+1);
+                    if code==37 { fs_regex_builder_push(builder,37); i+=2; continue; }
+                    if argument<len!(arguments) && (code==115 || code==100 || code==105 || code==102 || code==111 || code==79 || code==99) {
+                        let value: anyref = arguments[argument]; argument+=1; i+=2;
+                        let text: anyref = create_empty_string();
+                        if code==115 {if ref_test!(value,String)||ref_test!(value,StaticString) {text=value;} else if is_object(value) { text=fs_console_inspect(value); } else { text=fs_ci_string(value); }}
+                        if code==111 || code==79 { text=fs_console_inspect(value); }
+                        if code==100 || code==105 || code==102 {
+                            text=create_string_from_array("NaN");
+                            if ref_test!(value,BigInt) && code!=102 { text=fs_ci_string(value); }
+                            else if !ref_test!(value,Symbol) && !is_object(value) && !((ref_test!(value,String)||ref_test!(value,StaticString)) && fs_regex_string_length(value)>65536) {
+                                let number: anyref = null;
+                                if code==100 { number=ToNumber(value); }
+                                else {
+                                    let primitive: anyref = fs_ci_string(value);
+                                    if ref_test!(value,Number) {primitive=NumberToString(value as Number,10);}
+                                    if code==105 { number=Global_parseInt(global_scope as Scope,null,create_arguments_1(primitive),null); }
+                                    else { number=Global_parseFloat(global_scope as Scope,null,create_arguments_1(primitive),null); }
+                                }
+                                text=fs_ci_string(number);
+                            }
+                        }
+                        let take: i32=fs_regex_string_length(text);if take>65536-builder.length {take=65536-builder.length;}
+                        fs_ci_append(builder,text,0,take);
+                        if builder.length>=65536 {fs_ci_append(builder,create_string_from_array("[Truncated]"),0,11);break;}
+                        continue;
+                    }
+                }
+                fs_regex_builder_push(builder,c); i+=1;
             }
-            // The separator after the first value supplies the last space.
-            let len: i32 = len!(arguments);
-            let indented: JSArgs = [null; len + 1];
-            let spaces: StringBytes = [32; fs_console_indent * 2 - 1];
-            indented[0] = create_string_from_array(spaces);
-            array_copy(JSArgs, JSArgs, indented, 1, arguments, 0, len);
-            fs_write_values(fd, indented);
+            let output: JSArgs = [null;1+len!(arguments)-argument];
+            output[0]=fs_regex_builder_string(builder);
+            if argument<len!(arguments) { array_copy(JSArgs,JSArgs,output,1,arguments,argument,len!(arguments)-argument); }
+            return output;
+        }
+
+        fn fs_console_write(fd: i32, arguments: JSArgs) {
+            if len!(arguments)>1 { arguments=fs_console_format(arguments) as JSArgs; }
+            fs_console_values(fd,arguments);
+        }
+
+        static mut fs_console_counts: anyref = null;
+        static mut fs_console_times: anyref = null;
+        fn fs_console_now() -> f64 {
+            if fs_shared_host_ready() {let time:f64=(fs_shared_host_call(9,null,0 as i64,0 as i64,0.0) as f64)/1000.0;return floor!(time)/1000.0;}
+            return 0.0;
+        }
+        fn fs_console_label(value: anyref) -> anyref {
+            if ref_test!(value,null) { return create_string_from_array("default"); }
+            if ref_test!(value,Symbol) || ref_test!(value,BigInt) { return fs_ci_string(value); }
+            if is_object(value) { return create_string_from_array("[Object]"); }
+            return ToString(value);
+        }
+        fn fs_console_trace_text() -> anyref {
+            let base: i32 = free_memory_offset;
+            let count: i32 = fs_tier0_activations(base,20);
+            free_memory_offset=base+count*12;
+            let chain: i32 = host_stack_capture(20,0,base,count);
+            free_memory_offset=base;
+            let text: anyref = fs_stack_frames_text(chain);
+            if ref_test!(text,null) { return create_string_from_array("\n    at <console.trace>"); }
+            return text;
+        }
+        fn Console_dir(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let nodes: i31ref = 512 as i31ref;
+            let context: AnyrefArray = [nodes,create_array(0)];
+            let depth: i32 = 2;
+            let options: anyref = second_argument_or_null(arguments);
+            if is_object(options) {
+                let option: anyref = fs_ci_data(options,create_string_from_array("depth"));
+                if ref_test!(option,Number) {let requested_depth:f64=(option as Number).value;if requested_depth==requested_depth {if requested_depth>8.0 {depth=8;}else if requested_depth<0.0 {depth=0;}else{depth=requested_depth as i32;}}}
+            }
+            let level: i31ref = depth as i31ref;
+            let text: anyref = fs_ci_inspect(first_argument_or_null(arguments),context,level);
+            fs_console_write(1,create_arguments_1(text));
+            return null;
+        }
+        fn Console_extra(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let scope_entries: EntriesArray = scope.entries;
+            let kind: i32 = scope_entries[0] as i31ref as i32;
+            if kind==7 { fs_console_indent=0; return null; }
+            if kind==0 || kind==1 {
+                if kind==1 && cast_ref_to_i32_bool(first_argument_or_null(arguments)) { return null; }
+                let start: i32 = 0; if kind==1 {start=1;}
+                let amount: i32 = len!(arguments)-start; if amount<0 {amount=0;}
+                let args: JSArgs = [null;amount]; if amount>0 {array_copy(JSArgs,JSArgs,args,0,arguments,start,amount);}
+                args=fs_console_format(args) as JSArgs;
+                let prefix:anyref=create_string_from_array("Trace:");
+                if kind==1 {prefix=create_string_from_array("Assertion failed");if amount>0 {prefix=create_string_from_array("Assertion failed:");}}
+                let output:JSArgs=[null;len!(args)+1];output[0]=prefix;
+                if len!(args)>0 {array_copy(JSArgs,JSArgs,output,1,args,0,len!(args));}
+                fs_console_write(2,output);
+                if kind==0 {
+                    let stack:anyref=fs_console_trace_text();
+                    // Stack lines already begin with LF. Stream separately,
+                    // avoiding a copy of arbitrarily long message strings.
+                    let lines:anyref=String_substring(global_scope as Scope,stack,create_arguments_1(new_number(1.0)),null);
+                    fs_console_write(2,create_arguments_1(lines));
+                }
+                return null;
+            }
+            let label: String = fs_console_label(first_argument_or_null(arguments)) as String;
+            if label.length>256 {label=fs_ci_clip(label) as String; if label.length>256 {fs_console_write(2,create_arguments_1(create_string_from_array("Console label limit reached")));return null;}}
+            let state: anyref = fs_console_counts;
+            if kind>=4 {state=fs_console_times;}
+            if ref_test!(state,null) {
+                if kind==3 || kind==5 || kind==6 {state=null;}
+                else {state=fs_new_object(global_object_prototype,fs_collection_table(0));if kind>=4 {fs_console_times=state;}else{fs_console_counts=state;}}
+            }
+            let previous: anyref = null; let exists: i32 = 0;
+            if !ref_test!(state,null) {
+                let table: CollectionTable = (state as Object).value as CollectionTable;
+                let at: i32 = fs_collection_find(table,label,fs_collection_hash(label));
+                if at>=0 {let values: AnyrefArray=table.entries;previous=values[at*2+1];exists=1;}
+            }
+            if kind==3 || kind==5 || kind==6 || (kind==4 && exists) {
+                if !exists || kind==4 {
+                    let prefix: String=create_string_from_array("Timer '");if kind==3 {prefix=create_string_from_array("Count for '");}
+                    let suffix: String=create_string_from_array("' does not exist");if kind==4 {suffix=create_string_from_array("' already exists");}
+                    fs_console_write(2,create_arguments_1(add_strings(add_strings(prefix,label),suffix)));return null;
+                }
+            }
+            if !ref_test!(state,null) {
+                let owner: Object=state as Object;
+                let table: CollectionTable=owner.value as CollectionTable;
+                if !exists && table.size>=1024 {fs_console_write(2,create_arguments_1(create_string_from_array("Console state limit reached")));return null;}
+                if kind==2 || kind==3 {
+                    let count: f64=0.0; if kind==2 {count=1.0;if exists {count=(previous as Number).value+1.0;}}
+                    fs_collection_put(owner,table,label,new_number(count));
+                    if kind==2 {fs_console_write(1,create_arguments_1(add_strings(add_strings(label,create_string_from_array(": ")),NumberToString(new_number(count),10))));}
+                    return null;
+                }
+                let now: f64=0.0;
+                try {now=fs_console_now();} catch(JSException,ignored:anyref) {fs_console_write(2,create_arguments_1(create_string_from_array("Console clock unavailable")));return null;}
+                if kind==4 {fs_collection_put(owner,table,label,new_number(now));return null;}
+                let elapsed: f64=now-(previous as Number).value;
+                if elapsed<0.0 {elapsed=0.0;}
+                // Stable millisecond unit, three decimal places at most.
+                elapsed=elapsed*1000.0+0.5;elapsed=floor!(elapsed)/1000.0;
+                let text: String=add_strings(add_strings(add_strings(label,create_string_from_array(": ")),NumberToString(new_number(elapsed),10)),create_string_from_array("ms"));
+                let extra: i32=0;if kind==5 && len!(arguments)>1 {extra=len!(arguments)-1;}
+                let output: JSArgs=[null;extra+1];output[0]=text;
+                if extra>0 {array_copy(JSArgs,JSArgs,output,1,arguments,1,extra);}
+                if kind==6 {fs_collection_remove(owner,table,label);if (owner.value as CollectionTable).size==0 {fs_console_times=null;}}
+                // Printer receives an already formed timer label, not a Logger format.
+                fs_console_values(1,output);
+            }
+            return null;
+        }
+
+        fn fs_ci_own(value: anyref, key: anyref) -> anyref {
+            if !ref_test!(fs_proxy_record(value),null) {return null;}
+            let property: Nullable<Property>=get_own_property_str(value,key);
+            if !ref_test!(property,null) {return property;}
+            if ref_test!(value,Array) && ref_test!(key,String) {
+                let index:i64=fs_array_index_key(key as String);
+                if index>=0 as i64 && index<2147483647 as i64 {
+                    if is_array_element_available(value as Array,index as i32) {return Property {value:fs_array_cell(value as Array,index as i32),flags:7,key:0};}
+                }
+            }
+            return null;
+        }
+        fn fs_ci_keys(value: anyref) -> anyref {
+            let keys_out:Array=create_array(0);
+            if !ref_test!(fs_proxy_record(value),null) {return keys_out;}
+            if ref_test!(value,Array) {
+                let array:Array=value as Array;let index:i32=0;
+                while index<array.length && index<100 {fs_ci_push(keys_out,NumberToString(new_number(index as f64),10));index+=1;}
+                return keys_out;
+            }
+            let maybe_map:Nullable<PropertyMap>=fs_existing_propertymap(value);
+            if ref_test!(maybe_map,null) {return keys_out;}
+            let map:PropertyMap=maybe_map as PropertyMap;let index:i32=0;
+            while index<map.size && index<1024 && keys_out.length<100 {
+                let key:i32=0;let flags:i32=0;
+                if !ref_test!(map.shape,null) {let shape:PropertyShape=map.shape as PropertyShape;let shape_keys:I32Array=shape.keys;key=shape_keys[index];flags=fs_shape_flags(shape,index);}
+                else {let entries:PropertyEntriesArray=map.entries;if !ref_test!(entries[index],null) {let property:Property=entries[index] as Property;key=property.key;flags=property.flags;}}
+                if key!=0 && flags&PROPERTY_ENUMERABLE!=0 {let name:anyref=null;if key>0 {name=fs_data_name(key);}else{name=get_property_name(map,key);}if fs_regex_string_length(name)<=4096 {fs_ci_push(keys_out,name);}}
+                index+=1;
+            }
+            return keys_out;
+        }
+        fn fs_console_table_line(widths_value:anyref, cells_value:anyref, mode_value:anyref) -> anyref {
+            let widths:I32Array=widths_value as I32Array;
+            let mode:i32=mode_value as i31ref as i32;
+            let cells:AnyrefArray=fs_empty_array_elements;
+            if mode==0 {cells=fs_array_cells(cells_value as Array);}
+            let builder:RegexBuilder=fs_regex_builder(128);
+            let left:i32=9474;let middle:i32=9474;let right:i32=9474;
+            if mode==1 {left=9484;middle=9516;right=9488;}
+            if mode==2 {left=9500;middle=9532;right=9508;}
+            if mode==3 {left=9492;middle=9524;right=9496;}
+            fs_regex_builder_push(builder,left);
+            let i:i32=0;
+            while i<len!(widths) {
+                if i>0 {fs_regex_builder_push(builder,middle);}
+                if mode!=0 {let j:i32=0;while j<widths[i]+2 {fs_regex_builder_push(builder,9472);j+=1;}}
+                else {
+                    let text:anyref=cells[i];fs_regex_builder_push(builder,32);fs_ci_append(builder,text,0,fs_regex_string_length(text));
+                    let j:i32=fs_regex_string_length(text);while j<widths[i]+1 {fs_regex_builder_push(builder,32);j+=1;}
+                }
+                i+=1;
+            }
+            fs_regex_builder_push(builder,right);fs_console_write(1,create_arguments_1(fs_regex_builder_string(builder)));return null;
+        }
+        fn Console_table(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref) -> anyref {
+            let value:anyref=first_argument_or_null(arguments);
+            if !is_object(value) || !ref_test!(fs_proxy_record(value),null) {fs_console_write(1,create_arguments_1(value));return null;}
+            let row_keys:Array=fs_ci_keys(value) as Array;let rows:Array=create_array(0);let columns:Array=create_array(0);
+            let requested:anyref=second_argument_or_null(arguments);let fixed:i32=ref_test!(requested,Array);
+            if fixed {
+                let list:Array=requested as Array;let i:i32=0;
+                while i<list.length && i<20 {let key:String=NumberToString(new_number(i as f64),10);let property:anyref=fs_ci_own(list,key);if !ref_test!(property,null) {let raw:anyref=(property as Property).value;if ref_test!(raw,String) || ref_test!(raw,StaticString) {fs_ci_push(columns,raw);}}i+=1;}
+            }
+            let values_column:i32=0;let row_key_cells:AnyrefArray=fs_array_cells(row_keys);let i:i32=0;
+            while i<row_keys.length {
+                let property:anyref=fs_ci_own(value,row_key_cells[i]);let row:anyref=null;
+                if !ref_test!(property,null) {row=(property as Property).value;if ref_test!(row,AccessorMethod) {row=create_string_from_array("[Accessor]");}}
+                fs_ci_push(rows,row);
+                if is_object(row) && ref_test!(fs_proxy_record(row),null) && !ref_test!(row,Function) {
+                    if !fixed {
+                        let names:Array=fs_ci_keys(row) as Array;let names_cells:AnyrefArray=fs_array_cells(names);let j:i32=0;
+                        while j<names.length && columns.length<20 {
+                            let name:anyref=names_cells[j];let present:i32=0;let k:i32=0;let column_cells:AnyrefArray=fs_array_cells(columns);
+                            while k<columns.length {if fs_string_equals(ToString(column_cells[k]),ToString(name)) {present=1;}k+=1;}
+                            if !present {fs_ci_push(columns,name);}j+=1;
+                        }
+                    }
+                } else {values_column=1;}
+                i+=1;
+            }
+            let header:Array=create_array(0);fs_ci_push(header,create_string_from_array("(index)"));
+            let column_cells:AnyrefArray=fs_array_cells(columns);i=0;while i<columns.length {fs_ci_push(header,fs_ci_clip(column_cells[i]));i+=1;}
+            if values_column {fs_ci_push(header,create_string_from_array("Values"));}
+            let widths:I32Array=[0;header.length];let header_cells:AnyrefArray=fs_array_cells(header);i=0;
+            while i<header.length {widths[i]=fs_regex_string_length(header_cells[i]);if widths[i]>40 {widths[i]=40;}i+=1;}
+            let matrix:Array=create_array(0);let row_cells:AnyrefArray=fs_array_cells(rows);i=0;
+            let nodes:i31ref=512 as i31ref;let context:AnyrefArray=[nodes,create_array(0)];let level:i31ref=1 as i31ref;
+            while i<rows.length {
+                let output:Array=create_array(0);fs_ci_push(output,row_key_cells[i]);let row:anyref=row_cells[i];let j:i32=0;
+                while j<columns.length {
+                    let property:anyref=fs_ci_own(row,column_cells[j]);let text:anyref=create_empty_string();
+                    if !ref_test!(property,null) {text=fs_ci_property(property,context,level);}
+                    fs_ci_push(output,text);j+=1;
+                }
+                if values_column {
+                    let text:anyref=create_empty_string();if !is_object(row) {text=fs_ci_inspect(row,context,level);}fs_ci_push(output,text);
+                }
+                let output_cells:AnyrefArray=fs_array_cells(output);j=0;
+                while j<output.length {
+                    let text:anyref=output_cells[j];let size:i32=fs_regex_string_length(text);
+                    if size>40 {let clip:RegexBuilder=fs_regex_builder(40);fs_ci_append(clip,text,0,37);fs_ci_append(clip,create_string_from_array("..."),0,3);text=fs_regex_builder_string(clip);output_cells[j]=text;size=40;}
+                    if size>widths[j] {widths[j]=size;}j+=1;
+                }
+                fs_ci_push(matrix,output);i+=1;
+            }
+            let top:i31ref=1 as i31ref;let mid:i31ref=2 as i31ref;let bottom:i31ref=3 as i31ref;let normal:i31ref=0 as i31ref;
+            fs_console_table_line(widths,null,top);fs_console_table_line(widths,header,normal);fs_console_table_line(widths,null,mid);
+            let matrix_cells:AnyrefArray=fs_array_cells(matrix);i=0;while i<matrix.length {fs_console_table_line(widths,matrix_cells[i],normal);i+=1;}
+            fs_console_table_line(widths,null,bottom);return null;
         }
 
         fn Console_log(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -43734,7 +44386,7 @@ pub fn generate_module() -> WatModule {
 
         fn Console_group(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if len!(arguments) > 0 { fs_console_write(1, arguments); }
-            fs_console_indent += 1;
+            if fs_console_indent<32 {fs_console_indent += 1;}
             return null;
         }
 
@@ -43858,6 +44510,124 @@ pub fn generate_module() -> WatModule {
             free_memory_offset = base;
         }
 
+        fn fs_console_values(fd: i32, arguments: JSArgs) {
+            // The text is staged as UTF-8 in the scratch area at
+            // free_memory_offset, after room for FS_WRITE_IOVECS iovecs, and
+            // written with one call when it fits, the usual case. A batch is
+            // written whenever its iovecs or FS_WRITE_BUDGET bytes of staged
+            // text are used up, and a longer string goes in pieces, so output
+            // of any length and any number of arguments stays in the scratch
+            // area.
+            let len: i32 = len!(arguments);
+            let base: i32 = free_memory_offset;
+            // Inspection never runs JavaScript, so values can be staged one
+            // at a time without a converted-argument array or reentrant output.
+            let values: JSArgs = arguments;
+            let i: i32 = 0;
+            let data: i32 = base + FS_WRITE_IOVECS * 8 + 64;
+            let limit: i32 = data + FS_WRITE_BUDGET;
+            let mut count: i32 = 0;
+            let mut at: i32 = data;
+            if fs_console_indent>0 {
+                let pad:i32=base+FS_WRITE_IOVECS*8;let j:i32=0;while j<64 {memory::<i8>[pad+j]=32;j+=1;}
+                memory[base]=pad;memory[base+4]=fs_console_indent*2;count=1;
+            }
+            i = 0;
+            while i < len {
+                let mut current: anyref = values[i];
+                // Primitives' ToString runs no code; a number's may use the
+                // scratch area after what is staged.
+                free_memory_offset = at;
+                if ref_test!(current,Number) {
+                    let number:Number=current as Number;
+                    if number.value==0.0 && 1.0/number.value<0.0 {current=create_string_from_array("-0");}else{current=NumberToString(number,10);}
+                }
+                else if !ref_test!(current,StaticString) && !ref_test!(current,String) { current=fs_console_inspect(current); }
+                let length: i32 = fs_regex_string_length(current);
+                let ascii: i32 = 0;
+                if ref_test!(current, String) { ascii = fs_text_kind(current) == 0; }
+                let start: i32 = 0;
+                while start < length {
+                    // Bytes per unit: ASCII 1, a literal's UTF-8 3, otherwise
+                    // its UTF-16 staging 2 plus UTF-8 3.
+                    let per_unit: i32 = 5;
+                    if ascii { per_unit = 1; }
+                    if ref_test!(current, StaticString) { per_unit = 3; }
+                    if count == FS_WRITE_IOVECS {
+                        fs_write_iovecs(fd, base, count);
+                        count = 0;
+                        at = data;
+                    }
+                    let piece: i32 = length - start;
+                    if piece > (limit - at) / per_unit {
+                        // Write what is staged, then as much as a batch holds.
+                        if at != data {
+                            fs_write_iovecs(fd, base, count);
+                            count = 0;
+                            at = data;
+                        }
+                        if piece > (limit - at) / per_unit { piece = (limit - at) / per_unit; }
+                    }
+                    if fs_console_indent>0 {
+                        let scan:i32=0;while scan<piece {if fs_ci_code(current,start+scan)==10 {piece=scan+1;break;}scan+=1;}
+                    }
+                    // A piece does not end between the units of a surrogate pair.
+                    if start + piece < length && !ascii {
+                        let last: i32 = fs_ci_code(current, start + piece - 1);
+                        if last >= 55296 && last <= 56319 { piece -= 1; }
+                    }
+                    if ascii {
+                        if ref_test!((current as String).data,StringRope) {fs_console_rope_bytes(current as String,start,piece,at);}else{fs_string_store_bytes_range(current as String, start, piece, at);}
+                        memory[base + count * 8] = at;
+                        memory[base + count * 8 + 4] = piece;
+                        at += piece;
+                    } else if ref_test!(current, StaticString) {
+                        let literal: StaticString = current as StaticString;
+                        let static_utf8: i32 = utf16le_to_utf8(literal.offset + start * 2, piece * 2, at);
+                        memory[base + count * 8] = at;
+                        memory[base + count * 8 + 4] = static_utf8;
+                        at += static_utf8;
+                    } else {
+                        if ref_test!((current as String).data,StringRope) {fs_console_rope_utf16(current as String,start,piece,at);}else{fs_string_store_utf16_range(current as String, start, piece, at);}
+                        let utf8: i32 = utf16le_to_utf8(at, piece * 2, at + piece * 2);
+                        memory[base + count * 8] = at + piece * 2;
+                        memory[base + count * 8 + 4] = utf8;
+                        at += piece * 2 + utf8;
+                    }
+                    count += 1;
+                    start += piece;
+                    if fs_console_indent>0 && fs_ci_code(current,start-1)==10 {
+                        if count==FS_WRITE_IOVECS {fs_write_iovecs(fd,base,count);count=0;at=data;}
+                        memory[base+count*8]=base+FS_WRITE_IOVECS*8;memory[base+count*8+4]=fs_console_indent*2;count+=1;
+                    }
+                }
+                // A space between arguments; the newline after the last.
+                if count == FS_WRITE_IOVECS {
+                    fs_write_iovecs(fd, base, count);
+                    count = 0;
+                    at = data;
+                }
+                if i < len - 1 { memory[base + count * 8] = data!(" "); }
+                else { memory[base + count * 8] = data!("\n"); }
+                memory[base + count * 8 + 4] = 1;
+                count += 1;
+                i += 1;
+            }
+            if len == 0 {
+                memory[base+count*8] = data!("\n");
+                memory[base+count*8+4] = 1;
+                count += 1;
+            }
+            fs_write_iovecs(fd, base, count);
+            free_memory_offset = base;
+        }
+
+        fn fs_console_rope_bytes(text:String,start:i32,count:i32,offset:i32) {
+            let i:i32=0;while i<count {memory::<i8>[offset+i]=fs_ci_code(text,start+i);i+=1;}
+        }
+        fn fs_console_rope_utf16(text:String,start:i32,count:i32,offset:i32) {
+            let i:i32=0;while i<count {memory::<u16>[offset+i*2]=fs_ci_code(text,start+i);i+=1;}
+        }
         fn fs_write_iovecs(fd: i32, iovecs: i32, count: i32) {
             if count > 0 { write(fd, iovecs, count, 50); }
         }
@@ -44794,9 +45564,9 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("Reflect"), reflect, VARIABLE_VAR);
 
             // console: a writable, configurable global as in browsers, with
-            // enumerable methods; src/javascript.js adds trace, assert, count
-            // and the timers. Output goes through fs_write_values: stdout,
-            // or stderr for warn and error (docs/host-contract.md).
+            // enumerable receiver-independent native methods. Inspection and
+            // state are cold; raw strings/numbers stream through the existing
+            // bounded writer (docs/console.md).
             let console: Object = create_object();
             fs_console_log = fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("log"), 0);
             set_property(console, data!("log"), Property {
@@ -44809,13 +45579,13 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("debug"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(console, data!("dir"), Property {
-                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("dir"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_dir, null), data!("dir"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(console, data!("dirxml"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("dirxml"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(console, data!("table"), Property {
-                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("table"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_table, null), data!("table"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(console, data!("warn"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Console_warn, null), data!("warn"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -44832,6 +45602,13 @@ pub fn generate_module() -> WatModule {
             set_property(console, data!("groupEnd"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Console_groupEnd, null), data!("groupEnd"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            let extra_names: I32Array=[data!("trace"),data!("assert"),data!("count"),data!("countReset"),data!("time"),data!("timeLog"),data!("timeEnd"),data!("clear")];
+            let extra_index: i32=0;
+            while extra_index<8 {
+                let method_scope: Scope=Scope {parent:global_scope,entries:[extra_index as i31ref],size:0,index:null};
+                set_property(console,extra_names[extra_index],Property {value:fs_named_builtin(new_function(method_scope,Console_extra,null),extra_names[extra_index],0),flags:PROPERTY_WRITABLE|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+                extra_index+=1;
+            }
             // Its [[Prototype]] is an empty object, as the Console standard
             // asks for web compatibility.
             console.own_prototype = create_object();

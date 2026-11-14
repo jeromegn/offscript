@@ -14,7 +14,7 @@ same(global.writable && global.configurable && !global.enumerable, true, "global
 var method = Object.getOwnPropertyDescriptor(console, "error");
 same(method.writable && method.enumerable && method.configurable, true, "method descriptor");
 same(console.log.name + console.log.length + console.timeEnd.name + console.timeEnd.length, "log0timeEnd0", "names and lengths");
-same(Object.keys(console).join(), "log,info,debug,dir,dirxml,table,warn,error,group,groupCollapsed,groupEnd,trace,assert,count,countReset,time,timeLog,timeEnd", "methods");
+same(Object.keys(console).join(), "log,info,debug,dir,dirxml,table,warn,error,group,groupCollapsed,groupEnd,trace,assert,count,countReset,time,timeLog,timeEnd,clear", "methods");
 same(console.log("value"), undefined, "result");
 console.log("direct", 1, true, null, undefined);
 console.log.apply(console, ["apply", 2]);
@@ -68,7 +68,7 @@ console.count(); console.count(); console.count("label"); console.countReset(); 
 console.assert(true, "not printed");
 console.assert(false, "failed", 10);
 console.assert(0);
-console.trace("trace", 11);
+// Native stack text is covered by console-safety.js.
 console.timeEnd("missing");
 console.time("t"); console.time("t");
 console.log(typeof console.timeLog, typeof console.timeEnd);

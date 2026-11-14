@@ -1,0 +1,311 @@
+{
+  "baseline_revision": "a7789ecf",
+  "candidate_revision": "29d38a4e",
+  "node_version": "24.16.0",
+  "calls_per_sample": 100000,
+  "warm_calls": 100000,
+  "sink": "/dev/null",
+  "cpu": 16,
+  "visits": [
+    {
+      "kind": "string",
+      "engine": "baseline",
+      "repeat": 0,
+      "instructions_per_call": 5263.95426,
+      "counts": [
+        558332467,
+        1084727893
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "candidate",
+      "repeat": 0,
+      "instructions_per_call": 5253.89362,
+      "counts": [
+        557281444,
+        1082670806
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "node",
+      "repeat": 0,
+      "instructions_per_call": 7580.28047,
+      "counts": [
+        1038485011,
+        1796513058
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "baseline",
+      "repeat": 1,
+      "instructions_per_call": 5263.68956,
+      "counts": [
+        558344774,
+        1084713730
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "candidate",
+      "repeat": 1,
+      "instructions_per_call": 5253.69511,
+      "counts": [
+        557312926,
+        1082682437
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "node",
+      "repeat": 1,
+      "instructions_per_call": 7582.72672,
+      "counts": [
+        1023570861,
+        1781843533
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "baseline",
+      "repeat": 2,
+      "instructions_per_call": 5263.68023,
+      "counts": [
+        558344127,
+        1084712150
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "candidate",
+      "repeat": 2,
+      "instructions_per_call": 5254.01987,
+      "counts": [
+        557285823,
+        1082687810
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "node",
+      "repeat": 2,
+      "instructions_per_call": 7372.75766,
+      "counts": [
+        1034054438,
+        1771330204
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "baseline",
+      "repeat": 3,
+      "instructions_per_call": 5264.09722,
+      "counts": [
+        558332843,
+        1084742565
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "candidate",
+      "repeat": 3,
+      "instructions_per_call": 5253.85539,
+      "counts": [
+        557288104,
+        1082673643
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "node",
+      "repeat": 3,
+      "instructions_per_call": 7391.93419,
+      "counts": [
+        1042193082,
+        1781386501
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "baseline",
+      "repeat": 4,
+      "instructions_per_call": 5263.95759,
+      "counts": [
+        558349274,
+        1084745033
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "candidate",
+      "repeat": 4,
+      "instructions_per_call": 5253.8542,
+      "counts": [
+        557299753,
+        1082685173
+      ]
+    },
+    {
+      "kind": "string",
+      "engine": "node",
+      "repeat": 4,
+      "instructions_per_call": 7303.42826,
+      "counts": [
+        1043554791,
+        1773897617
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "baseline",
+      "repeat": 0,
+      "instructions_per_call": 4783.0104,
+      "counts": [
+        510237603,
+        988538643
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "candidate",
+      "repeat": 0,
+      "instructions_per_call": 4766.04701,
+      "counts": [
+        508505595,
+        985110296
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "node",
+      "repeat": 0,
+      "instructions_per_call": 11553.15488,
+      "counts": [
+        1508507195,
+        2663822683
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "baseline",
+      "repeat": 1,
+      "instructions_per_call": 4783.02889,
+      "counts": [
+        510239311,
+        988542200
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "candidate",
+      "repeat": 1,
+      "instructions_per_call": 4766.00051,
+      "counts": [
+        508497131,
+        985097182
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "node",
+      "repeat": 1,
+      "instructions_per_call": 11714.25155,
+      "counts": [
+        1475467898,
+        2646893053
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "baseline",
+      "repeat": 2,
+      "instructions_per_call": 4782.94321,
+      "counts": [
+        510241923,
+        988536244
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "candidate",
+      "repeat": 2,
+      "instructions_per_call": 4766.02241,
+      "counts": [
+        508506265,
+        985108506
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "node",
+      "repeat": 2,
+      "instructions_per_call": 11144.55576,
+      "counts": [
+        1495303464,
+        2609759040
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "baseline",
+      "repeat": 3,
+      "instructions_per_call": 4783.00974,
+      "counts": [
+        510232690,
+        988533664
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "candidate",
+      "repeat": 3,
+      "instructions_per_call": 4766.18623,
+      "counts": [
+        508491530,
+        985110153
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "node",
+      "repeat": 3,
+      "instructions_per_call": 11696.1196,
+      "counts": [
+        1505059445,
+        2674671405
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "baseline",
+      "repeat": 4,
+      "instructions_per_call": 4783.14332,
+      "counts": [
+        510232291,
+        988546623
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "candidate",
+      "repeat": 4,
+      "instructions_per_call": 4766.05251,
+      "counts": [
+        508493930,
+        985099181
+      ]
+    },
+    {
+      "kind": "number",
+      "engine": "node",
+      "repeat": 4,
+      "instructions_per_call": 11260.62288,
+      "counts": [
+        1488177496,
+        2614239784
+      ]
+    }
+  ]
+}

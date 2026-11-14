@@ -117,7 +117,7 @@ with `caller.get_export("memory")`.
 
 | Import | Signature | Meaning | If a stub |
 | --- | --- | --- | --- |
-| `wasi_snapshot_preview1` `fd_write` | `(fd i32, iovs i32, iovs_len i32, nwritten i32) -> i32` | The only output. The `console` methods, `print(x)` and the report of an uncaught error go through it. `fd` is 1 (stdout) or 2 (stderr). `iovs` points at `iovs_len` pairs of `(ptr, len)` u32 in guest memory, UTF-8: each value, a space between values, and a final `"\n"`. One message may take several calls: a call carries at most 64 iovecs and 8 KiB of staged text (`fs_write_values`), and a long string is split between calls at a code point boundary. The guest passes the constant address `50` as `nwritten` and ignores the returned errno. | Nothing is printed; the program runs. |
+| `wasi_snapshot_preview1` `fd_write` | `(fd i32, iovs i32, iovs_len i32, nwritten i32) -> i32` | The only output. The `console` methods, `print(x)` and the report of an uncaught error go through it. `fd` is 1 (stdout) or 2 (stderr). `iovs` points at `iovs_len` pairs of `(ptr, len)` u32 in guest memory, UTF-8: each value, a space between values, and a final `"\n"`. One message may take several calls: a call carries at most 64 iovecs and 8 KiB of staged text (`fs_console_values` for console), and a long string is split between calls at a code point boundary. The guest passes the constant address `50` as `nwritten` and ignores the returned errno. | Nothing is printed; the program runs. |
 | `wasi_snapshot_preview1` `proc_exit` | `(code i32)` | Called only by the `_start` export (`proc_exit(run())`). | Never reached by a host that calls `wasi:cli/run@0.2.1#run`. |
 | `wasi:io/poll@0.2.1` `poll` | `(ptr i32, len i32, out i32)` | The WASI timer path; see "Timers". | See below. |
 | `wasi:clocks/monotonic-clock@0.2.1` `subscribe-duration` | `(nanoseconds i64) -> i32` | Starts a timer for `setTimeout`; returns a pollable id. | See below. |
@@ -131,27 +131,31 @@ What the guest writes through `fd_write`:
 
   | Methods | Stream | Output |
   | --- | --- | --- |
-  | `log`, `info`, `debug`, `dir`, `dirxml`, `table` | fd 1 | the values (ToString each), separated by spaces |
+  | `log`, `info`, `debug`, `dir`, `dirxml`, `table` | fd 1 | safe native inspection and Logger substitutions, separated by spaces |
   | `warn`, `error` | fd 2 | the same |
-  | `trace` | fd 2 | `Trace: ` and the values (no stack) |
+  | `trace` | fd 2 | `Trace: ` and the values, followed by a native stack |
   | `assert(c, ...)` | fd 2 | nothing if `c` is truthy, else `Assertion failed` (`: ` and the values if any) |
   | `group`, `groupCollapsed` | fd 1 | the values if any; later output is indented two more spaces |
   | `groupEnd` | | one level less |
   | `count(l)`, `countReset(l)` | fd 1 | `<l>: <n>` (label `default` when omitted); a missing label warns on fd 2 |
-  | `time(l)`, `timeLog(l, ...)`, `timeEnd(l)` | fd 1 | `<l>: <ms> ms` and the values (milliseconds of `hostNow`); a missing or repeated timer warns on fd 2 |
+  | `time(l)`, `timeLog(l, ...)`, `timeEnd(l)` | fd 1 | `<l>: <ms>ms` and the values (monotonic `performance.now` clock); a missing or repeated timer warns on fd 2 |
 
   A page may replace `console` or any method (Bowser's `browser.js` assigns
   its own `console`), and calls then go to what it assigned. A call written
   `console.log(...)` reads `console` as any reference and writes without a call
   while it finds the intrinsic console and `log` (`fs_console_fast`); `print(a)`
-  always writes its argument to fd 1. A host that wants levels can tell
-  stdout from stderr, nothing finer.
+  always writes its argument to fd 1. `clear()` resets indentation; a text
+  sink receives no terminal-clearing escape. Formatting never invokes user
+  hooks, getters or proxies. See [console.md](console.md) for bounds, tables,
+  substitutions, timer clock fallback and differences from Node. A host that
+  wants levels can tell stdout from stderr, nothing finer.
 - An uncaught exception inside a microtask or timer callback prints
   `Uncaught <string form>` on fd 2. An uncaught exception out of the program
   itself prints `error encountered <message>` on fd 1 and then rethrows, so the
   `run` call traps with a Wasm exception.
-- The host decides what to do with the bytes. The CLI appends fd 1 and 2 to one
-  buffer unless streaming. Bowser's `bowser_console_v1` import accepts fd 1 and
+- The host decides what to do with the bytes. CLI `run` enables streaming and
+  routes fd 1 and 2 to process stdout and stderr. Library runs without streaming
+  append both to one output buffer. Bowser's `bowser_console_v1` import accepts fd 1 and
   2, at most 64 iovecs and 64 KiB per call, and keeps 64 KiB of console in one
   buffer: the guest's calls stay within those limits whatever the arguments.
 

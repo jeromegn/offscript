@@ -8450,8 +8450,7 @@ print(eval("var local = read(10); local * 2"));"#;
             format!("{}|", "\u{1f600}".repeat(20000)),
             format!("{} {literal} {} 1.5 null true", "ab\u{e9}\u{4e2d}\u{1f600}".repeat(9000), literal.repeat(4000)),
             many.join(" "),
-            "nested 20000".to_owned(),
-            "before object after".to_owned(),
+            "before { toString: [Function: toString] } after".to_owned(),
             String::new(),
             "p".repeat(100000),
         ]

@@ -1,0 +1,28 @@
+log info warn error debug trace assert dir dirxml table count countReset group groupCollapsed groupEnd time timeLog timeEnd clear
+log Symbol(log)
+info { n: 1 }
+debug 2
+warn Symbol(warn)
+error { n: 3 }
+Assertion failed: failure Symbol(assert)
+'string'
+{ xml: 1 }
+primitive
+default: 1
+default: 2
+label: 1
+default: 1
+label: 1
+group 1
+  first
+  second
+  inner
+    nested
+outside
+┌─────────┬───┬─────┐
+│ (index) │ a │ b   │
+├─────────┼───┼─────┤
+│ 0       │ 1 │ 'x' │
+│ 1       │ 2 │ 'y' │
+└─────────┴───┴─────┘
+done

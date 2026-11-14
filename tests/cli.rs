@@ -1294,3 +1294,25 @@ fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
         assert_eq!(success(run("canceled.js")),"5 handled\ncheckpoint\n");
     }
 }
+
+#[test]
+fn console_inspects_safely_and_trace_has_native_frames_in_all_modes() {
+    let dir = Directory::new();
+    let script = dir.0.join("console.js");
+    fs::write(&script, "console.warn(Symbol('warn')); function traceHere(){ console.trace('trace'); } traceHere(); var e=new Error('safe stack'); Object.defineProperty(e,'stack',{get(){throw Error('must not run stack getter')}}); console.log(e); console.log({toString(){throw Error('must not run')}});\n").unwrap();
+    for threshold in [None, Some("2"), Some("inf")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        command.env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache")).arg("run");
+        if let Some(threshold) = threshold {
+            command.env("FERROSCRIPT_TIER_THRESHOLD", threshold).arg("--tiered");
+        }
+        let output = command.arg(&script).output().unwrap();
+        let diagnostics = String::from_utf8(output.stderr.clone()).unwrap();
+        let text = success(output);
+        assert!(diagnostics.starts_with("Symbol(warn)\nTrace: trace\n    at "), "{threshold:?}: {diagnostics}");
+        assert!(diagnostics.contains("at traceHere ("), "{threshold:?}: {diagnostics}");
+        assert!(text.starts_with("Error: safe stack\n"), "{text}");
+        assert!(text.ends_with("{ toString: [Function: toString] }\n"), "{text}");
+        assert!(!text.contains("error encountered"), "{text}");
+    }
+}

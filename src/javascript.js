@@ -2,54 +2,7 @@
 // Runtime additions for the diagnostic classic-JavaScript compiler.
 // The input script itself is appended without changes.
 function print(value) { __fsLog(value); }
-// The console methods with state, beside the runtime's natives (log, info,
-// debug, dir, dirxml, table, warn, error, group, groupCollapsed, groupEnd).
-// Like those, each is an own enumerable method of length 0 and writes through
-// the intrinsic natives captured here, whatever a page assigns later.
-(function () {
-  var target = console, log = console.log, warn = console.warn, error = console.error;
-  var defineProperty = Object.defineProperty, now = JAWSM.hostNow, builtin = __es.builtin;
-  var counts = { __proto__: null }, timers = { __proto__: null };
-  function label(value) { return value === undefined ? 'default' : '' + value; }
-  function rest(first, values, from) {
-    var out = [first];
-    for (var i = from; i < values.length; i++) out.push(values[i]);
-    return out;
-  }
-  function method(name, fn) {
-    builtin(fn);
-    defineProperty(target, name, { value: fn, writable: true, enumerable: true, configurable: true });
-  }
-  method('trace', function trace() { error.apply(undefined, rest('Trace:', arguments, 0)); });
-  method('assert', function assert() {
-    if (arguments[0]) return;
-    error.apply(undefined, rest(arguments.length > 1 ? 'Assertion failed:' : 'Assertion failed', arguments, 1));
-  });
-  method('count', function count() {
-    var key = label(arguments[0]);
-    counts[key] = (counts[key] || 0) + 1;
-    log(key + ': ' + counts[key]);
-  });
-  method('countReset', function countReset() {
-    var key = label(arguments[0]);
-    if (key in counts) counts[key] = 0;
-    else warn("Count for '" + key + "' does not exist");
-  });
-  method('time', function time() {
-    var key = label(arguments[0]);
-    if (key in timers) warn("Timer '" + key + "' already exists");
-    else timers[key] = now();
-  });
-  function elapsed(name, values, end) {
-    var key = label(name);
-    if (!(key in timers)) { warn("Timer '" + key + "' does not exist"); return; }
-    var started = timers[key];
-    if (end) delete timers[key];
-    log.apply(undefined, rest(key + ': ' + (now() - started) + ' ms', values, 1));
-  }
-  method('timeLog', function timeLog() { elapsed(arguments[0], arguments, false); });
-  method('timeEnd', function timeEnd() { elapsed(arguments[0], [], true); });
-})();
+// Console methods and state are native runtime facilities.
 var Date = (function () {
   // The host brand helpers are only needed while this private constructor runs.
   // Remove their temporary namespace entries before guest code can access them.

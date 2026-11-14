@@ -1,0 +1,48 @@
+[
+  {
+    "check": "js-regressions",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--test",
+      "js_regressions"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 349.79
+  },
+  {
+    "check": "lib",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--lib",
+      "--",
+      "--nocapture"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 186.4
+  },
+  {
+    "check": "cli",
+    "command": [
+      "scripts/agent-cargo.sh",
+      "test",
+      "--test",
+      "cli"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 27.22
+  },
+  {
+    "check": "agents",
+    "command": [
+      "python3",
+      "scripts/agents.py",
+      "check",
+      "--path",
+      "."
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.08
+  }
+]
