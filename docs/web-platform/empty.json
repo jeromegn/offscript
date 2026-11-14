@@ -1,0 +1,646 @@
+{
+  "visits": [
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 32569889,
+        "page-faults": 1489,
+        "seconds time elapsed": 0.016301658
+      },
+      "load": "0.58 1.47 4.42 3/4702 3620669"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 33105523,
+        "page-faults": 1432,
+        "seconds time elapsed": 0.006603969
+      },
+      "load": "0.58 1.47 4.42 2/4702 3620673"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 32584774,
+        "page-faults": 1494,
+        "seconds time elapsed": 0.007019915
+      },
+      "load": "0.58 1.47 4.42 4/4702 3620698"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 33110303,
+        "page-faults": 1441,
+        "seconds time elapsed": 0.006590904
+      },
+      "load": "0.58 1.47 4.42 5/4700 3620726"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 32578575,
+        "page-faults": 1484,
+        "seconds time elapsed": 0.00692031
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620750"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 33106807,
+        "page-faults": 1436,
+        "seconds time elapsed": 0.006551912
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620754"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 32574653,
+        "page-faults": 1488,
+        "seconds time elapsed": 0.00672799
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620758"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 33106505,
+        "page-faults": 1439,
+        "seconds time elapsed": 0.006443689
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620762"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 32577775,
+        "page-faults": 1494,
+        "seconds time elapsed": 0.006848996
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620766"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 33101579,
+        "page-faults": 1435,
+        "seconds time elapsed": 0.006516876
+      },
+      "load": "0.58 1.47 4.42 1/4699 3620770"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 32582714,
+        "page-faults": 1488,
+        "seconds time elapsed": 0.006772804
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620774"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 33108287,
+        "page-faults": 1435,
+        "seconds time elapsed": 0.006580575
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620778"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 32575407,
+        "page-faults": 1492,
+        "seconds time elapsed": 0.006807569
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620782"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 33107876,
+        "page-faults": 1434,
+        "seconds time elapsed": 0.006592958
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620786"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 7,
+      "counters": {
+        "instructions:u": 32576234,
+        "page-faults": 1485,
+        "seconds time elapsed": 0.006741035
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620790"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 7,
+      "counters": {
+        "instructions:u": 33106438,
+        "page-faults": 1434,
+        "seconds time elapsed": 0.006670423
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620794"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 8,
+      "counters": {
+        "instructions:u": 32576030,
+        "page-faults": 1486,
+        "seconds time elapsed": 0.006747316
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620798"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 8,
+      "counters": {
+        "instructions:u": 33109003,
+        "page-faults": 1434,
+        "seconds time elapsed": 0.006531403
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620802"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 9,
+      "counters": {
+        "instructions:u": 32568230,
+        "page-faults": 1484,
+        "seconds time elapsed": 0.006783433
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620806"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 9,
+      "counters": {
+        "instructions:u": 33102745,
+        "page-faults": 1433,
+        "seconds time elapsed": 0.006563432
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620810"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 10,
+      "counters": {
+        "instructions:u": 32596571,
+        "page-faults": 1492,
+        "seconds time elapsed": 0.006726568
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620814"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 10,
+      "counters": {
+        "instructions:u": 33114019,
+        "page-faults": 1440,
+        "seconds time elapsed": 0.006554547
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620818"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 11,
+      "counters": {
+        "instructions:u": 32572436,
+        "page-faults": 1491,
+        "seconds time elapsed": 0.006858825
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620822"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 11,
+      "counters": {
+        "instructions:u": 33116111,
+        "page-faults": 1433,
+        "seconds time elapsed": 0.006567421
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620826"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 12,
+      "counters": {
+        "instructions:u": 32576192,
+        "page-faults": 1492,
+        "seconds time elapsed": 0.006791329
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620830"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 12,
+      "counters": {
+        "instructions:u": 33104655,
+        "page-faults": 1436,
+        "seconds time elapsed": 0.006420936
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620834"
+    },
+    {
+      "mode": "native",
+      "engine": "baseline",
+      "repeat": 13,
+      "counters": {
+        "instructions:u": 32571816,
+        "page-faults": 1484,
+        "seconds time elapsed": 0.007216834
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620838"
+    },
+    {
+      "mode": "native",
+      "engine": "candidate",
+      "repeat": 13,
+      "counters": {
+        "instructions:u": 33103884,
+        "page-faults": 1503,
+        "seconds time elapsed": 0.00778784
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620843"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 32693947,
+        "page-faults": 1518,
+        "seconds time elapsed": 0.007870595
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620857"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 33241917,
+        "page-faults": 1528,
+        "seconds time elapsed": 0.007378887
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620861"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 32691924,
+        "page-faults": 1514,
+        "seconds time elapsed": 0.0074346
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620865"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 33226014,
+        "page-faults": 1523,
+        "seconds time elapsed": 0.007020767
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620869"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 32704431,
+        "page-faults": 1513,
+        "seconds time elapsed": 0.006848226
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620873"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 33232594,
+        "page-faults": 1528,
+        "seconds time elapsed": 0.006873372
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620877"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 32692594,
+        "page-faults": 1515,
+        "seconds time elapsed": 0.006855188
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620881"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 33234371,
+        "page-faults": 1524,
+        "seconds time elapsed": 0.006881587
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620885"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 32696602,
+        "page-faults": 1517,
+        "seconds time elapsed": 0.006881127
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620889"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 33236967,
+        "page-faults": 1522,
+        "seconds time elapsed": 0.006894832
+      },
+      "load": "0.58 1.47 4.42 3/4698 3620893"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 32702323,
+        "page-faults": 1511,
+        "seconds time elapsed": 0.006846582
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620897"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 33230206,
+        "page-faults": 1523,
+        "seconds time elapsed": 0.006932342
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620901"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 32689763,
+        "page-faults": 1513,
+        "seconds time elapsed": 0.006886616
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620905"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 33235135,
+        "page-faults": 1523,
+        "seconds time elapsed": 0.006884884
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620909"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 7,
+      "counters": {
+        "instructions:u": 32693292,
+        "page-faults": 1516,
+        "seconds time elapsed": 0.00689369
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620913"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 7,
+      "counters": {
+        "instructions:u": 33231632,
+        "page-faults": 1521,
+        "seconds time elapsed": 0.00694175
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620917"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 8,
+      "counters": {
+        "instructions:u": 32685960,
+        "page-faults": 1513,
+        "seconds time elapsed": 0.006917875
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620921"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 8,
+      "counters": {
+        "instructions:u": 33230586,
+        "page-faults": 1525,
+        "seconds time elapsed": 0.006865818
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620925"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 9,
+      "counters": {
+        "instructions:u": 32694429,
+        "page-faults": 1516,
+        "seconds time elapsed": 0.006882078
+      },
+      "load": "0.58 1.47 4.42 3/4698 3620929"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 9,
+      "counters": {
+        "instructions:u": 33231526,
+        "page-faults": 1522,
+        "seconds time elapsed": 0.006993737
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620933"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 10,
+      "counters": {
+        "instructions:u": 32694485,
+        "page-faults": 1513,
+        "seconds time elapsed": 0.006953572
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620937"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 10,
+      "counters": {
+        "instructions:u": 33236955,
+        "page-faults": 1523,
+        "seconds time elapsed": 0.007007222
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620941"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 11,
+      "counters": {
+        "instructions:u": 32689649,
+        "page-faults": 1512,
+        "seconds time elapsed": 0.006979239
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620945"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 11,
+      "counters": {
+        "instructions:u": 33246775,
+        "page-faults": 1527,
+        "seconds time elapsed": 0.007060241
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620949"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 12,
+      "counters": {
+        "instructions:u": 32684324,
+        "page-faults": 1516,
+        "seconds time elapsed": 0.006934576
+      },
+      "load": "0.58 1.47 4.42 2/4698 3620953"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 12,
+      "counters": {
+        "instructions:u": 33233957,
+        "page-faults": 1525,
+        "seconds time elapsed": 0.007227484
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620957"
+    },
+    {
+      "mode": "tiered",
+      "engine": "baseline",
+      "repeat": 13,
+      "counters": {
+        "instructions:u": 32687561,
+        "page-faults": 1515,
+        "seconds time elapsed": 0.007099935
+      },
+      "load": "0.58 1.47 4.42 1/4698 3620961"
+    },
+    {
+      "mode": "tiered",
+      "engine": "candidate",
+      "repeat": 13,
+      "counters": {
+        "instructions:u": 33236350,
+        "page-faults": 1520,
+        "seconds time elapsed": 0.007034393
+      },
+      "load": "0.58 1.47 4.42 4/4698 3620965"
+    }
+  ],
+  "medians": {
+    "native": {
+      "baseline": {
+        "instructions:u": 32576111.0,
+        "page-faults": 1488.5,
+        "seconds time elapsed": 0.006799449
+      },
+      "candidate": {
+        "instructions:u": 33106656.0,
+        "page-faults": 1435.0,
+        "seconds time elapsed": 0.006565426500000001
+      }
+    },
+    "tiered": {
+      "baseline": {
+        "instructions:u": 32692943.0,
+        "page-faults": 1514.5,
+        "seconds time elapsed": 0.006905782500000001
+      },
+      "candidate": {
+        "instructions:u": 33234164.0,
+        "page-faults": 1523.0,
+        "seconds time elapsed": 0.0069677435
+      }
+    }
+  }
+}

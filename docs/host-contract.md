@@ -303,34 +303,32 @@ this repository are in `docs/stack-overflow.md`.
 
 ### Timers
 
-The compiler lowers a call written exactly `setTimeout(callback, ms)` (not
-inside `with`, and only when the program is not an HTTP program) to the runtime's
-`set_timeout`. There is no `clearTimeout`, no `setInterval`, and no global
-`setTimeout` binding. The callback runs as a task, then the microtask queue
-drains. There are two paths and exactly one is used per store:
+Script runtimes now provide lazy writable/configurable setTimeout, setInterval,
+clearTimeout and clearInterval globals, selected by JavascriptOptions.web_timers.
+Browser and Test262 omit this group by default. See [web-global.md](web-global.md#timers)
+for Web IDL conversion, callback arguments, nesting clamping, cancellation,
+replacement guards, presence/performance measurements and the deliberate rejection
+of string handlers. Direct native setTimeout calls resolve the actual binding and
+guard its builtin identity; replacements and lexical bindings use ordinary calls.
+The conformance target retains its existing intrinsic-only compiler policy; Script opt-outs resolve ordinary bindings.
 
-- **Shared-memory host.** If the host has called `shared_memory::enable` (the
-  four `ferroscript.shared.*` globals are set), `set_timeout` records a host
-  timer through the shared host's op 8 and `Atomics.waitAsync` machinery; the
-  drain asks the host (op 7) for the next settled entry. This is what the CLI
-  and the Test262 executor use, in-process and single threaded.
-- **WASI pollables.** Otherwise `set_timeout` calls `subscribe-duration` with
-  `ms * 1,000,000` (nanoseconds, or 0 when the delay is not a number) and keeps
-  the returned id with the callback. When `run` finishes its top level it calls
-  `poll(ptr, n, ptr)` with the `n` pending ids stored as `i32`s at `ptr` (the
-  runtime's scratch area, initially 30,000). The host is expected to return
-  immediately, wait on its own event loop, and when a timer is ready write
-  `[count i32][ready ids i32 ...]` at that same `out` pointer and call the
-  exported `main_loop()`. `main_loop` runs only the first ready callback,
-  clears every listed id, re-registers the remaining ones by calling `poll`
-  again, and processes thenables, but does not run the microtask queue. No host
-  in this repository drives this loop: the CLI's `subscribe-duration` returns an
-  error ("timers unsupported in the demo host") and its `poll` rejects any
-  non-empty list. A host without the shared-memory machinery must either
-  implement this protocol or accept that `setTimeout` traps.
+Two existing host paths are retained, without a new import:
 
-A callback that is not a function throws a raw integer (20001), not a
-`TypeError`.
+- Shared-memory hosts use op 8 to schedule (a=id, b=0, c=milliseconds), op 7 to
+  await completion, and op 8 with b=1 to cancel the timer in a. The CLI supports
+  all three. Timers use Instant deadlines and stable insertion order on ties.
+- Other hosts use WASI subscribe-duration and poll. The host returns ready IDs
+  in deadline/registration order and calls main_loop. Each ready callback is
+  removed before running and gets its own full microtask checkpoint. The CLI's
+  WASI-only demo host still rejects timers; it uses the shared path instead.
+
+An embedder without either protocol installs the existing
+JAWSM.setAbortTimeout scheduler after reading a timer global or AbortSignal.
+It receives (callback, milliseconds) and may return a cancellation function.
+AbortSignal.timeout and the public globals share this hook. A legacy scheduler
+without a canceler still works, but owns the uncancelable host wakeup/liveness.
+With neither a hook nor a supported protocol, the host's existing unsupported-
+timer error propagates. See web-global.md for an initialization example.
 
 ## Runtime and linked units
 
@@ -700,7 +698,8 @@ is a trap in the reference host):
 | 4 | `Atomics.notify` | `a` address, `b` count; the number of waiters woken |
 | 5, 6 | `Atomics.waitAsync` on a 32 or 64 bit cell | `a` = address, with the runtime's waiter id in the high 32 bits, `b` expected, `c` timeout; 1 not-equal or 2 timed-out at once, 0 when pending (the runtime keeps the promise under the id) |
 | 7 | poll | The next settled `waitAsync` or timer as `id * 4 + result` (0 ok, 2 timed-out), or -1 when none can come. **It blocks the calling thread** until one settles when one is still possible and the agent can block |
-| 8 | timer | `a` id, `c` milliseconds: a pending entry with no cell that settles "timed-out" |
+| 8 | timer | `a` id, `b=0`, `c` milliseconds schedules a timer; `b=1` cancels that timer. A pending entry has no cell and settles "timed-out". |
+| 9 | clock | `a=0`: monotonic nanoseconds since store creation; `a=1`: paired epoch origin in microseconds. |
 
 Op 7 is how a script's drain waits for the next timer or `waitAsync` result, so
 the reference host's event loop is a blocking sleep inside the guest's call.
@@ -738,7 +737,7 @@ the trunk binary (`typeof X`, then a call):
 | Global | Ferroscript today | QuickJS-NG (what pages see) | What the host must supply |
 | --- | --- | --- | --- |
 | `queueMicrotask(callback)` | **Provided** (installed by the Promise prelude, `src/ecmascript/promises.js`). A non-function throws `TypeError("queueMicrotask requires a function")`. The job shares the promise queue, counts toward the microtask budget, and an exception it throws is reported (`Uncaught Error: boom` on fd 2, checked) without stopping the drain (the next job still runs). Property is writable, enumerable and configurable (the HTML attributes). | A global function, `length` 1 | Nothing. |
-| `performance` | **Absent**: `typeof performance` is `"undefined"`, using it throws `ReferenceError`. | An object with two enumerable properties: `now()`, fractional milliseconds on a monotonic clock since the context was created, and `timeOrigin`, the clock's value at creation. No `mark`, `measure` or entries. | An object with `now()` and `timeOrigin`. The only time import is `ferroscript:js now`, which is wall-clock epoch time (whole milliseconds in the CLI host), so a script prelude can compute `now() - origin` at that resolution but not monotonically. A faithful `performance.now()` needs a monotonic, sub-millisecond clock import that does not exist yet (proposal: `ferroscript:js` `monotonic_now() -> f64`, milliseconds). A real browser also expects the rest of the Performance API (`mark`, `measure`, entries, `timing`); that is the host's DOM layer. |
+| `performance` | **Provided in Script** by default, off in Browser/Test262. A lazy Performance EventTarget with now(), timeOrigin and toJSON(), one-microsecond resolution. No timeline entries/marks/measures. See [web-global.md](web-global.md#performance). | An object with now() and timeOrigin, with no Performance Timeline. | The shared-host function's op 9 supplies monotonic elapsed nanoseconds (a=0) and epoch-origin microseconds (a=1), with no new import. Otherwise install JAWSM.setPerformanceClock({now, timeOrigin}) after reading performance. Without either source, clock access throws NotSupportedError. Browser embedders normally provide their own window performance. |
 | `DOMException` | **Absent**. Ferroscript's own runtime never throws one (it throws the ECMAScript error types), so nothing inside the runtime depends on it. | A class: `new DOMException(message = "", name = "Error")` (calling without `new` throws `TypeError("constructor requires 'new'")`), prototype object inheriting `Error.prototype`, enumerable accessors `name`, `message` and `code` on the prototype, `Symbol.toStringTag` `"DOMException"` (configurable only), the 25 legacy constants `INDEX_SIZE_ERR` (1) to `DATA_CLONE_ERR` (25) on the constructor and the prototype, `code` derived from `name` through the legacy table (0 for other names), and its own `stack`. | The class. Every DOM or Web API error that the host raises, and the `atob` and `btoa` errors below, must be instances of the same class, so `e instanceof DOMException` and `e.name === 'AbortError'` hold for pages. Its constructor must be the one `globalThis.DOMException` names. |
 | `atob(string)` | **Absent**. | Returns a Latin-1 string. Throws `DOMException("The string to be decoded is not correctly encoded", "InvalidCharacterError")` for a code unit above 0x7F or invalid base64. It implements the Infra standard's forgiving-base64 decode: ASCII whitespace is skipped, trailing `=` padding may be omitted, only `+` and `/` are the extra alphabet characters (`-` and `_` are rejected). | A function with that decode, throwing the `DOMException` above. |
 | `btoa(string)` | **Absent**. | Returns the base64 of a Latin-1 string. Throws `DOMException("String contains an invalid character", "InvalidCharacterError")` for a code unit above 0xFF. | A function with those semantics. |

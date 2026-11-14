@@ -1,0 +1,16 @@
+writer true 1 false
+pressure -1 true
+inflight write 1
+drained 1 write 1,write 2
+closed 0 write 1,write 2,close
+released false
+released write TypeError
+abort true true true abort event,abort sink
+error true true null
+strategy 3 1 true 5 true
+WritableStream 0
+WritableStreamDefaultWriter 1
+WritableStreamDefaultController 0
+CountQueuingStrategy 1
+ByteLengthQueuingStrategy 1
+writable done

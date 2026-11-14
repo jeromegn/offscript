@@ -6,7 +6,7 @@
 //! module; each agent's SharedArrayBuffer object is its own GC wrapper
 //! around a handle to the block.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -56,6 +56,8 @@ pub(crate) const HOST_WAIT_ASYNC64: i32 = 6;
 pub(crate) const HOST_POLL: i32 = 7;
 /// `timer(id, _, ms)`: a pending entry with no cell, "timed-out" after `ms`.
 pub(crate) const HOST_TIMER: i32 = 8;
+/// Monotonic elapsed nanoseconds (a=0), or origin epoch microseconds (a=1).
+pub(crate) const HOST_CLOCK: i32 = 9;
 /// The address of a timer's entry: never a cell.
 const NO_CELL: u32 = u32::MAX;
 
@@ -91,7 +93,8 @@ pub(crate) struct Settled {
 struct Pending {
     address: u32,
     deadline: Option<Instant>,
-    waiter: Arc<Waiter>,
+    waiter: Option<Arc<Waiter>>,
+    order: u64,
 }
 
 #[derive(Default)]
@@ -365,6 +368,12 @@ pub(crate) struct State {
     attached: bool,
     /// Pending waitAsync waiters by promise id, and those settled ("ok").
     pending: HashMap<u32, Pending>,
+    next_order: u64,
+    clock_origin: Instant,
+    clock_epoch_micros: i64,
+    // Large queues avoid an O(n) deadline scan for every completion. Small
+    // queues keep the allocation-free scan; drop the index below 9 entries.
+    deadlines: Option<BTreeSet<(Instant, u64, u32)>>,
     settled: Arc<Settled>,
 }
 
@@ -377,6 +386,11 @@ impl Default for State {
             copy_global: None,
             attached: false,
             pending: HashMap::new(),
+            next_order: 0,
+            clock_origin: Instant::now(),
+            clock_epoch_micros: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_micros().min(i64::MAX as u128) as i64),
+            deadlines: None,
             settled: Arc::default(),
         }
     }
@@ -390,13 +404,38 @@ impl Drop for State {
         // Waiters of this store must not outlive it in the lists.
         if let Some(cluster) = &self.cluster {
             for pending in self.pending.values().filter(|pending| pending.address != NO_CELL) {
-                cluster.withdraw(pending.address, &pending.waiter);
+                cluster.withdraw(pending.address, pending.waiter.as_ref().expect("cell waiter"));
             }
         }
     }
 }
 
 impl State {
+    fn insert_pending(&mut self, id: u32, pending: Pending) {
+        if let Some(index)=&mut self.deadlines {
+            if let Some(old)=self.pending.get(&id) {
+                if let Some(deadline)=old.deadline {index.remove(&(deadline,old.order,id));}
+            }
+            if let Some(deadline)=pending.deadline {index.insert((deadline,pending.order,id));}
+        }
+        self.pending.insert(id,pending);
+        if self.deadlines.is_none() && self.pending.len()>16 {
+            self.deadlines=Some(self.pending.iter().filter_map(|(&id,p)|p.deadline.map(|d|(d,p.order,id))).collect());
+        }
+    }
+
+    fn remove_pending(&mut self, id: u32) -> Option<Pending> {
+        let pending=self.pending.remove(&id)?;
+        if let Some(index)=&mut self.deadlines {
+            if let Some(deadline)=pending.deadline {index.remove(&(deadline,pending.order,id));}
+        }
+        if self.pending.len()<=8 {self.deadlines=None;}
+        if self.pending.capacity()>32 && self.pending.len()<self.pending.capacity()/8 {
+            self.pending.shrink_to(self.pending.len().max(16));
+        }
+        Some(pending)
+    }
+
     /// DoWait in async mode, after validation.
     fn wait_async(&mut self, address: u32, id: u32, expected: i64, wide: bool, timeout: f64) -> Result<i64> {
         let cluster = self.cluster.clone().context("no shared memory")?;
@@ -414,7 +453,8 @@ impl State {
         });
         lists.entry(address).or_default().push_back(waiter.clone());
         drop(lists);
-        self.pending.insert(id, Pending { address, deadline: deadline(timeout), waiter });
+        self.next_order = self.next_order.wrapping_add(1);
+        self.insert_pending(id, Pending { address, deadline: deadline(timeout), waiter: Some(waiter), order: self.next_order });
         Ok(0)
     }
 
@@ -422,31 +462,34 @@ impl State {
     fn poll(&mut self) -> Result<i64> {
         let cluster = self.cluster.clone();
         loop {
-            if let Some(id) = self.settled.ids.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
-                self.pending.remove(&id);
+            let settled_id=self.settled.ids.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            if let Some(id) = settled_id {
+                self.remove_pending(id);
                 return Ok(id as i64 * 4);
             }
             let now = Instant::now();
-            let expired = self
-                .pending
-                .iter()
-                .filter(|(_, pending)| pending.deadline.is_some_and(|deadline| deadline <= now))
-                .min_by_key(|(_, pending)| pending.deadline)
-                .map(|(id, _)| *id);
+            let expired = match &self.deadlines {
+                Some(index)=>index.first().filter(|(deadline,_,_)|*deadline<=now).map(|(_,_,id)|*id),
+                None=>self.pending.iter().filter(|(_,p)|p.deadline.is_some_and(|d|d<=now))
+                    .min_by_key(|(_,p)|(p.deadline,p.order)).map(|(&id,_)|id),
+            };
             if let Some(id) = expired {
-                let pending = self.pending.remove(&id).context("pending waiter")?;
+                let pending = self.remove_pending(id).context("pending waiter")?;
                 let withdrawn = match &cluster {
-                    Some(cluster) if pending.address != NO_CELL => cluster.withdraw(pending.address, &pending.waiter),
+                    Some(cluster) if pending.address != NO_CELL => cluster.withdraw(pending.address, pending.waiter.as_ref().expect("cell waiter")),
                     _ => true,
                 };
                 if withdrawn {
                     return Ok(id as i64 * 4 + 2);
                 }
                 // A notify took it first; its id is queued.
-                self.pending.insert(id, pending);
+                self.insert_pending(id, pending);
                 continue;
             }
-            let earliest = self.pending.values().filter_map(|pending| pending.deadline).min();
+            let earliest = match &self.deadlines {
+                Some(index)=>index.first().map(|(deadline,_,_)|*deadline),
+                None=>self.pending.values().filter_map(|pending|pending.deadline).min(),
+            };
             let others = cluster.as_ref().is_some_and(|cluster| cluster.stores.load(SeqCst) > 1);
             let closed = cluster.as_ref().is_some_and(|cluster| cluster.closed.load(SeqCst));
             if self.pending.is_empty() || !self.can_block || closed || (earliest.is_none() && !others) {
@@ -671,10 +714,23 @@ fn host(mut caller: Caller<'_, Host>, op: i32, handle: Option<Rooted<AnyRef>>, a
             caller.data_mut().shared.wait_async(a as u32, (a >> 32) as u32, b, op == HOST_WAIT_ASYNC64, c)
         }
         HOST_POLL => caller.data_mut().shared.poll(),
+        HOST_CLOCK => {
+            let shared=&caller.data().shared;
+            Ok(if a==0 { shared.clock_origin.elapsed().as_nanos().min(i64::MAX as u128) as i64 }
+                else { shared.clock_epoch_micros })
+        }
         HOST_TIMER => {
-            let waiter = Arc::new(Waiter { notified: AtomicBool::new(false), wake: Condvar::new(), promise: None });
+            if b == 1 {
+                let shared=&mut caller.data_mut().shared;
+                if shared.pending.get(&(a as u32)).is_some_and(|p| p.address == NO_CELL) {
+                    shared.remove_pending(a as u32);
+                }
+                return Ok(0);
+            }
             let deadline = Instant::now().checked_add(Duration::from_secs_f64(c.clamp(0.0, 1e12) / 1000.0));
-            caller.data_mut().shared.pending.insert(a as u32, Pending { address: NO_CELL, deadline, waiter });
+            let shared=&mut caller.data_mut().shared;
+            shared.next_order=shared.next_order.wrapping_add(1);
+            shared.insert_pending(a as u32, Pending { address: NO_CELL, deadline, waiter: None, order: shared.next_order });
             Ok(0)
         }
         _ => anyhow::bail!("unknown shared memory operation {op}"),
@@ -924,6 +980,28 @@ mod tests {
         (array.len (local.get $b)) i32.add
         (i32.load $own (i32.const 0)) i32.add)
     )"#;
+
+    #[test]
+    fn pending_timers_keep_deadline_order_and_release_capacity() {
+        let mut state=super::State::default();state.can_block=false;
+        let now=std::time::Instant::now();
+        for order in 0..128u64 {
+            state.insert_pending(255-order as u32,super::Pending {address:super::NO_CELL,
+                deadline:Some(now),waiter:None,order});
+        }
+        state.remove_pending(250); // Cancellation must remove its index entry.
+        for order in 0..128u64 {
+            let id=255-order as u32;if id==250 {continue;}
+            assert_eq!(state.poll().unwrap(),i64::from(id)*4+2);
+        }
+        assert_eq!(state.poll().unwrap(),-1);
+        assert!(state.deadlines.is_none() && state.pending.capacity()<=32);
+        state.insert_pending(1,super::Pending {address:super::NO_CELL,deadline:None,waiter:None,order:0});
+        assert_eq!(state.poll().unwrap(),-1);state.remove_pending(1);
+        eprintln!("timer host layout: Pending={} deadline-key={} Waiter={} State={}",
+            std::mem::size_of::<super::Pending>(),std::mem::size_of::<(std::time::Instant,u64,u32)>(),
+            std::mem::size_of::<super::Waiter>(),std::mem::size_of::<super::State>());
+    }
 
     #[test]
     fn accessor_operations() {

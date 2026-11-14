@@ -1260,3 +1260,37 @@ fn process_final_exit_preserves_output_status_and_body_cache() {
         e.file_name().to_string_lossy().ends_with(".tier0-bodies") && e.metadata().unwrap().len() > 8));
     assert_eq!(success(run()), "42\n");
 }
+
+#[test]
+fn web_global_reporting_preserves_exit_defaults_and_allows_cancellation() {
+    let dir=Directory::new();
+    fs::write(dir.0.join("empty.js"),"").unwrap();
+    fs::write(dir.0.join("idle-channel.js"),"var c=new MessageChannel();c.port1.onmessage=()=>{};").unwrap();
+    fs::write(dir.0.join("uncaught.js"),"throw new Error('unchanged');").unwrap();
+    fs::write(dir.0.join("rejection.js"),"Promise.reject(new Error('unchanged'));").unwrap();
+    fs::write(dir.0.join("canceled.js"),"onerror=function(m,f,l,c,e){console.log(arguments.length,e.message);return true};queueMicrotask(()=>console.log('checkpoint'));throw new Error('handled');").unwrap();
+    for threshold in [None,Some("2"),Some("inf")] {
+        let run=|file:&str| {
+            let mut cmd=Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+            cmd.current_dir(&dir.0).arg("run");
+            if let Some(threshold)=threshold {cmd.arg("--tiered").env("FERROSCRIPT_TIER_THRESHOLD",threshold);}
+            cmd.arg(file).output().unwrap()
+        };
+        for file in ["empty.js","idle-channel.js"] {
+            let output=run(file);assert!(output.status.success());
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        }
+        let error=run("uncaught.js");
+        assert_eq!(error.status.code(),Some(1));
+        assert_eq!(error.stdout,b"error encountered unchanged\n");
+        if threshold.is_some() {
+            assert_eq!(error.stderr,b"error: 1 of the page's scripts threw an uncaught exception\n");
+        } else {
+            assert!(String::from_utf8_lossy(&error.stderr).contains("thrown Wasm exception"));
+        }
+        let rejection=run("rejection.js");
+        assert!(rejection.status.success());
+        assert!(rejection.stdout.is_empty() && rejection.stderr.is_empty());
+        assert_eq!(success(run("canceled.js")),"5 handled\ncheckpoint\n");
+    }
+}

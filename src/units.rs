@@ -84,6 +84,19 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u32 {
         options.web_abort.is_some(),
         options.web_abort == Some(true),
         options.web_clone,
+        options.web_url,
+        options.web_url_pattern,
+        options.web_streams,
+        options.web_global_events.is_some(),
+        options.web_global_events == Some(true),
+        options.web_timers.is_some(),
+        options.web_timers == Some(true),
+        options.web_performance.is_some(),
+        options.web_performance == Some(true),
+        options.web_navigator.is_some(),
+        options.web_navigator == Some(true),
+        options.web_messaging.is_some(),
+        options.web_messaging == Some(true),
     ]
     .iter()
     .enumerate()
@@ -517,6 +530,9 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         modules.as_str(),
     ];
     if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
+    // Keep established prelude names/data stable; optional cold code follows
+    // the existing runtime sources and their late Temporal/Intl layers.
+    if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
         // Shared browser bindings are translated here, before install() can
@@ -528,12 +544,13 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
 }
 
 fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::JavascriptOptions) -> Result<()> {
-    translator.legacy_timers = variant != Variant::Browser;
+    translator.legacy_timers = crate::web_global::direct_timers(variant, options);
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;
     crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262)?;
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
+    crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
@@ -627,7 +644,7 @@ fn unit_baseline_from(
     // ecmascript::install selects native async lowering for these programs.
     translator.native_async_locals = forwarding;
     translator.optimize_scalar_arguments = scalar;
-    translator.legacy_timers = true;
+    translator.legacy_timers = crate::web_global::direct_timers(variant, options);
     // Both full-body diagnostic views and signature-only views configure
     // installers as unit views. Immutable runtime data is already in manifest;
     // it must not be emitted again merely because the input retained a body.
@@ -813,6 +830,10 @@ impl Runtime {
     /// compiler thread's large stack.
     pub fn build(variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
         let translator = baseline(variant, options)?;
+        // Prelude closures are reached through Function references/code tables.
+        // Script units never import their generated Wasm bodies by name.
+        let private: HashSet<String> = translator.translated_functions.iter()
+            .map(|name| name.trim_start_matches('$').to_string()).collect();
         let mut state = crate::backend::RuntimeState::default();
         let mut manifest = None;
         let artifact = crate::backend::finish_with_partition(
@@ -820,7 +841,7 @@ impl Runtime {
             options,
             crate::backend::Partition::Runtime(&mut state),
             |module| {
-                manifest = Some(describe(module, variant, options)?);
+                manifest = Some(describe(module, variant, options, &private)?);
                 runtime_layout::pack(module);
                 Ok(())
             },
@@ -966,6 +987,7 @@ fn describe(
     module: &mut WatModule,
     variant: Variant,
     options: crate::JavascriptOptions,
+    private: &HashSet<String>,
 ) -> Result<Manifest> {
     // Units append to the code tables.
     module.growable_tables = true;
@@ -1053,13 +1075,27 @@ fn describe(
         // kernels. Keeping them private avoids host-entry trampolines and
         // export bookkeeping for these guest-only functions.
         .filter(|name| {
-            !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
+            let plain = name.trim_start_matches('$');
+            !private.contains(plain)
+                && !plain.strip_prefix("fs_scalar_body_").is_some_and(|body| private.contains(body))
+                && !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
                 && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_")
+                // __es facade entries are captured by ref.func by installers,
+                // including Streams' private native primitives. Units use the
+                // ordinary callable/code-table path and never name these.
+                && !name.starts_with("$fs_es_") && !name.starts_with("$fs_scalar_body_fs_es_")
         })
         .map(|name| (format!("func/{}", &name[1..]), "func", name.clone()))
         .chain(
             globals
                 .keys()
+                // Web kernels own this state; units invoke them through the
+                // captured facades, never through named global imports. Keep
+                // diagnostics only in library-test builds. Prelude new-site
+                // caches are private too: units begin at manifest.new_sites
+                // and allocate their own distinct cache globals.
+                .filter(|name| !name.starts_with("$fs_new_site_module_")
+                    && (cfg!(test) || !name.starts_with("$fs_web_") && !name.starts_with("$fs_codec_")))
                 .map(|name| (format!("global/{}", &name[1..]), "global", name.clone())),
         )
         .chain(
@@ -1077,6 +1113,13 @@ fn describe(
     for (export, kind, name) in exports {
         module.add_export(export, kind, name);
     }
+    // A manifest describes imports available to subsequent units. Private
+    // prelude bodies and native facades are reached through the code tables,
+    // never by a named import; retaining their descriptors only makes every
+    // cached-runtime load decode and index unavailable functions.
+    let exported: HashSet<&str> = module.exports.iter()
+        .filter(|(_, kind, _)| kind == "func").map(|(_, _, target)| target.as_str()).collect();
+    functions.retain(|name, _| exported.contains(name.as_str()));
     let types = module
         .types
         .iter()
@@ -1305,7 +1348,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
 
     let mut prepared = Vec::with_capacity(sources.len());
     for source in sources {
-        let Some(script) = crate::tier0::direct::prepare(source, runtime.variant != Variant::Browser)? else { return Ok(None) };
+        let Some(script) = crate::tier0::direct::prepare(source, crate::web_global::legacy_timers(runtime.variant, runtime.options))? else { return Ok(None) };
         prepared.push(script);
     }
     let mut translator = if minimal {
@@ -2889,6 +2932,28 @@ fn function_names(function: &WatFunction, out: &mut FunctionNames) {
     names_in_list(&function.body.borrow(), out);
 }
 
+// Wasm function and local names occupy different namespaces. A local such
+// as $callback-1 must not import an unrelated private prelude function with
+// the same spelling. Keep the full name census for types, but import only
+// actual calls, function references, table elements and function exports.
+fn function_references(list: &[W], out: &mut FunctionNames) {
+    for instruction in list {
+        match instruction {
+            W::Call(name) | W::ReturnCall(name) | W::RefFunc(name) => { out.insert(name.to_string()); }
+            W::Log => { out.insert("$log".into()); }
+            W::Identifier(raw) => {
+                let mut words = raw.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'));
+                while let Some(word) = words.next() {
+                    if matches!(word, "call" | "return_call" | "ref.func") {
+                        if let Some(name) = words.next() { out.insert(name.to_string()); }
+                    }
+                }
+            }
+            _ => crate::late_cleanup::for_each_list(instruction, |nested| function_references(nested, out)),
+        }
+    }
+}
+
 /// Which of the runtime's types (`Manifest::types`) to define in a unit
 /// whose text names `named`: those named, and the types their definitions
 /// name, transitively.
@@ -3108,6 +3173,17 @@ fn print_unit<'m>(
         referenced.insert("$fs_test_phase".into());
         referenced.insert("$fs_test_exception".into());
     }
+    let mut function_uses = FunctionNames::default();
+    for function in &functions { function_references(&function.body.borrow(), &mut function_uses); }
+    for global in module.globals.values().filter(|g| defined_globals.contains(&g.name)) {
+        function_references(&global.init, &mut function_uses);
+    }
+    for table in module.function_tables.values() {
+        function_uses.extend(table.functions.iter().map(ToString::to_string));
+    }
+    for (_, kind, name) in &module.exports {
+        if kind == "func" { function_uses.insert(name.to_string()); }
+    }
     let mut imports = String::new();
     let _ = writeln!(
         imports,
@@ -3122,7 +3198,7 @@ fn print_unit<'m>(
         if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
         }
-        if let Some(function) = manifest.functions.get(name) {
+        if let Some(function) = manifest.functions.get(name).filter(|_| function_uses.contains(name)) {
             if !defined_functions.contains(name) {
                 function_imports.push((name.clone(), format!(
                     "(import \"{namespace}\" \"func/{}\" {})\n",
@@ -3991,7 +4067,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let (data_start, table_length) = if relocatable { runtime.independent_layout() }
         else { (request.data_start, request.table_length) };
     let request_names = if relocatable { &[][..] } else { request.names.as_slice() };
-    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare_code(source, runtime.variant != Variant::Browser,
+    let prepared = time("tier0 direct preparation", || crate::tier0::direct::prepare_code(source, crate::web_global::legacy_timers(runtime.variant, runtime.options),
         request.kind == DynamicKind::DirectEval))?;
     let Some(prepared) = prepared else { return Ok(None) };
     let eval_code = match request.kind {
@@ -4202,12 +4278,14 @@ fn compile_dynamic_unit(
     let layout = crate::layout::active();
     if layout {
         // Keep eager standalone/initial records outside this numbering domain.
-        let policy = option_bits(runtime.options) | (u32::from(lazy.is_some()) << 31);
+        // All 32 option bits are occupied. Keep lazy layout policy in its own namespace.
+        let layout_id = format!("{}:lazy={}", manifest.id, lazy.is_some());
+        let policy = option_bits(runtime.options);
         let hints = if let Some(fingerprints) = fingerprints {
-            crate::layout::begin_unit_with(&manifest.id, policy, request.table_length,
+            crate::layout::begin_unit_with(&layout_id, policy, request.table_length,
                 request.data_start as usize, || fingerprints)
         } else {
-            crate::layout::begin_unit(&manifest.id, policy, request.table_length,
+            crate::layout::begin_unit(&layout_id, policy, request.table_length,
                 request.data_start as usize, &[text.parsed])
         };
         if let Some(hints) = hints {
@@ -5193,7 +5271,7 @@ impl RuntimeBaseline {
         translator.localize_lexicals = forwarding;
         translator.native_async_locals = forwarding;
         translator.optimize_scalar_arguments = scalar;
-        translator.legacy_timers = true;
+        translator.legacy_timers = crate::web_global::direct_timers(variant, options);
         translator.data_literal_text_keys = self.text_keys;
         translator.functions = self.functions.clone();
         translator.function_name_counters = self.counters.clone();
@@ -6537,6 +6615,13 @@ fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
 pub(crate) mod testing {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
+
+    /// Private web entrypoints remain in the callable tables even though the
+    /// host import manifest deliberately omits them.
+    pub(crate) fn has_runtime_function(runtime: &Runtime, prefix: &str) -> bool {
+        runtime.manifest.tables.values().any(|table| table.functions.iter()
+            .any(|name| name.trim_start_matches('$').starts_with(prefix)))
+    }
 
     /// Spawn the running test build even if another Cargo invocation replaced
     /// its pathname. Linux resolves this link in the spawning process.

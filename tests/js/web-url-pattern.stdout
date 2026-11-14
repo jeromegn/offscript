@@ -1,0 +1,69 @@
+*|*|*|*|*|/api/:id|*|* false
+true protocol:https:0=https|username::0=|password::0=|hostname:example.com:0=example.com|port::0=|pathname:/api/42:id=42|search:q=1:0=q=1|hash:x:0=x
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/api/7:id=7|search::0=|hash::0=
+false null
+*|*|*|*|*|/foo/:bar?|*|* false
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo:bar=undefined|search::0=|hash::0=
+false null
+false null
+false null
+*|*|*|*|*|/foo/:bar+|*|* false
+false null
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo/a/b:bar=a/b|search::0=|hash::0=
+false null
+false null
+*|*|*|*|*|/foo/:bar*|*|* false
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo:bar=undefined|search::0=|hash::0=
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo/a/b:bar=a/b|search::0=|hash::0=
+false null
+false null
+*|*|*|*|*|/foo/*|*|* false
+false null
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo/a/b:0=a/b|search::0=|hash::0=
+false null
+false null
+*|*|*|*|*|/file/:name{.:ext}?|*|* false
+false null
+false null
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/file/a.txt:ext=txt,name=a|search::0=|hash::0=
+false null
+*|*|*|*|*|/{pre-:name-post}?|*|* false
+false null
+false null
+false null
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/pre-x-post:name=x|search::0=|hash::0=
+http{s}?|*|*|{*.}?example.com||/:id([0-9]+)|*|* true
+true protocol:https:|username::0=|password::0=|hostname:sub.example.com:0=sub|port::|pathname:/123:id=123|search::0=|hash::0=
+false null
+https|a%20b|x:y|xn--bcher-kva.example|443|/caf%C3%A9|q=1|hi false
+false null
+https|*|*|example.com||/item/:id|*|* false
+true protocol:https:|username::0=|password::0=|hostname:example.com:|port::|pathname:/item/4:id=4|search::0=|hash::0=
+https|*|*|example.com|8080|/path|q=1|new false
+true protocol:https:|username:other:0=other|password:info:0=info|hostname:example.com:|port:8080:|pathname:/path:|search:q=1:|hash:new:
+*|*|*|*|*|/Foo/:id|*|* false
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/foo/AbC:id=AbC|search::0=|hash::0=
+true protocol:https:|username::0=|password::0=|hostname:example.com:|port::|pathname:/foo/a:id=a|search::0=|hash::0=
+true protocol:https:|username::0=|password::0=|hostname:example.com:|port::|pathname:/foo/a:id=a|search::0=|hash::0=
+*|*|*|*|*|/:id((?<inner>[a-z]+))|*|* true
+true protocol::0=|username::0=|password::0=|hostname::0=|port::0=|pathname:/abc:id=abc|search::0=|hash::0=
+*|*|*|[\:\:ab\::num]|*|*|*|* false
+true protocol:http:0=http|username::0=|password::0=|hostname:[::ab:1]:num=1|port::0=|pathname:/:0=/|search::0=|hash::0=
+true [{}] [object URLPattern]
+/x/7 7 inputs,protocol,username,password,hostname,port,pathname,search,hash
+true true true
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+captured intrinsics true
+native metadata and Web IDL semantics
+many groups true 31
+duplicate TypeError
+replace global 17
+true

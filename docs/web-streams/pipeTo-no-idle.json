@@ -1,0 +1,140 @@
+[
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "ferro",
+    "repeat": 0,
+    "samples": {
+      "0": {
+        "instructions": 392317992,
+        "ms": 0,
+        "wall_seconds": 0.04017825610935688,
+        "load": "3.51 5.77 11.62 1/5869 3261794"
+      },
+      "1600": {
+        "instructions": 449155306,
+        "ms": 3,
+        "wall_seconds": 0.043002957943826914,
+        "load": "3.51 5.77 11.62 1/5869 3261798"
+      }
+    },
+    "instructions_per_chunk": 35523.32125,
+    "chunks_per_second": 533333.3333333334
+  },
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "node",
+    "repeat": 0,
+    "samples": {
+      "0": {
+        "instructions": 453224090,
+        "ms": 1,
+        "wall_seconds": 0.06237406516447663,
+        "load": "3.51 5.77 11.62 1/5869 3261802"
+      },
+      "1600": {
+        "instructions": 492003780,
+        "ms": 4,
+        "wall_seconds": 0.06462737987749279,
+        "load": "3.51 5.77 11.62 1/5861 3261811"
+      }
+    },
+    "instructions_per_chunk": 24237.30625,
+    "chunks_per_second": 533333.3333333334
+  },
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "ferro",
+    "repeat": 1,
+    "samples": {
+      "0": {
+        "instructions": 392324754,
+        "ms": 0,
+        "wall_seconds": 0.039677581982687116,
+        "load": "3.31 5.69 11.57 2/5862 3261820"
+      },
+      "1600": {
+        "instructions": 449153613,
+        "ms": 3,
+        "wall_seconds": 0.042399040190503,
+        "load": "3.31 5.69 11.57 1/5862 3261825"
+      }
+    },
+    "instructions_per_chunk": 35518.036875,
+    "chunks_per_second": 533333.3333333334
+  },
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "node",
+    "repeat": 1,
+    "samples": {
+      "0": {
+        "instructions": 455746580,
+        "ms": 1,
+        "wall_seconds": 0.06388092692941427,
+        "load": "3.31 5.69 11.57 1/5862 3261829"
+      },
+      "1600": {
+        "instructions": 640844993,
+        "ms": 3,
+        "wall_seconds": 0.08257974195294082,
+        "load": "3.31 5.69 11.57 1/5862 3261837"
+      }
+    },
+    "instructions_per_chunk": 115686.508125,
+    "chunks_per_second": 800000.0
+  },
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "ferro",
+    "repeat": 2,
+    "samples": {
+      "0": {
+        "instructions": 392319482,
+        "ms": 0,
+        "wall_seconds": 0.04098462080582976,
+        "load": "3.31 5.69 11.57 2/5862 3261845"
+      },
+      "1600": {
+        "instructions": 449144996,
+        "ms": 3,
+        "wall_seconds": 0.043749039992690086,
+        "load": "3.31 5.69 11.57 1/5862 3261849"
+      }
+    },
+    "instructions_per_chunk": 35515.94625,
+    "chunks_per_second": 533333.3333333334
+  },
+  {
+    "kind": "pipeTo",
+    "size": 65536,
+    "chunks": 1600,
+    "engine": "node",
+    "repeat": 2,
+    "samples": {
+      "0": {
+        "instructions": 450545160,
+        "ms": 1,
+        "wall_seconds": 0.0644456020090729,
+        "load": "3.31 5.69 11.57 3/5865 3261856"
+      },
+      "1600": {
+        "instructions": 606893481,
+        "ms": 6,
+        "wall_seconds": 0.07821160997264087,
+        "load": "3.31 5.69 11.57 1/5862 3261929"
+      }
+    },
+    "instructions_per_chunk": 97717.700625,
+    "chunks_per_second": 320000.0
+  }
+]

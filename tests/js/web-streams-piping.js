@@ -1,0 +1,33 @@
+'use strict';
+async function main() {
+  const out = []; let closed = false;
+  const source = ReadableStream.from([1,2,3]);
+  const sink = new WritableStream({write(x) { out.push(x); }, close() { closed = true; }});
+  const p = source.pipeTo(sink); console.log('locked', source.locked, sink.locked);
+  await p; console.log('pipe',out.join(','),closed,source.locked,sink.locked);
+  let aborted, cancelled; const error = {};
+  const bad = new ReadableStream({start(c) { c.error(error); }});
+  const dest = new WritableStream({abort(e) { aborted = e; }});
+  console.log('source error', await bad.pipeTo(dest).catch(e=>e===error), aborted === error);
+  const broken = new WritableStream({write() { throw error; }});
+  const pull = new ReadableStream({pull(c) { c.enqueue(1); },cancel(e) { cancelled = e; }});
+  console.log('dest error',await pull.pipeTo(broken).catch(e=>e===error),cancelled===error);
+  const controller = new AbortController(); let reason;
+  const pending = new ReadableStream({cancel(e) {reason=e;}}); const output = new WritableStream();
+  const pp = pending.pipeTo(output,{signal:controller.signal}); controller.abort(error);
+  console.log('signal',await pp.catch(e=>e===error),reason===error,pending.locked,output.locked);
+  let count=0;
+  const open = new WritableStream({close() {count++;}});
+  await ReadableStream.from([4]).pipeTo(open,{preventClose:true});
+  console.log('preventClose',count,open.locked); await open.close();console.log('manualClose',count);
+  let controls;
+  const poisoned = new ReadableStream({start(c){controls=c;}});
+  const consumed=[];const ws=new WritableStream({write(x){consumed.push(x);}});
+  const oldRead=ReadableStreamDefaultReader.prototype.read, oldWrite=WritableStreamDefaultWriter.prototype.write;
+  ReadableStreamDefaultReader.prototype.read=()=>{throw Error('public read')};
+  WritableStreamDefaultWriter.prototype.write=()=>{throw Error('public write')};
+  const internal=poisoned.pipeTo(ws);controls.enqueue(8);controls.close();await internal;
+  ReadableStreamDefaultReader.prototype.read=oldRead;WritableStreamDefaultWriter.prototype.write=oldWrite;
+  console.log('captured',consumed[0]); console.log('piping done');
+}
+main().catch(e=>{console.log('FAIL',e.name,e.message);throw e;});

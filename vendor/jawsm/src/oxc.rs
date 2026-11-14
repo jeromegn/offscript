@@ -4696,7 +4696,16 @@ impl WasmTranslator {
                 code.extend([W::call("$log"), W::ref_null_any()]);
                 Some(code)
             } else if id.name == "setTimeout" && self.legacy_timers && self.with_depth == 0 {
-                if e.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+                if self.module.get_function("fs_web_timer_text").is_some() {
+                    let (mut code, callee, call_this, _) = self.oxc_callee(&e.callee);
+                    let args = self.current_function().add_local("$timer_arguments", WasmType::ref_null("$JSArgs"));
+                    code.extend(self.oxc_arguments(&e.arguments));
+                    code.push(W::local_set(&args));
+                    code.extend([W::local_get(&callee), W::ref_null_any(), W::local_set(&callee), call_this]);
+                    code.extend(Self::oxc_take_arguments(&args));
+                    code.extend([W::ref_null_any(), W::call("$fs_direct_timer_call")]);
+                    Some(code)
+                } else if e.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
                     let mut code = self.oxc_arguments(&e.arguments);
                     code.push(W::call("$fs_set_timeout_from_arguments"));
                     Some(code)

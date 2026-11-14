@@ -30,6 +30,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $this call $fs_super_constructor_result local.set $this
           local.get $this local.get $meta call $fs_tier0_initialize_fields local.get $this"));
     for kind in ["base", "derived"] {
+        // A class-bearing runtime prelude may already have installed this
+        // identical factory through eager_class_defaults. Reuse its identity.
+        if module.get_function(&format!("fs_tier0_default_{kind}_function")).is_some() { continue; }
         // Keep these fixed JS-code entries in the runtime's table, so a
         // linked setup program can name them without adding unit-local code.
         let mut function = tarnik_ast::WatFunction::new(format!("fs_tier0_default_{kind}_function"));

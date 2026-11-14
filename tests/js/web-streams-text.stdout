@@ -1,0 +1,12 @@
+metadata utf-8 utf-8 true true true true
+types true true 0 0
+encoded 65|240,159,152,128|120|239,191,189,97|239,191,189|239,191,189
+decoded A😀
+bom 65279 A
+detached 0
+flush �
+utf16 A😀
+fatal TypeError TypeError TypeError
+invalid TypeError TypeError
+options fatal,ignoreBOM
+text done

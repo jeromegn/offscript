@@ -157,6 +157,8 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     crate::ecmascript::ASYNC_ITERATION_SOURCE,
     crate::temporal::SOURCE,
     crate::intl::SOURCE,
+    crate::web_streams::SOURCE,
+    crate::web_streams::CODEC_SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -398,9 +400,12 @@ fn start_scripts_options(
     let preludes = &RUNTIME_SOURCES[1..5];
     let program_start = (sources.len() > preludes.len()
         && sources.iter().zip(preludes).all(|(source, prelude)| source == prelude))
-    .then_some(preludes.len() + 1);
+    .then(|| texts.iter().enumerate().skip(1).find(|(_, source)| !is_runtime_source(source)).map_or(texts.len(), |(index, _)| index));
     drop(analysis);
     let mut module = crate::timings::time("generate runtime", jawsm::wasm::generate_module);
+    if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
+        crate::web_streams::configure(&mut module, false, false);
+    }
     // Name resolution through object environments is code only `with`
     // needs; without it the module is exactly as before that runtime existed.
     if !runtime && !scripts.iter().any(frontend::Script::uses_with) {
@@ -477,6 +482,14 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_events: None,
         web_abort: None,
         web_clone: true,
+        web_url: true,
+        web_url_pattern: true,
+        web_streams: true,
+        web_global_events: None,
+        web_timers: None,
+        web_performance: None,
+        web_navigator: None,
+        web_messaging: None,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -641,6 +654,7 @@ fn finish_partition(
     }
     crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
     crate::web_builtins::configure(&mut module, options, None, compact_native)?;
+    crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;

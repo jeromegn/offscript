@@ -1,0 +1,120 @@
+{
+  "kind": "messaging",
+  "payload_bytes": 0,
+  "count": 32768,
+  "cpu": "16",
+  "samples": [
+    {
+      "engine": "ferro",
+      "repeat": 0,
+      "samples": {
+        "0": {
+          "instructions": 33316779,
+          "loop_ms": 0
+        },
+        "32768": {
+          "instructions": 349949170,
+          "loop_ms": 21
+        }
+      },
+      "instructions_per_roundtrip": 9662.853729248047,
+      "ms_per_roundtrip": 0.000640869140625,
+      "load": "1.21 2.07 6.17 1/4758 3295181"
+    },
+    {
+      "engine": "ferro",
+      "repeat": 1,
+      "samples": {
+        "0": {
+          "instructions": 33319332,
+          "loop_ms": 0
+        },
+        "32768": {
+          "instructions": 349935206,
+          "loop_ms": 22
+        }
+      },
+      "instructions_per_roundtrip": 9662.349670410156,
+      "ms_per_roundtrip": 0.00067138671875,
+      "load": "1.21 2.07 6.17 1/4758 3295189"
+    },
+    {
+      "engine": "ferro",
+      "repeat": 2,
+      "samples": {
+        "0": {
+          "instructions": 33320200,
+          "loop_ms": 0
+        },
+        "32768": {
+          "instructions": 349948231,
+          "loop_ms": 21
+        }
+      },
+      "instructions_per_roundtrip": 9662.720672607422,
+      "ms_per_roundtrip": 0.000640869140625,
+      "load": "1.21 2.07 6.17 1/4758 3295197"
+    },
+    {
+      "engine": "node",
+      "repeat": 0,
+      "samples": {
+        "0": {
+          "instructions": 133600388,
+          "loop_ms": 1
+        },
+        "32768": {
+          "instructions": 802620678,
+          "loop_ms": 62
+        }
+      },
+      "instructions_per_roundtrip": 20416.878967285156,
+      "ms_per_roundtrip": 0.00189208984375,
+      "load": "1.21 2.07 6.17 1/4758 3295234"
+    },
+    {
+      "engine": "node",
+      "repeat": 1,
+      "samples": {
+        "0": {
+          "instructions": 131160887,
+          "loop_ms": 1
+        },
+        "32768": {
+          "instructions": 814814190,
+          "loop_ms": 66
+        }
+      },
+      "instructions_per_roundtrip": 20863.443084716797,
+      "ms_per_roundtrip": 0.00201416015625,
+      "load": "1.21 2.07 6.17 2/4758 3295250"
+    },
+    {
+      "engine": "node",
+      "repeat": 2,
+      "samples": {
+        "0": {
+          "instructions": 134952633,
+          "loop_ms": 1
+        },
+        "32768": {
+          "instructions": 803654313,
+          "loop_ms": 62
+        }
+      },
+      "instructions_per_roundtrip": 20407.15576171875,
+      "ms_per_roundtrip": 0.00189208984375,
+      "load": "1.21 2.07 6.17 1/4757 3295267"
+    }
+  ],
+  "medians": {
+    "ferro": {
+      "instructions_per_roundtrip": 9662.720672607422,
+      "ms_per_roundtrip": 0.000640869140625
+    },
+    "node": {
+      "instructions_per_roundtrip": 20416.878967285156,
+      "ms_per_roundtrip": 0.00189208984375
+    }
+  }
+}

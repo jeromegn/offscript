@@ -427,6 +427,7 @@ fn compile_whole(
                     prelude.as_str(),
                     loader.as_str(),
                 ];
+                if options.web_streams { sources.insert(4, crate::web_streams::source(options.text_codecs)); }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude

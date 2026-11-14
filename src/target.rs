@@ -134,12 +134,15 @@ impl Compiler {
             "type hints for script {hinted} of {}",
             sources.len()
         );
+        let mut selected = sources.to_vec();
+        let insertion = selected.len().min(RUNTIME_PRELUDES.len());
+        if options.web_streams { selected.insert(insertion, crate::web_streams::source(options.text_codecs)); }
         let translator = crate::backend::start_scripts_with_hints(
-            sources,
+            &selected,
             options.optimize_forwarding && options.optimize_bindings,
             options.optimize_call_arguments && options.optimize_function_tables,
             direct_set_timeout,
-            hinted,
+            hinted + usize::from(options.web_streams && hinted >= insertion),
             hints,
         )?;
         Ok(Translation::new(translator, options))

@@ -194,6 +194,30 @@ pub struct JavascriptOptions {
     /// Include HTML structuredClone in Script and Browser runtimes.
     #[serde(default = "text_codecs_default")]
     pub web_clone: bool,
+    /// WHATWG URL and URLSearchParams (docs/web-url.md).
+    #[serde(default = "text_codecs_default")]
+    pub web_url: bool,
+    /// URL Pattern Standard, using private URL parser support when needed.
+    #[serde(default = "text_codecs_default")]
+    pub web_url_pattern: bool,
+    /// WHATWG Streams and, when text_codecs is enabled, Encoding streams.
+    #[serde(default = "text_codecs_default")]
+    pub web_streams: bool,
+    /// Worker-like global events/error reporting. Script on / Browser off.
+    #[serde(default)]
+    pub web_global_events: Option<bool>,
+    /// HTML timer globals. Script on / Browser off.
+    #[serde(default)]
+    pub web_timers: Option<bool>,
+    /// High-resolution monotonic performance clock. Script on / Browser off.
+    #[serde(default)]
+    pub web_performance: Option<bool>,
+    /// Navigator userAgent facade. Script on / Browser off.
+    #[serde(default)]
+    pub web_navigator: Option<bool>,
+    /// Same-realm channel messaging and MessageEvent. Script on / Browser off.
+    #[serde(default)]
+    pub web_messaging: Option<bool>,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -263,6 +287,14 @@ impl JavascriptOptions {
         web_events: None,
         web_abort: None,
         web_clone: true,
+        web_url: true,
+        web_url_pattern: true,
+        web_streams: true,
+        web_global_events: None,
+        web_timers: None,
+        web_performance: None,
+        web_navigator: None,
+        web_messaging: None,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -288,6 +320,14 @@ impl Default for JavascriptOptions {
             web_events: None,
             web_abort: None,
             web_clone: true,
+            web_url: true,
+            web_url_pattern: true,
+            web_streams: true,
+            web_global_events: None,
+            web_timers: None,
+            web_performance: None,
+            web_navigator: None,
+            web_messaging: None,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -326,7 +366,7 @@ pub fn compile_javascript_with_hints(
             .name("ferroscript-javascript".into())
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                let sources = [
+                let mut sources = vec![
                     include_str!("javascript.js"),
                     ecmascript::SOURCE,
                     include_str!("iterables.js"),
@@ -334,12 +374,13 @@ pub fn compile_javascript_with_hints(
                     source,
                     "__fsDrain();",
                 ];
+                if options.web_streams { sources.insert(4, web_streams::source(options.text_codecs)); }
                 let mut translator = backend::start_scripts_with_hints(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
-                    4,
+                    4 + usize::from(options.web_streams),
                     hints,
                 )?;
                 javascript::install(&mut translator)?;
@@ -684,6 +725,8 @@ mod function_cache_tests;
 
 mod text_codec;
 mod web_builtins;
+mod web_streams;
+mod web_global;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.
 pub use host::run_lazy_program_with_source_identity;

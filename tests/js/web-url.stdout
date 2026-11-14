@@ -1,0 +1,57 @@
+["https://User:pass@example.com/b%20c?x=1#frag","https://example.com","https:","User","pass","example.com","example.com","","/b%20c","?x=1","#frag"]
+["foo:opaque path?x#y","null","foo:","","","","","","opaque path","?x","#y"]
+["foo:/a//b","null","foo:","","","","","","/a//b","",""]
+["file:///C:/b","null","file:","","","","","","/C:/b","",""]
+["http://127.0.0.1/","http://127.0.0.1","http:","","","127.0.0.1","127.0.0.1","","/","",""]
+["http://[2001:db8::1]/","http://[2001:db8::1]","http:","","","[2001:db8::1]","[2001:db8::1]","","/","",""]
+["https://example.com/?#","https://example.com","https:","","","example.com","example.com","","/","",""]
+["https://xn--bcher-kva.example/","https://xn--bcher-kva.example","https:","","","xn--bcher-kva.example","xn--bcher-kva.example","","/","",""]
+["https://a.test/x","https://a.test","https:","","","a.test","a.test","","/x","",""]
+["https://a.test/dir/file?q=2","https://a.test","https:","","","a.test","a.test","","/dir/file","?q=2",""]
+["https://a.test/dir/file?q=1#next","https://a.test","https:","","","a.test","a.test","","/dir/file","?q=1","#next"]
+["https://other.test/z","https://other.test","https:","","","other.test","other.test","","/z","",""]
+["https://a.test/b","https://a.test","https:","","","a.test","a.test","","/b","",""]
+true false true https://example.com/a
+protocol http://user:pass@example.com:8080/a?x=1#old
+username http://a%20b%40:pass@example.com:8080/a?x=1#old
+password http://a%20b%40:x%3Ay@example.com:8080/a?x=1#old
+hostname http://a%20b%40:x%3Ay@other.test:8080/a?x=1#old
+port http://a%20b%40:x%3Ay@other.test/a?x=1#old
+pathname http://a%20b%40:x%3Ay@other.test/a/c%20d?x=1#old
+search http://a%20b%40:x%3Ay@other.test/a/c%20d?x=a%20b&y=~#old
+hash http://a%20b%40:x%3Ay@other.test/a/c%20d?x=a%20b&y=~#x%20y
+true true
+true a b
+http://a%20b%40:x%3Ay@other.test/a/c%20d?x=a+b&y=%7E&z=a+b%7E#x%20y
+true 1,2
+3 false
+0  []
+6 a=1&b=a+b&c=%EF%BF%BD&empty=&=v&x= [["a","1"],["b","a b"],["c","�"],["empty",""],["","v"],["x",""]]
+2 a=1&a=2 [["a","1"],["a","2"]]
+2 a=1&b=2 [["a","1"],["b","2"]]
+2 hello=a+b&x=%7E [["hello","a b"],["x","~"]]
+a=1&a=0&b=2&b=3
+a=0&b=4&c=5 0 null true false
+a,b,c 0,4,5
+a:0:true,b:4:true,c:5:true
+{"value":["a","0"],"done":false}
+{"value":["b","4"],"done":false} {"value":["c","5"],"done":false} {"value":["d","6"],"done":false} {"done":true}
+x=%F0%9F%98%80&y=%EF%BF%BD%EF%BF%BD%EF%BF%BD %EF%BF%BD=%EF%BF%BD
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+true true
+input,base
+https://a.test/?a=1&b=2 1
+native metadata and ASCII domain compatibility
+https://xn--bcher-kva.example/
+https://xn--fa-hia.de/
+https://xn--1ch.example/
+https://xn--qei.example/
+TypeError a,b,c,d
+%EF%BF%BDx=3&xx=2
+%3Fa=b

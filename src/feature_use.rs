@@ -46,8 +46,8 @@ pub(crate) enum Feature {
     /// constructor, or `match`, `matchAll` and `search` with a pattern that is
     /// not already a RegExp.
     RegExp,
-    /// The Unicode normalizer: `normalize` and `localeCompare` are the only
-    /// callers of it. A program that names `localeCompare` also gets Intl,
+    /// The Unicode normalizer: `normalize`, `localeCompare`, and URL's IDNA
+    /// processing call it. A program that names `localeCompare` also gets Intl,
     /// whose collator replaces the runtime's version (docs/intl.md), but a
     /// computed key can still reach that version where Intl is not linked.
     Normalizer,
@@ -72,8 +72,8 @@ impl Feature {
     /// "may use" the feature.
     fn entries(self) -> &'static [&'static str] {
         match self {
-            Self::RegExp => &["RegExp", "match", "matchAll", "search"],
-            Self::Normalizer => &["normalize", "localeCompare"],
+            Self::RegExp => &["URLPattern", "RegExp", "match", "matchAll", "search"],
+            Self::Normalizer => &["normalize", "localeCompare", "URL", "URLPattern"],
             Self::Temporal => &["Temporal", "toTemporalInstant"],
             Self::Intl => &["Intl", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "localeCompare"],
         }

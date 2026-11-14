@@ -1,0 +1,218 @@
+{
+  "processes_per_binary": 400,
+  "event": "instructions:u",
+  "frequency_cap_hz": 3000,
+  "notes": "Qualitative flat startup samples; too sparse to attribute the small difference between merged cost and the sum of separate reports. Guest JIT symbols were not requested.",
+  "profiles": {
+    "baseline": {
+      "samples_total": 4409,
+      "top_symbols": [
+        {
+          "percent": 3.38,
+          "samples": 143,
+          "symbol": "classify_object_over_fdes"
+        },
+        {
+          "percent": 3.34,
+          "samples": 142,
+          "symbol": "<[wasmtime_environ::key::FuncKeyIndex]>::binary_search"
+        },
+        {
+          "percent": 3.12,
+          "samples": 136,
+          "symbol": "<wasmtime_environ::types::WasmValType as core::hash::Hash>::hash::<foldhash::fast::FoldHasher>"
+        },
+        {
+          "percent": 2.97,
+          "samples": 126,
+          "symbol": "read_encoded_value_with_base"
+        },
+        {
+          "percent": 2.74,
+          "samples": 138,
+          "symbol": "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::Global> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 2.56,
+          "samples": 121,
+          "symbol": "<wasmtime_environ::types::EntityIndex as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 2.44,
+          "samples": 97,
+          "symbol": "_rjem_je_arena_ptr_array_flush"
+        },
+        {
+          "percent": 2.31,
+          "samples": 99,
+          "symbol": "<() as cranelift_bforest::Comparator<wasmtime::runtime::code::EngineCodePC>>::search"
+        },
+        {
+          "percent": 2.28,
+          "samples": 102,
+          "symbol": "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group"
+        },
+        {
+          "percent": 2.11,
+          "samples": 91,
+          "symbol": "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>"
+        },
+        {
+          "percent": 2.04,
+          "samples": 113,
+          "symbol": "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::module::FunctionType> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.99,
+          "samples": 83,
+          "symbol": "<wasmtime::runtime::vm::instance::Instance>::initialize_and_return_funcref"
+        },
+        {
+          "percent": 1.98,
+          "samples": 83,
+          "symbol": "<wasmtime::runtime::instantiate::CompiledModule>::func_loc"
+        },
+        {
+          "percent": 1.91,
+          "samples": 80,
+          "symbol": "<cranelift_bforest::path::Path<cranelift_bforest::map::MapTypes<wasmtime::runtime::code::EngineCodePC, wasmtime_internal_core::slab::Id>>>::find"
+        },
+        {
+          "percent": 1.86,
+          "samples": 90,
+          "symbol": "<wasmtime_environ::module_exports::ModuleExports as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.82,
+          "samples": 70,
+          "symbol": "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl"
+        },
+        {
+          "percent": 1.76,
+          "samples": 70,
+          "symbol": "__memmove_avx512_unaligned_erms"
+        },
+        {
+          "percent": 1.53,
+          "samples": 77,
+          "symbol": "<wasmtime_environ::module_artifacts::FunctionName as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.52,
+          "samples": 74,
+          "symbol": "<core::num::nonzero::NonZero<u32> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.45,
+          "samples": 72,
+          "symbol": "<wasmtime_environ::types::ModuleInternedTypeIndex as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        }
+      ]
+    },
+    "candidate": {
+      "samples_total": 4495,
+      "top_symbols": [
+        {
+          "percent": 3.1,
+          "samples": 119,
+          "symbol": "_rjem_je_arena_ptr_array_flush"
+        },
+        {
+          "percent": 3.07,
+          "samples": 131,
+          "symbol": "<[wasmtime_environ::key::FuncKeyIndex]>::binary_search"
+        },
+        {
+          "percent": 3.05,
+          "samples": 162,
+          "symbol": "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::types::Global> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 2.98,
+          "samples": 124,
+          "symbol": "classify_object_over_fdes"
+        },
+        {
+          "percent": 2.96,
+          "samples": 130,
+          "symbol": "<wasmtime_environ::types::WasmValType as core::hash::Hash>::hash::<foldhash::fast::FoldHasher>"
+        },
+        {
+          "percent": 2.93,
+          "samples": 123,
+          "symbol": "read_encoded_value_with_base"
+        },
+        {
+          "percent": 2.48,
+          "samples": 111,
+          "symbol": "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group"
+        },
+        {
+          "percent": 2.31,
+          "samples": 101,
+          "symbol": "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>"
+        },
+        {
+          "percent": 2.23,
+          "samples": 109,
+          "symbol": "<wasmtime_environ::types::EntityIndex as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 2.16,
+          "samples": 90,
+          "symbol": "<cranelift_bforest::path::Path<cranelift_bforest::map::MapTypes<wasmtime::runtime::code::EngineCodePC, wasmtime_internal_core::slab::Id>>>::find"
+        },
+        {
+          "percent": 2.14,
+          "samples": 91,
+          "symbol": "<() as cranelift_bforest::Comparator<wasmtime::runtime::code::EngineCodePC>>::search"
+        },
+        {
+          "percent": 2.1,
+          "samples": 87,
+          "symbol": "<wasmtime::runtime::vm::instance::Instance>::initialize_and_return_funcref"
+        },
+        {
+          "percent": 2.03,
+          "samples": 117,
+          "symbol": "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_environ::module::FunctionType> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.74,
+          "samples": 86,
+          "symbol": "<wasmtime_environ::module_exports::ModuleExports as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.63,
+          "samples": 63,
+          "symbol": "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl"
+        },
+        {
+          "percent": 1.45,
+          "samples": 77,
+          "symbol": "<wasmtime_environ::module_artifacts::FunctionName as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.45,
+          "samples": 71,
+          "symbol": "<core::num::nonzero::NonZero<u32> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>"
+        },
+        {
+          "percent": 1.38,
+          "samples": 63,
+          "symbol": "0000000000000000"
+        },
+        {
+          "percent": 1.36,
+          "samples": 58,
+          "symbol": "<wasmtime::runtime::instantiate::CompiledModule>::func_loc"
+        },
+        {
+          "percent": 1.34,
+          "samples": 58,
+          "symbol": "<wasmtime_environ::types::EngineOrModuleTypeIndex as core::hash::Hash>::hash::<foldhash::fast::FoldHasher>"
+        }
+      ]
+    }
+  }
+}

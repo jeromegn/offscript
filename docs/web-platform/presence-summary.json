@@ -1,0 +1,77 @@
+{
+  "baseline": {
+    "wasm_bytes": 1760297,
+    "native_text_bytes": 8507392,
+    "types": 1013,
+    "functions": 4973,
+    "globals": 1530,
+    "imported_functions": 54,
+    "imported_globals": 0,
+    "page_instructions": 153966174.0,
+    "page_faults": 5170.0,
+    "page_major_faults": 0.0,
+    "peak_rssanon_kib_sampled": 18358.0,
+    "empty_live_guest_bytes": 368600
+  },
+  "candidate": {
+    "wasm_bytes": 2135344,
+    "native_text_bytes": 9760768,
+    "types": 1020,
+    "functions": 5727,
+    "globals": 1709,
+    "imported_functions": 54,
+    "imported_globals": 0,
+    "page_instructions": 154500687.5,
+    "page_faults": 5187.5,
+    "page_major_faults": 0.0,
+    "peak_rssanon_kib_sampled": 18420.0,
+    "empty_live_guest_bytes": 379232
+  },
+  "delta": {
+    "wasm_bytes": 375047,
+    "native_text_bytes": 1253376,
+    "types": 7,
+    "functions": 754,
+    "globals": 179,
+    "imported_functions": 0,
+    "imported_globals": 0,
+    "page_instructions": 534513.5,
+    "page_faults": 17.5,
+    "page_major_faults": 0.0,
+    "peak_rssanon_kib_sampled": 62.0,
+    "empty_live_guest_bytes": 10632
+  },
+  "page_instruction_percent": 0.3471629424265618,
+  "standalone_report_percent_sum": 0.24080000000000001,
+  "empty": {
+    "native": {
+      "baseline": {
+        "instructions:u": 32576111.0,
+        "page-faults": 1488.5,
+        "seconds time elapsed": 0.006799449
+      },
+      "candidate": {
+        "instructions:u": 33106656.0,
+        "page-faults": 1435.0,
+        "seconds time elapsed": 0.006565426500000001
+      }
+    },
+    "tiered": {
+      "baseline": {
+        "instructions:u": 32692943.0,
+        "page-faults": 1514.5,
+        "seconds time elapsed": 0.006905782500000001
+      },
+      "candidate": {
+        "instructions:u": 33234164.0,
+        "page-faults": 1523.0,
+        "seconds time elapsed": 0.0069677435
+      }
+    }
+  },
+  "baseline_commit": "88555121",
+  "binary_sha256": {
+    "baseline": "2c1a3eba5977d467b976cbca94370649c87b2246f85af6747ff7988ad7f48c7b",
+    "candidate": "bba4f31b416f9ad25746c66aafde96e78c74de5b94cf2729d36b2ca1a712398a"
+  }
+}

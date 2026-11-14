@@ -6,6 +6,20 @@ const ABORT_TEXTS: &[&str] = &["AbortController", "AbortSignal", "signal", "abor
 
 const EVENT_TEXTS: &[&str] = &["EventTarget", "Event", "CustomEvent", "type", "target", "currentTarget", "eventPhase", "bubbles", "cancelable", "defaultPrevented", "composed", "isTrusted", "timeStamp", "returnValue", "cancelBubble", "srcElement", "detail", "stopPropagation", "stopImmediatePropagation", "preventDefault", "composedPath", "initEvent", "initCustomEvent", "addEventListener", "capture", "once", "passive", "signal", "handleEvent", "get EventTarget", "set EventTarget", "get Event", "set Event", "get CustomEvent", "set CustomEvent", "removeEventListener", "dispatchEvent", "NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE", "get type", "get target", "get currentTarget", "get eventPhase", "get bubbles", "get cancelable", "get defaultPrevented", "get composed", "get isTrusted", "get timeStamp", "get returnValue", "get cancelBubble", "get srcElement", "get detail", "set returnValue", "webEventHooks", "reportException", "set cancelBubble"];
 
+const PATTERN_TEXTS: &[&str] = &[
+    "URLPattern", "get URLPattern", "set URLPattern", "protocol", "username", "password", "hostname", "port", "pathname", "search", "hash", "hasRegExpGroups",
+    "get protocol", "get username", "get password", "get hostname", "get port", "get pathname", "get search", "get hash", "get hasRegExpGroups", "test", "exec", "baseURL", "ignoreCase", "inputs", "input", "groups", "v", "vi", "Invalid URLPattern",
+];
+
+const URL_TEXTS: &[&str] = &[
+    "URL", "URLSearchParams", "get URL", "set URL", "get URLSearchParams", "set URLSearchParams",
+    "href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash", "searchParams",
+    "get href", "get origin", "get protocol", "get username", "get password", "get host", "get hostname", "get port", "get pathname", "get search", "get hash", "get searchParams",
+    "set href", "set protocol", "set username", "set password", "set host", "set hostname", "set port", "set pathname", "set search", "set hash",
+    "toString", "toJSON", "canParse", "parse", "size", "get size", "append", "delete", "get", "getAll", "has", "set", "sort", "forEach", "keys", "values", "entries", "next", "[Symbol.iterator]", "URLSearchParams Iterator",
+    "http", "https", "ftp", "ws", "wss", "file", "localhost", "null", "Invalid URL", "blob",
+];
+
 const CLONE_TEXTS: &[&str] = &["structuredClone", "transfer"];
 
 const BASE64_TEXTS: &[&str] = &["atob", "btoa", "Invalid base64 input"];
@@ -27,7 +41,7 @@ const EXCEPTION_TEXTS: &[&str] = &[
     "QUOTA_EXCEEDED_ERR", "TIMEOUT_ERR", "INVALID_NODE_TYPE_ERR", "DATA_CLONE_ERR",
 ];
 
-fn group(module: &mut WatModule, prefix: &str, enabled: bool, texts: &[&str], expose: bool) {
+pub(crate) fn group(module: &mut WatModule, prefix: &str, enabled: bool, texts: &[&str], expose: bool) {
     let text = format!("{prefix}text");
     if module.get_function(&text).is_none() { return; }
     if !enabled {
@@ -144,13 +158,42 @@ fn abort_metadata(module: &mut WatModule) {
 pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOptions,
     variant: Option<crate::units::Variant>, compact: bool) -> Result<()> {
     let enabled = !compact && variant != Some(crate::units::Variant::Test262);
+    let messaging = !compact && crate::web_global::messaging(options, variant);
+    let performance = !compact && crate::web_global::performance(options, variant);
+    let global_events = !compact && crate::web_global::global_events(options, variant);
     let events = options.web_events.unwrap_or(variant != Some(crate::units::Variant::Browser));
-    let abort = options.web_abort.unwrap_or(variant != Some(crate::units::Variant::Browser));
-    group(module, "fs_web_exc_", enabled && (options.web_exceptions || options.web_base64 || events || abort || options.web_clone), EXCEPTION_TEXTS, options.web_exceptions);
+    let abort_public = options.web_abort.unwrap_or(variant != Some(crate::units::Variant::Browser));
+    let abort = abort_public || options.web_streams;
+    group(module, "fs_web_exc_", enabled && (options.web_exceptions || options.web_base64 || events || abort || options.web_clone || global_events || performance || messaging), EXCEPTION_TEXTS, options.web_exceptions);
     group(module, "fs_web_b64_", enabled && options.web_base64, BASE64_TEXTS, true);
-    group(module, "fs_web_evt_", enabled && (events || abort), EVENT_TEXTS, events);
-    group(module, "fs_web_abort_", enabled && abort, ABORT_TEXTS, true);
-    group(module, "fs_web_clone_", enabled && options.web_clone, CLONE_TEXTS, true);
+    group(module, "fs_web_evt_", enabled && (events || abort || global_events || performance || messaging), EVENT_TEXTS, events);
+    group(module, "fs_web_abort_", enabled && abort, ABORT_TEXTS, abort_public);
+    group(module, "fs_web_clone_", enabled && (options.web_clone || messaging), CLONE_TEXTS, options.web_clone);
+    group(module, "fs_web_url_", enabled && (options.web_url || options.web_url_pattern), URL_TEXTS, options.web_url);
+    group(module, "fs_web_pat_", enabled && options.web_url_pattern, PATTERN_TEXTS, true);
+    if enabled && (options.web_url || options.web_url_pattern) && tarnik_ast::keep_body("fs_web_url_idna_data") && module.get_function("fs_web_url_idna_data").is_some() && !module.globals.contains_key("$fs_web_url_idna_configured") {
+        module.globals.insert("$fs_web_url_idna_configured".into(), Global {name:"$fs_web_url_idna_configured".into(),ty:T::I32,mutable:false,init:vec![W::i32_const(1)]});
+        let base=module.add_raw_data(include_bytes!("url_idna_17.bin").to_vec());
+        module.get_function_mut("fs_web_url_idna_data").unwrap().set_body(vec![W::i32_const(base as i32)]);
+    }
+    if enabled && (options.web_clone || messaging) && (options.web_url || options.web_url_pattern)
+        && tarnik_ast::keep_body("fs_web_clone_value")
+        && module.get_function("fs_web_clone_value").is_some()
+        && !module.globals.contains_key("$fs_web_clone_url_configured") {
+        module.globals.insert("$fs_web_clone_url_configured".into(),Global {name:"$fs_web_clone_url_configured".into(),ty:T::I32,mutable:false,init:vec![W::i32_const(1)]});
+        let mut guard=String::from("local.get $value call $fs_web_url_uncloneable ");
+        if options.web_url_pattern {guard.push_str("local.get $value call $fs_web_pat_uncloneable i32.or ");}
+        guard.push_str("if call $fs_web_clone_fail end");
+        let function=module.get_function_mut("fs_web_clone_value").unwrap();
+        let mut body=crate::call_arguments::detach(&function.body.borrow());
+        // Only exotic object records reach this dispatch. Primitive, array and
+        // ordinary-object cloning keeps its existing fast paths unchanged.
+        let dispatch=body.iter().position(|op|matches!(op,W::LocalSet(name) if name.as_str()=="$target"))
+            .ok_or_else(||anyhow::anyhow!("structuredClone exotic dispatch is missing"))?;
+        body.insert(dispatch+1,W::Identifier(crate::allocator::flat_body(&guard)));
+        function.set_body(body);
+    }
+    crate::web_global::configure(module, options, variant, compact)?;
     // The low-level whole-module backend can omit javascript::install; it
     // still uses the same clock contract. Shared runtimes already import it.
     if variant.is_none() && module.get_function("fs_web_evt_host_now").is_some()
@@ -165,6 +208,37 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn combined_option_identities_and_private_clone() {
+        use crate::{JavascriptOptions, units::{Variant, testing, option_bits}};
+        // Every combination must survive the shared runtime/unit/lazy/precompiled
+        // identity. In particular messaging's explicit-true bit occupies bit 31.
+        let mut identities = std::collections::HashSet::new();
+        for public in 0..8 {
+            for selection in 0..243 {
+                let mut digits = selection;
+                let mut next = || { let value = [None, Some(false), Some(true)][digits % 3]; digits /= 3; value };
+                let options = JavascriptOptions {
+                    web_url: public & 1 != 0, web_url_pattern: public & 2 != 0,
+                    web_streams: public & 4 != 0, web_global_events: next(),
+                    web_timers: next(), web_performance: next(), web_navigator: next(),
+                    web_messaging: next(), ..Default::default()
+                };
+                assert!(identities.insert(option_bits(options)), "colliding web options");
+            }
+        }
+        assert_eq!(identities.len(), 1944);
+        let options = JavascriptOptions {web_clone:false, web_events:Some(false),
+            web_abort:Some(false), web_exceptions:false, web_global_events:Some(false),
+            web_timers:Some(false), web_performance:Some(false), web_navigator:Some(false),
+            ..Default::default()};
+        let source = "console.log(typeof structuredClone,typeof Event,typeof AbortSignal);const c=new MessageChannel();for(const x of [new URL('https://x/'),new URLSearchParams(),new URLPattern({pathname:'/'}),new ReadableStream(),new WritableStream(),new TransformStream(),new TextEncoderStream(),new TextDecoderStream(),new MessageEvent('x')]){try{c.port1.postMessage(x);throw Error('accepted')}catch(e){if(e.name!=='DataCloneError')throw e;}}const t=new TransformStream();console.log(typeof t.writable.getWriter);c.port1.close();c.port2.close();";
+        let unit=testing::units(Variant::Script,options,&[source]).remove(0);
+        let (store,_,result)=testing::start(options,&unit,false);
+        assert_eq!(result.unwrap(),0);
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout),"undefined undefined undefined\nfunction\n");
+    }
+
     #[test]
     fn inclusion_and_layout() {
         for (enabled, base64) in [(false, false), (true, false), (true, true), (false, true)] {
@@ -200,10 +274,10 @@ mod tests {
         }
         crate::units::on_compiler_thread(|| {
             for events in [None,Some(false),Some(true)] {
-                let options=crate::JavascriptOptions {web_events:events,..Default::default()};
+                let options=crate::JavascriptOptions {web_events:events,web_streams:false,..Default::default()};
                 let runtime=crate::units::Runtime::build(crate::units::Variant::Browser,options)?;
-                assert_eq!(runtime.manifest.functions.iter().any(|f|f.name.contains("fs_web_evt_")),events==Some(true));
-                assert!(runtime.manifest.functions.iter().any(|f|f.name.contains("fs_web_b64_")));
+                assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_evt_"),events==Some(true));
+                assert!(crate::units::testing::has_runtime_function(&runtime,"fs_web_b64_"));
             }
             Ok(())
         }).unwrap();
@@ -220,14 +294,14 @@ mod tests {
         }
         crate::units::on_compiler_thread(|| {
             for abort in [None,Some(false),Some(true)] {
-                let runtime=crate::units::Runtime::build(crate::units::Variant::Browser,crate::JavascriptOptions {web_abort:abort,..Default::default()})?;
-                assert_eq!(runtime.manifest.functions.iter().any(|f|f.name.contains("fs_web_abort_")),abort==Some(true));
+                let runtime=crate::units::Runtime::build(crate::units::Variant::Browser,crate::JavascriptOptions {web_abort:abort,web_streams:false,..Default::default()})?;
+                assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_abort_"),abort==Some(true));
             }
             Ok(())
         }).unwrap();
         crate::units::on_compiler_thread(|| {
             let runtime=crate::units::Runtime::build(crate::units::Variant::Test262, Default::default())?;
-            assert!(!runtime.manifest.functions.iter().any(|f|f.name.contains("fs_web_")));
+            assert!(!crate::units::testing::has_runtime_function(&runtime,"fs_web_"));
             Ok(())
         }).unwrap();
     }
@@ -235,7 +309,7 @@ mod tests {
     fn clone_inclusion_and_private_exceptions() {
         for clone in [false, true] {
             let options=crate::JavascriptOptions { web_clone:clone, web_exceptions:false,
-                web_base64:false, web_events:Some(false), web_abort:Some(false), ..Default::default() };
+                web_base64:false, web_events:Some(false), web_abort:Some(false), web_messaging:Some(false), ..Default::default() };
             let source="console.log(typeof structuredClone,typeof DOMException,typeof Event); if(typeof structuredClone==='function'){console.log(structuredClone({x:4}).x);try{structuredClone(Symbol())}catch(e){console.log(e.name,e.code)}}";
             let unit=crate::units::testing::units(crate::units::Variant::Script,options,&[source]).remove(0);
             let (store,_,result)=crate::units::testing::start(options,&unit,false);
@@ -244,8 +318,58 @@ mod tests {
             crate::units::on_compiler_thread(move || {
                 for variant in [crate::units::Variant::Script,crate::units::Variant::Browser,crate::units::Variant::Test262] {
                     let runtime=crate::units::Runtime::build(variant,options)?;
-                    assert_eq!(runtime.manifest.functions.iter().any(|f|f.name.contains("fs_web_clone_")),clone&&variant!=crate::units::Variant::Test262);
+                    assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_clone_"),clone&&variant!=crate::units::Variant::Test262);
                 }
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn url_inclusion_and_presence() {
+        for included in [false, true] {
+            let options=crate::JavascriptOptions {web_url:included,web_url_pattern:false,..Default::default()};
+            let unit=crate::units::testing::units(crate::units::Variant::Script,options,&["console.log(typeof URL,typeof URLSearchParams);"]).remove(0);
+            let (store,_,result)=crate::units::testing::start(options,&unit,false);
+            assert_eq!(result.unwrap(),0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout),if included {"function function\n"}else{"undefined undefined\n"});
+            let unit=crate::units::testing::units(crate::units::Variant::Script,options,&[""]).remove(0);
+            let (mut store,_,result)=crate::units::testing::start(options,&unit,false);assert_eq!(result.unwrap(),0);
+            let allocated=store.gc_heap_allocated_bytes();store.gc(None).unwrap();
+            eprintln!("web-url={included}: allocated={allocated} live={}",store.gc_heap_allocated_bytes());
+            crate::units::on_compiler_thread(move || {
+                let runtime=crate::units::Runtime::build(crate::units::Variant::Script,options)?;
+                let mut types=0;
+                for payload in wasmparser::Parser::new(0).parse_all(&runtime.wasm) {
+                    if let wasmparser::Payload::TypeSection(section)=payload? {
+                        for group in section {types+=group?.types().len();}
+                    }
+                }
+                eprintln!("web-url={included}: wasm={} types={types}",runtime.wasm.len());
+                assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_url_"),included);
+                Ok(())
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn url_pattern_inclusion_and_presence() {
+        for (url,pattern) in [(false,false),(true,false),(false,true),(true,true)] {
+            let options=crate::JavascriptOptions {web_url:url,web_url_pattern:pattern,..Default::default()};
+            let source="console.log(typeof URL,typeof URLPattern);if(typeof URLPattern==='function'){console.log(new URLPattern({pathname:'/x/:id'}).test('https://a.test/x/1'));}";
+            let unit=crate::units::testing::units(crate::units::Variant::Script,options,&[source]).remove(0);
+            let (store,_,result)=crate::units::testing::start(options,&unit,false);assert_eq!(result.unwrap(),0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout),format!("{} {}\n{}",if url {"function"}else{"undefined"},if pattern {"function"}else{"undefined"},if pattern {"true\n"}else{""}));
+            let unit=crate::units::testing::units(crate::units::Variant::Script,options,&[""]).remove(0);
+            let (mut store,_,result)=crate::units::testing::start(options,&unit,false);assert_eq!(result.unwrap(),0);
+            let allocated=store.gc_heap_allocated_bytes();store.gc(None).unwrap();
+            eprintln!("web-url={url},pattern={pattern}: allocated={allocated} live={}",store.gc_heap_allocated_bytes());
+            crate::units::on_compiler_thread(move || {
+                let runtime=crate::units::Runtime::build(crate::units::Variant::Script,options)?;let mut types=0;
+                for payload in wasmparser::Parser::new(0).parse_all(&runtime.wasm) {if let wasmparser::Payload::TypeSection(section)=payload? {for group in section {types+=group?.types().len();}}}
+                eprintln!("web-url={url},pattern={pattern}: wasm={} types={types}",runtime.wasm.len());
+                assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_pat_"),pattern);
+                assert_eq!(crate::units::testing::has_runtime_function(&runtime,"fs_web_url_"),url||pattern);
                 Ok(())
             }).unwrap();
         }
@@ -260,7 +384,10 @@ mod tests {
         for name in ["fs_web_exc_constructor_value","fs_web_exc_prototype","fs_web_exc_brand",
             "fs_web_evt_target_ctor","fs_web_evt_event_ctor","fs_web_evt_custom_ctor",
             "fs_web_evt_target_proto","fs_web_evt_event_proto","fs_web_evt_custom_proto",
-            "fs_web_abort_controller_ctor","fs_web_abort_signal_ctor","fs_web_abort_registry"] {
+            "fs_web_abort_controller_ctor","fs_web_abort_signal_ctor","fs_web_abort_registry",
+            "fs_web_url_ctor","fs_web_url_proto","fs_web_url_brand","fs_web_url_params_ctor",
+            "fs_web_url_params_proto","fs_web_url_params_brand","fs_web_url_iterator_proto",
+            "fs_web_pat_ctor","fs_web_pat_proto","fs_web_pat_brand","fs_web_pat_ident_start","fs_web_pat_ident_continue"] {
             let value=runtime.get_global(&mut store,&format!("global/{name}")).unwrap().get(&mut store);
             assert!(value.unwrap_anyref().is_none(),"{name} must remain lazy");
         }

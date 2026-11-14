@@ -31,6 +31,9 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_error_data_marker",
     // Platform brands follow objects across realms; keys remain weak.
     "$fs_web_exc_brand",
+    "$fs_web_url_brand",
+    "$fs_web_url_params_brand",
+    "$fs_web_pat_brand",
     "$fs_weak_generations",
     "$fs_weak_free",
     "$fs_regex_subject_data",

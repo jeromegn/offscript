@@ -1,0 +1,14 @@
+transferred 0 0
+request 8 true
+invalidated true
+remaining 2 6
+min false Uint16Array 2 513 1027
+closed true
+closed transfer 0 true 0
+enqueue transfer 0
+default 7,8,9 true
+auto 15 true
+queued 513,1027 5
+byte tee 10 true
+resizable transfer 0 1
+bytes done

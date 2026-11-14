@@ -1,0 +1,9 @@
+locked true true
+pipe 1,2,3 true false false
+source error true true
+dest error true true
+signal true true false false
+preventClose 0 false
+manualClose 1
+captured 8
+piping done

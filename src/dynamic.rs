@@ -3045,7 +3045,8 @@ fn emit_tier0<T: crate::embedding::Host>(
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
     let translation_started = started.map(|_| std::time::Instant::now());
-    let legacy_timers = caller.data().ferroscript().dynamic.as_ref().unwrap().variant != Variant::Browser;
+    let dynamic = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let legacy_timers = crate::web_global::legacy_timers(dynamic.variant, dynamic.options);
     let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope, legacy_timers);
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if let Some(body) = emitted {

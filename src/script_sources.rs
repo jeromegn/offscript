@@ -158,23 +158,6 @@ pub(crate) struct Located {
     pub function: Option<String>,
 }
 
-/// Publish a stack line index with its accounting under the release lock.
-fn stack_lines(identity: (u64, u32), script: &Arc<Script>) -> &[u32] {
-    if script.lines.get().is_none() {
-        let lines = line_starts(&script.text);
-        // Publish the lazy index and charge it under the same registry lock
-        // used by release/eviction. Otherwise a transient script's final
-        // release subtracts this new weight from an uncharged total.
-        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
-        let bytes = lines.len() * std::mem::size_of::<u32>();
-        if script.lines.set(lines).is_ok()
-            && registry.scripts.get(&identity).is_some_and(|current| Arc::ptr_eq(current, script)) {
-            registry.bytes += bytes;
-        }
-    }
-    script.lines.get().unwrap()
-}
-
 pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     let text = lookup(identity);
     let script = {
@@ -187,7 +170,7 @@ pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     let Some(text) = text.filter(|text| offset <= text.units) else {
         return Located { script, position: None, function: None };
     };
-    let lines = stack_lines(identity, &text);
+    let lines = registered_lines(identity, &text);
     let line = lines.partition_point(|&start| start <= offset);
     let position = line.checked_sub(1).map(|index| (line as u32, offset - lines[index] + 1));
     // The function's name is in the few hundred units around its start.
@@ -203,6 +186,23 @@ pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     let before = window(offset.saturating_sub(256), offset);
     let after = window(offset, offset.saturating_add(256));
     Located { script, position, function: function_name(&before, &after) }
+}
+
+// Publish the lazy line table and its registry charge under the same lock as
+// eviction/release. The usual already-built lookup remains lock-free.
+fn registered_lines(identity: (u64, u32), script: &Arc<Script>) -> &[u32] {
+    if let Some(lines) = script.lines.get() { return lines; }
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let mut added = 0;
+    let lines = script.lines.get_or_init(|| {
+        let lines = line_starts(&script.text);
+        added = 4 * lines.len();
+        lines
+    });
+    if registry.scripts.get(&identity).is_some_and(|held| Arc::ptr_eq(held, script)) {
+        registry.bytes += added;
+    }
+    lines
 }
 
 /// The 1-based line and column (UTF-16 units) of the place `delta` bytes
@@ -236,7 +236,7 @@ pub(crate) fn position_after(identity: (u64, u32), start: u32, delta: u32) -> Op
         let end = byte.checked_add(delta as usize).filter(|end| *end <= text.len() && text.is_char_boundary(*end))?;
         start + text[byte..end].encode_utf16().count() as u32
     };
-    let lines = stack_lines(identity, &script);
+    let lines = registered_lines(identity, &script);
     let line = lines.partition_point(|&at| at <= offset);
     let first = *lines.get(line.checked_sub(1)?)?;
     Some((line as u32, offset - first + 1))

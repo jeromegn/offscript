@@ -1,0 +1,10 @@
+hook streams 3
+lazy 0 true
+body 6 1,9|2,9|3,9 0 false
+default 2 11 2 false
+sink error true true false
+cancel true true
+invalid RangeError
+type TypeError false
+protected true
+body done

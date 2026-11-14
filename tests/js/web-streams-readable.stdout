@@ -1,0 +1,27 @@
+ReadableStream 0 [object ReadableStream]
+ReadableStreamDefaultReader 1 [object ReadableStreamDefaultReader]
+ReadableStreamBYOBReader 1 [object ReadableStreamBYOBReader]
+ReadableStreamDefaultController 0 [object ReadableStreamDefaultController]
+ReadableByteStreamController 0 [object ReadableByteStreamController]
+ReadableStreamBYOBRequest 0 [object ReadableStreamBYOBRequest]
+identity true true true true
+locked true 1
+42
+queued false true
+released false
+released read TypeError
+cancel true
+error true true
+size 1
+size -1
+size closed 0
+iteration 6 false
+return 5 true 5
+tee alias true
+2 2
+true true
+order closed,read
+subclass true true true
+protected true
+namespace true
+readable done

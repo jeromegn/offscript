@@ -1,0 +1,119 @@
+{
+  "kind": "timer-burst",
+  "count": 8192,
+  "cpu": "16",
+  "samples": [
+    {
+      "engine": "ferro",
+      "repeat": 0,
+      "samples": {
+        "0": {
+          "instructions": 33044920,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 2439572937,
+          "loop_ms": 240
+        }
+      },
+      "instructions_per_roundtrip": 293765.6270751953,
+      "ms_per_roundtrip": 0.029296875,
+      "load": "2.81 7.02 8.55 6/6470 2902008"
+    },
+    {
+      "engine": "ferro",
+      "repeat": 1,
+      "samples": {
+        "0": {
+          "instructions": 33063795,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 2439612209,
+          "loop_ms": 240
+        }
+      },
+      "instructions_per_roundtrip": 293768.1169433594,
+      "ms_per_roundtrip": 0.029296875,
+      "load": "2.81 7.02 8.55 7/6470 2902036"
+    },
+    {
+      "engine": "ferro",
+      "repeat": 2,
+      "samples": {
+        "0": {
+          "instructions": 33051305,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 2439838105,
+          "loop_ms": 237
+        }
+      },
+      "instructions_per_roundtrip": 293797.216796875,
+      "ms_per_roundtrip": 0.0289306640625,
+      "load": "2.81 7.02 8.55 4/6469 2902063"
+    },
+    {
+      "engine": "node",
+      "repeat": 0,
+      "samples": {
+        "0": {
+          "instructions": 132291716,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 281828968,
+          "loop_ms": 11
+        }
+      },
+      "instructions_per_roundtrip": 18254.05908203125,
+      "ms_per_roundtrip": 0.0013427734375,
+      "load": "2.81 7.02 8.55 5/6469 2902105"
+    },
+    {
+      "engine": "node",
+      "repeat": 1,
+      "samples": {
+        "0": {
+          "instructions": 132932548,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 261150907,
+          "loop_ms": 10
+        }
+      },
+      "instructions_per_roundtrip": 15651.655151367188,
+      "ms_per_roundtrip": 0.001220703125,
+      "load": "2.81 7.02 8.55 5/6465 2902130"
+    },
+    {
+      "engine": "node",
+      "repeat": 2,
+      "samples": {
+        "0": {
+          "instructions": 133888125,
+          "loop_ms": 0
+        },
+        "8192": {
+          "instructions": 277126114,
+          "loop_ms": 12
+        }
+      },
+      "instructions_per_roundtrip": 17485.106079101562,
+      "ms_per_roundtrip": 0.00146484375,
+      "load": "2.81 7.02 8.55 4/6461 2902155"
+    }
+  ],
+  "medians": {
+    "ferro": {
+      "instructions_per_roundtrip": 293768.1169433594,
+      "ms_per_roundtrip": 0.029296875
+    },
+    "node": {
+      "instructions_per_roundtrip": 17485.106079101562,
+      "ms_per_roundtrip": 0.0013427734375
+    }
+  }
+}
