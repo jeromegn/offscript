@@ -230,6 +230,9 @@ pub struct JavascriptOptions {
     /// Request/Response/Body/fetch; requires Headers, FormData and dependencies.
     #[serde(default)]
     pub web_fetch: Option<bool>,
+    /// Browser header guards, opaque manual redirects and keepalive quota; false for server semantics.
+    #[serde(default)]
+    pub web_fetch_browser_rules: bool,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -311,6 +314,7 @@ impl JavascriptOptions {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_fetch_browser_rules: false,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -348,6 +352,7 @@ impl Default for JavascriptOptions {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_fetch_browser_rules: false,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,

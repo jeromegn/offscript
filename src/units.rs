@@ -35,7 +35,7 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 17;
+const VERSION: u32 = 18;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -105,6 +105,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         options.web_form_data == Some(true),
         options.web_fetch.is_some(),
         options.web_fetch == Some(true),
+        options.web_fetch_browser_rules,
     ]
     .iter()
     .enumerate()

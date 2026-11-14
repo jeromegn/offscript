@@ -15,6 +15,7 @@ function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
 let classes;
 function initialize(){
 if(classes!==undefined)return classes;
+const browserRules=op(75,undefined,undefined);
 
 const initFields=['body','cache','credentials','duplex','headers','integrity','keepalive','method','mode','priority','redirect','referrer','referrerPolicy','signal','window'];
 const copyFields=['cache','credentials','integrity','keepalive','mode','redirect','referrerPolicy'];
@@ -194,7 +195,7 @@ function fetchResponse(record,request,cell,local){
  if(value!==null&&value!==undefined&&streamState(value)===undefined&&!op(56,value,undefined))op(47,'Fetch response body must be bytes, a ReadableStream, or null',undefined);
  const redirect=status===301||status===302||status===303||status===307||status===308;
  if(!local&&redirect&&request.redirect==='error')op(47,'Redirect mode is error',undefined);
- if(!local&&redirect&&request.redirect==='manual'){
+ if(browserRules&&!local&&redirect&&request.redirect==='manual'){
   s.type='opaqueredirect';s.status=0;s.statusText='';s.headers=op(0,undefined,1);s.body=null;
   if(streamState(value)!==undefined)ignore(invokeStream(8,value,undefined));finishFetch(cell);
  }else if(request.method==='HEAD'||nullStatus(status)){
@@ -248,9 +249,9 @@ function fetch(input,init=undefined){
   if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
   if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);
   if(op(2,s.headers,'user-agent')===null)op(60,s.headers,['user-agent',op(59,undefined,undefined)]);
-  if(s.body!==null&&s.body.length!==undefined)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
-  else if(s.body===null&&(s.method==='POST'||s.method==='PUT'))op(60,s.headers,['content-length','0']);
-  if(s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;inflightKeepaliveBytes+=s.body.length}
+  if(s.body!==null&&s.body.length!==undefined&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
+  else if(s.body===null&&(s.method==='POST'||s.method==='PUT')&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length','0']);
+  if(browserRules&&s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;inflightKeepaliveBytes+=s.body.length}
   cell.upload=bodyStream(s.body);
   const record={method:s.method,url:op(63,s.urlRecord,undefined),headers:op(4,s.headers,undefined),body:cell.upload,signal:s.signal,redirect:s.redirect,cache:s.cache,credentials:s.credentials,mode:s.mode,referrer:s.referrer,referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex};
   cell.request={method:s.method,urlRecord:s.urlRecord,redirect:s.redirect};

@@ -1,8 +1,148 @@
 # Fetch, files and forms
 
-This branch starts at `3f28e4b7`. Implementation proceeds in dependency order;
-this document records completed groups, rather than claiming the entire Fetch
+The original implementation started at `3f28e4b7` and landed on main at
+`a7789ecf`. The current server-policy correction is documented first; historical
+implementation checkpoints follow. This is not a claim that the complete Fetch
 standard is present.
+
+## Server programs own their HTTP messages; browser secrecy is opt-in
+
+The default is server semantics: a program owns both sides of its HTTP traffic.
+Request/Response headers must not hide cookies or discard names on a browser's
+behalf. `JavascriptOptions.web_fetch_browser_rules: bool` defaults to **false**
+in every variant. Set it true to restore forbidden request/response header
+filtering, request-no-cors header safelists, opaque manual redirects and the
+browser's 64 KiB aggregate keepalive-upload quota. Immutable guards and header
+syntax validation apply in both configurations. This switch adds no public JS
+setter and is captured privately by the runtime. It is option bit 40, is serde
+backward-compatible (missing means false), and participates in every existing
+runtime/unit/lazy/layout/precompiled cache identity. Manifest version 18
+invalidates earlier artifacts. The Browser variant still omits the Fetch group
+by default; this switch supplies the listed rules, not a complete origin/CORS
+security implementation.
+
+Node 24.16.0 at the requested Nix path is the executable oracle. The original
+`tests/js/web-fetch-server-headers.js` records the constructor/transport matrix;
+its stdout is produced by Node. Native, threshold-2 and interpreter-only runs
+compare that output. `web-fetch-browser-policy.js` also runs against both option
+values through a configuration/identity unit check. No third-party source or
+suite data was added to the tree.
+
+| Case audited | Before this fix | Server default / Node oracle | Browser switch true / reason |
+| --- | --- | --- | --- |
+| Response init Set-Cookie/Set-Cookie2; append/set/delete | Discarded | Accepted and mutable | Forbidden names discarded; browser secrecy |
+| Response.json supplied cookies | Discarded | Preserved; JSON content type still supplied | Forbidden names discarded |
+| Request Cookie, Cookie2, Host, User-Agent, Referer, Content-Length, Origin, Connection, proxy-/sec- names, Set-Cookie/2 | Forbidden subset discarded (Set-Cookie2 already allowed) | All accepted; standard name/value normalization remains | Forbidden request names discarded |
+| X-HTTP-Method/X-Method-Override/X-HTTP-Method-Override containing CONNECT/TRACE/TRACK | Discarded | Header values accepted | Forbidden overrides discarded |
+| no-cors custom names, application/json, Range, long/unsafe safelist values | Filtered / Range removed | Preserved, including mutation and clone | CORS safelist/value limits remain |
+| Mutable Request/Response clones | Retained restrictive guard | Independent lists preserve cookies and mutability | Restrictive guard retained |
+| Multiple Set-Cookie values, including Expires commas | Storage order correct, Response/fetch visibility wrong | getSetCookie retains append order; get joins with comma-space; clone/set preserve independence | Same representation; restricted responses hide names |
+| Fetched Set-Cookie/Set-Cookie2 and other handler headers | Basic filtering hid cookies | Every supplied header exposed; fetched clones preserve them | Basic forbidden-response filtering restored |
+| Fetched headers, error()/redirect() factory headers and their clones | Immutable | Still immutable; append/set/delete throw TypeError | Same; immutability is API ownership, not browser secrecy |
+| HTTP fetched type / URL | basic / normalized URL without fragment | Unchanged; Node agrees for cors/same-origin/no-cors | Same for normal responses |
+| Manual network redirect | opaqueredirect, status 0, hidden headers/body | basic, real status/headers/body and original response URL | Original opaque behavior restored |
+| redirect:error | TypeError | Unchanged; Node rejects too | Same |
+| Caller Content-Length delivered to handler | Caller value discarded; computed length supplied | Supplied value unchanged at our hook; default only when absent. Node preserves Request headers but appends actual length at Dispatcher boundary | Forbidden user value removed, engine default supplied |
+| Keepalive body above 64 KiB / aggregate quota | Fetch rejected | Accepted; Node accepts 64 KiB+1 and 1 MiB | Original browser quota retained |
+| mode cors/same-origin/no-cors | Accepted and recorded | Unchanged; no browser-origin/CORS gate invented | Same constructor enums |
+| mode navigate/invalid, or PATCH with no-cors | TypeError | Unchanged; Node rejects | Same constructor constraint |
+| credentials omit/same-origin/include | Accepted/recorded; Cookie filtered | Values unchanged; explicitly supplied Cookie reaches handler even for omit | Header guard filters Cookie |
+| credentials invalid | TypeError | Unchanged; Node rejects | Same |
+| referrer empty/about:client/absolute cross-origin/data/userinfo URL | Accepted and stored | Unchanged; Node agrees | Same |
+| Relative referrer, URL userinfo in Request URL | TypeError | Unchanged; Node rejects | Same |
+| Referrer policies; explicit Referer with no-referrer | Stored policy, explicit header filtered | Policy still forwarded; explicit Referer preserved, as Node does | Forbidden explicit header filtered |
+| only-if-cached without same-origin / with same-origin | Reject / accept | Unchanged; Node agrees | Same constructor invariant |
+| GET or HEAD with body | TypeError | Unchanged; Node rejects | Same |
+| Actual method CONNECT/TRACE/TRACK | TypeError | Unchanged; Node rejects too | Same; header override text does not change method |
+| Stream body missing duplex / duplex full / duplex half | Reject / reject / accept | Unchanged; Node agrees | Same |
+| Stream body with no-cors or keepalive | TypeError | Unchanged; Node rejects | Same constructor constraint |
+| Invalid header name, NUL/CR/LF or non-ByteString values | TypeError | Unchanged; Node rejects | Same syntax validation |
+| Duplicate Cookie joining in standalone Headers | Comma-space | **Kept comma-space per Fetch**, Node joins with semicolon-space | Same Fetch representation; not a browser protection rule |
+
+The hook list remains the documented Headers **sorted-and-combined** order,
+with Set-Cookie entries separate and their relative order retained. A supplied
+value is not rewritten or filtered; automatic defaults only fill absent names.
+This does not promise original spelling or cross-name insertion order, which
+Headers itself normalizes. The Node dispatcher comparison has one transport
+boundary distinction: Node accepts Host on Request but omits it from its custom
+Dispatcher's headers object; our hook deliberately receives Host unchanged,
+as the embedder contract requires. Tests assert the full list at our hook and
+compare Node's public Request list, checking its remaining dispatcher values.
+There is a second transport-boundary difference: Node's public Request keeps
+Content-Length 999 with the body `abc`, but its Dispatcher receives `999, 3`.
+Our hook preserves `999`, as its caller-header-preservation contract requires;
+the transport remains responsible for validating framing. Tests explicitly
+assert both observations, rather than treating this as agreement with Node.
+
+Referrer policy, credentials/cookie storage, redirect following, HTTP framing
+and network integrity remain transport-handler responsibilities. Node's HTTP
+transport computes Referer from referrer/referrerPolicy when no explicit Referer
+is given; our minimal hook forwards those fields for the handler to do so. No
+Origin is generated, but an explicitly supplied Origin is preserved. Local URL
+integrity hashing remains the pre-existing unsupported gap. Neither the Cookie
+joining difference nor that gap was changed as part of this browser-policy fix.
+
+The server policy is consistent with the documented
+[Deno Fetch deviations](https://docs.deno.com/runtime/reference/web_platform_apis/)
+(manual redirects expose basic responses) and
+[Workers Request rules](https://developers.cloudflare.com/workers/runtime-apis/request/)
+(few forbidden-header restrictions, explicitly allowing Cookie), and with
+[Workers cookie response headers](https://developers.cloudflare.com/workers/runtime-apis/headers/).
+The rows retaining constructor validation reflect the executable Node oracle;
+they do not assume that all runtimes implement every optional init member.
+
+The native policy is one immutable i32 global, with no new canonical Wasm type,
+map, wrapper or host crossing. The server path skips rebuilding/refiltering an
+already converted header list in Request/Response construction and avoids the
+no-cors clone refilter. Mutable clones still copy list references for independence;
+strings remain shared and immutable. Existing lazy installation is unchanged.
+The diagnostic `js --web-fetch-browser-rules FILE.js` selects the same option;
+the WPT shim's `--browser-rules` uses it. The shim normalizes display-only test
+names to well-formed UTF-16 before logging; isolated-surrogate inputs remain
+unchanged. This avoids the diagnostic runner's strict UTF-8 output decoding
+rejecting a report label.
+
+### Regression-fix validation (2026-11-14)
+
+The Fetch-only conformance selection uses the same pinned checkout and prior
+selection, plus headers-forbidden-override, headers-no-cors and header-setcookie:
+35 distinct files, 626 registered assertions in each configuration. Its results:
+
+| Configuration | Pass | Fail | Pending | Explicit skip registrations |
+| --- | ---: | ---: | ---: | ---: |
+| Server default | 527 | 99 | 0 | 23 |
+| Browser rules enabled | 626 | 0 | 0 | 23 |
+
+All 99 default failures are intentional browser restrictions: 72 method-override
+forbidden-header assertions, 26 no-cors safelist assertions, and one assertion
+that Response construction removes Set-Cookie. Enabling the switch makes all
+99 pass, without changing the remaining 527. Skips retain the original network,
+browser-environment and previously documented specification discrepancies;
+this is not the complete Fetch WPT directory. The local JSON-fixture rewrite
+also accepts relative parent-directory paths, allowing the no-cors dataset to
+run without a server. Suite files and generated scripts/reports remain under
+`target/`, with no third-party implementation or suite data committed.
+
+Five original regression files (Headers, Request/Response, Fetch, server-header
+audit and browser-policy fixture) pass in all three execution modes: native,
+tiered with threshold 2, and interpreter-only with threshold infinity, 15 runs.
+Expected stdout comes from the specified Node 24.16.0 binary. The browser-policy
+fixture additionally runs with both JavascriptOptions configurations in the
+library test, which checks the option identity and backward-compatible serde.
+
+The full JavaScript check passes **1,594 cases from 797 scripts** with both
+`default` and `unoptimized` compiler configurations. The full library check
+passes **545 tests**, with **26 existing tests ignored** and no
+failures; the new two-policy/identity test and Fetch body/signal/collection churn
+checks pass. The CLI check passes **23 tests** and
+`python3 scripts/agents.py check --path .` passes. Required checks run once each
+in foreground, timed, memory-capped scopes; logs are under `target/fix-fetch-headers/checks/`. This fix's cost review
+is structural: the original landing's presence and performance measurements
+below were not remeasured for this correction.
+
+Earlier checkpoint text below describes the original landing. This policy and
+its audit table supersede the original choice to enforce browser secrecy on
+server programs.
 
 ## Headers
 
@@ -21,8 +161,9 @@ native function stringification. Construction supports subclasses.
 
 The five guards are enforced by the private mutation algorithm: none, immutable,
 request, request-no-cors, response. There is no public setter or exposed state.
-Request forbids reserved names, proxy-/sec- names and forbidden method overrides;
-response forbids Set-Cookie/Set-Cookie2. No-cors enforces safelisted names, byte
+With web_fetch_browser_rules enabled, request forbids reserved names, proxy-/sec-
+names and forbidden method overrides; response forbids Set-Cookie/Set-Cookie2.
+In that configuration no-cors enforces safelisted names, byte
 constraints, combined-value limits and content-type essences, and removes
 privileged Range headers after accepted changes. Standalone Headers use none.
 
@@ -456,7 +597,7 @@ and responsibilities in [the host contract](host-contract.md#server-fetch-transp
 The runtime constructs a Request with the intrinsic constructor, checks aborts,
 blocked ports and keepalive quota, supplies default headers, transfers a request
 byte stream to the handler, validates its result and creates a basic Response
-with immutable filtered headers. Both streaming directions use captured original
+with immutable headers (unfiltered by name in server mode). Both streaming directions use captured original
 Streams operations. Invalid results/handler rejection become TypeError; abort
 reasons remain exact, including errors, objects and primitive reasons. Abort
 before dispatch synchronously cancels a supplied stream body. A private cancel
@@ -476,8 +617,9 @@ wrapper lets abort discard bytes without mutating the user's Blob. Malformed or
 revoked URLs reject. No Origin header is added: this is the explicit server
 runtime deviation required by WinterTC.
 
-Manual redirects produce opaqueredirect responses (status 0, empty headers,
-null body); redirect:error rejects a redirect. **The handler follows network
+With browser rules enabled, manual redirects produce opaqueredirect responses
+(status 0, empty headers, null body). The server default preserves the real
+response; redirect:error rejects a redirect in both configurations. **The handler follows network
 redirects**, including limits and method/body/header rewriting, and returns the
 final URL and redirected flag. Cache, cookie/credentials, referrer policy and
 HTTP integrity verification are also handler responsibilities. This runtime has
@@ -554,9 +696,8 @@ AbortError from a second text read after the first has disturbed the body; the
 current consume-body algorithm instead requires TypeError for an unusable body.
 Those three suite/spec discrepancies are recorded as skips, not passes. Node's
 data-URL abort path can throw an internal error after completion; this runtime
-uses the standard body-error behavior. Node server fetch exposes Set-Cookie and
-manual redirect status, while this implementation follows basic filtering and
-opaque-redirect behavior. These differences are intentional.
+uses the standard body-error behavior. The original landing differed from Node on Set-Cookie exposure and manual
+redirect filtering; the server-policy fix above removes those differences.
 
 The references used are the [Fetch Standard](https://fetch.spec.whatwg.org/),
 [File API](https://w3c.github.io/FileAPI/), [XHR](https://xhr.spec.whatwg.org/) and

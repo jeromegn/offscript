@@ -12,7 +12,7 @@ fn main() -> Result<()> {
 fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut input = PathBuf::from(args.next().context(
-        "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--no-call-table] [--compile-only] input.js [artifact-directory]",
+        "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--no-call-table] [--compile-only] [--web-fetch-browser-rules] input.js [artifact-directory]",
     )?);
     let mut options = ferroscript::JavascriptOptions::default();
     let mut compile_only = false;
@@ -26,8 +26,11 @@ fn run() -> Result<()> {
         || input.as_os_str() == "--no-strings"
         || input.as_os_str() == "--no-call-table"
         || input.as_os_str() == "--compile-only"
+        || input.as_os_str() == "--web-fetch-browser-rules"
     {
-        if input.as_os_str() == "--no-bindings" {
+        if input.as_os_str() == "--web-fetch-browser-rules" {
+            options.web_fetch_browser_rules = true;
+        } else if input.as_os_str() == "--no-bindings" {
             options.optimize_bindings = false;
         } else if input.as_os_str() == "--no-numbers" {
             options.optimize_numbers = false;
@@ -145,7 +148,7 @@ fn run() -> Result<()> {
     let output = args.next().map(PathBuf::from);
     ensure!(
         args.next().is_none(),
-        "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--compile-only] input.js [artifact-directory]"
+        "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--compile-only] [--web-fetch-browser-rules] input.js [artifact-directory]"
     );
     ensure!(
         !compile_only || output.is_some(),

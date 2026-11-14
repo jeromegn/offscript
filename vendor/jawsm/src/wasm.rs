@@ -51148,6 +51148,7 @@ pub fn generate_module() -> WatModule {
         }
         // Fetch Headers: compact private records and byte algorithms, no new
         // canonical types. The sorted raw list retains independent Set-Cookie.
+        static mut fs_web_hdr_browser_rules: i32 = 0;
         static mut fs_web_hdr_ctor: anyref = null;
         static mut fs_web_hdr_proto: anyref = null;
         static mut fs_web_hdr_iterator_proto: anyref = null;
@@ -51277,6 +51278,7 @@ pub fn generate_module() -> WatModule {
         fn fs_web_hdr_mutate(raw_r: anyref, raw_name: anyref, operation: i32, raw_value: anyref) { let r: AnyrefArray=raw_r as AnyrefArray;let name: String=raw_name as String;let value: String=raw_value as String;
             let guard: i32=(r[2] as i31ref) as i32;
             if guard==1 { fs_web_hdr_fail(); }
+            if fs_web_hdr_browser_rules==0 { guard=0; }
             if guard==2&&fs_web_hdr_forbidden(name,value) { return; }
             if guard==4&&(fs_web_hdr_is(name,17)||fs_web_hdr_is(name,18)) { return; }
             if guard==3 {
@@ -52057,10 +52059,10 @@ pub fn generate_module() -> WatModule {
             if op==24 { return fs_web_blob_lookup(value); }
             if op==26 { return fs_web_fetch_handler; }
             if op==28 { let old: AnyrefArray=fs_web_hdr_record(value); let old_list: Array=old[0] as Array; let headers_copy: Object=fs_web_hdr_new(null,0,null) as Object; let r: AnyrefArray=fs_web_hdr_record(headers_copy); let list: Array=create_array(old_list.length); list.own_prototype=fs_web_evt_null(); array_copy(AnyrefArray,AnyrefArray,fs_array_cells(list),0,fs_array_cells(old_list),0,old_list.length); r[0]=list; let next_guard: i32=ToInt32(argument); r[2]=next_guard as i31ref;
-                if next_guard==3&&((old[2] as i31ref) as i32)!=3 { let filtered: Array=create_array(0); filtered.own_prototype=fs_web_evt_null(); r[0]=filtered; let i: i32=0; while i<list.length { fs_web_hdr_mutate(r,get_array_element(list,i),0,get_array_element(list,i+1)); i+=2; } } return headers_copy; }
+                if fs_web_hdr_browser_rules!=0&&next_guard==3&&((old[2] as i31ref) as i32)!=3 { let filtered: Array=create_array(0); filtered.own_prototype=fs_web_evt_null(); r[0]=filtered; let i: i32=0; while i<list.length { fs_web_hdr_mutate(r,get_array_element(list,i),0,get_array_element(list,i+1)); i+=2; } } return headers_copy; }
             if op==35 {
                 let r: AnyrefArray=value as AnyrefArray; let guard: i32=ToInt32(argument); r[2]=guard as i31ref;
-                if guard==2||guard==3||guard==4 { let input: Array=r[0] as Array; let target: Array=create_array(0); target.own_prototype=fs_web_evt_null(); r[0]=target; let i: i32=0;
+                if fs_web_hdr_browser_rules!=0&&(guard==2||guard==3||guard==4) { let input: Array=r[0] as Array; let target: Array=create_array(0); target.own_prototype=fs_web_evt_null(); r[0]=target; let i: i32=0;
                     while i<input.length { fs_web_hdr_mutate(r,get_array_element(input,i),0,get_array_element(input,i+1)); i+=2; }
                 } return fs_new_object(fs_web_hdr_proto,r);
             }
@@ -52093,6 +52095,7 @@ pub fn generate_module() -> WatModule {
             if op==63 { return fs_web_fetch_no_fragment(value); }
             if op==68 { let r: AnyrefArray=fs_web_blob_record(value); let empty: Array=create_array(0); empty.own_prototype=fs_web_evt_null(); r[0]=empty; r[1]=new_number(0.0); return null; }
             if op==69 { return fs_web_blob_clone(value); }
+            if op==75 { return new_boolean(fs_web_hdr_browser_rules); }
             if op==74 { fs_web_streams_implementation(); return call_function(fs_web_streams_fetch_cancel,null,create_arguments_2(value,argument),null); }
             if op==71 { return fs_web_fetch_watch(value,argument); }
             if op==72 { fs_web_fetch_unwatch(value); return null; }

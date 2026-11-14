@@ -1,0 +1,92 @@
+header Cookie ["GET","cors","same-origin","default","about:client","","half",[["cookie","value"]]]
+header Cookie2 ["GET","cors","same-origin","default","about:client","","half",[["cookie2","value"]]]
+header Host ["GET","cors","same-origin","default","about:client","","half",[["host","value"]]]
+header User-Agent ["GET","cors","same-origin","default","about:client","","half",[["user-agent","value"]]]
+header Referer ["GET","cors","same-origin","default","about:client","","half",[["referer","value"]]]
+header Content-Length ["GET","cors","same-origin","default","about:client","","half",[["content-length","0"]]]
+header Origin ["GET","cors","same-origin","default","about:client","","half",[["origin","value"]]]
+header Connection ["GET","cors","same-origin","default","about:client","","half",[["connection","value"]]]
+header Proxy-X ["GET","cors","same-origin","default","about:client","","half",[["proxy-x","value"]]]
+header Sec-X ["GET","cors","same-origin","default","about:client","","half",[["sec-x","value"]]]
+header Set-Cookie ["GET","cors","same-origin","default","about:client","","half",[["set-cookie","value"]]]
+header Set-Cookie2 ["GET","cors","same-origin","default","about:client","","half",[["set-cookie2","value"]]]
+header X-HTTP-Method ["GET","cors","same-origin","default","about:client","","half",[["x-http-method","CONNECT"]]]
+header X-Method-Override ["GET","cors","same-origin","default","about:client","","half",[["x-method-override","CONNECT"]]]
+header X-HTTP-Method-Override ["GET","cors","same-origin","default","about:client","","half",[["x-http-method-override","CONNECT"]]]
+mode cors ["PATCH","cors","same-origin","default","about:client","","half",[["content-type","application/json"],["cookie","a=1"],["range","bytes=0-2"],["x-custom","x"]]]
+mode same-origin ["PATCH","same-origin","same-origin","default","about:client","","half",[["content-type","application/json"],["cookie","a=1"],["range","bytes=0-2"],["x-custom","x"]]]
+mode no-cors "TypeError"
+mode navigate "TypeError"
+mode bad "TypeError"
+credentials omit ["GET","cors","omit","default","about:client","","half",[]]
+credentials same-origin ["GET","cors","same-origin","default","about:client","","half",[]]
+credentials include ["GET","cors","include","default","about:client","","half",[]]
+credentials bad "TypeError"
+referrer  ["GET","cors","same-origin","default","","","half",[]]
+referrer about:client ["GET","cors","same-origin","default","about:client","","half",[]]
+referrer https://other.test/x#f ["GET","cors","same-origin","default","https://other.test/x#f","","half",[]]
+referrer https://u:p@other.test/x ["GET","cors","same-origin","default","https://u:p@other.test/x","","half",[]]
+referrer data:,x ["GET","cors","same-origin","default","data:,x","","half",[]]
+referrer /relative "TypeError"
+constraint cache:only-if-cached "TypeError"
+constraint cache:only-if-cached,mode:same-origin ["GET","same-origin","same-origin","only-if-cached","about:client","","half",[]]
+constraint method:GET,body:x "TypeError"
+constraint method:HEAD,body:x "TypeError"
+constraint method:CONNECT "TypeError"
+constraint method:TRACE "TypeError"
+constraint method:TRACK "TypeError"
+constraint method:POST,body:stream "TypeError"
+constraint method:POST,body:stream,duplex:half ["POST","cors","same-origin","default","about:client","","half",[]]
+constraint method:POST,body:stream,duplex:half,mode:no-cors "TypeError"
+response normal ["default","",200,"ok","a=1, c=3",["a=1","c=3"],"ok",[["content-type","text/plain;charset=UTF-8"],["cookie","x"],["set-cookie","a=1"],["set-cookie","c=3"]]]
+response json ["default","",200,"ok","z=1, c=3",["z=1","c=3"],"ok",[["content-type","application/json"],["cookie","x"],["set-cookie","z=1"],["set-cookie","c=3"]]]
+response error ["error","",0,"TypeError",null,[],"TypeError",[]]
+response redirect ["default","",302,"TypeError",null,[],"TypeError",[["location","https://other.test/"]]]
+clone cookies Request [["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2","c=3"],"a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT, b=2, c=3"]
+set cookies Request [["z=9"],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"]]
+delete cookies Request [[],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"]]
+clone cookies Response [["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2","c=3"],"a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT, b=2, c=3"]
+set cookies Response [["z=9"],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"]]
+delete cookies Response [[],["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"]]
+all immutable mutations true
+no-cors unsafe values ["GET","no-cors","same-origin","default","about:client","","half",[["accept","xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],["accept-language","@"],["content-language","@"]]]
+policy  ["GET","cors","same-origin","default","about:client","","half",[]]
+policy no-referrer ["GET","cors","same-origin","default","about:client","no-referrer","half",[]]
+policy no-referrer-when-downgrade ["GET","cors","same-origin","default","about:client","no-referrer-when-downgrade","half",[]]
+policy origin ["GET","cors","same-origin","default","about:client","origin","half",[]]
+policy origin-when-cross-origin ["GET","cors","same-origin","default","about:client","origin-when-cross-origin","half",[]]
+policy same-origin ["GET","cors","same-origin","default","about:client","same-origin","half",[]]
+policy strict-origin ["GET","cors","same-origin","default","about:client","strict-origin","half",[]]
+policy strict-origin-when-cross-origin ["GET","cors","same-origin","default","about:client","strict-origin-when-cross-origin","half",[]]
+policy unsafe-url ["GET","cors","same-origin","default","about:client","unsafe-url","half",[]]
+policy bad "TypeError"
+URL userinfo "TypeError"
+cookie joining documented true
+no-cors headers [["content-type","application/json"],["cookie","a=1"],["range","bytes=0-3"],["x-private","x, y"]]
+no-cors clone [["content-type","application/json"],["cookie","a=1"],["range","bytes=0-3"],["x-private","x, y"]]
+syntax "bad name" "TypeError"
+syntax "ok" "TypeError"
+syntax "ok" "TypeError"
+syntax "ok" "TypeError"
+syntax "é" "TypeError"
+transport omit [["connection","close"],["content-length","0"],["cookie","a=1"],["host","custom.test"],["origin","https://explicit.test/"],["proxy-custom","p"],["referer","https://explicit.test/"],["sec-custom","s"],["user-agent","custom-agent"],["x-http-method-override","TRACE"]]
+fetched omit ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT, b=2","legacy=3","AB"]
+fetched immutable omit "TypeError"
+transport same-origin [["connection","close"],["content-length","0"],["cookie","a=1"],["host","custom.test"],["origin","https://explicit.test/"],["proxy-custom","p"],["referer","https://explicit.test/"],["sec-custom","s"],["user-agent","custom-agent"],["x-http-method-override","TRACE"]]
+fetched same-origin ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT, b=2","legacy=3","AB"]
+fetched immutable same-origin "TypeError"
+transport include [["connection","close"],["content-length","0"],["cookie","a=1"],["host","custom.test"],["origin","https://explicit.test/"],["proxy-custom","p"],["referer","https://explicit.test/"],["sec-custom","s"],["user-agent","custom-agent"],["x-http-method-override","TRACE"]]
+fetched include ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT, b=2","legacy=3","AB"]
+fetched immutable include "TypeError"
+normal cors ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB"]
+manual cors ["basic","https://example.com/path",302,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB",["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB","TypeError"]
+normal same-origin ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB"]
+manual same-origin ["basic","https://example.com/path",302,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB",["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB","TypeError"]
+normal no-cors ["basic","https://example.com/path",200,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB"]
+manual no-cors ["basic","https://example.com/path",302,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB",["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB","TypeError"]
+follow final ["basic","https://example.com/final",200,true,["a=1; Expires=Wed, 01 Jan 2030 00:00:00 GMT","b=2"],"AB"]
+keepalive 65536 200
+keepalive 65537 200
+keepalive 1048576 200
+redirect error "TypeError"
+explicit content length true

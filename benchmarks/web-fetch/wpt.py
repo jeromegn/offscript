@@ -4,7 +4,7 @@ Fetched suite files and generated scripts stay under target/web-fetch/wpt-runs.
 This is not the WPT browser harness: record unsupported/pending tests separately.
 """
 import argparse,json,pathlib,re,subprocess,selectors,time,base64
-p=argparse.ArgumentParser();p.add_argument('files',nargs='+');p.add_argument('--binary',default='target/test262/ferroscript');p.add_argument('--out',required=True);p.add_argument('--filter',default='');p.add_argument('--skip',default='');p.add_argument('--include-regex',default='');p.add_argument('--fetch-fixture',action='store_true');p.add_argument('--local-json-fixtures',action='store_true');a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('files',nargs='+');p.add_argument('--binary',default='target/test262/ferroscript');p.add_argument('--browser-rules',action='store_true');p.add_argument('--out',required=True);p.add_argument('--filter',default='');p.add_argument('--skip',default='');p.add_argument('--include-regex',default='');p.add_argument('--fetch-fixture',action='store_true');p.add_argument('--local-json-fixtures',action='store_true');a=p.parse_args()
 root=pathlib.Path('target/web-fetch/wpt-runs');root.mkdir(parents=True,exist_ok=True)
 shim=r'''
 var self=globalThis;
@@ -43,7 +43,7 @@ function promise_rejects_dom(t,n,p,m){return Promise.resolve(p).then(function(){
 function promise_rejects_exactly(t,x,p,m){return Promise.resolve(p).then(function(){assert_unreached(m)},function(e){assert_equals(e,x,m)})}
 function assert_object_equals(x,y,m){assert_array_equals(Object.keys(x),Object.keys(y),m);for(const k of Object.keys(y))assert_equals(x[k],y[k],m)}
 function assert_unreached(m){throw Error(m||'unreached')}
-function __wptTest(name){var done=false,cleanups=[],id=++__wptNext;console.log('REGISTER',id,name);return {
+function __wptTest(name){name=String(name).toWellFormed();var done=false,cleanups=[],id=++__wptNext;console.log('REGISTER',id,name);return {
  done:function(){if(done)return;done=true;for(let f of cleanups)f();console.log('PASS',id,name);__wptCompleted++;__wptFinish()},
  step:function(f){if(done)return;try{return f.call(this)}catch(e){done=true;console.log('FAIL',id,name,String(e));__wptCompleted++;__wptFinish()}},
  step_func:function(f){var t=this;return function(){var that=t,args=arguments;return t.step(function(){return f.apply(that,args)})}},
@@ -74,7 +74,7 @@ for index,file in enumerate(a.files):
   def local_json(match):
    data=(pathlib.Path(file).parent/match[1]).read_bytes()
    return 'fetch('+json.dumps('data:application/json;base64,'+base64.b64encode(data).decode())+')'
-  source=re.sub(r'fetch\("(resources/[^"]+\.json)"\)',local_json,source)
+  source=re.sub(r'fetch\("((?:resources/|\.\./)[^"]+\.json)"\)',local_json,source)
  source='\n'.join(resources+[source])
  if file.endswith(('.html','.htm')):
   source='\n'.join(body for attrs,body in re.findall(r'<script([^>]*)>(.*?)</script>',source,re.S|re.I) if not re.search(r'\bsrc\s*=',attrs,re.I))
@@ -94,7 +94,8 @@ for index,file in enumerate(a.files):
   filtered=filtered.replace('function test(f,name){','function test(f,name){'+guard).replace('function async_test(f,name){','function async_test(f,name){'+guard).replace('function promise_test(f,name){','function promise_test(f,name){'+guard)
  script=root/f'{index}.js';script.write_text(filtered+'\n'+source+'\n__wptRegistrationDone=true;__wptFinish();console.log("HARNESS_REGISTERED");\n')
  try:
-  proc=subprocess.Popen([str(pathlib.Path(a.binary).resolve()),'run',str(script)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+  command=[str(pathlib.Path('target/test262/js').resolve()),'--web-fetch-browser-rules',str(script)]if a.browser_rules else [str(pathlib.Path(a.binary).resolve()),'run',str(script)]
+  proc=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
   selector=selectors.DefaultSelector();selector.register(proc.stdout,selectors.EVENT_READ)
   output='';registered=False;stopped=False;deadline=time.monotonic()+60
   while proc.poll() is None:
@@ -109,6 +110,7 @@ for index,file in enumerate(a.files):
     stopped=True;proc.terminate();break
   output+=(proc.communicate(timeout=5)[0] or b'').decode(errors='replace')
   row={'file':file,'exit':proc.returncode,'stopped_after_completion':stopped,'registered':len(re.findall(r'^REGISTER ',output,re.M)),'passed':len(re.findall(r'^PASS ',output,re.M)),'failed':len(re.findall(r'^FAIL ',output,re.M))}
+  row['failures']=re.findall(r'^FAIL \d+ (.*)$',output,re.M)
   row['pending']=row['registered']-row['passed']-row['failed'];row['skipped']=len(re.findall(r'^SKIP ',output,re.M))
   (root/f'{index}.log').write_text(output)
  except subprocess.TimeoutExpired as e:

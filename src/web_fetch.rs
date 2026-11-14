@@ -31,6 +31,7 @@ const HEADER_TEXTS: &[&str] = &[
 pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOptions,
     variant: Option<crate::units::Variant>, compact: bool) -> Result<()> {
     crate::web_builtins::group(module, "fs_web_hdr_", !compact && headers(options, variant), HEADER_TEXTS, true);
+    if let Some(global)=module.globals.get_mut("$fs_web_hdr_browser_rules") { global.mutable=false; global.init=vec![tarnik_ast::WatInstruction::I32Const(i32::from(options.web_fetch_browser_rules))]; }
     if let Some(_) = module.get_function("fs_web_hdr_length") {
         if tarnik_ast::keep_body("fs_web_hdr_length") {
             let data=HEADER_TEXTS.iter().flat_map(|s|(s.len() as u32).to_le_bytes()).collect();
@@ -120,6 +121,23 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browser_header_policy_identity_and_configuration() {
+        use crate::{JavascriptOptions,units::{Variant,testing,option_bits}};
+        let server=JavascriptOptions::default();let browser=JavascriptOptions{web_fetch_browser_rules:true,..server};
+        assert_eq!(option_bits(server)^option_bits(browser),1u64<<40);
+        assert!(!serde_json::from_str::<JavascriptOptions>(&serde_json::to_string(&server).unwrap()).unwrap().web_fetch_browser_rules);
+        assert!(serde_json::from_str::<JavascriptOptions>(&serde_json::to_string(&browser).unwrap()).unwrap().web_fetch_browser_rules);
+        let mut old=serde_json::to_value(browser).unwrap();old.as_object_mut().unwrap().remove("web_fetch_browser_rules");
+        assert!(!serde_json::from_value::<JavascriptOptions>(old).unwrap().web_fetch_browser_rules);
+        for options in [server,browser] {
+            let source=format!("const __fetchBrowserExpected={};\n{}",options.web_fetch_browser_rules,include_str!("../tests/js/web-fetch-browser-policy.js"));
+            let unit=testing::units(Variant::Script,options,&[&source]).remove(0);
+            let(store,_,result)=testing::start(options,&unit,false);assert_eq!(result.unwrap(),0);
+            assert_eq!(String::from_utf8_lossy(&store.data().stdout),include_str!("../tests/js/web-fetch-browser-policy.stdout"));
+        }
+    }
+
     #[test]
     fn headers_inclusion_identity_and_lazy_heap() {
         use crate::{JavascriptOptions, units::{Variant, testing, option_bits}};

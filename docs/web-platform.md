@@ -258,3 +258,10 @@ The following paragraphs describe the subsequent completed groups.
 FormData is lazy and controlled by `web_form_data` (Script on, Browser/Test262 off), depending on Blob/File, Streams, URL and codecs. It includes native multipart and URL-encoded codecs for the Body mixin. See [Fetch/files/forms](web-fetch.md).
 
 Request/Response and Body are lazy under `web_fetch` (Script on; Browser/Test262 off), depending on Headers, FormData and the structured-clone option plus their dependencies. Native byte/MIME/form kernels back a captured-intrinsic compiled prelude. Fetch uses one optional per-realm `JAWSM.setFetchHandler` transport hook, with data:/blob: handled internally and HTTP(S) failing with TypeError when no handler is installed. The server runtime adds no Origin header. Network redirect following, cache/cookie/referrer policy and HTTP integrity verification belong to the handler; local integrity verification is unsupported. See [Fetch/files/forms](web-fetch.md) and [the transport contract](host-contract.md#server-fetch-transport-jawsmsetfetchhandler).
+
+Server header semantics are the default: Request accepts caller header names,
+Response preserves Set-Cookie, and fetched headers expose all transport-supplied
+names while remaining immutable. `web_fetch_browser_rules: bool` (default false
+in every variant, option bit 40) restores browser header filtering, no-cors
+safelists, opaque manual redirects and the keepalive upload quota. See the
+[server-policy audit](web-fetch.md#server-programs-own-their-http-messages-browser-secrecy-is-opt-in).

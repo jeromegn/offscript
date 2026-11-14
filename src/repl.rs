@@ -36,6 +36,7 @@ fn options() -> crate::JavascriptOptions {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_fetch_browser_rules: false,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,

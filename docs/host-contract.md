@@ -1547,10 +1547,12 @@ The handler is called with undefined as this and one ordinary request record:
 
 Headers are a flat alternating name/value list, sorted and combined by Fetch's
 header rules, with Set-Cookie entries kept separate. The list is a snapshot;
-changing it cannot change a Request. The URL is absolute. Header validation,
-request guards, method validation, bad-port checks, duplex and the per-realm
-64 KiB aggregate keepalive-body limit run before dispatch. The runtime supplies
-Accept, Accept-Language, User-Agent and known Content-Length defaults. It never
+changing it cannot change a Request. The URL is absolute. Header syntax
+validation, immutable guards, method validation, bad-port checks and duplex
+checks run before dispatch. Browser-only name filtering and the 64 KiB aggregate
+keepalive-body quota require `web_fetch_browser_rules=true`. The runtime supplies
+Accept, Accept-Language, User-Agent and known Content-Length defaults only when
+the caller has not supplied them. It never
 adds Origin: server runtimes have no browser origin, as required by WinterTC's
 explicit deviation note. Browser origin/CORS/cookie behavior is why this group
 is off in the Browser variant.
@@ -1581,10 +1583,13 @@ methods from native integrations; use the documented JAWSM.streams bridge.
 A thrown/rejected handler result or invalid record makes fetch reject with
 TypeError. Abort before or during dispatch rejects with the built-in signal's
 exact reason; after headers it errors the response body with that reason.
-Response headers are immutable and basic-filtered (Set-Cookie/Set-Cookie2 removed).
+Response headers are immutable and expose all supplied names, including
+Set-Cookie/Set-Cookie2, in the default server configuration. Setting
+`JavascriptOptions.web_fetch_browser_rules=true` restores browser name filtering.
 Successful responses have type basic; HEAD and null-body statuses discard/cancel
-provided bodies. Manual redirects become opaque-redirect responses; error mode
-rejects redirects. Final URLs lose fragments.
+provided bodies. Manual redirects preserve status, headers, body and basic type
+by default. With browser rules enabled they become opaque-redirect responses. Error mode
+rejects redirects in either configuration. Final URLs lose fragments.
 
 The handler implements network redirect following, the 20-redirect limit,
 redirect method/body/header rewrites, cache, credentials/cookies, referrer policy
