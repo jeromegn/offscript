@@ -3895,6 +3895,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     lazy: Option<(&LazyScriptUnit, u32)>, promotion: Option<u32>,
 )->Result<wasmtime::Func> {
     use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
+    let unit_names = lazy.map_or_else(|| lazy_script::NameEntries::Owned(unit.names.iter()), |(unit, _)| unit.name_entries());
     let names_phase = crate::timings::phase("script link: names");
     // A unit restored from its cache file leaves its data there (`Placed`):
     // it goes from the file straight into linear memory below.
@@ -3905,7 +3906,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     // live data is overwritten. Otherwise retain the fresh-page placement.
     let key_table=module.imports().any(|import|import.module()=="ferroscript:unit" && import.name()=="fs_unit_key_table");
     let aligned_bytes=data_len.checked_add(3).context("unit data size overflow")? & !3;
-    let key_bytes=if key_table {unit.names.len().checked_mul(4).context("unit key table size overflow")?} else {0};
+    let key_bytes=if key_table {unit_names.len().checked_mul(4).context("unit key table size overflow")?} else {0};
     let bytes=aligned_bytes.checked_add(key_bytes).context("unit data size overflow")?;
     let (arena_start,arena_end)=arena_bounds(store,runtime)?;
     let packed=aligned_lazy_start(arena_start,arena_end,bytes).filter(|_|arena_end<=data_start);
@@ -3927,21 +3928,21 @@ fn link_independent_script<T:crate::embedding::Host>(
     let mut addresses=Vec::new();let mut added=Vec::new();
     // Encoded literals' keys among the unit's names read their addresses
     // from a table of every name's, in order (units::index_data_literal_keys).
-    let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit.names.len())} else {Vec::new()};
-    for (offset,text) in &unit.names {
+    let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit_names.len())} else {Vec::new()};
+    for (offset,text) in unit_names.clone() {
         let relative=offset.checked_sub(unit.data_start).context("unit name precedes data")?;
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=data_len),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
         let hash = fallback.is_none().then(|| name_hash(text));
-        let resolved=match &fallback { Some(names) => names.get(text.as_slice()).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
+        let resolved=match &fallback { Some(names) => names.get(text).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
         // Only aliases differ from the ordinary data-base translation. Keep
         // the relocation search proportional to aliases, not every new name.
         if resolved != physical {
-            if addresses.is_empty() { addresses.reserve(unit.names.len().min(64)); }
-            addresses.push((*offset,resolved,text.len() as u32));
+            if addresses.is_empty() { addresses.reserve(unit_names.len().min(64)); }
+            addresses.push((offset,resolved,text.len() as u32));
         }
         if key_table {keys.push(resolved);}
-        if resolved==physical {added.push(AddedName { physical, virtual_address: *offset, text, hash });}
+        if resolved==physical {added.push(AddedName { physical, virtual_address: offset, text, hash });}
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
     // Addresses beyond the last aliased name use the ordinary translation.
@@ -3972,9 +3973,9 @@ fn link_independent_script<T:crate::embedding::Host>(
         added.retain(|name| allowed.contains(&name.virtual_address));
         // A new name left map-local keeps its text unregistered: its encoded
         // keys take the runtime's string-key fallback (bit 0).
-        for ((offset,_),key) in unit.names.iter().zip(keys.iter_mut()) {
+        for ((offset,_),key) in unit_names.clone().zip(keys.iter_mut()) {
             let new=offset.checked_sub(unit.data_start).and_then(|relative|data_start.checked_add(relative))==Some(*key);
-            if new && !allowed.contains(offset) {*key|=1;}
+            if new && !allowed.contains(&offset) {*key|=1;}
         }
     }
     // After the unit's data, within the selected arena or fresh pages.

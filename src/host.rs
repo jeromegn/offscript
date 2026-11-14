@@ -422,9 +422,8 @@ fn run_lazy_source_with_identity(
                 }).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             }
             crate::load_timings::mark("program native");
-            // A cached unit that fails its link-time checks (which run before
-            // anything is placed, leaving the store unchanged) is compiled
-            // again from its text in the same run (`link_or_recompile`).
+            // Pre-placement relocation rejection can recompile in this Store.
+            // Late mapping damage instead aborts the Store below.
             let recompile = |unit: &crate::embedding::LazyScriptUnit| -> Result<(crate::embedding::LazyScriptUnit, Module)> {
                 let text = unit.program.scripts.first().context("cached script text")?.text.clone();
                 crate::units::tier0_program_script_fresh(&engine, &text, js, lazy).map_err(|error| wasmtime::format_err!("{error:#}"))
@@ -743,17 +742,17 @@ fn run_module_preloaded(
                         crate::load_timings::note(&format!(
                             "script transport bytes: wasm={} data={} names={} descriptors_and_source={}",
                             unit.unit.wasm.len(), unit.unit.data.len(),
-                            unit.unit.names.iter().map(|(_, bytes)| bytes.len()).sum::<usize>(),
+                            unit.name_entries().map(|(_, bytes)| bytes.len()).sum::<usize>(),
                             unit.program.retained_bytes(),
                         ));
                     }
                     instance.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
                     let entry = match crate::embedding::link_lazy_script_unit(&mut store, unit, module) {
                         Ok(entry) => entry,
-                        // Only a unit placed from its record can fail after
-                        // restore (its relocations are checked at link, before
-                        // the store changes); the record is gone by now.
-                        Err(error) if unit.placed.is_some() && recompile.is_some() => {
+                        // Ordinary relocation rejection precedes Store changes.
+                        // A retained name view damaged during linking can fail
+                        // later: abort that Store rather than retry it in place.
+                        Err(error) if unit.placed.is_some() && recompile.is_some() && unit.names_intact().is_ok() => {
                             crate::load_timings::note(&format!("cached script unit failed to link, compiling it: {error:#}"));
                             let (fresh, module) = recompile.unwrap()(unit)?;
                             crate::embedding::link_lazy_script_unit(&mut store, &fresh, &module)
@@ -782,6 +781,12 @@ fn run_module_preloaded(
                 crate::timings::gc_report(&store);
                 crate::timings::runtime_names_report(&mut store, &runtime);
                 crate::dynamic::retention_report(&mut store);
+                if std::env::var_os("FERROSCRIPT_FAULT_RANGES").is_some() {
+                    if let Some(memory) = runtime.get_memory(&mut store, "memory") {
+                        eprintln!("ferroscript-fault runtime linear range: {:#x} + {:#x}", memory.data_ptr(&store) as usize, memory.data_size(&store));
+                    }
+                    eprintln!("ferroscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
+                }
                 crate::load_timings::mark("top level");
                 if crate::load_timings::memory_enabled() {
                     report_instance_memory(&mut store, &runtime, &instance);
@@ -855,7 +860,7 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
         ));
     }
     let gc_resident = crate::load_timings::range_resident(store.gc_heap_base_address(), store.gc_heap_capacity());
-    crate::load_timings::note(&format!("GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges()));
+    eprintln!("ferroscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
     crate::load_timings::note(&format!(
         "GC heap: capacity {:.2} MiB, {} resident, {:.2} MiB allocated",
         store.gc_heap_capacity() as f64 / (1 << 20) as f64,

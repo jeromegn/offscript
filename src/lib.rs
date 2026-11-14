@@ -113,6 +113,7 @@ mod typed_calls;
 mod test262_cache;
 #[cfg(unix)]
 mod runtime_cache;
+mod cache_mapping;
 pub mod units;
 pub mod precompiled;
 pub use precompiled::{precompile_runtimes, configure_precompile_target, set_precompiled_runtime_dir,

@@ -1889,8 +1889,21 @@ fn finish_unit(
         module.data_offset.checked_add(3).context("data overflow")? & !3 == data_end,
         "unit data added after its property sites"
     );
+    if std::env::var_os("FERROSCRIPT_FAULT_LAYOUT").is_some() {
+        eprintln!("ferroscript-fault-layout data={data_start}..{data_end} sites={data_end}..{sites_end}");
+    }
     let scratch = sites_end.max(30_000);
     let pages = (scratch + SCRATCH_BYTES).div_ceil(65_536);
+    let clip_zero = fresh_zero_enabled();
+    let mut old_pages = "$fs_unit_old_memory_pages".to_owned();
+    while ["fs_unit_run", "fs_page_start"].iter().filter_map(|name| module.get_function(name))
+        .any(|f| f.locals.keys().any(|name| name.as_str() == old_pages)) {
+        old_pages.push('_');
+    }
+    if clip_zero {
+        module.get_function_mut("fs_unit_run").unwrap().add_local_exact(old_pages.clone(), T::I32);
+        if page.is_some() { module.get_function_mut("fs_page_start").unwrap().add_local_exact(old_pages.clone(), T::I32); }
+    }
     // A unit numbered like an earlier version has its data and sites in
     // several runs (src/layout.rs): one passive segment per run of data,
     // after the sites' cells are zeroed.
@@ -1899,7 +1912,7 @@ fn finish_unit(
         crate::layout::record_memory(sites_end.max(data_end), used);
         let mut memory = String::new();
         for (start, length) in fills {
-            let _ = write!(memory, " i32.const {start} i32.const 0 i32.const {length} memory.fill");
+            let _ = write!(memory, " {}", unit_zero_fill(start, length, &old_pages, clip_zero));
         }
         for (index, (start, bytes)) in segments.iter().enumerate() {
             let name = unit_data_segment(index);
@@ -1915,14 +1928,15 @@ fn finish_unit(
         let memory = format!(
             "i32.const {data_start} i32.const 0 i32.const {length} memory.init {UNIT_DATA}
          data.drop {UNIT_DATA}
-         i32.const {data_end} i32.const 0 i32.const {sites} memory.fill",
+         {zero_sites}",
             length = bytes.len(),
-            sites = sites_end - data_end,
+            zero_sites = unit_zero_fill(data_end, sites_end - data_end, &old_pages, clip_zero),
         );
         (bytes, Vec::new(), memory)
     };
     let mut link = format!(
-        "memory.size i32.const {pages} i32.lt_u
+        "{capture_old_pages}
+         memory.size i32.const {pages} i32.lt_u
          if
            i32.const {pages} memory.size i32.sub memory.grow i32.const -1 i32.eq
            if unreachable end
@@ -1934,6 +1948,7 @@ fn finish_unit(
          i32.const {names_offset} global.set $fs_unit_names
         ",
         scratch_end = scratch + SCRATCH_BYTES,
+        capture_old_pages = if clip_zero { format!("memory.size local.set {old_pages}") } else { String::new() },
     );
     if let Some((offset, size)) = index {
         // Both table and index were populated from these names and copied
@@ -5454,6 +5469,29 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
     })
 }
 
+/// Freshly grown unshared Wasm memory is already zero. Only clear site
+/// cells that overlap the memory which existed before this unit's growth.
+/// The page count avoids overflowing a 32-bit byte end at 4 GiB.
+fn fresh_zero_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("FERROSCRIPT_SKIP_FRESH_ZERO").as_deref() != Ok("0"))
+}
+
+fn unit_zero_fill(start: usize, length: usize, old_pages: &str, clip: bool) -> String {
+    if length == 0 { return String::new(); }
+    let full = format!("i32.const {start} i32.const 0 i32.const {length} memory.fill");
+    if !clip { return full; }
+    let end_pages = (start + length).div_ceil(65536);
+    let start_page = start / 65536;
+    format!("local.get {old_pages} i32.const {end_pages} i32.ge_u
+        if {full}
+        else local.get {old_pages} i32.const {start_page} i32.gt_u
+          if i32.const {start} i32.const 0 local.get {old_pages}
+             i32.const 16 i32.shl i32.const {start} i32.sub memory.fill
+          end
+        end")
+}
+
 /// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the
 /// settings that change what it compiles (Wasm names and eager frontend). `None` when units
 /// must not be cached: function probes change compiled code.
@@ -5465,7 +5503,8 @@ fn unit_tokens() -> Option<(String, String)> {
     let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
     let frontend = "-eager-oxc-v3";
     let direct = crate::call_feedback::cache_tag();
-    Some((owner, format!("{current}{names}{frontend}{direct}")))
+    let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
+    Some((owner, format!("{current}{names}{frontend}{direct}{zero}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.
@@ -8770,6 +8809,45 @@ mod non_collecting_tests {
             // The caller's epoch check remains and interrupts the next entry.
             engine.increment_epoch();
             assert!(run.call(&mut store, ()).is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod fresh_zero_tests {
+    #[test]
+    fn fresh_zero_producer_builds_a_real_script_entry() {
+        let source = include_str!("../tests/js/startup-fresh-zero.js");
+        let artifact = super::compile_script(source, Default::default()).unwrap();
+        assert_eq!(crate::host::run_program(&artifact.wasm, Default::default()).unwrap(),
+            include_str!("../tests/js/startup-fresh-zero.stdout"));
+    }
+
+    #[test]
+    fn clears_existing_bytes_and_leaves_fresh_pages_zero_including_4gib() {
+        let engine = super::testing::engine();
+        let cases = [(1, 4, 60000, 100000), (4, 4, 4097, 99999),
+            (1, 4, 65536, 65536), (65536, 65536, 65534 * 65536 + 1, 100)];
+        for (old, new, start, len) in cases {
+            for clipped in [false, true] {
+                let fill = super::unit_zero_fill(start, len, "$old", clipped);
+                let wat = format!("(module (memory (export \"memory\") {old} {new})
+                    (func (export \"go\") (local $old i32)
+                     memory.size local.set $old i32.const {} memory.grow drop {fill}))", new-old);
+                let module = wasmtime::Module::new(engine, wat).unwrap();
+                let mut store = wasmtime::Store::new(engine, ());
+                let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+                let memory = instance.get_memory(&mut store, "memory").unwrap();
+                let points = [0, start-1, start, start+len/2, start+len-1, start+len];
+                for &at in &points {
+                    if at < old as usize * 65536 { memory.write(&mut store, at, &[0xa5]).unwrap(); }
+                }
+                instance.get_typed_func::<(), ()>(&mut store, "go").unwrap().call(&mut store, ()).unwrap();
+                for &at in &points {
+                    let expected = if at >= start && at < start+len || at >= old as usize*65536 { 0 } else { 0xa5 };
+                    assert_eq!(memory.data(&store)[at], expected, "old={old} new={new} range={start}+{len} at={at} clipped={clipped}");
+                }
+            }
         }
     }
 }

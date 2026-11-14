@@ -1,0 +1,818 @@
+[
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-entry-full-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff-8b1a3952294ad11e.cwasm",
+    "bytes": 31664,
+    "before_resident_total": [
+      8,
+      8
+    ],
+    "after_evict_resident_total": [
+      0,
+      8
+    ],
+    "after_prime_resident_total": [
+      8,
+      8
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff.wasm",
+    "bytes": 4905,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff-8b1a3952294ad11e.cwasm",
+    "bytes": 31664,
+    "before_resident_total": [
+      8,
+      8
+    ],
+    "after_evict_resident_total": [
+      0,
+      8
+    ],
+    "after_prime_resident_total": [
+      8,
+      8
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff.wasm",
+    "bytes": 4893,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-8b1a3952294ad11e.cwasm",
+    "bytes": 14916304,
+    "before_resident_total": [
+      3642,
+      3642
+    ],
+    "after_evict_resident_total": [
+      0,
+      3642
+    ],
+    "after_prime_resident_total": [
+      3642,
+      3642
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-tier0-entry.wasm",
+    "bytes": 536,
+    "before_resident_total": [
+      1,
+      1
+    ],
+    "after_evict_resident_total": [
+      0,
+      1
+    ],
+    "after_prime_resident_total": [
+      1,
+      1
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.manifest",
+    "bytes": 1216733,
+    "before_resident_total": [
+      298,
+      298
+    ],
+    "after_evict_resident_total": [
+      0,
+      298
+    ],
+    "after_prime_resident_total": [
+      298,
+      298
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.wasm",
+    "bytes": 2188464,
+    "before_resident_total": [
+      535,
+      535
+    ],
+    "after_evict_resident_total": [
+      0,
+      535
+    ],
+    "after_prime_resident_total": [
+      535,
+      535
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-independent-c3485a0aa06d7f35c63e2016420377cadc12248ad7a23ab20cd0c706ba171311.lazy-link",
+    "bytes": 8192,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-independent-c3485a0aa06d7f35c63e2016420377cadc12248ad7a23ab20cd0c706ba171311.wasm",
+    "bytes": 623,
+    "before_resident_total": [
+      1,
+      1
+    ],
+    "after_evict_resident_total": [
+      0,
+      1
+    ],
+    "after_prime_resident_total": [
+      1,
+      1
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-independent-c3485a0aa06d7f35c63e2016420377cadc12248ad7a23ab20cd0c706ba171311.lazy-link",
+    "bytes": 8192,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/empty-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-independent-c3485a0aa06d7f35c63e2016420377cadc12248ad7a23ab20cd0c706ba171311.wasm",
+    "bytes": 623,
+    "before_resident_total": [
+      1,
+      1
+    ],
+    "after_evict_resident_total": [
+      0,
+      1
+    ],
+    "after_prime_resident_total": [
+      1,
+      1
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-engine-Intl-p6337335915446d5c-b8b84654bbbff1355-native-ops7-1a4166f191aed9764b557c665d3fc3dca71b32aac24181ffa4399de64439759e-8b1a3952294ad11e.cwasm",
+    "bytes": 1148632,
+    "before_resident_total": [
+      281,
+      281
+    ],
+    "after_evict_resident_total": [
+      0,
+      281
+    ],
+    "after_prime_resident_total": [
+      281,
+      281
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-engine-regex-p6337335915446d5c-b8b84654bbbff1355-native-ops7-f5200414706ca71448972b9e38470a0c3ce7de26d88e5893374d9064be57aaca-8b1a3952294ad11e.cwasm",
+    "bytes": 711144,
+    "before_resident_total": [
+      174,
+      174
+    ],
+    "after_evict_resident_total": [
+      0,
+      174
+    ],
+    "after_prime_resident_total": [
+      174,
+      174
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-tier0-entry-full-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-tier0-entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff-8b1a3952294ad11e.cwasm",
+    "bytes": 31664,
+    "before_resident_total": [
+      8,
+      8
+    ],
+    "after_evict_resident_total": [
+      0,
+      8
+    ],
+    "after_prime_resident_total": [
+      8,
+      8
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff.wasm",
+    "bytes": 4893,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-8b1a3952294ad11e.cwasm",
+    "bytes": 14916304,
+    "before_resident_total": [
+      3642,
+      3642
+    ],
+    "after_evict_resident_total": [
+      0,
+      3642
+    ],
+    "after_prime_resident_total": [
+      3642,
+      3642
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-tier0-entry.wasm",
+    "bytes": 536,
+    "before_resident_total": [
+      1,
+      1
+    ],
+    "after_evict_resident_total": [
+      0,
+      1
+    ],
+    "after_prime_resident_total": [
+      1,
+      1
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.manifest",
+    "bytes": 1216733,
+    "before_resident_total": [
+      298,
+      298
+    ],
+    "after_evict_resident_total": [
+      0,
+      298
+    ],
+    "after_prime_resident_total": [
+      298,
+      298
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.wasm",
+    "bytes": 2188464,
+    "before_resident_total": [
+      535,
+      535
+    ],
+    "after_evict_resident_total": [
+      0,
+      535
+    ],
+    "after_prime_resident_total": [
+      535,
+      535
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff-s4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478-8b1a3952294ad11e.cwasm",
+    "bytes": 69748000,
+    "before_resident_total": [
+      17029,
+      17029
+    ],
+    "after_evict_resident_total": [
+      0,
+      17029
+    ],
+    "after_prime_resident_total": [
+      17029,
+      17029
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff-s4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478.wasm",
+    "bytes": 14656010,
+    "before_resident_total": [
+      3579,
+      3579
+    ],
+    "after_evict_resident_total": [
+      0,
+      3579
+    ],
+    "after_prime_resident_total": [
+      3579,
+      3579
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-n167c97e8d992055f7b73c1539f2a626c9a06ad99db3ce6e6c701266e1576d4cf-8b1a3952294ad11e.cwasm",
+    "bytes": 69748000,
+    "before_resident_total": [
+      17029,
+      17029
+    ],
+    "after_evict_resident_total": [
+      0,
+      17029
+    ],
+    "after_prime_resident_total": [
+      17029,
+      17029
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff-s4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478-8b1a3952294ad11e.cwasm",
+    "bytes": 69748000,
+    "before_resident_total": [
+      17029,
+      17029
+    ],
+    "after_evict_resident_total": [
+      0,
+      17029
+    ],
+    "after_prime_resident_total": [
+      17029,
+      17029
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff-s4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478.wasm",
+    "bytes": 14655965,
+    "before_resident_total": [
+      3579,
+      3579
+    ],
+    "after_evict_resident_total": [
+      0,
+      3579
+    ],
+    "after_prime_resident_total": [
+      3579,
+      3579
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-native/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-nef8741851fc306b4d630e11ed686d2bcfdf7a606d05e31b14f50de159f6f2750-8b1a3952294ad11e.cwasm",
+    "bytes": 69748000,
+    "before_resident_total": [
+      17029,
+      17029
+    ],
+    "after_evict_resident_total": [
+      0,
+      17029
+    ],
+    "after_prime_resident_total": [
+      17029,
+      17029
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-engine-Intl-p6337335915446d5c-b8b84654bbbff1355-native-ops7-1a4166f191aed9764b557c665d3fc3dca71b32aac24181ffa4399de64439759e-8b1a3952294ad11e.cwasm",
+    "bytes": 1148632,
+    "before_resident_total": [
+      281,
+      281
+    ],
+    "after_evict_resident_total": [
+      0,
+      281
+    ],
+    "after_prime_resident_total": [
+      281,
+      281
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-engine-regex-p6337335915446d5c-b8b84654bbbff1355-native-ops7-f5200414706ca71448972b9e38470a0c3ce7de26d88e5893374d9064be57aaca-8b1a3952294ad11e.cwasm",
+    "bytes": 711144,
+    "before_resident_total": [
+      174,
+      174
+    ],
+    "after_evict_resident_total": [
+      0,
+      174
+    ],
+    "after_prime_resident_total": [
+      174,
+      174
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-entry-full-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-entry-quick-4518a1edd63eb3cd8ee85b3b5eee393633a6625b66885b51b751106f71cedfcd-p6337335915446d5c-b8b84654bbbff1355-native-ops7-ec94f5cdb7a838e9c7eed9f20cbaefbfff87ff536305a73da60d6b2536f4360f-8b1a3952294ad11e.cwasm",
+    "bytes": 14600,
+    "before_resident_total": [
+      4,
+      4
+    ],
+    "after_evict_resident_total": [
+      0,
+      4
+    ],
+    "after_prime_resident_total": [
+      4,
+      4
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff-8b1a3952294ad11e.cwasm",
+    "bytes": 31664,
+    "before_resident_total": [
+      8,
+      8
+    ],
+    "after_evict_resident_total": [
+      0,
+      8
+    ],
+    "after_prime_resident_total": [
+      8,
+      8
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-3c3fff.wasm",
+    "bytes": 4905,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff-8b1a3952294ad11e.cwasm",
+    "bytes": 31664,
+    "before_resident_total": [
+      8,
+      8
+    ],
+    "after_evict_resident_total": [
+      0,
+      8
+    ],
+    "after_prime_resident_total": [
+      8,
+      8
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-tier0-shell-v1-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-3c3fff.wasm",
+    "bytes": 4893,
+    "before_resident_total": [
+      2,
+      2
+    ],
+    "after_evict_resident_total": [
+      0,
+      2
+    ],
+    "after_prime_resident_total": [
+      2,
+      2
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-8b1a3952294ad11e.cwasm",
+    "bytes": 14916304,
+    "before_resident_total": [
+      3642,
+      3642
+    ],
+    "after_evict_resident_total": [
+      0,
+      3642
+    ],
+    "after_prime_resident_total": [
+      3642,
+      3642
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window-af58ff295c8a0a6e-tier0-entry.wasm",
+    "bytes": 536,
+    "before_resident_total": [
+      1,
+      1
+    ],
+    "after_evict_resident_total": [
+      0,
+      1
+    ],
+    "after_prime_resident_total": [
+      1,
+      1
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.manifest",
+    "bytes": 1216733,
+    "before_resident_total": [
+      298,
+      298
+    ],
+    "after_evict_resident_total": [
+      0,
+      298
+    ],
+    "after_prime_resident_total": [
+      298,
+      298
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/runtime-v18-script-3c3fff-p6337335915446d5c-b8b84654bbbff1355-native-ops7-direct-window.wasm",
+    "bytes": 2188464,
+    "before_resident_total": [
+      535,
+      535
+    ],
+    "after_evict_resident_total": [
+      0,
+      535
+    ],
+    "after_prime_resident_total": [
+      535,
+      535
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.lazy-link",
+    "bytes": 6221824,
+    "before_resident_total": [
+      1519,
+      1519
+    ],
+    "after_evict_resident_total": [
+      0,
+      1519
+    ],
+    "after_prime_resident_total": [
+      1519,
+      1519
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.tier0-bodies",
+    "bytes": 64757,
+    "before_resident_total": [
+      16,
+      16
+    ],
+    "after_evict_resident_total": [
+      0,
+      16
+    ],
+    "after_prime_resident_total": [
+      16,
+      16
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-fresh-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.wasm",
+    "bytes": 293783,
+    "before_resident_total": [
+      72,
+      72
+    ],
+    "after_evict_resident_total": [
+      0,
+      72
+    ],
+    "after_prime_resident_total": [
+      72,
+      72
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.lazy-link",
+    "bytes": 6221824,
+    "before_resident_total": [
+      1519,
+      1519
+    ],
+    "after_evict_resident_total": [
+      0,
+      1519
+    ],
+    "after_prime_resident_total": [
+      1519,
+      1519
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.tier0-bodies",
+    "bytes": 64757,
+    "before_resident_total": [
+      16,
+      16
+    ],
+    "after_evict_resident_total": [
+      0,
+      16
+    ],
+    "after_prime_resident_total": [
+      16,
+      16
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/cache/merged/page-tiered/runtimes/unit-v18-p6337335915446d5c-b8b84654bbbff1355-native-ops7-eager-oxc-v3-direct-window-full-zero-v1-independent-00a99d0a8de3392d7162aae1ef9e1de81df5829ec77ef7fadb3ed3e4ac282efe.wasm",
+    "bytes": 293783,
+    "before_resident_total": [
+      72,
+      72
+    ],
+    "after_evict_resident_total": [
+      0,
+      72
+    ],
+    "after_prime_resident_total": [
+      72,
+      72
+    ]
+  },
+  {
+    "file": "/data/ferro-agents/shared-bench/page.js",
+    "bytes": 2668373,
+    "before_resident_total": [
+      652,
+      652
+    ],
+    "after_evict_resident_total": [
+      652,
+      652
+    ],
+    "after_prime_resident_total": [
+      652,
+      652
+    ]
+  },
+  {
+    "file": "docs/startup-lazy/empty.js",
+    "bytes": 0,
+    "before_resident_total": [
+      0,
+      0
+    ],
+    "after_evict_resident_total": [
+      0,
+      0
+    ],
+    "after_prime_resident_total": [
+      0,
+      0
+    ]
+  },
+  {
+    "file": "target/startup-faults-round2/bin/merged/baseline",
+    "bytes": 92020448,
+    "before_resident_total": [
+      22466,
+      22466
+    ],
+    "after_evict_resident_total": [
+      22466,
+      22466
+    ],
+    "after_prime_resident_total": [
+      22466,
+      22466
+    ]
+  }
+]

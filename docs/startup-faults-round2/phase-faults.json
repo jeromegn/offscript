@@ -1,0 +1,26 @@
+{
+  "empty-tiered": {
+    "guest entered": 17,
+    "engine": 34,
+    "program native": 62,
+    "runtime native": 291,
+    "instantiate": 123,
+    "top level": 187
+  },
+  "page-tiered": {
+    "guest entered": 17,
+    "engine": 709,
+    "program native": 1247,
+    "runtime native": 176,
+    "instantiate": 126,
+    "top level": 2070
+  },
+  "page-native": {
+    "guest entered": 17,
+    "engine": 713,
+    "program native": 520,
+    "runtime native": 268,
+    "instantiate": 536,
+    "top level": 3101
+  }
+}

@@ -430,6 +430,9 @@ impl ModuleRuntimeInfo {
     }
 }
 
+#[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
+pub(crate) use self::sys::ferroscript_file_map;
+
 /// Ferroscript: see `crate::ferroscript_file_map_faults`.
 pub fn ferroscript_file_map_faults() -> u64 {
     #[cfg(all(feature = "std", has_native_signals, has_virtual_memory, target_os = "linux"))]

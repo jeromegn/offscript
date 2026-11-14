@@ -129,7 +129,13 @@ fn snapshot(phase: &str) {
             if count == 0 { break; }
             output.write_all(&buffer[..count])?;
         }
-        std::fs::write(directory.join(format!("{index:03}.phase")), phase)
+        std::fs::write(directory.join(format!("{index:03}.phase")), phase)?;
+        // Untimed read-again upper bounds between phase snapshots. Referenced
+        // includes writes and shared-page activity; it is not a read counter.
+        if std::env::var_os("FERROSCRIPT_LOAD_CLEAR_REFS").is_some() {
+            std::fs::write("/proc/self/clear_refs", "1")?;
+        }
+        Ok(())
     })();
     if let Err(error) = result { eprintln!("ferroscript-load smaps: {error}"); }
 }

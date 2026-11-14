@@ -1345,13 +1345,25 @@ pub(crate) fn restore_descriptors(bytes: &[u8]) -> Option<Program> {
     // Ordinary small/flagged records take exactly the same path with either
     // switch value; do not initialize optional policy for an ineligible table.
     if !large_legacy_slice(bytes) { return decode(bytes); }
-    static ENCODED: OnceLock<bool> = OnceLock::new();
-    let encoded = *ENCODED.get_or_init(|| std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0"));
-    if encoded {
+    if encoded_restoration() {
         decode_cached(bytes.to_vec())
     } else {
         decode(bytes)
     }
+}
+
+fn encoded_restoration() -> bool {
+    static ENCODED: OnceLock<bool> = OnceLock::new();
+    *ENCODED.get_or_init(|| std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0"))
+}
+
+/// Mapped records may change to zero pages on truncation. Stabilize their
+/// descriptor bytes before decoding any context strings. Move that one copy
+/// into the retained decoder rather than copying a second time.
+pub(crate) fn restore_mapped_descriptors(bytes: &[u8]) -> Option<Program> {
+    let owned = bytes.to_vec();
+    if large_legacy(&owned) && encoded_restoration() { decode_cached(owned) }
+    else { decode(&owned) }
 }
 
 /// Transfer the already-read buffer only when large legacy records benefit.

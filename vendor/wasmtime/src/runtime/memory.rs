@@ -1258,3 +1258,46 @@ pub fn ferroscript_file_mapped(start: *const u8, len: usize) -> bool {
     crate::runtime::vm::ferroscript_file_mapped(start as usize, len)
 }
 
+/// A host byte mapping covered by the same SIGBUS repair as placed data.
+/// Truncation repairs a faulting page with zeros and poisons this guard.
+/// This is for bytes, never executable code or retained UTF-8 references.
+pub struct FerroscriptFileMappingGuard { slot: usize }
+
+impl FerroscriptFileMappingGuard {
+    /// # Safety
+    /// `start..start+len` must be a live, page-aligned private byte mapping.
+    /// Drop the guard before unmapping it. Do not retain typed/UTF-8 views
+    /// whose invariants zero-page repair could violate; check damage after
+    /// reading/decoding and before acting on the result. Also validate file
+    /// length: truncation inside the last page need not signal. All guards
+    /// must be dropped before `Engine::unload_process_handlers` is called.
+    pub unsafe fn new(start: *mut u8, len: usize) -> Option<Self> {
+        #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
+        {
+            let page = crate::runtime::vm::host_page_size();
+            if start.is_null() || start.addr() % page != 0 || len == 0
+                || start.addr().checked_add(len).is_none() { return None; }
+            crate::runtime::vm::init_traps(false);
+            let slot = crate::runtime::vm::ferroscript_file_map::register(start.addr(), len, page)?;
+            return Some(Self { slot });
+        }
+        #[cfg(not(all(has_native_signals, target_os = "linux", feature = "std")))]
+        { let _ = (start, len); None }
+    }
+
+    /// Whether truncation has replaced any mapped page with zeros.
+    pub fn damaged(&self) -> bool {
+        #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
+        { return crate::runtime::vm::ferroscript_file_map::damaged(self.slot); }
+        #[cfg(not(all(has_native_signals, target_os = "linux", feature = "std")))]
+        { false }
+    }
+}
+
+impl Drop for FerroscriptFileMappingGuard {
+    fn drop(&mut self) {
+        #[cfg(all(has_native_signals, target_os = "linux", feature = "std"))]
+        crate::runtime::vm::ferroscript_file_map::unregister(self.slot);
+    }
+}
+
