@@ -1,0 +1,285 @@
+{
+ "instructions:u": {
+  "samples": 45,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "mapped locations and names": {
+    "samples": 13,
+    "top_leaves": [
+     [
+      "__memcmp_evex_movbe",
+      8
+     ],
+     [
+      "<wasmtime_environ::string_pool::StringPool>::use_artifact",
+      5
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      7
+     ],
+     [
+      "<wasmtime::runtime::vm::instance::Instance>::get_func_ref",
+      3
+     ],
+     [
+      "module_start[0]::Wasm",
+      2
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 13,
+    "top_leaves": [
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      4
+     ],
+     [
+      "_rjem_sdallocx",
+      2
+     ],
+     [
+      "<alloc::vec::Vec<wasmtime_environ::types::WasmSubType> as core::ops::drop::Drop>::drop",
+      2
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      2
+     ]
+    ]
+   },
+   "outside recorded spans": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      2
+     ]
+    ]
+   }
+  },
+  "period": 8000009
+ },
+ "cycles:u": {
+  "samples": 91,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "source identity cache record program native": {
+    "samples": 5,
+    "top_leaves": [
+     [
+      "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+      2
+     ],
+     [
+      "std::sys::fs::metadata",
+      1
+     ],
+     [
+      "<alloc::raw_vec::RawVecInner>::finish_grow",
+      1
+     ]
+    ]
+   },
+   "metadata decode": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<<wasmtime_internal_core::alloc::vec::TryVec<_> as serde_core::de::Deserialize>::deserialize::Visitor<wasmtime_environ::types::WasmFieldType> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",
+      4
+     ],
+     [
+      "<<wasmtime_internal_core::alloc::vec::TryVec<_> as serde_core::de::Deserialize>::deserialize::Visitor<wasmtime_environ::types::WasmValType> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",
+      2
+     ],
+     [
+      "<wasmtime_environ::types::WasmValType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      2
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      5
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group",
+      2
+     ],
+     [
+      "<wasmtime_internal_core::alloc::vec::TryVec<(wasmtime_environ::types::ModuleInternedTypeIndex, wasmtime_environ::types::WasmSubType)>>::push",
+      1
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "module_start[0]::Wasm",
+      6
+     ],
+     [
+      "<wasmtime::runtime::linker::Linker<ferroscript::host::Host>>::_instantiate_pre",
+      2
+     ],
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      2
+     ]
+    ]
+   },
+   "bootstrap": {
+    "samples": 16,
+    "top_leaves": [
+     [
+      "[unknown]",
+      2
+     ],
+     [
+      "wasm[0]::function[272]::fs_dictionary_index",
+      1
+     ],
+     [
+      "wasm[0]::function[379]::fs_find_static_string",
+      1
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "<hashbrown::map::HashMap<wasmtime::runtime::type_registry::RecGroupEntry, (), foldhash::fast::RandomState>>::remove::<wasmtime_environ::types::WasmRecGroup>",
+      2
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      1
+     ],
+     [
+      "<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace::<<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace_engine_indices<<wasmtime::runtime::type_registry::TypeRegistryInner>::decref_outgoing_edges::{closure#0}, ()>::{closure#0}, ()>",
+      1
+     ]
+    ]
+   },
+   "engine setup": {
+    "samples": 6,
+    "top_leaves": [
+     [
+      "[unknown]",
+      2
+     ],
+     [
+      "<wasmtime::config::Config>::prepare_compiler",
+      1
+     ],
+     [
+      "_rjem_je_eset_insert",
+      1
+     ]
+    ]
+   },
+   "outside recorded spans": {
+    "samples": 6,
+    "top_leaves": [
+     [
+      "[unknown]",
+      4
+     ],
+     [
+      "<&std::io::stdio::Stderr as core::io::write::Write>::write_fmt",
+      1
+     ],
+     [
+      "std::sys::env::unix::getenv",
+      1
+     ]
+    ]
+   },
+   "register tier0 directory": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_exports::ModuleExports>::get",
+      1
+     ]
+    ]
+   },
+   "script link: imports": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmparser::parser::Parser>::parse_all::{closure#0}",
+      1
+     ]
+    ]
+   },
+   "store release": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   },
+   "load code file": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "<target_lexicon::triple::Triple as core::cmp::PartialEq>::eq",
+      1
+     ],
+     [
+      "once_cell::imp::initialize_or_wait",
+      1
+     ],
+     [
+      "<wasmtime::engine::Engine>::_check_compatible_with_native_host",
+      1
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "read_encoded_value_with_base",
+      1
+     ]
+    ]
+   },
+   "execution inclusive": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "wasm[0]::function[428]::fs_tier0_loop",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 2000003
+ }
+}

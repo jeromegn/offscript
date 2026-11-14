@@ -20,6 +20,12 @@ fn main() -> std::process::ExitCode {
     // the stack Wasmtime's limit assumes (docs/stack-overflow.md).
     let result = ferroscript::with_guest_stack(|| {
         ferroscript::load_timings::mark("guest entered");
+        // Only this explicit non-returning CLI boundary enables retained
+        // Stores. Setting the environment in a library process does nothing.
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("run"))
+            && std::env::var("FERROSCRIPT_RUN_FAST_EXIT").as_deref() != Ok("0") {
+            ferroscript::cli_process_exit::run(cli::run);
+        }
         let result = cli::run();
         ferroscript::load_timings::mark("command complete");
         result

@@ -45,6 +45,10 @@ mod function_splitting;
 mod local_slots;
 mod function_tables;
 mod host;
+mod source_identity;
+pub use source_identity::{SourceDigestAlgorithm, SourceIdentity};
+#[doc(hidden)]
+pub mod cli_process_exit;
 /// For a command-line process: wait up to `ms` at the end of a page for
 /// tier-up compiles already running, so they are stored for the next run
 /// (docs/tier-up-batching.md). Embedders call
@@ -680,3 +684,6 @@ mod function_cache_tests;
 
 mod text_codec;
 mod web_builtins;
+
+/// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.
+pub use host::run_lazy_program_with_source_identity;

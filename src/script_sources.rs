@@ -158,6 +158,23 @@ pub(crate) struct Located {
     pub function: Option<String>,
 }
 
+/// Publish a stack line index with its accounting under the release lock.
+fn stack_lines(identity: (u64, u32), script: &Arc<Script>) -> &[u32] {
+    if script.lines.get().is_none() {
+        let lines = line_starts(&script.text);
+        // Publish the lazy index and charge it under the same registry lock
+        // used by release/eviction. Otherwise a transient script's final
+        // release subtracts this new weight from an uncharged total.
+        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = lines.len() * std::mem::size_of::<u32>();
+        if script.lines.set(lines).is_ok()
+            && registry.scripts.get(&identity).is_some_and(|current| Arc::ptr_eq(current, script)) {
+            registry.bytes += bytes;
+        }
+    }
+    script.lines.get().unwrap()
+}
+
 pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     let text = lookup(identity);
     let script = {
@@ -170,7 +187,7 @@ pub(crate) fn locate(identity: (u64, u32), offset: u32) -> Located {
     let Some(text) = text.filter(|text| offset <= text.units) else {
         return Located { script, position: None, function: None };
     };
-    let lines = text.lines.get_or_init(|| line_starts(&text.text));
+    let lines = stack_lines(identity, &text);
     let line = lines.partition_point(|&start| start <= offset);
     let position = line.checked_sub(1).map(|index| (line as u32, offset - lines[index] + 1));
     // The function's name is in the few hundred units around its start.
@@ -219,7 +236,7 @@ pub(crate) fn position_after(identity: (u64, u32), start: u32, delta: u32) -> Op
         let end = byte.checked_add(delta as usize).filter(|end| *end <= text.len() && text.is_char_boundary(*end))?;
         start + text[byte..end].encode_utf16().count() as u32
     };
-    let lines = script.lines.get_or_init(|| line_starts(&script.text));
+    let lines = stack_lines(identity, &script);
     let line = lines.partition_point(|&at| at <= offset);
     let first = *lines.get(line.checked_sub(1)?)?;
     Some((line as u32, offset - first + 1))
@@ -975,6 +992,25 @@ mod tests {
         register_identified(identity, shared);
         held.into_iter().for_each(HeldScript::release);
         assert!(lookup(identity).is_some(), "an ordinary registration keeps the text");
+    }
+
+    #[test]
+    fn both_stack_position_paths_charge_lazy_lines_before_release() {
+        let text = "// stackLineAccounting é\r\nfunction stackLineAccounting() { return 1; }";
+        let identity = jawsm::script_identity(text);
+        let ((), held) = transient(|| register_identified(identity, text));
+        let start = text.find("function").unwrap();
+        assert_eq!(position_after(identity, 0, start as u32), Some((2, 1)));
+        let units = text[..start].encode_utf16().count() as u32;
+        assert_eq!(locate(identity, units).position, Some((2, 1)));
+        {
+            let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+            let actual: usize = registry.scripts.values().map(|script| script.weight()).sum::<usize>()
+                + registry.pending.iter().map(|(text, _)| text.len()).sum::<usize>();
+            assert_eq!(registry.bytes, actual, "lazy line memory must be charged exactly once");
+        }
+        held.into_iter().for_each(HeldScript::release);
+        assert!(lookup(identity).is_none());
     }
 
     #[test]

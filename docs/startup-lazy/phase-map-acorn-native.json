@@ -1,0 +1,344 @@
+{
+ "instructions:u": {
+  "samples": 180,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "outside recorded spans": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "jawsm::function_source::script_identity",
+      14
+     ]
+    ]
+   },
+   "source identity cache record program native": {
+    "samples": 16,
+    "top_leaves": [
+     [
+      "ferroscript::script_sources::register_unhashed",
+      15
+     ],
+     [
+      "sha2::sha256::x86::digest_blocks",
+      1
+     ]
+    ]
+   },
+   "mapped locations and names": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "core::str::converts::from_utf8",
+      14
+     ]
+    ]
+   },
+   "runtime native": {
+    "samples": 75,
+    "top_leaves": [
+     [
+      "do_rallocx",
+      10
+     ],
+     [
+      "<alloc::string::String as core::fmt::Write>::write_str",
+      8
+     ],
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_by_text_offset",
+      7
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      12
+     ],
+     [
+      "<wasmtime::runtime::vm::instance::Instance>::get_func_ref",
+      2
+     ],
+     [
+      "<wasmtime::runtime::vm::instance::Instance>::initialize_and_return_funcref",
+      1
+     ]
+    ]
+   },
+   "execution inclusive": {
+    "samples": 30,
+    "top_leaves": [
+     [
+      "wasm[0]::function[107]",
+      8
+     ],
+     [
+      "wasm[0]::function[105]",
+      6
+     ],
+     [
+      "[unknown]",
+      5
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      8
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      1
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::unregister_entry",
+      1
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::EngineOrModuleTypeIndex as core::hash::Hash>::hash::<foldhash::fast::FoldHasher>",
+      1
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "classify_object_over_fdes",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 8000009
+ },
+ "cycles:u": {
+  "samples": 384,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "outside recorded spans": {
+    "samples": 31,
+    "top_leaves": [
+     [
+      "jawsm::function_source::script_identity",
+      21
+     ],
+     [
+      "[unknown]",
+      3
+     ],
+     [
+      "core::str::converts::from_utf8",
+      3
+     ]
+    ]
+   },
+   "metadata decode": {
+    "samples": 20,
+    "top_leaves": [
+     [
+      "<<wasmtime_internal_core::alloc::vec::TryVec<_> as serde_core::de::Deserialize>::deserialize::Visitor<wasmtime_environ::types::WasmValType> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",
+      3
+     ],
+     [
+      "<wasmtime_environ::types::WasmValType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      3
+     ],
+     [
+      "<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice> as serde_core::de::Deserializer>::deserialize_enum::<<wasmtime_environ::types::EngineOrModuleTypeIndex as serde_core::de::Deserialize>::deserialize::__Visitor>",
+      2
+     ]
+    ]
+   },
+   "source identity cache record program native": {
+    "samples": 19,
+    "top_leaves": [
+     [
+      "ferroscript::script_sources::register_unhashed",
+      9
+     ],
+     [
+      "do_rallocx",
+      3
+     ],
+     [
+      "sha2::sha256::x86::digest_blocks",
+      2
+     ]
+    ]
+   },
+   "load code file": {
+    "samples": 3,
+    "top_leaves": [
+     [
+      "classify_object_over_fdes",
+      2
+     ],
+     [
+      "read_encoded_value_with_base",
+      1
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 22,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group",
+      4
+     ],
+     [
+      "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_internal_core::slab::Entry<core::option::Option<alloc::sync::Arc<wasmtime_environ::types::WasmSubType>>>>>::push",
+      3
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      3
+     ]
+    ]
+   },
+   "runtime native": {
+    "samples": 167,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_by_text_offset",
+      27
+     ],
+     [
+      "[unknown]",
+      17
+     ],
+     [
+      "<wasmtime::runtime::instantiate::CompiledModule>::register_profiling::{closure#0}",
+      11
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 22,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      8
+     ],
+     [
+      "<wasmtime_environ::module_exports::ModuleExports>::get",
+      3
+     ],
+     [
+      "<wasmtime::runtime::vm::instance::Instance>::get_func_ref",
+      2
+     ]
+    ]
+   },
+   "execution inclusive": {
+    "samples": 77,
+    "top_leaves": [
+     [
+      "wasm[0]::function[52]",
+      8
+     ],
+     [
+      "[unknown]",
+      4
+     ],
+     [
+      "wasm[0]::function[50]",
+      4
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 12,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl",
+      6
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      2
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeCollection as core::ops::drop::Drop>::drop",
+      2
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      1
+     ],
+     [
+      "<alloc::sync::Arc<wasmtime::runtime::type_registry::RecGroupEntryInner>>::drop_slow",
+      1
+     ],
+     [
+      "classify_object_over_fdes",
+      1
+     ]
+    ]
+   },
+   "canonicalize runtime usage": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as wasmtime_environ::types::TypeTrace>::trace_mut::<<wasmtime_environ::module_types::ModuleTypes as wasmtime_environ::types::TypeTrace>::canonicalize_for_runtime_usage<<wasmtime::engine::Engine>::register_and_canonicalize_types<core::iter::sources::once::Once<&mut wasmtime_environ::module::Module>>::{closure#3}>::{closure#0}, ()>",
+      1
+     ],
+     [
+      "__syscall_cancel",
+      1
+     ]
+    ]
+   },
+   "register and canonicalize": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "<wasmtime_internal_core::alloc::vec::TryVec<wasmtime_internal_core::slab::Entry<(usize, alloc::sync::Arc<wasmtime::runtime::code_memory::CodeMemory>)>>>::push",
+      1
+     ],
+     [
+      "wasmtime::runtime::module::registry::register_code",
+      1
+     ]
+    ]
+   },
+   "mapped locations and names": {
+    "samples": 3,
+    "top_leaves": [
+     [
+      "[unknown]",
+      2
+     ],
+     [
+      "__memcmp_evex_movbe",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 2000003
+ }
+}

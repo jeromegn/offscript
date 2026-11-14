@@ -1,0 +1,232 @@
+{
+  "empty-tiered/control": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-tiered/encoded": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-tiered/exit": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-tiered/combined": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "page-tiered/control": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-tiered/encoded": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-tiered/exit": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-tiered/combined": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "acorn-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-tiered/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-tiered/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-tiered/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-tiered/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-tiered/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-tiered/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "empty-native/control": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-native/encoded": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-native/exit": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "empty-native/combined": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "page-native/control": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-native/encoded": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-native/exit": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "page-native/combined": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "acorn-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-native/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "acorn-native/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-native/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "babel-native/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-native/exit": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "terser-native/combined": {
+    "status": 0,
+    "stdout": "BENCH {\"digest\": \"\", \"iters\": []}",
+    "stderr": ""
+  },
+  "api/empty/control": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "api/empty/supplied": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "api/empty/disabled": {
+    "status": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "api/page/control": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "api/page/supplied": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  },
+  "api/page/disabled": {
+    "status": 0,
+    "stdout": "object,object,object,undefined",
+    "stderr": ""
+  }
+}

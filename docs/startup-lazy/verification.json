@@ -1,0 +1,866 @@
+{
+  "empty-tiered/control": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/no-bg": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/main-thread": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/encoded": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/populate-code": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-tiered/skip-web": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/control": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/no-teardown": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/no-bg": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/main-thread": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/encoded": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/populate-code": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/populate-placed": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/populate-gc512": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/populate-gc4": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/read-buffer": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/provided-sha": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "empty-native/skip-web": {
+    "status": 0,
+    "stdout": "",
+    "stderr": "",
+    "normalized_stdout": ""
+  },
+  "log-tiered/control": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/no-bg": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/main-thread": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/encoded": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/populate-code": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-tiered/skip-web": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/control": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/no-teardown": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/no-bg": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/main-thread": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/encoded": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/populate-code": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/populate-placed": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/populate-gc512": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/populate-gc4": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/read-buffer": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/provided-sha": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "log-native/skip-web": {
+    "status": 0,
+    "stdout": "startup\n",
+    "stderr": "",
+    "normalized_stdout": "startup"
+  },
+  "page-tiered/control": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/no-bg": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/main-thread": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/encoded": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/populate-code": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-tiered/skip-web": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/control": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/no-teardown": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/no-bg": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/main-thread": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/encoded": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/populate-code": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/populate-placed": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/populate-gc512": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/populate-gc4": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/read-buffer": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/provided-sha": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "page-native/skip-web": {
+    "status": 0,
+    "stdout": "object,object,object,undefined\n",
+    "stderr": "",
+    "normalized_stdout": "object,object,object,undefined"
+  },
+  "objects-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":3,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":3,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":4,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":2,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":4,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":4,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":6,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":5,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-tiered/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":4,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":1,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":6,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":4,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":1,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":1,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":6,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "objects-native/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-tiered/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "vdom-native/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":0,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":3,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":1,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-tiered/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":4,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/control": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":1,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/no-teardown": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":5,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/no-bg": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":5,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/main-thread": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":3,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/encoded": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/populate-code": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":4,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/populate-placed": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/populate-gc512": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/populate-gc4": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":4,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/read-buffer": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":3,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/provided-sha": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  },
+  "acorn-native/skip-web": {
+    "status": 0,
+    "stdout": "BENCH {\"init\":2,\"setup\":0,\"iters\":[],\"digest\":\"\"}\n",
+    "stderr": "",
+    "normalized_stdout": "BENCH {\"digest\": \"\", \"iters\": []}"
+  }
+}

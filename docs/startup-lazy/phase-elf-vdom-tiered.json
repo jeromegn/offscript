@@ -1,0 +1,263 @@
+{
+ "instructions:u": {
+  "samples": 45,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "mapped locations and names": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::string_pool::StringPool>::use_artifact",
+      15
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      14
+     ],
+     [
+      "module_start[0]::Wasm",
+      1
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl",
+      5
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      4
+     ],
+     [
+      "<alloc::sync::Arc<wasmtime_environ::types::WasmSubType>>::drop_slow",
+      3
+     ]
+    ]
+   }
+  },
+  "period": 8000009
+ },
+ "cycles:u": {
+  "samples": 103,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "engine setup": {
+    "samples": 6,
+    "top_leaves": [
+     [
+      "__memcmp_evex_movbe",
+      2
+     ],
+     [
+      "do_rallocx",
+      1
+     ],
+     [
+      "<alloc::vec::Vec<cranelift_codegen::settings::Value> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<cranelift_codegen::settings::Value, core::iter::adapters::filter_map::FilterMap<core::slice::iter::Iter<cranelift_codegen::settings::detail::Descriptor>, <cranelift_codegen::isa::x64::settings::Flags>::iter::{closure#0}>>>::from_iter",
+      1
+     ]
+    ]
+   },
+   "metadata decode": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<wasmtime_environ::module_artifacts::FunctionName> as serde_core::de::Visitor>::visit_seq::<postcard::de::deserializer::SeqAccess<postcard::de::flavors::Slice>>",
+      5
+     ],
+     [
+      "<wasmtime_environ::collections::primary_map::TryPrimaryMap<wasmtime_environ::types::GlobalIndex, wasmtime_environ::types::Global> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      3
+     ],
+     [
+      "<wasmtime_environ::collections::primary_map::TryPrimaryMap<wasmtime_environ::types::FuncIndex, wasmtime_environ::module::FunctionType> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      2
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 16,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group",
+      7
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      2
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_module_types",
+      1
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 10,
+    "top_leaves": [
+     [
+      "__memmove_avx512_unaligned_erms",
+      3
+     ],
+     [
+      "<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write",
+      1
+     ],
+     [
+      "<alloc::boxed::Box<[wasmtime_environ::types::WasmValType]> as wasmtime_internal_core::alloc::try_collect::TryFromIterator<core::result::Result<wasmtime_environ::types::WasmValType, wasmtime_internal_core::error::oom::OutOfMemory>, wasmtime_internal_core::error::oom::OutOfMemory>>::try_from \u2026 hain::Chain<core::option::IntoIter<wasmtime::runtime::types::ValType>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>>, core::array::iter::IntoIter<wasmtime::runtime::types::ValType, 0>>::{closure#2}>>",
+      1
+     ]
+    ]
+   },
+   "bootstrap": {
+    "samples": 25,
+    "top_leaves": [
+     [
+      "[unknown]",
+      4
+     ],
+     [
+      "wasm[0]::function[328]::propertymap_set_sym",
+      2
+     ],
+     [
+      "wasm[0]::function[323]::fs_materialize_propertymap",
+      1
+     ]
+    ]
+   },
+   "script link: imports": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "_rjem_je_eset_remove",
+      1
+     ],
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 10,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl",
+      5
+     ],
+     [
+      "<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace::<<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace_engine_indices<<wasmtime::runtime::type_registry::TypeRegistryInner>::decref_outgoing_edges::{closure#0}, ()>::{closure#0}, ()>",
+      2
+     ],
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      2
+     ]
+    ]
+   },
+   "outside recorded spans": {
+    "samples": 7,
+    "top_leaves": [
+     [
+      "jawsm::function_source::script_identity",
+      5
+     ],
+     [
+      "[unknown]",
+      1
+     ],
+     [
+      "std::thread::functions::available_parallelism",
+      1
+     ]
+    ]
+   },
+   "engine setup full": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "__strlen_evex",
+      1
+     ],
+     [
+      "getenv",
+      1
+     ]
+    ]
+   },
+   "script link: instantiation and tables": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<cranelift_bforest::path::Path<cranelift_bforest::map::MapTypes<wasmtime::runtime::code::EngineCodePC, wasmtime_internal_core::slab::Id>>>::find",
+      1
+     ]
+    ]
+   },
+   "canonicalize runtime usage": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as wasmtime_environ::types::TypeTrace>::trace_mut::<<wasmtime_environ::module_types::ModuleTypes as wasmtime_environ::types::TypeTrace>::canonicalize_for_runtime_usage<<wasmtime::engine::Engine>::register_and_canonicalize_types<core::iter::sources::once::Once<&mut wasmtime_environ::module::Module>>::{closure#3}>::{closure#0}, ()>",
+      1
+     ],
+     [
+      "<wasmtime_environ::types::WasmHeapType as wasmtime_environ::types::TypeTrace>::trace_mut::<<wasmtime_environ::module_types::ModuleTypes as wasmtime_environ::types::TypeTrace>::canonicalize_for_runtime_usage<<wasmtime::engine::Engine>::register_and_canonicalize_types<core::iter::sources::once::Once<&mut wasmtime_environ::module::Module>>::{closure#3}>::{closure#0}, ()>",
+      1
+     ]
+    ]
+   },
+   "trace and trampoline maps": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistry>::trampoline_type",
+      2
+     ]
+    ]
+   },
+   "runtime native": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<ferroscript::startup_probe::Span as core::ops::drop::Drop>::drop",
+      1
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "_rjem_sdallocx",
+      2
+     ],
+     [
+      "read_encoded_value_with_base",
+      1
+     ],
+     [
+      "_rjem_je_extent_record",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 2000003
+ }
+}

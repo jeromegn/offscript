@@ -149,3 +149,22 @@ rejected GET/invalid levels, and served another request afterwards. Full trim
 reported 16 MiB linear discard per worker; each worker's tracked residency fell
 from about 23 MiB to 0.66 MiB. Its separate native purge control succeeded;
 allocator byte counters were unavailable. The server was terminated by its PID.
+
+### Standalone `run` process exit
+
+The CLI's `run` command defaults to a non-returning process-final ownership
+boundary. It completes guest/error checks, the existing tier settle deadline,
+explicit body-cache writes and output flushing, then calls `std::process::exit`.
+Stores keep their Engine/Modules alive until the OS reclaims the process;
+redundant Store/metadata destruction is skipped. Worker queues still receive
+normal cancellation/release, and C atexit hooks (including jemalloc statistics)
+still run. Perf-map entries are written directly as functions are registered.
+Load/GC/retention/direct-call diagnostics are emitted before the boundary.
+
+`FERROSCRIPT_RUN_FAST_EXIT=0` forces full teardown for leak checking and tests.
+This environment variable alone never enables retention in library use: only
+the CLI's explicit non-returning `cli_process_exit::run` boundary can do so.
+`serve`, REPL, compiler commands, Store drops and all trim/release APIs in a live
+embedder retain full cleanup. The optimization cannot remove kernel process
+address-space teardown. The tier settle deadline is unchanged: outstanding
+compilation beyond that deadline can still be abandoned as before.

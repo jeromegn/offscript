@@ -1464,3 +1464,48 @@ even when the receiver is gone. A long-lived browser may let them finish.
 `embedding::settle_tier_up_compiles(&mut store, bound)` optionally waits before
 retiring the Store without installing results or dispatching more work; process
 exit, unlike Store drop, can lose unfinished compiles.
+
+## Embedder-supplied source digests
+
+An embedder already holding a collision-resistant digest can construct
+`SourceIdentity::new(SourceDigestAlgorithm::Sha256, digest_bytes)` and call
+`LazyScriptSnapshot::cache_key_material_with_source_identity(identity)`. The
+accepted algorithm is **SHA-256, exactly `[u8; 32]`**, over exactly the UTF-8 bytes
+supplied for compilation, after decoding, rewriting or prefix insertion.
+`SourceIdentity` has private fields and no string/URL/mtime/size/weak-hash
+constructor. A digest from subresource integrity is suitable only if it covers
+these exact decoded/compiler input bytes. `run_lazy_program_with_source_identity`
+is the corresponding single-script reference-host API; its optimization applies
+to the cached tiered path, not native-only lazy fallback.
+
+`FERROSCRIPT_SOURCE_IDENTITY=0` disables hint reuse for A/B. With no supplied
+identity the existing API, hash calculation and cache keys are unchanged.
+Snapshot keys made with the new method have a versioned domain that includes
+algorithm tag **and** digest bytes **and** the engine's original validated
+source/configuration identity. Executable, native batch and deferred-body files
+continue to use the original SHA-256 identity family, allowing safe sharing with
+the ordinary path. No record format is reinterpreted and no weaker key replaces
+SHA-256.
+
+The supplied digest is an index, not permission to trust other source code.
+On a first hint miss the engine computes its ordinary full SHA-256 identity and
+atomically writes a versioned hint containing configuration, supplied algorithm/
+value, the computed identity, source byte length and **all original source bytes**.
+A hit maps that same immutable inode read-only and compares every source byte
+before reusing its identity. Length, configuration and algorithm/value are checked
+too. There is no keyed sampling or probabilistic source-equality shortcut. A
+mistaken/reused digest selecting a hint for different source is a miss; the
+engine computes the correct identity and loads/compiles only that source. Atomic
+publication keeps the checked source and its computed key together even when
+writers mistakenly use the same digest. Concurrent replacement/eviction leaves
+readers' mapped inodes valid. As with executable artifacts, this relies on the
+existing trusted private-cache ownership/write contract; it is not protection
+against a malicious cache owner able to replace native executable files.
+
+This saves repeated cryptographic hashing, **not** the full input check: a warm
+hit reads/compares O(source bytes) mapped bytes. It adds one exact source copy on
+disk, not an owned RAM copy; the temporary mapping is unmapped before record
+loading. Hints use the existing 512 MiB unit-cache budget, LRU/eviction, build
+retirement and 64 MiB per-source limit. Missing storage, old/truncated/malformed
+hints, a mismatch, or disabled reuse falls back to ordinary full hashing. Keep
+normal Store/source lifetime release and memory-pressure entry points unchanged.

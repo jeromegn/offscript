@@ -1,0 +1,22 @@
+{
+  "empty": {
+    "descriptor_magic": "FSLAZY04",
+    "functions": 0
+  },
+  "page": {
+    "descriptor_magic": "FSLAZY04",
+    "functions": 15518
+  },
+  "acorn": {
+    "descriptor_magic": "FSLAZY04",
+    "functions": 372
+  },
+  "babel": {
+    "descriptor_magic": "FSLAZY04",
+    "functions": 1197
+  },
+  "terser": {
+    "descriptor_magic": "FSLAZY04",
+    "functions": 1937
+  }
+}

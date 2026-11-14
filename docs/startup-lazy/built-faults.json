@@ -1,0 +1,48 @@
+{
+  "empty": {
+    "period": 257,
+    "used": 63,
+    "throttled_excluded": [],
+    "samples": 248,
+    "sample_regions": {
+      "CLI image": 98,
+      "anonymous / other": 115,
+      "native artifact (file)": 35
+    },
+    "sample_origins": {
+      "ELF load / relocation": 63,
+      "other host / unresolved": 126,
+      "guest / GC / bytecode": 59
+    },
+    "estimated_faults_per_process": {
+      "CLI image": 399.77777777777777,
+      "anonymous / other": 469.12698412698415,
+      "native artifact (file)": 142.77777777777777
+    }
+  },
+  "page": {
+    "period": 257,
+    "used": 63,
+    "throttled_excluded": [],
+    "samples": 1134,
+    "sample_regions": {
+      "CLI image": 104,
+      "anonymous / other": 920,
+      "native artifact (file)": 43,
+      "placed script data (private file)": 67
+    },
+    "sample_origins": {
+      "ELF load / relocation": 63,
+      "read destination": 249,
+      "other host / unresolved": 395,
+      "descriptor / metadata decode": 189,
+      "guest / GC / bytecode": 238
+    },
+    "estimated_faults_per_process": {
+      "CLI image": 424.25396825396825,
+      "anonymous / other": 3753.0158730158732,
+      "native artifact (file)": 175.4126984126984,
+      "placed script data (private file)": 273.3174603174603
+    }
+  }
+}

@@ -1497,6 +1497,10 @@ impl Drop for State {
 }
 
 impl State {
+    pub(crate) fn stop_background_for_process_exit(&mut self) {
+        self.background = None;
+    }
+
     pub(crate) fn runtime(&self) -> wasmtime::Instance { self.runtime }
 
     /// Drop reconstructible Store-local lookups. Bytecode storage and its

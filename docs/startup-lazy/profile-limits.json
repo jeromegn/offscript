@@ -1,0 +1,447 @@
+{
+ "elf": {
+  "empty-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 89,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "empty-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 44,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 92,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "log-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 91,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "log-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 89,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "page-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 253,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 365,
+    "throttle_records": 3,
+    "lost_records": 0,
+    "included_runs": 12,
+    "excluded_throttled_runs": [
+     3,
+     7,
+     11
+    ]
+   }
+  },
+  "page-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 240,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 5000003,
+    "samples": 433,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 31,
+    "excluded_throttled_runs": []
+   }
+  },
+  "objects-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 64,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 134,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "objects-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 107,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "vdom-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 103,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "vdom-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 45,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 106,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "acorn-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 75,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 169,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "acorn-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 90,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 180,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  }
+ },
+ "map": {
+  "empty-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 257,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "empty-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 251,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "log-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 257,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "log-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 254,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "page-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 330,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 495,
+    "throttle_records": 4,
+    "lost_records": 0,
+    "included_runs": 11,
+    "excluded_throttled_runs": [
+     8,
+     9,
+     13,
+     14
+    ]
+   }
+  },
+  "page-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 525,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 5000003,
+    "samples": 986,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 31,
+    "excluded_throttled_runs": []
+   }
+  },
+  "objects-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 147,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 297,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "objects-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 275,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "vdom-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 269,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "vdom-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 120,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 268,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "acorn-tiered": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 150,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 342,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  },
+  "acorn-native": {
+   "instructions:u": {
+    "period": 8000009,
+    "samples": 180,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   },
+   "cycles:u": {
+    "period": 2000003,
+    "samples": 384,
+    "throttle_records": 0,
+    "lost_records": 0,
+    "included_runs": 15,
+    "excluded_throttled_runs": []
+   }
+  }
+ }
+}

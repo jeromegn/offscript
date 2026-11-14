@@ -1,0 +1,500 @@
+{
+ "empty-tiered": {
+  "runs": 15,
+  "regions_median": {
+   "anonymous/other": 464,
+   "native artifact (file)": 18,
+   "shared library/loader": 39,
+   "main stack": 1,
+   "CLI image": 75
+  },
+  "origins_median": {
+   "metadata/descriptor decode": 0,
+   "guest/GC/bytecode": 1,
+   "allocator/copy (caller unresolved)": 106,
+   "ELF loader/relocations": 59,
+   "type registry": 0,
+   "other host/runtime": 428
+  },
+  "example": {
+   "regions": {
+    "shared library/loader": 60,
+    "anonymous/other": 504,
+    "CLI image": 287,
+    "main stack": 3,
+    "native artifact (file)": 18
+   },
+   "origins": {
+    "other host/runtime": 492,
+    "ELF loader/relocations": 277,
+    "allocator/copy (caller unresolved)": 103
+   },
+   "joint": [
+    [
+     "anonymous/other",
+     "other host/runtime",
+     396
+    ],
+    [
+     "CLI image",
+     "ELF loader/relocations",
+     210
+    ],
+    [
+     "anonymous/other",
+     "allocator/copy (caller unresolved)",
+     91
+    ],
+    [
+     "CLI image",
+     "other host/runtime",
+     66
+    ],
+    [
+     "shared library/loader",
+     "ELF loader/relocations",
+     50
+    ],
+    [
+     "native artifact (file)",
+     "other host/runtime",
+     18
+    ],
+    [
+     "anonymous/other",
+     "ELF loader/relocations",
+     17
+    ],
+    [
+     "CLI image",
+     "allocator/copy (caller unresolved)",
+     11
+    ],
+    [
+     "shared library/loader",
+     "other host/runtime",
+     10
+    ],
+    [
+     "main stack",
+     "other host/runtime",
+     2
+    ],
+    [
+     "main stack",
+     "allocator/copy (caller unresolved)",
+     1
+    ]
+   ],
+   "leaf_symbols": [
+    [
+     "?",
+     466
+    ],
+    [
+     "_dl_relocate_object_no_relro",
+     210
+    ],
+    [
+     "__memset_avx512_unaligned_erms",
+     55
+    ],
+    [
+     "__memmove_avx512_unaligned_erms",
+     31
+    ],
+    [
+     "_dl_map_object_from_fd",
+     9
+    ],
+    [
+     "dl_main",
+     5
+    ],
+    [
+     "malloc_conf_init_helper.constprop.0",
+     5
+    ],
+    [
+     "_dl_start",
+     4
+    ],
+    [
+     "memset",
+     4
+    ],
+    [
+     "__libc_early_init",
+     4
+    ],
+    [
+     "__vdso_getrandom",
+     4
+    ],
+    [
+     "_dl_process_pt_gnu_property",
+     3
+    ],
+    [
+     "memmove",
+     3
+    ],
+    [
+     "_init",
+     3
+    ],
+    [
+     "_rjem_je_sc_data_init",
+     3
+    ],
+    [
+     "_start",
+     2
+    ],
+    [
+     "_dl_check_map_versions",
+     2
+    ],
+    [
+     "_dl_allocate_tls_storage",
+     2
+    ],
+    [
+     "__x86_cacheinfo_ifunc",
+     2
+    ],
+    [
+     "__getrandom_early_init",
+     2
+    ],
+    [
+     "__sysconf",
+     2
+    ],
+    [
+     "std::sys::args::unix::imp::ARGV_INIT_ARRAY::init_wrapper",
+     2
+    ],
+    [
+     "pthread_mutex_trylock@@GLIBC_2.34",
+     2
+    ],
+    [
+     "__memchr_evex",
+     2
+    ],
+    [
+     "pthread_mutex_init@@GLIBC_2.2.5",
+     2
+    ],
+    [
+     "pthread_create@GLIBC_2.2.5",
+     2
+    ],
+    [
+     "__vfscanf_internal",
+     2
+    ],
+    [
+     "__memset_avx512_unaligned",
+     2
+    ],
+    [
+     "_dl_setup_hash",
+     1
+    ],
+    [
+     "__GI___tunables_init",
+     1
+    ],
+    [
+     "brk",
+     1
+    ],
+    [
+     "_dl_init_paths",
+     1
+    ],
+    [
+     "_dl_debug_initialize",
+     1
+    ],
+    [
+     "_dl_new_object",
+     1
+    ],
+    [
+     "strcmp",
+     1
+    ]
+   ],
+   "sampled_user_fault_events": 872
+  },
+  "sampled_user_fault_events_median": 597
+ },
+ "page-tiered": {
+  "runs": 15,
+  "regions_median": {
+   "anonymous/other": 2271,
+   "native artifact (file)": 126,
+   "shared library/loader": 40,
+   "main stack": 1,
+   "CLI image": 138,
+   "placed data (private file)": 245
+  },
+  "origins_median": {
+   "metadata/descriptor decode": 0,
+   "hashing": 0,
+   "guest/GC/bytecode": 1200,
+   "allocator/copy (caller unresolved)": 418,
+   "script link/names": 0,
+   "ELF loader/relocations": 59,
+   "type registry": 0,
+   "instance/VMContext": 0,
+   "other host/runtime": 1163
+  },
+  "example": {
+   "regions": {
+    "shared library/loader": 41,
+    "anonymous/other": 2234,
+    "CLI image": 151,
+    "main stack": 1,
+    "native artifact (file)": 134,
+    "placed data (private file)": 258
+   },
+   "origins": {
+    "other host/runtime": 1105,
+    "ELF loader/relocations": 60,
+    "allocator/copy (caller unresolved)": 362,
+    "guest/GC/bytecode": 1292
+   },
+   "joint": [
+    [
+     "anonymous/other",
+     "guest/GC/bytecode",
+     989
+    ],
+    [
+     "anonymous/other",
+     "other host/runtime",
+     925
+    ],
+    [
+     "anonymous/other",
+     "allocator/copy (caller unresolved)",
+     311
+    ],
+    [
+     "placed data (private file)",
+     "guest/GC/bytecode",
+     214
+    ],
+    [
+     "CLI image",
+     "other host/runtime",
+     126
+    ],
+    [
+     "native artifact (file)",
+     "guest/GC/bytecode",
+     89
+    ],
+    [
+     "native artifact (file)",
+     "other host/runtime",
+     43
+    ],
+    [
+     "placed data (private file)",
+     "allocator/copy (caller unresolved)",
+     39
+    ],
+    [
+     "shared library/loader",
+     "ELF loader/relocations",
+     35
+    ],
+    [
+     "CLI image",
+     "ELF loader/relocations",
+     15
+    ],
+    [
+     "CLI image",
+     "allocator/copy (caller unresolved)",
+     10
+    ],
+    [
+     "anonymous/other",
+     "ELF loader/relocations",
+     9
+    ],
+    [
+     "shared library/loader",
+     "other host/runtime",
+     6
+    ],
+    [
+     "placed data (private file)",
+     "other host/runtime",
+     5
+    ],
+    [
+     "native artifact (file)",
+     "allocator/copy (caller unresolved)",
+     2
+    ],
+    [
+     "main stack",
+     "ELF loader/relocations",
+     1
+    ]
+   ],
+   "leaf_symbols": [
+    [
+     "?",
+     1060
+    ],
+    [
+     "__memmove_avx512_unaligned_erms",
+     303
+    ],
+    [
+     "wasm[0]::function[319]::fs_property_transition_flags",
+     128
+    ],
+    [
+     "wasm[0]::function[3619]::fs_tier0_feedback_window",
+     99
+    ],
+    [
+     "wasm[0]::function[3664]::fs_new_lazy_function_at",
+     96
+    ],
+    [
+     "__memset_avx512_unaligned_erms",
+     80
+    ],
+    [
+     "wasm[0]::function[163]::fs_memory_utf16_string",
+     80
+    ],
+    [
+     "wasm[0]::function[50]",
+     74
+    ],
+    [
+     "wasm[0]::function[278]::fs_read_own_entry_at",
+     70
+    ],
+    [
+     "wasm[0]::function[2043]::fs_compact_define_new",
+     50
+    ],
+    [
+     "wasm[0]::function[200]::fs_function_properties",
+     50
+    ],
+    [
+     "wasm[0]::function[44]",
+     38
+    ],
+    [
+     "wasm[0]::function[93]",
+     34
+    ],
+    [
+     "wasm[0]::function[208]::new_static_string",
+     30
+    ],
+    [
+     "wasm[0]::function[315]::fs_grow_property_shape_hints",
+     26
+    ],
+    [
+     "wasm[0]::function[3662]::fs_lazy_enter",
+     25
+    ],
+    [
+     "_dl_relocate_object_no_relro",
+     16
+    ],
+    [
+     "wasm[0]::function[194]::create_array",
+     16
+    ],
+    [
+     "wasm[0]::function[428]::fs_tier0_loop",
+     16
+    ],
+    [
+     "wasm[0]::function[330]::fs_dictionary_index_build",
+     15
+    ],
+    [
+     "wasm[0]::function[198]::new_function",
+     14
+    ],
+    [
+     "wasm[0]::function[1988]::fs_record_holder",
+     14
+    ],
+    [
+     "wasm[0]::function[174]::fs_define_literal_named",
+     13
+    ],
+    [
+     "module_start[0]::Wasm",
+     12
+    ],
+    [
+     "wasm[0]::function[323]::fs_materialize_propertymap",
+     12
+    ],
+    [
+     "wasm[0]::function[189]::create_object_literal",
+     11
+    ],
+    [
+     "wasm[0]::function[1969]::fs_read_chain_direct",
+     11
+    ],
+    [
+     "wasm[0]::function[188]::create_object",
+     11
+    ],
+    [
+     "wasm[0]::function[205]::new_number",
+     10
+    ],
+    [
+     "_dl_map_object_from_fd",
+     9
+    ],
+    [
+     "wasm[0]::function[1945]::fs_shape_names_remember",
+     9
+    ],
+    [
+     "wasm[0]::function[3624]::fs_tier0_construct",
+     9
+    ],
+    [
+     "wasm[0]::function[3615]::fs_tier0_regexp_literal",
+     8
+    ],
+    [
+     "wasm[0]::function[1628]::fs_string_substring",
+     8
+    ],
+    [
+     "wasm[0]::function[333]::propertymap_set",
+     7
+    ]
+   ],
+   "sampled_user_fault_events": 2819
+  },
+  "sampled_user_fault_events_median": 2849
+ },
+ "_limitations": "Fixed-period-1 user fault records were throttled at perf max sample rate 3000/s. Counts are incomplete lower bounds, NOT a fault census or unbiased region shares. Kernel-origin read-buffer faults are absent. Use wait4/phase fault counts and smaps for totals/residency."
+}

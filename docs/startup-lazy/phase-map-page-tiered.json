@@ -1,0 +1,496 @@
+{
+ "instructions:u": {
+  "samples": 330,
+  "throttle_records": 0,
+  "lost_records": 0,
+  "excluded_throttled_runs": [],
+  "included_runs": 15,
+  "phases": {
+   "source identity cache record program native": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "sha2::sha256::x86::digest_blocks",
+      15
+     ]
+    ]
+   },
+   "descriptor decode": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "ferroscript::lazy::decode",
+      13
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      1
+     ],
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   },
+   "load code file": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "classify_object_over_fdes",
+      8
+     ],
+     [
+      "read_encoded_value_with_base",
+      6
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_singleton_rec_group",
+      5
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group",
+      4
+     ],
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      3
+     ]
+    ]
+   },
+   "runtime native": {
+    "samples": 75,
+    "top_leaves": [
+     [
+      "alloc::fmt::format::format_inner",
+      11
+     ],
+     [
+      "do_rallocx",
+      8
+     ],
+     [
+      "<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>",
+      5
+     ]
+    ]
+   },
+   "bootstrap": {
+    "samples": 15,
+    "top_leaves": [
+     [
+      "wasm[0]::function[333]::propertymap_set",
+      4
+     ],
+     [
+      "wasm[0]::function[319]::fs_property_transition_flags",
+      3
+     ],
+     [
+      "wasm[0]::function[328]::propertymap_set_sym",
+      2
+     ]
+    ]
+   },
+   "descriptor bind": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "<alloc::vec::Vec<(i32, ferroscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, ferroscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries> \u2026 ndependent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+      12
+     ],
+     [
+      "<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries>::iter::{closure#0}>, <ferroscript::lazy::Program>::bind<ferroscript::dynamic::link_independent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<fer \u2026 )>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(i32, ferroscript::lazy::Placed)>>>",
+      2
+     ]
+    ]
+   },
+   "execution inclusive": {
+    "samples": 150,
+    "top_leaves": [
+     [
+      "wasm[0]::function[428]::fs_tier0_loop",
+      21
+     ],
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      9
+     ],
+     [
+      "wasm[0]::function[319]::fs_property_transition_flags",
+      9
+     ]
+    ]
+   },
+   "store release": {
+    "samples": 14,
+    "top_leaves": [
+     [
+      "_rjem_je_arena_ptr_array_flush",
+      10
+     ],
+     [
+      "_rjem_sdallocx",
+      3
+     ],
+     [
+      "<alloc::sync::Arc<alloc::vec::Vec<alloc::vec::Vec<u32>>>>::drop_slow",
+      1
+     ]
+    ]
+   },
+   "metadata decode": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice> as serde_core::de::Deserializer>::deserialize_enum::<<wasmtime_environ::types::EngineOrModuleTypeIndex as serde_core::de::Deserialize>::deserialize::__Visitor>",
+      1
+     ]
+    ]
+   },
+   "script link: data and registration": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<ferroscript::tier0::linked::Data>::plan",
+      1
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 8000009
+ },
+ "cycles:u": {
+  "samples": 495,
+  "throttle_records": 4,
+  "lost_records": 0,
+  "excluded_throttled_runs": [
+   8,
+   9,
+   13,
+   14
+  ],
+  "included_runs": 11,
+  "phases": {
+   "outside recorded spans": {
+    "samples": 16,
+    "top_leaves": [
+     [
+      "core::str::converts::from_utf8",
+      6
+     ],
+     [
+      "[unknown]",
+      4
+     ],
+     [
+      "<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<bool>>::initialize<<std::sync::once_lock::OnceLock<bool>>::get_or_init<ferroscript::dynamic::retention_report<ferroscript::host::Host>::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}",
+      1
+     ]
+    ]
+   },
+   "source identity cache record program native": {
+    "samples": 32,
+    "top_leaves": [
+     [
+      "sha2::sha256::x86::digest_blocks",
+      32
+     ]
+    ]
+   },
+   "restore lazy record": {
+    "samples": 11,
+    "top_leaves": [
+     [
+      "<alloc::vec::into_iter::IntoIter<(u32, &[u8])> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<(u32, &[u8]), (u32, alloc::vec::Vec<u8>), (), <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}, core::iter::traits::iterator::I \u2026 c<u8>)>>::extend_trusted<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<(u32, &[u8])>, <ferroscript::dynamic::ScriptUnit>::with_fields::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>",
+      3
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      2
+     ],
+     [
+      "getenv",
+      1
+     ]
+    ]
+   },
+   "descriptor decode": {
+    "samples": 13,
+    "top_leaves": [
+     [
+      "ferroscript::lazy::decode",
+      7
+     ],
+     [
+      "<core::slice::iter::Iter<ferroscript::lazy::Function> as core::iter::traits::iterator::Iterator>::all::<ferroscript::lazy::decode::{closure#0}>",
+      2
+     ],
+     [
+      "<serde_json::read::SliceRead as serde_json::read::Read>::parse_str",
+      1
+     ]
+    ]
+   },
+   "metadata decode": {
+    "samples": 9,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::collections::primary_map::TryPrimaryMap<wasmtime_environ::types::FuncIndex, wasmtime_environ::module::FunctionType> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      4
+     ],
+     [
+      "<wasmtime_environ::collections::primary_map::TryPrimaryMap<wasmtime_environ::types::ModuleInternedTypeIndex, wasmtime_environ::types::WasmSubType> as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      1
+     ],
+     [
+      "<wasmtime_environ::module::FunctionType as serde_core::de::Deserialize>::deserialize::<&mut postcard::de::deserializer::Deserializer<postcard::de::flavors::Slice>>",
+      1
+     ]
+    ]
+   },
+   "register module types": {
+    "samples": 18,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmSubType as core::hash::Hash>::hash_slice::<foldhash::fast::FoldHasher>",
+      4
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_new_rec_group",
+      3
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::register_singleton_rec_group",
+      2
+     ]
+    ]
+   },
+   "runtime native": {
+    "samples": 112,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_by_text_offset",
+      22
+     ],
+     [
+      "<wasmtime::profiling_agent::perfmap::PerfMapAgent as wasmtime::profiling_agent::ProfilingAgent>::register_module",
+      10
+     ],
+     [
+      "<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>",
+      9
+     ]
+    ]
+   },
+   "instantiate": {
+    "samples": 11,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::module_artifacts::CompiledFunctionsTable>::func_loc",
+      7
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistry>::trampoline_type",
+      1
+     ],
+     [
+      "<wasmtime_environ::key::FuncKey>::into_parts",
+      1
+     ]
+    ]
+   },
+   "bootstrap": {
+    "samples": 11,
+    "top_leaves": [
+     [
+      "wasm[0]::function[267]::get_own_property_str",
+      1
+     ],
+     [
+      "wasm[0]::function[2043]::fs_compact_define_new",
+      1
+     ],
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   },
+   "script link: names": {
+    "samples": 13,
+    "top_leaves": [
+     [
+      "ferroscript::dynamic::link_script_unit_with_lazy::<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>",
+      10
+     ],
+     [
+      "<ferroscript::dynamic::CanonicalNames>::find",
+      2
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      1
+     ]
+    ]
+   },
+   "descriptor bind": {
+    "samples": 6,
+    "top_leaves": [
+     [
+      "<alloc::vec::Vec<(i32, ferroscript::lazy::Placed)> as alloc::vec::spec_from_iter::SpecFromIter<(i32, ferroscript::lazy::Placed), core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<core::iter::adapters::map::Map<core::ops::range::Range<usize>, <ferroscript::lazy::FreeEntries> \u2026 ndependent_script<ferroscript::host::Host, wasmtime::runtime::store::Store<ferroscript::host::Host>>::{closure#17}::{closure#0}>::{closure#0}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter",
+      6
+     ]
+    ]
+   },
+   "register tier0 directory": {
+    "samples": 2,
+    "top_leaves": [
+     [
+      "[unknown]",
+      1
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      1
+     ]
+    ]
+   },
+   "execution inclusive": {
+    "samples": 213,
+    "top_leaves": [
+     [
+      "wasm[0]::function[428]::fs_tier0_loop",
+      32
+     ],
+     [
+      "wasm[0]::function[319]::fs_property_transition_flags",
+      10
+     ],
+     [
+      "wasm[0]::function[163]::fs_memory_utf16_string",
+      6
+     ]
+    ]
+   },
+   "unregister type collection": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeCollection as core::ops::drop::Drop>::drop",
+      1
+     ],
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistryInner>::remove_entry_impl",
+      1
+     ],
+     [
+      "<wasmtime_environ::types::WasmHeapType as wasmtime_environ::types::TypeTrace>::trace::<<wasmtime_environ::types::WasmRecGroup as wasmtime_environ::types::TypeTrace>::trace_engine_indices<<wasmtime::runtime::type_registry::TypeRegistryInner>::decref_outgoing_edges::{closure#0}, ()>::{closure#0}, ()>",
+      1
+     ]
+    ]
+   },
+   "mapped locations and names": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<&std::io::stdio::Stderr as core::io::write::Write>::write_fmt",
+      1
+     ]
+    ]
+   },
+   "trace and trampoline maps": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmtime::runtime::type_registry::TypeRegistry>::trampoline_type",
+      1
+     ]
+    ]
+   },
+   "script link: data and registration": {
+    "samples": 8,
+    "top_leaves": [
+     [
+      "<ferroscript::tier0::linked::Data>::plan",
+      7
+     ],
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   },
+   "store release": {
+    "samples": 6,
+    "top_leaves": [
+     [
+      "<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(u64, u32)>",
+      1
+     ],
+     [
+      "_rjem_je_tcache_bin_flush_small",
+      1
+     ],
+     [
+      "<dyn wasmtime::runtime::vm::instance::allocator::InstanceAllocator>::deallocate_module",
+      1
+     ]
+    ]
+   },
+   "module metadata and type release": {
+    "samples": 4,
+    "top_leaves": [
+     [
+      "classify_object_over_fdes",
+      3
+     ],
+     [
+      "pthread_mutex_trylock@@GLIBC_2.34",
+      1
+     ]
+    ]
+   },
+   "canonicalize runtime usage": {
+    "samples": 1,
+    "top_leaves": [
+     [
+      "<wasmtime_environ::types::WasmHeapType as wasmtime_environ::types::TypeTrace>::trace_mut::<<wasmtime_environ::module_types::ModuleTypes as wasmtime_environ::types::TypeTrace>::canonicalize_for_runtime_usage<<wasmtime::engine::Engine>::register_and_canonicalize_types<core::iter::sources::once::Once<&mut wasmtime_environ::module::Module>>::{closure#3}>::{closure#0}, ()>",
+      1
+     ]
+    ]
+   },
+   "load code file": {
+    "samples": 3,
+    "top_leaves": [
+     [
+      "read_encoded_value_with_base",
+      1
+     ],
+     [
+      "__memmove_avx512_unaligned_erms",
+      1
+     ],
+     [
+      "[unknown]",
+      1
+     ]
+    ]
+   }
+  },
+  "period": 2000003
+ }
+}

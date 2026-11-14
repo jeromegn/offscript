@@ -1220,3 +1220,43 @@ fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
     // ... which the next run uses.
     assert_eq!(String::from_utf8(run().stdout).unwrap(), "1560\n");
 }
+
+#[test]
+fn process_final_exit_preserves_output_status_and_body_cache() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let cases = [
+        ("normal", "console.log('before'); queueMicrotask(() => console.log('after'));", None),
+        ("throw", "console.log('before'); throw new Error('exit failure');", None),
+        ("rejection", "console.log('before'); Promise.reject(new Error('exit rejection'));", None),
+        ("fuel", "while (true) {}", Some("1000")),
+        ("process", "console.log(typeof process);", None), // No Node process.exit API.
+    ];
+    for (name, text, fuel) in cases {
+        let path = dir.0.join(format!("{name}.js")); fs::write(&path, text).unwrap();
+        for tiered in [false, true] {
+            let run = |fast: &str| {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+                cmd.env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_RUN_FAST_EXIT", fast)
+                    .arg("run");
+                if tiered { cmd.arg("--tiered"); }
+                cmd.arg(&path);
+                if let Some(fuel) = fuel { cmd.args(["--fuel", fuel]); }
+                cmd.output().unwrap()
+            };
+            let full = run("0"); let fast = run("1");
+            assert_eq!(fast.status.code(), full.status.code(), "{name} tiered={tiered}");
+            assert_eq!(fast.stdout, full.stdout, "{name} tiered={tiered}");
+            assert_eq!(fast.stderr, full.stderr, "{name} tiered={tiered}");
+        }
+    }
+    let path = dir.0.join("bodies.js");
+    fs::write(&path, "function cachedAtExit(n) { return n + 1; } console.log(cachedAtExit(41));").unwrap();
+    let run = || Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        .env("FERROSCRIPT_CACHE_DIR", &cache).env("FERROSCRIPT_RUN_FAST_EXIT", "1")
+        .args(["run", "--tiered"]).arg(&path).output().unwrap();
+    assert_eq!(success(run()), "42\n");
+    assert!(fs::read_dir(cache.join("runtimes")).unwrap().flatten().any(|e|
+        e.file_name().to_string_lossy().ends_with(".tier0-bodies") && e.metadata().unwrap().len() > 8));
+    assert_eq!(success(run()), "42\n");
+}

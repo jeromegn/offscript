@@ -1,0 +1,38 @@
+{
+  "interrupt-0": {
+    "status": -2,
+    "stdout": "signal ready\n",
+    "stderr": ""
+  },
+  "timeout-0": {
+    "status": 124,
+    "stdout": "signal ready\n",
+    "stderr": ""
+  },
+  "interrupt-1": {
+    "status": -2,
+    "stdout": "signal ready\n",
+    "stderr": ""
+  },
+  "timeout-1": {
+    "status": 124,
+    "stdout": "signal ready\n",
+    "stderr": ""
+  },
+  "hooks-0": {
+    "status": 0,
+    "stdout": "exit hooks ok\n",
+    "stats_complete": true,
+    "perf_map_entries": 10046
+  },
+  "hooks-1": {
+    "status": 0,
+    "stdout": "exit hooks ok\n",
+    "stats_complete": true,
+    "perf_map_entries": 10046
+  },
+  "library-fast-env": {
+    "status": 0,
+    "stores_released": true
+  }
+}

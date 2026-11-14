@@ -76,13 +76,34 @@ impl LazyScriptSnapshot {
     pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
     /// All executable inputs, without process-local memoization IDs. The host
     /// adds compiler/runtime build, native engine identity, and origin.
-    pub fn cache_key_material(&self) -> Result<Vec<u8>> {
+    pub fn cache_key_material(&self) -> Result<Vec<u8>> { self.key_material(None) }
+
+    /// An embedder's source-scoped SHA-256 may avoid repeated source hashing.
+    /// A private mapped hint is fully byte-compared with this snapshot first;
+    /// missing/invalid hints fall back to the original full SHA-256 calculation.
+    /// The returned key binds the supplied algorithm/value AND the validated
+    /// original executable identity. The ordinary API's key is unchanged.
+    pub fn cache_key_material_with_source_identity(&self, identity: crate::SourceIdentity) -> Result<Vec<u8>> {
+        self.key_material(Some(identity))
+    }
+    fn key_material(&self, supplied: Option<crate::SourceIdentity>) -> Result<Vec<u8>> {
         let snapshot = &self.snapshot;
-        let identity = crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy);
+        let identity = match supplied {
+            Some(supplied) => {
+                let files = crate::runtime_cache::FileStore::open();
+                crate::units::lazy_identity_with_source_identity(snapshot.variant,
+                    &snapshot.request.body, snapshot.options, &self.lazy, supplied, files.as_ref())
+            },
+            None => crate::units::lazy_identity(snapshot.variant, &[&snapshot.request.body], snapshot.options, &self.lazy),
+        };
         let version = if self.lazy.tier_threshold.is_some_and(|n| n != 0) { b"tier0-script-v5".as_slice() } else { b"lazy-script-v1".as_slice() };
-        Ok(postcard::to_allocvec(&(version, identity.bytes(), self.script_index,
+        let ordinary = postcard::to_allocvec(&(version, identity.bytes(), self.script_index,
             snapshot.position_independent, if snapshot.position_independent { [0;32] } else { snapshot.names_digest },
-            if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?)
+            if snapshot.position_independent { None } else { Some((snapshot.request.data_start, snapshot.request.table_length)) }))?;
+        match supplied {
+            None => Ok(ordinary),
+            Some(supplied) => Ok(postcard::to_allocvec(&(b"source-id-key-v1", supplied.key_parts(), super::MetadataBytes(&ordinary)))?),
+        }
     }
 }
 
@@ -276,7 +297,7 @@ impl LazyScriptUnit {
                 Some(identities) => crate::script_sources::register_identified(identities[0], source),
                 None => { crate::script_sources::register(source); }
             }
-            crate::lazy::decode(descriptors)
+            crate::lazy::restore_descriptors(descriptors)
         });
         let sources = crate::script_sources::ProgramSources(sources);
         let mut program = program.context("invalid lazy script descriptors")?;
@@ -486,6 +507,46 @@ mod source_ownership_tests {
             drop(program);
             assert!(crate::script_sources::retain(identity).is_none(), "{label} source outlived its last program");
         }
+    }
+
+    #[test]
+    fn large_restored_descriptors_reuse_modules_across_stores() {
+        let options = crate::JavascriptOptions::default();
+        let source = include_str!("../../tests/js/startup-encoded-descriptors.js");
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, options,
+            source.into(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(2), batch_bytes: 1, ..Default::default()
+            });
+        let fresh = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let metadata = fresh.link_metadata().unwrap();
+        let wasm = fresh.unit.wasm.clone();
+        drop(fresh);
+        let restored = LazyScriptUnit::restore(wasm.clone(), &metadata, source).unwrap();
+        let encoded = std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0");
+        assert_eq!(matches!(restored.program.tables, crate::lazy::Tables::Encoded(_)), encoded);
+        assert_eq!(restored.link_metadata().unwrap(), metadata, "representation preserves wire/cache identity");
+        let engine = crate::units::testing::engine();
+        let runtime = crate::units::testing::linked(Variant::Script, options);
+        let shell = wasmtime::Module::new(engine, crate::units::compile_page(&[], options).unwrap().wasm).unwrap();
+        let module = crate::units::script_module(engine, &wasm, true).unwrap();
+        let linker = crate::host::linker(engine).unwrap();
+        for _ in 0..2 {
+            let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+            let (instance, page) = crate::units::instantiate(&mut store, &linker, &runtime.module, &shell).unwrap();
+            crate::dynamic::enable(&mut store, instance, Variant::Script, options).unwrap();
+            store.data_mut().embedded.enable_lazy_profiling(true);
+            crate::dynamic::enable_from_env(&mut store, None).unwrap();
+            page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START).unwrap().call(&mut store, ()).unwrap();
+            let entry = link_lazy_script_unit(&mut store, &restored, &module).unwrap();
+            assert_eq!(page.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED).unwrap()
+                .call(&mut store, Some(entry)).unwrap(), 0);
+            assert_eq!(page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH).unwrap().call(&mut store, ()).unwrap(), 0);
+            crate::embedding::finish_tier_up(&mut store).unwrap();
+            let totals = crate::embedding::take_tier_up_totals(&mut store);
+            assert!(totals.installations > 0, "hot encoded descriptor must really tier up: {totals:?}");
+            assert_eq!(store.data().stdout, include_bytes!("../../tests/js/startup-encoded-descriptors.stdout"));
+        }
+        assert_eq!(matches!(restored.program.tables, crate::lazy::Tables::Encoded(_)), encoded, "tier-up preserves the cold table representation");
     }
 
     #[test]

@@ -371,12 +371,29 @@ pub fn run_lazy_program_owned_with_reclaimers(
         release_compiler_memory, release_native_view_memory)
 }
 
+/// Run one tiered source with an embedder's already available digest. A warm
+/// identity hint is checked against every source byte before avoiding SHA-256.
+/// Native-only fallback keeps ordinary hashing and ignores this optimization.
+pub fn run_lazy_program_with_source_identity(
+    source: &str, identity: crate::SourceIdentity, lazy: &crate::lazy::LazyOptions, options: RunOptions,
+) -> anyhow::Result<String> {
+    run_lazy_source_with_identity(std::borrow::Cow::Borrowed(source), lazy, options, None, None, Some(identity))
+}
+
 fn run_lazy_source_with_reclaimers(
+    source: std::borrow::Cow<'_, str>, lazy: &crate::lazy::LazyOptions, options: RunOptions,
+    release_compiler_memory: Option<fn() -> bool>, release_native_view_memory: Option<fn() -> bool>,
+) -> anyhow::Result<String> {
+    run_lazy_source_with_identity(source, lazy, options, release_compiler_memory, release_native_view_memory, None)
+}
+
+fn run_lazy_source_with_identity(
     source: std::borrow::Cow<'_, str>,
     lazy: &crate::lazy::LazyOptions,
     options: RunOptions,
     release_compiler_memory: Option<fn() -> bool>,
     release_native_view_memory: Option<fn() -> bool>,
+    identity: Option<crate::SourceIdentity>,
 ) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
@@ -386,8 +403,10 @@ fn run_lazy_source_with_reclaimers(
             let shell = crate::units::tier0_program_shell(&engine, js)
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
             let source_len = source.len();
-            let (unit, module, prepared) = crate::units::tier0_program_script(&engine, source, js, lazy)
-                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            let (unit, module, prepared) = match identity {
+                Some(identity) => crate::units::tier0_program_script_identified(&engine, source, js, lazy, identity),
+                None => crate::units::tier0_program_script(&engine, source, js, lazy),
+            }.map_err(|error| wasmtime::format_err!("{error:#}"))?;
             if prepared && source_len >= 1 << 20
                 && (release_compiler_memory.is_some() || release_native_view_memory.is_some()) {
                 crate::units::on_compiler_thread(|| {
@@ -661,7 +680,7 @@ fn run_module_preloaded(
         let linker = linker(&engine)?;
         let mut stores = Vec::with_capacity(pages);
         for page in 0..pages {
-            let mut store = Store::new(
+            let mut store = crate::cli_process_exit::RunStore::new(
                 &engine,
                 Host {
                     stream_output: options.stream_output && page == 0,
@@ -771,6 +790,9 @@ fn run_module_preloaded(
             } else {
                 crate::load_timings::mark(&format!("page {}", page + 1));
             }
+            // Settle completed guest turns even on an uncaught error, before
+            // the CLI may retain the Store for process exit.
+            settle_tier_up(&mut store);
             let code = result?;
             crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             // No guest code runs on this store after its page has finished,
@@ -778,7 +800,6 @@ fn run_module_preloaded(
             // compile in flight) is dropped with the store, not compiled;
             // FERROSCRIPT_TIER_SETTLE_MS=N first lets compiles in flight
             // finish, for up to N ms, so they are stored for the next run.
-            settle_tier_up(&mut store);
             ensure!(code == 0, "guest returned exit code {code}");
             // A page's scripts each report their own uncaught exception.
             if let Some(wasmtime::Extern::Global(failures)) =
@@ -789,9 +810,9 @@ fn run_module_preloaded(
             }
             stores.push(store);
         }
-        let output = String::from_utf8(stores.swap_remove(0).into_data().stdout)?;
+        let output = String::from_utf8(std::mem::take(&mut stores[0].data_mut().stdout))?;
         drop(stores);
-        crate::load_timings::mark("stores released");
+        crate::load_timings::mark(if crate::cli_process_exit::retaining() { "stores retained (process exit)" } else { "stores released" });
         Ok(output)
     }
 }
@@ -2087,4 +2108,40 @@ mod mark_compact_collector {
         assert_eq!(sum.call(&mut store, ())?, expected);
         Ok(())
     }
+}
+
+#[cfg(test)]
+mod source_identity_tests {
+    #[test]
+    fn supplied_source_identity_never_replays_other_source() {
+        const CHILD: &str = "FERROSCRIPT_SOURCE_IDENTITY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let identity = crate::SourceIdentity::new(crate::SourceDigestAlgorithm::Sha256, [7; 32]);
+            let lazy = crate::lazy::LazyOptions { tier_threshold: Some(1000), batch_bytes: 1, ..Default::default() };
+            for text in ["A", "B", "B", "A", "A"] {
+                let source = format!("console.log('source {text}');");
+                assert_eq!(super::run_lazy_program_with_source_identity(&source, identity, &lazy, Default::default()).unwrap(), format!("source {text}\n"));
+            }
+            let a = crate::embedding::LazyScriptSnapshot::independent(crate::units::Variant::Script,
+                Default::default(), "console.log('source A');".into(), 0, lazy.clone());
+            let b = crate::embedding::LazyScriptSnapshot::independent(crate::units::Variant::Script,
+                Default::default(), "console.log('source B');".into(), 0, lazy);
+            let ordinary = a.cache_key_material().unwrap();
+            let identified = a.cache_key_material_with_source_identity(identity).unwrap();
+            assert_ne!(identified, b.cache_key_material_with_source_identity(identity).unwrap());
+            assert_eq!(identified, a.cache_key_material_with_source_identity(identity).unwrap());
+            assert_eq!(ordinary, a.cache_key_material().unwrap());
+            println!("source identity execution checked");
+            return;
+        }
+        let cache = std::env::current_dir().unwrap().join("target")
+            .join(format!("source-identity-execution-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache); std::fs::create_dir(&cache).unwrap();
+        let output = std::process::Command::new(crate::units::testing::executable())
+            .args(["--exact", "host::source_identity_tests::supplied_source_identity_never_replays_other_source", "--nocapture"])
+            .env(CHILD, "1").env("FERROSCRIPT_CACHE_DIR", &cache).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("source identity execution checked")); std::fs::remove_dir_all(cache).unwrap();
+    }
+
 }

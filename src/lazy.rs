@@ -1249,7 +1249,11 @@ fn decode_owned_input(bytes: &[u8], input: Option<(crate::units::LazyIdentity, &
 // Small/flagged records keep the existing Owned decoder. The retained-buffer
 // specialization is deliberately outside the coalescing eligibility envelope.
 fn large_legacy(bytes: &Vec<u8>) -> bool {
-    if bytes.capacity() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT || !matches!(bytes.get(..8), Some(magic) if magic == MAGIC || magic == TIERED_MAGIC) { return false; }
+    bytes.capacity() as u64 <= crate::units::LAZY_DESCRIPTOR_LIMIT && large_legacy_slice(bytes)
+}
+
+fn large_legacy_slice(bytes: &[u8]) -> bool {
+    if bytes.len() as u64 > crate::units::LAZY_DESCRIPTOR_LIMIT || !matches!(bytes.get(..8), Some(magic) if magic == MAGIC || magic == TIERED_MAGIC) { return false; }
     let Some(scripts) = word_at(bytes, 16) else { return false; };
     let Some(at) = (scripts as usize).checked_mul(13).and_then(|n| n.checked_add(20)) else { return false; };
     word_at(bytes, at).is_some_and(|n| n as usize > 512 && n as usize > COALESCE_FUNCTIONS)
@@ -1331,6 +1335,23 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
         bytes, functions_start: u32::try_from(functions_start).ok()?, functions_count,
         free_start: u32::try_from(free_start).ok()?, free_count, batch_headers,
     }), coalesced: false, tiered, contexts, input_identity, native_digest, source_lifetime: Default::default() })
+}
+
+/// Link headers borrow descriptors from a larger postcard buffer. Retain only
+/// an exact-size copy for the validated large-table specialization; small and
+/// flagged records allocate no intermediate descriptor buffer. This changes no
+/// wire bytes or identity family. `0` selects the old decoder for A/B checks.
+pub(crate) fn restore_descriptors(bytes: &[u8]) -> Option<Program> {
+    // Ordinary small/flagged records take exactly the same path with either
+    // switch value; do not initialize optional policy for an ineligible table.
+    if !large_legacy_slice(bytes) { return decode(bytes); }
+    static ENCODED: OnceLock<bool> = OnceLock::new();
+    let encoded = *ENCODED.get_or_init(|| std::env::var("FERROSCRIPT_ENCODED_DESCRIPTORS").as_deref() != Ok("0"));
+    if encoded {
+        decode_cached(bytes.to_vec())
+    } else {
+        decode(bytes)
+    }
 }
 
 /// Transfer the already-read buffer only when large legacy records benefit.

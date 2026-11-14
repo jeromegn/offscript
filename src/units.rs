@@ -1984,6 +1984,19 @@ pub(crate) fn lazy_identity(variant: Variant, sources: &[&str], options: crate::
     lazy_identity_for_policy(variant, sources, options, lazy, lazy.coalescing())
 }
 
+/// Optional typed digest lookup, with full source equality and the ordinary
+/// executable identity retained. Only the hint index binds the supplied value;
+/// native/body artifacts continue sharing their validated SHA-256 key family.
+pub(crate) fn lazy_identity_with_source_identity(
+    variant: Variant, source: &str, options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions, supplied: crate::SourceIdentity, files: Option<&FileStore>,
+) -> LazyIdentity {
+    let scope = unit_tokens().map(|(_, current)| current);
+    LazyIdentity(crate::source_identity::resolve(files, scope.as_deref(), source, Some(supplied),
+        lazy_identity(variant, &[], options, lazy).bytes(),
+        || lazy_identity(variant, &[source], options, lazy).bytes()))
+}
+
 fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions, coalescing: bool) -> LazyIdentity {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
@@ -6145,7 +6158,7 @@ pub(crate) fn tier0_program_script(
     engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
     lazy: &crate::lazy::LazyOptions,
 ) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
-    tier0_program_script_with(engine, source, options, lazy, true)
+    tier0_program_script_with(engine, source, options, lazy, true, None)
 }
 
 /// `tier0_program_script` without reading the cached record: the script
@@ -6155,13 +6168,20 @@ pub(crate) fn tier0_program_script(
 pub(crate) fn tier0_program_script_fresh(
     engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions, lazy: &crate::lazy::LazyOptions,
 ) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module)> {
-    let (unit, module, _) = tier0_program_script_with(engine, std::borrow::Cow::Borrowed(source), options, lazy, false)?;
+    let (unit, module, _) = tier0_program_script_with(engine, std::borrow::Cow::Borrowed(source), options, lazy, false, None)?;
     Ok((unit, module))
+}
+
+pub(crate) fn tier0_program_script_identified(
+    engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
+    lazy: &crate::lazy::LazyOptions, identity: crate::SourceIdentity,
+) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
+    tier0_program_script_with(engine, source, options, lazy, true, Some(identity))
 }
 
 fn tier0_program_script_with(
     engine: &wasmtime::Engine, source: std::borrow::Cow<'_, str>, options: crate::JavascriptOptions,
-    lazy: &crate::lazy::LazyOptions, read: bool,
+    lazy: &crate::lazy::LazyOptions, read: bool, supplied_identity: Option<crate::SourceIdentity>,
 ) -> Result<(crate::embedding::LazyScriptUnit, wasmtime::Module, bool)> {
     use crate::embedding::{LazyScriptSnapshot, LazyScriptUnit};
     // Keep the owned buffer in a snapshot on both cold and cached visits.
@@ -6173,7 +6193,9 @@ fn tier0_program_script_with(
     };
     let source = snapshot.as_ref().map_or(borrowed, LazyScriptSnapshot::source);
     let files = FileStore::open();
-    let source_key = lazy_identity(Variant::Script, &[source], options, lazy).bytes();
+    let source_key = if supplied_identity.is_some() {
+        lazy_identity_with_source_identity(Variant::Script, source, options, lazy, supplied_identity.unwrap(), files.as_ref()).bytes()
+    } else { lazy_identity(Variant::Script, &[source], options, lazy).bytes() };
     let stem = unit_tokens().map(|(_, current)| format!("unit-v{VERSION}{current}-independent-{}", sha256(&source_key)));
     let names = stem.as_ref().map(|stem| (format!("{stem}.wasm"), format!("{stem}.lazy-link")));
     // First-call bytecode of the program's deferred functions, which earlier
