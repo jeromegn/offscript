@@ -160,6 +160,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     crate::web_streams::SOURCE,
     crate::web_streams::CODEC_SOURCE,
     crate::web_fetch::SOURCE,
+    crate::web_compression::SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -407,6 +408,9 @@ fn start_scripts_options(
     if !sources.iter().any(|source| *source == crate::web_streams::SOURCE || *source == crate::web_streams::CODEC_SOURCE) {
         crate::web_streams::configure(&mut module, false, false);
     }
+    if !sources.iter().any(|source| *source==crate::web_compression::SOURCE) {
+        crate::web_compression::configure(&mut module, false);
+    }
     if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
         module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
         module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
@@ -500,6 +504,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_form_data: None,
         web_fetch: None,
         web_fetch_browser_rules: false,
+        web_compression: None,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -665,6 +670,7 @@ fn finish_partition(
     crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
     crate::web_builtins::configure(&mut module, options, None, compact_native)?;
     crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
+    crate::web_compression::configure(&mut module, !compact_native && crate::web_compression::enabled(options, None));
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::linear_buffers::install(&mut module)?;

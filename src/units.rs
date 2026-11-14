@@ -106,6 +106,9 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         options.web_fetch.is_some(),
         options.web_fetch == Some(true),
         options.web_fetch_browser_rules,
+        options.web_compression.is_some(),
+        options.web_compression == Some(true),
+        cfg!(feature = "web-compression"),
     ]
     .iter()
     .enumerate()
@@ -542,6 +545,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     // Keep established prelude names/data stable; optional cold code follows
     // the existing runtime sources and their late Temporal/Intl layers.
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
+    if crate::web_compression::enabled(options,Some(variant)) { sources.push(crate::web_compression::SOURCE); }
     if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
@@ -561,6 +565,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262)?;
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
+    crate::web_compression::configure(&mut translator.module, crate::web_compression::enabled(options, Some(variant)));
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;

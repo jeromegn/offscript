@@ -52885,6 +52885,220 @@ pub fn generate_module() -> WatModule {
             fs_web_fetch_fail(); return null;
         }
 
+        // Compression Standard. Host contexts are opaque GC-owned externrefs;
+        // native wrappers and all byte/view validation live in this runtime.
+        #[import("ferroscript:compression", "create")]
+        fn fs_web_compression_host_create(format: i32, mode: i32) -> anyref;
+        #[import("ferroscript:compression", "process")]
+        fn fs_web_compression_host_process(op: i32, handle: anyref, bytes: anyref, offset: i32, length: i32, result: i32) -> anyref;
+        static mut fs_web_compression_initializer: anyref = null;
+        static mut fs_web_compression_dispatch: anyref = null;
+        static mut fs_web_compression_shells: anyref = null;
+        fn fs_web_compression_text(index: i32) -> i32 { return 0; }
+        fn fs_web_compression_result_address() -> i32 { return 0; }
+        fn fs_web_compression_fail() {
+            throw!(JSException, create_error(data!("TypeError"), ToString(offset_to_string(fs_web_compression_text(14)))));
+        }
+        fn fs_web_compression_function(kind: i32, name: i32, arity: i32) -> Function {
+            return fs_named_builtin(new_function(fs_web_streams_scope(kind), fs_web_compression_call, null), fs_web_compression_text(name), arity);
+        }
+        fn fs_web_compression_class(index: i32) -> anyref {
+            if ref_test!(fs_web_compression_shells, null) { let a: AnyrefArray = [null;4]; fs_web_compression_shells=a; }
+            let a: AnyrefArray=fs_web_compression_shells as AnyrefArray;
+            if !ref_test!(a[index*2], null) { return a[index*2]; }
+            let ctor: Function=fs_web_compression_function(index,index,1); ctor.builtin=ctor.builtin&-3; ctor.strict=ctor.strict|140;
+            let proto: Object=create_object(); a[index*2]=ctor; a[index*2+1]=proto;
+            set_property(ctor,data!("prototype"),create_bare_property(proto));
+            set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0});
+            set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:ToString(offset_to_string(fs_web_compression_text(index))),flags:4,key:0});
+            let side: i32=0;
+            while side<2 {
+                set_property(proto,fs_web_compression_text(6+side),Property {value:AccessorMethod {get:fs_web_compression_function(10+index*2+side,8+side,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+                side+=1;
+            }
+            return ctor;
+        }
+        fn fs_web_compression_implementation() {
+            if !ref_test!(fs_web_compression_dispatch,null) { return; }
+            let functions: Array=call_function(fs_web_compression_initializer,null,fs_empty_js_args,null) as Array;
+            let dispatch: AnyrefArray=[null;6]; let index: i32=0;
+            while index<6 { dispatch[index]=get_array_element(functions,index); index+=1; }
+            fs_web_compression_dispatch=dispatch;
+        }
+        fn fs_web_compression_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let kind: i32=fs_web_streams_scope_index(scope);
+            if kind>=20 {
+                fs_require_call(meta);
+                let index: i32=kind-20; let value: anyref=null;
+                if kind>=22 { index=kind-22; value=first_argument_or_null(arguments); }
+                else { value=fs_web_compression_class(index); }
+                if kind>=22 { set_property(this,fs_web_compression_text(index),Property {value:value,flags:5,key:0}); return null; }
+                set_property(global_this,fs_web_compression_text(index),Property {value:value,flags:5,key:0}); return value;
+            }
+            if kind<2 {
+                if !is_new_target(meta)||len!(arguments)==0 { fs_web_compression_fail(); }
+                // Web IDL converts arguments before reading newTarget.prototype.
+                let format: String=ToString(first_argument_or_null(arguments));
+                fs_web_compression_format(format);
+                let target: anyref=(meta as FunctionMetadata).new_target;
+                let prototype: anyref=get_property_value(target,data!("prototype"));
+                if !is_object(prototype) {
+                    if fs_realm_count!=0 {
+                        let running: Realm=fs_realm as Realm;
+                        let realm: Realm=fs_get_function_realm(target);
+                        fs_realm_enter(realm); fs_web_compression_class(kind);
+                        let shells: AnyrefArray=fs_web_compression_shells as AnyrefArray; prototype=shells[kind*2+1];
+                        fs_realm_enter(running);
+                    } else {
+                        // GetFunctionRealm must still reject a proxy revoked by
+                        // its own prototype getter, even without realm records.
+                        let current: Function=target as Function; let done: i32=0;
+                        while !done {
+                            let proxy: Nullable<ProxyRecord>=fs_proxy_record(current);
+                            if !ref_test!(proxy,null) {
+                                let record: ProxyRecord=proxy as ProxyRecord;
+                                if ref_test!(record.handler,null) { fs_web_compression_fail(); }
+                                current=record.target as Function;
+                            } else if current.builtin&16!=0 { let entries: EntriesArray=current.scope.entries; current=(entries[0] as BoundFunctionRecord).target; }
+                            else { done=1; }
+                        }
+                        let shells: AnyrefArray=fs_web_compression_shells as AnyrefArray; prototype=shells[kind*2+1];
+                    }
+                }
+                let receiver: Object=fs_new_object(prototype,null);
+                fs_web_compression_implementation();
+                let dispatch: AnyrefArray=fs_web_compression_dispatch as AnyrefArray;
+                call_function(dispatch[kind],receiver,create_arguments_1(format),null);
+                return receiver;
+            }
+            fs_require_call(meta); fs_web_compression_implementation();
+            let dispatch: AnyrefArray=fs_web_compression_dispatch as AnyrefArray;
+            return call_function(dispatch[kind-8],this,arguments,null);
+        }
+        fn fs_web_compression_format(format: String) -> i32 {
+            let index: i32=0;
+            while index<4 {
+                let length: i32=7; if index==1 { length=11; } if index==2 { length=4; } if index==3 { length=6; }
+                if fs_base64_matches_option_literal(format,fs_web_compression_text(10+index),length) { return index; } index+=1;
+            }
+            fs_web_compression_fail(); return 0;
+        }
+        fn fs_web_compression_register(initializer: anyref) {
+            // A stub host returns null for the capability query: no public API.
+            if ref_test!(fs_web_compression_host_create(-1,0),null) { return; }
+            fs_web_compression_initializer=initializer;
+            let index: i32=0;
+            while index<2 {
+                set_property(global_this,fs_web_compression_text(index),Property {value:AccessorMethod {get:fs_web_compression_function(20+index,2+index*2,0),set:fs_web_compression_function(22+index,3+index*2,1)},flags:PROPERTY_IS_GETTER|PROPERTY_IS_SETTER|PROPERTY_CONFIGURABLE,key:0});
+                index+=1;
+            }
+        }
+        fn fs_web_compression_record(value: anyref) -> AnyrefArray {
+            if !ref_test!(value,Object) { fs_web_compression_fail(); }
+            return (value as Object).value as AnyrefArray;
+        }
+        fn fs_web_compression_input(value: anyref, source: anyref) {
+            let record: AnyrefArray=value as AnyrefArray;
+            if !ref_test!(source,Object) { fs_web_compression_fail(); }
+            let payload: anyref=(source as Object).value; let buffer: Object=source as Object;
+            let offset: i32=0; let length: i32=0;
+            if ref_test!(payload,Uint8ArrayRecord) {
+                let view: Uint8ArrayRecord=payload as Uint8ArrayRecord; buffer=view.buffer;
+                let owner: ArrayBufferRecord=fs_arraybuffer_record(buffer);
+                // BufferSource excludes SharedArrayBuffer and shared views.
+                if owner.detached==2 { fs_web_compression_fail(); }
+                if owner.detached==0 {
+                    let available: i32=fs_buffer_byte_length(owner); offset=view.byte_offset;
+                    if offset<=available {
+                        if view.length_tracking&1 { length=available-offset; if (view.length_tracking&8)==0 { let size: i32=fs_uint8array_element_size(view); length=(length/size)*size; } }
+                        else if view.byte_length<=available-offset { length=view.byte_length; }
+                    }
+                }
+            } else if ref_test!(payload,ArrayBufferRecord) {
+                let owner: ArrayBufferRecord=payload as ArrayBufferRecord;
+                if !owner.detached { length=fs_buffer_byte_length(owner); }
+            } else { fs_web_compression_fail(); }
+            let storage: anyref=fs_empty_binary_bytes;
+            if length>0 {
+                let owner: ArrayBufferRecord=fs_arraybuffer_record(buffer); storage=owner.storage;
+                if !ref_test!(storage,ArrayBufferBytes)&&!ref_test!(storage,LinearBytes) {
+                    if ref_test!(storage,ExternalBytes)||(offset==0&&length==fs_buffer_byte_length(owner)) {
+                        storage=fs_view_bytes(owner,offset,length); offset=fs_view_origin(owner,offset);
+                    } else {
+                        // A small view must not materialize its entire wide
+                        // backing buffer or change every alias's representation.
+                        let snapshot: ArrayBufferBytes=[0;length];
+                        fs_storage_copy_bytes(snapshot,0,storage,offset,length); storage=snapshot; offset=0;
+                    }
+                }
+            } else { offset=0; }
+            let words: I32Array=record[2] as I32Array;
+            record[1]=storage; words[0]=offset; words[1]=length; words[2]=1; words[3]=0;
+        }
+        fn fs_web_compression_op(op: i32, value: anyref, argument: anyref) -> anyref {
+            if op==0 {
+                let index: i32=fs_web_compression_format(ToString(value));
+                // Pending format/mode is an immediate descriptor, not a host
+                // handle. Streams start jobs can retain unused constructors
+                // until a checkpoint; they must not spend the native quota.
+                let descriptor: i31ref=(index|(ToInt32(argument)<<2)) as i31ref;
+                let words: I32Array=[0;4]; let r: AnyrefArray=[descriptor,null,words]; let object: Object=create_object(); object.own_prototype=fs_web_evt_null(); object.value=r; return object;
+            }
+            if op==5||op==6 {
+                fs_web_streams_implementation();
+                let dispatch: AnyrefArray=fs_web_streams_dispatch as AnyrefArray;
+                if op==5 { return dispatch[0]; }
+                return dispatch[5];
+            }
+            let r: AnyrefArray=fs_web_compression_record(value); let words: I32Array=r[2] as I32Array;
+            if op==4 {
+                if !ref_test!(r[0],null)&&!ref_test!(r[0],i31ref) { fs_web_compression_host_process(2,r[0],fs_empty_binary_bytes,0,0,fs_web_compression_result_address()); }
+                r[0]=null; r[1]=null; words[1]=0; words[2]=0; return null;
+            }
+            if ref_test!(r[0],null) { fs_web_compression_fail(); }
+            if op==2 { if words[2]<0 { fs_web_compression_fail(); } return null; }
+            if op==1 { fs_web_compression_input(r,argument); }
+            else if op==3 { r[1]=fs_empty_binary_bytes; words[0]=0; words[1]=0; words[2]=1; words[3]=1; }
+            else { fs_web_compression_fail(); }
+            if ref_test!(r[0],i31ref) {
+                if op==1&&words[1]==0 { r[1]=null; words[2]=0; return null; }
+                let code: i32=(r[0] as i31ref) as i32;
+                let handle: anyref=fs_web_compression_host_create(code&3,code>>2);
+                if ref_test!(handle,null) { fs_web_compression_fail(); }
+                r[0]=handle;
+            }
+            // Finish this input before an enqueue can run an observable then
+            // getter. Invalid data discards its batch. Trailing bytes and an
+            // incomplete flush are reported after the batch's enqueues.
+            let arrays: anyref=null;
+            while words[2]>0 {
+                let storage: anyref=r[1]; let input: anyref=storage; let offset: i32=words[0]; let length: i32=words[1];
+                if length>65536 { length=65536; }
+                if ref_test!(storage,LinearBytes) { input=fs_empty_binary_bytes; offset+=(storage as LinearBytes).address; length=-1-length; }
+                let finish: i32=0; if words[3]&&words[1]<=65536 { finish=1; }
+                let address: i32=fs_web_compression_result_address();
+                let output: anyref=fs_web_compression_host_process(finish,r[0],input,offset,length,address);
+                if ref_test!(output,null) { fs_web_compression_fail(); }
+                let consumed: i32=memory::<i32>[address]; let status: i32=memory::<i32>[address+4];
+                let supplied: i32=length; if supplied<0 { supplied=-1-supplied; }
+                if consumed<0||consumed>supplied||status< -2||status>1 { fs_web_compression_fail(); }
+                words[0]=words[0]+consumed; words[1]=words[1]-consumed;
+                words[2]=status;
+                if status==0&&words[1]>0 { words[2]=1; }
+                if words[2]<=0 { r[1]=null; }
+                if status== -1 { fs_web_compression_fail(); }
+                if !ref_test!(output,i31ref) {
+                    let bytes: ArrayBufferBytes=output as ArrayBufferBytes;
+                    let buffer: Object=create_object(); buffer.own_prototype=global_arraybuffer_prototype;
+                    buffer.value=ArrayBufferRecord {storage:bytes,max_byte_length:len!(bytes),resizable:0,detached:0};
+                    if ref_test!(arrays,null) { arrays=create_array(0); }
+                    let list: Array=arrays as Array;
+                    fs_create_array_data_property(list,list.length,fs_uint8array_wrap(buffer,0,len!(bytes),0,global_uint8array_prototype));
+                }
+            }
+            return arrays;
+        }
+
         // Private Streams operations. Reuse the existing AbortSignal records
         // and algorithms; no new canonical Wasm type or public event lookup.
         static mut fs_web_streams_initializer: anyref = null;

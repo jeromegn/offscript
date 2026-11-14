@@ -1,0 +1,135 @@
+{
+  "product_source_revision": "393a468964c6353765cfebaeea7e14f52e08c044",
+  "main_integrated": "de890303fa4e0fbbdca0e533789629fb8b8ef7e4",
+  "scope": {
+    "MemoryMax": "24G",
+    "MemorySwapMax": "0",
+    "foreground": true
+  },
+  "checks": [
+    {
+      "command": "scripts/agent-cargo.sh test --test js_regressions",
+      "variants": [
+        "default",
+        "unoptimized"
+      ],
+      "passed": 1604,
+      "failed": 0
+    },
+    {
+      "command": "scripts/agent-cargo.sh test --lib",
+      "passed": 548,
+      "failed": 0,
+      "ignored": 28
+    },
+    {
+      "command": "scripts/agent-cargo.sh test --test cli",
+      "passed": 24,
+      "failed": 0
+    },
+    {
+      "command": "python3 scripts/agents.py check --path .",
+      "exit_code": 0
+    }
+  ],
+  "compression_regression_modes": [
+    "native",
+    "tiered threshold 2",
+    "interpreter threshold inf"
+  ],
+  "wpt": {
+    "passed": 318,
+    "failed": 1,
+    "skipped_files": 1,
+    "failure": "tentative non-RFC7932 large-window extension"
+  },
+  "interoperability_passed": 16,
+  "large_full_byte_passed": 16,
+  "feature_off": "undefined undefined function",
+  "native_lifetimes": {
+    "idle_1024_before": 0,
+    "idle_1024_after": 0,
+    "written_1024_before_gc": 16,
+    "written_1024_after_gc": 0,
+    "close_before_gc": 0,
+    "error_before_gc": 0,
+    "cancel_before_gc": 0
+  },
+  "test262_run": false,
+  "before_console_merge": {
+    "product_source_revision": "ba92c049a09dcf8a0316d0b569393ee33966553f",
+    "main_integrated": "675ad2bc30313924740c38375d09e19e1de31247",
+    "checks": [
+      {
+        "command": "scripts/agent-cargo.sh test --test js_regressions",
+        "variants": [
+          "default",
+          "unoptimized"
+        ],
+        "passed": 1596,
+        "failed": 0
+      },
+      {
+        "command": "scripts/agent-cargo.sh test --lib",
+        "passed": 548,
+        "failed": 0,
+        "ignored": 28
+      },
+      {
+        "command": "scripts/agent-cargo.sh test --test cli",
+        "passed": 23,
+        "failed": 0
+      },
+      {
+        "command": "python3 scripts/agents.py check --path .",
+        "exit_code": 0
+      }
+    ]
+  },
+  "post_console_validation": [
+    {
+      "name": "presence-console",
+      "exit": 0
+    },
+    {
+      "name": "console-mode-native",
+      "exit": 0
+    },
+    {
+      "name": "console-mode-2",
+      "exit": 0
+    },
+    {
+      "name": "console-mode-inf",
+      "exit": 0
+    },
+    {
+      "name": "wpt-console",
+      "exit": 0
+    },
+    {
+      "name": "interop-console",
+      "exit": 0
+    },
+    {
+      "name": "cost-console",
+      "exit": 0
+    },
+    {
+      "name": "empty-console-compile",
+      "exit": 0
+    },
+    {
+      "name": "heap-console",
+      "exit": 0
+    },
+    {
+      "name": "perf-console",
+      "exit": 0
+    }
+  ],
+  "exact_empty_heap": {
+    "baseline": 376568,
+    "candidate": 382728
+  }
+}

@@ -1,6 +1,8 @@
 //! Capability-free runtime services for hosts with their own Wasmtime store.
 //! No files, networking, shell, or credentials are exposed by this adapter.
 pub struct State {
+    #[cfg(feature = "web-compression")]
+    pub(crate) compression: Option<std::sync::Arc<crate::web_compression::Quota>>,
     pub(crate) dynamic: Option<Box<crate::dynamic::State>>,
     weak: std::sync::OnceLock<std::sync::Arc<crate::host::WeakDeaths>>,
     pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
@@ -204,7 +206,7 @@ impl Default for State {
 }
 impl State {
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default(), module_urls: Default::default() }
+        Self { #[cfg(feature = "web-compression")] compression: None, dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default(), module_urls: Default::default() }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
@@ -496,6 +498,7 @@ pub(crate) fn install_module_host(module: &mut tarnik_ast::WatModule) {
 /// (docs/host-contract.md, "Standalone artifacts").
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
+    crate::web_compression::link(linker)?;
     // Standalone artifacts embed their own sources or none. Unknown sources
     // must fall back to native-function text, never a process-global lookup.
     linker.func_wrap(
@@ -626,6 +629,7 @@ console.log([
 /// standalone untrusted Wasm apps must use `link` (no source-registry access).
 pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
+    crate::web_compression::link(linker)?;
     crate::script_sources::link(linker)?;
     crate::stack_traces::link(linker)?;
     crate::engines::link_host(linker)?;

@@ -389,6 +389,8 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         // The native promise core (vendor/jawsm/src/wasm.rs). Callers pass
         // intrinsic promises created by promise_new or the Promise constructor.
         ("fetch_register", vec![T::Anyref], "local.get $a0 call $fs_web_fetch_register"),
+        ("compression_register", vec![T::Anyref], "local.get $a0 call $fs_web_compression_register ref.null any"),
+        ("compression", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_compression_op"),
         ("streams_register", vec![T::Anyref; 2], "local.get $a0 local.get $a1 call $ToInt32 call $fs_web_streams_register ref.null any"),
         ("streams_codec", vec![T::Anyref; 3], "local.get $a0 call $ToInt32 local.get $a1 local.get $a2 call $fs_web_streams_codec_op"),
         ("streams_bytes", vec![T::Anyref; 2], "local.get $a0 call $ToInt32 local.get $a1 call $fs_web_streams_bytes"),
@@ -725,6 +727,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         .into_iter()
         .filter(|_| async_iteration),
     ) {
+        if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
         if name.starts_with("fetch_") && m.get_function("fs_web_fetch_op").is_none() { continue; }
         if name == "streams_codec" && m.get_function("fs_web_streams_codec_op").is_none() { continue; }
         if name.starts_with("streams_") && m.get_function("fs_web_streams_abort_op").is_none() { continue; }

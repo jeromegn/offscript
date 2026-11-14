@@ -1198,6 +1198,7 @@ pub(crate) fn initialize_with_deadline(
 pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     crate::javascript::link_host(&mut linker)?;
+    crate::web_compression::link(&mut linker)?;
     crate::engines::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     crate::stack_traces::link(&mut linker)?;

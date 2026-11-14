@@ -1,0 +1,434 @@
+[
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "ferro",
+    "repeat": 0,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0010000000000047748,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 13040,
+        "load": "13.90 18.99 18.64 5/5968 1584219",
+        "instructions": 3732559262
+      },
+      "1": {
+        "bytes": 67119452,
+        "ms": 1227.344,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 19796,
+        "load": "13.90 18.99 18.64 5/5980 1584246",
+        "instructions": 23059083469
+      }
+    },
+    "instructions_per_input_byte": 287.98765252530575,
+    "instructions_per_plain_byte": 287.98765252530575,
+    "mib_per_second": 52.14516235477776,
+    "instructions_per_input_chunk": 18873558.795898438,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "node",
+    "repeat": 0,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.00039999999999906777,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 20224,
+        "load": "13.90 18.99 18.64 5/5980 1584258",
+        "instructions": 639814345
+      },
+      "1": {
+        "bytes": 67129357,
+        "ms": 1107.501399,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 38580,
+        "load": "13.90 18.99 18.64 4/5949 1584305",
+        "instructions": 11170904804
+      }
+    },
+    "instructions_per_input_byte": 156.9254764765501,
+    "instructions_per_plain_byte": 156.9254764765501,
+    "mib_per_second": 57.787758257362974,
+    "instructions_per_input_chunk": 10284268.026367188,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "ferro",
+    "repeat": 1,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0009999999999763531,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 13116,
+        "load": "13.90 18.99 18.64 6/5947 1584313",
+        "instructions": 3732553986
+      },
+      "1": {
+        "bytes": 67119452,
+        "ms": 1220.106,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 19812,
+        "load": "13.35 18.79 18.58 5/5948 1584330",
+        "instructions": 23059088403
+      }
+    },
+    "instructions_per_input_byte": 287.98780466616154,
+    "instructions_per_plain_byte": 287.98780466616154,
+    "mib_per_second": 52.45450186664262,
+    "instructions_per_input_chunk": 18873568.766601562,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "node",
+    "repeat": 1,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0007220000000032201,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 20244,
+        "load": "13.35 18.79 18.58 5/5948 1584342",
+        "instructions": 664381751
+      },
+      "1": {
+        "bytes": 67129357,
+        "ms": 1105.629646,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 39260,
+        "load": "13.35 18.79 18.58 6/5959 1584446",
+        "instructions": 11178095654
+      }
+    },
+    "instructions_per_input_byte": 156.66654561460018,
+    "instructions_per_plain_byte": 156.66654561460018,
+    "mib_per_second": 57.8856057495833,
+    "instructions_per_input_chunk": 10267298.733398438,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "ferro",
+    "repeat": 2,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 12860,
+        "load": "13.35 18.79 18.58 6/5960 1584451",
+        "instructions": 3732552514
+      },
+      "1": {
+        "bytes": 67119452,
+        "ms": 1225.239,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 19812,
+        "load": "13.35 18.79 18.58 5/5963 1584491",
+        "instructions": 23059092093
+      }
+    },
+    "instructions_per_input_byte": 287.9878815859556,
+    "instructions_per_plain_byte": 287.9878815859556,
+    "mib_per_second": 52.234706861273594,
+    "instructions_per_input_chunk": 18873573.807617188,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "compress",
+    "engine": "node",
+    "repeat": 2,
+    "input_bytes": 67108864,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0006909999999962224,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 20492,
+        "load": "13.35 18.79 18.58 5/5963 1584503",
+        "instructions": 649698525
+      },
+      "1": {
+        "bytes": 67129357,
+        "ms": 1108.440142,
+        "first": 31,
+        "last": 4,
+        "peak_rssanon_kib_sampled": 40824,
+        "load": "13.00 18.62 18.52 6/5959 1584533",
+        "instructions": 11223817941
+      }
+    },
+    "instructions_per_input_byte": 157.56665790081024,
+    "instructions_per_plain_byte": 157.56665790081024,
+    "mib_per_second": 57.738832682526024,
+    "instructions_per_input_chunk": 10326288.4921875,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "ferro",
+    "repeat": 0,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0009999999999763531,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 81252,
+        "load": "12.60 18.45 18.47 4/5729 1584820",
+        "instructions": 3800568303
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 16.22200000000001,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 86532,
+        "load": "12.60 18.45 18.47 4/5731 1584826",
+        "instructions": 3931662031
+      }
+    },
+    "instructions_per_input_byte": 1.9528524308671689,
+    "instructions_per_plain_byte": 1.95344877243042,
+    "mib_per_second": 3945.502743357368,
+    "instructions_per_input_chunk": 127896.32,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "node",
+    "repeat": 0,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0010820000000109076,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 89548,
+        "load": "12.60 18.45 18.47 5/5732 1584842",
+        "instructions": 824823568
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 137.326652,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 107540,
+        "load": "12.60 18.45 18.47 7/5732 1584866",
+        "instructions": 1473686468
+      }
+    },
+    "instructions_per_input_byte": 9.665859007110704,
+    "instructions_per_plain_byte": 9.668810665607452,
+    "mib_per_second": 466.04576263546556,
+    "instructions_per_input_chunk": 633036.9756097561,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "ferro",
+    "repeat": 1,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 81968,
+        "load": "12.60 18.45 18.47 7/5727 1584872",
+        "instructions": 3800565152
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 16.062000000000012,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 86532,
+        "load": "12.60 18.45 18.47 7/5727 1584876",
+        "instructions": 3931669035
+      }
+    },
+    "instructions_per_input_byte": 1.9530037059642922,
+    "instructions_per_plain_byte": 1.9536000937223434,
+    "mib_per_second": 3984.559830656204,
+    "instructions_per_input_chunk": 127906.22731707316,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "node",
+    "repeat": 1,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.001322999999999297,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 89612,
+        "load": "12.60 18.45 18.47 5/5727 1584888",
+        "instructions": 834130179
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 133.008751,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 106424,
+        "load": "12.60 18.45 18.47 5/5734 1584907",
+        "instructions": 1469132632
+      }
+    },
+    "instructions_per_input_byte": 9.459385302915981,
+    "instructions_per_plain_byte": 9.46227391064167,
+    "mib_per_second": 481.17613401260564,
+    "instructions_per_input_chunk": 619514.5882926829,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "ferro",
+    "repeat": 2,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 81324,
+        "load": "12.07 18.24 18.40 6/5734 1584911",
+        "instructions": 3800577573
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 15.810000000000002,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 86524,
+        "load": "12.07 18.24 18.40 5/5734 1584915",
+        "instructions": 3931667364
+      }
+    },
+    "instructions_per_input_byte": 1.9527937829048474,
+    "instructions_per_plain_byte": 1.9533901065587997,
+    "mib_per_second": 4048.070841239721,
+    "instructions_per_input_chunk": 127892.47902439024,
+    "iterations": 1
+  },
+  {
+    "cpu": "18",
+    "format": "gzip",
+    "kind": "random",
+    "size": 67108864,
+    "chunk": 65536,
+    "operation": "decompress",
+    "engine": "node",
+    "repeat": 2,
+    "input_bytes": 67129357,
+    "samples": {
+      "0": {
+        "bytes": 0,
+        "ms": 0.0013719999999892707,
+        "first": -1,
+        "last": -1,
+        "peak_rssanon_kib_sampled": 89484,
+        "load": "12.07 18.24 18.40 5/5734 1584927",
+        "instructions": 830210458
+      },
+      "1": {
+        "bytes": 67108864,
+        "ms": 135.70549999999997,
+        "first": 165,
+        "last": 98,
+        "peak_rssanon_kib_sampled": 106472,
+        "load": "12.07 18.24 18.40 5/5734 1584940",
+        "instructions": 1460547386
+      }
+    },
+    "instructions_per_input_byte": 9.389884786174848,
+    "instructions_per_plain_byte": 9.392752170562744,
+    "mib_per_second": 471.6142459572049,
+    "instructions_per_input_chunk": 614962.8565853658,
+    "iterations": 1
+  }
+]

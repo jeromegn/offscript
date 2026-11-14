@@ -67,6 +67,8 @@ http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal", "io-util"], optional = true }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "stream", "http2"], optional = true }
 rquickjs = { version = "0.14.0", optional = true }
+flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"], optional = true }
+brotli = { version = "9.1.1", default-features = false, features = ["std"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -84,7 +86,7 @@ wasmtime-environ = "=50.0.0"
 wasmprinter = "=0.261.0"
 
 [features]
-default = ["jemalloc"]
+default = ["jemalloc", "web-compression"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes FERROSCRIPT_PRECOMPILE_BIN.
 embed-precompiled-runtimes = ["dep:zstd"]
@@ -105,6 +107,8 @@ bench-tools = []
 intl-all-locales = ["ferroscript-intl-host/all-locales"]
 # Carry Intl.Segmenter's word dictionaries and LSTM models (4 MB).
 intl-segmenter-dictionaries = ["ferroscript-intl-host/segmenter-dictionaries"]
+# Optional pure-Rust Compression Standard host services.
+web-compression = ["dep:flate2", "dep:brotli"]
 
 [build-dependencies]
 zstd = { version = "0.13.3", optional = true, default-features = false }

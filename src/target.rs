@@ -137,14 +137,16 @@ impl Compiler {
         let mut selected = sources.to_vec();
         let insertion = selected.len().min(RUNTIME_PRELUDES.len());
         let fetch=crate::web_fetch::fetch(options,None);
+        let compression=crate::web_compression::enabled(options,None);
         if fetch { selected.insert(insertion,crate::web_fetch::SOURCE); }
+        if compression { selected.insert(insertion,crate::web_compression::SOURCE); }
         if options.web_streams { selected.insert(insertion, crate::web_streams::source(options.text_codecs)); }
         let translator = crate::backend::start_scripts_with_hints(
             &selected,
             options.optimize_forwarding && options.optimize_bindings,
             options.optimize_call_arguments && options.optimize_function_tables,
             direct_set_timeout,
-            hinted + usize::from(options.web_streams && hinted >= insertion) + usize::from(fetch && hinted >= insertion),
+            hinted + usize::from(options.web_streams && hinted >= insertion) + usize::from(fetch && hinted >= insertion) + usize::from(compression && hinted >= insertion),
             hints,
         )?;
         Ok(Translation::new(translator, options))

@@ -428,6 +428,7 @@ fn compile_whole(
                     loader.as_str(),
                 ];
                 if crate::web_fetch::fetch(options,None) { sources.insert(4,crate::web_fetch::SOURCE); }
+                if crate::web_compression::enabled(options,None) { sources.insert(4,crate::web_compression::SOURCE); }
                 if options.web_streams { sources.insert(4, crate::web_streams::source(options.text_codecs)); }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.

@@ -1610,3 +1610,80 @@ support. Embedders must continue draining microtasks/weak deaths as described
 above. Completed requests release native watches, abort registrations, payload
 roots and upload bookkeeping; discarded unread responses are cleaned up after
 GC. Active readers and stream tee branches retain their required source data.
+
+## Compression streams
+
+`JavascriptOptions.web_compression` (Script on / Browser off / Test262 off)
+requires `web_streams` and the default-on engine Cargo feature `web-compression`.
+Disabling any prerequisite removes the API, its runtime code, and these imports.
+`embedding::link`, `embedding::link_page` and the CLI supply the pure-Rust host
+implementation. There is no JavaScript hook or embedder implementation to ship.
+All functions below are synchronous and cannot reenter JavaScript.
+
+| Module / import | Wasm signature | Contract |
+| --- | --- | --- |
+| `ferroscript:compression` / `create` | `(format i32, mode i32) -> anyref` | Format 0=zlib (`deflate`), 1=raw deflate, 2=gzip, 3=RFC7932 Brotli. Mode 0=compress, 1=decompress. Returns an opaque host-owned context or null on resource failure. `format=-1` queries capability (mode is ignored; the runtime passes 0): return a nonnull value if all four formats and both modes are supported, null otherwise; it must allocate no context. Other invalid inputs return null. |
+| `ferroscript:compression` / `process` | `(op i32, handle anyref, bytes anyref, offset i32, length i32, result i32) -> anyref` | op 0=process, 1=finish, 2=release. Returns a packed mutable i8 GC array containing exactly the nonempty output bytes, i31(0) for no output, or null on an invalid/unavailable handle or unsupported operation. Release returns null. See the byte/status protocol below. |
+
+A custom host without a backend returns null from the capability query and
+process stub: registration omits both JavaScript globals. Wasm itself has no
+optional imports: to omit the import definitions entirely, compile the runtime
+with `web_compression: Some(false)`. A module already compiled with enabled
+imports still needs those definitions to instantiate. The Rust engine feature
+being absent is equivalent to the option being false and removes imports too;
+its capability bit participates in every compilation/cache identity.
+
+For op 0/1, `bytes` is an existing packed mutable i8 GC array. Nonnegative
+`length` means read exactly that range from `bytes`, at unsigned `offset`.
+Negative `length` means read `-1 - length` bytes from the caller's exported
+`memory` at unsigned `offset`; `bytes` is then the canonical empty byte array,
+used to select the output's structural GC array type. Both paths are limited
+to 65,536 input bytes per call. Ranges are checked; malformed array types or
+out-of-bounds array/result ranges may trap. The compiled runtime supplies
+valid types and ranges, and invalid compressed data uses status codes below,
+not a host trap. The host must not retain
+borrowed memory or a borrowed GC pointer across a call, allocate while a GC
+pointer is borrowed, or call user JavaScript. GC input is copied in bulk into
+a bounded transient vector; linear input is borrowed. Output is limited to
+65,536 bytes, bulk-copied into a new exact-sized array of the same GC array
+type as `bytes`. The runtime wraps that array in an ordinary Uint8Array without
+another payload copy. Neither input ownership nor buffer detachment is
+transferred to the host.
+
+`result` points to eight reserved bytes in the caller's `memory`. Before
+returning output, write two little-endian i32 words: consumed input bytes,
+then status. Status 0 means this supplied piece is drained; 1 means call again
+with its unconsumed input (or empty input to drain pending output). Status -1
+means invalid compressed data or a failed checksum; return i31(0).
+Status -2 means trailing input or a truncated finish; its output array may
+contain bytes that must be enqueued before the stored TypeError is thrown.
+The runtime batches output in guest memory until the entire original input
+chunk has been processed. A -1 discards that whole batch before any enqueue;
+a -2 enqueues the batch and then errors, following the standard's distinct
+algorithm steps. This also finishes all input reads before a pending read
+promise's observable then getter can mutate the input. The runtime preserves
+the rest of the original input chunk and repeats
+as needed; it never transfers more than one 64-KiB piece per call. With finish,
+status 0 means the format trailer was emitted/verified and the stream ended.
+A stalled operation must error rather than spin. Release is idempotent and
+does not access byte/result arguments.
+
+The runtime defers create until a nonempty transform or close; idle instances
+retain only a private format/mode descriptor, and cancellation before work
+requires no release import. The opaque context is an externref whose host
+data owns all workspaces, with
+no store-side registry or owned GC root. JavaScript has no access to this
+reference: it lives in hidden runtime state. Wasmtime roots belong to one
+store and are not reusable across stores. Type-check the host data before use;
+never accept a numeric handle. Close/error releases codec workspaces eagerly,
+cancellation invokes release, and collection drops unfinished contexts. The
+engine caps active native contexts at 256 per store and forces collection on creation
+once per 16 creations while at least 16 contexts remain, with one final
+collection at quota exhaustion; failure is JavaScript TypeError. Codec
+workspaces are lazy, and finished decoders retain only an end guard.
+A host keeps no output backlog: each context has one 64-KiB output workspace,
+the codec window/work state, and at most 64 KiB of transient GC-input copying
+while processing. Backpressure and expanded output live in the ordinary
+TransformStream queues; see [web-compress.md](web-compress.md) for limits and
+measured memory. Hosts must check all gzip checksums, reject additional gzip
+members and trailing bytes in every format, and restrict Brotli to RFC7932.

@@ -234,6 +234,10 @@ pub struct JavascriptOptions {
     /// Browser header guards, opaque manual redirects and keepalive quota; false for server semantics.
     #[serde(default)]
     pub web_fetch_browser_rules: bool,
+    /// Compression streams; requires web_streams and the web-compression Cargo feature.
+    /// None selects Script on / Browser off; Test262 always omits the group.
+    #[serde(default)]
+    pub web_compression: Option<bool>,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -316,6 +320,7 @@ impl JavascriptOptions {
         web_form_data: None,
         web_fetch: None,
         web_fetch_browser_rules: false,
+        web_compression: None,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -354,6 +359,7 @@ impl Default for JavascriptOptions {
         web_form_data: None,
         web_fetch: None,
         web_fetch_browser_rules: false,
+        web_compression: None,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -401,13 +407,14 @@ pub fn compile_javascript_with_hints(
                     "__fsDrain();",
                 ];
                 if web_fetch::fetch(options,None) { sources.insert(4,web_fetch::SOURCE); }
+                if web_compression::enabled(options,None) { sources.insert(4,web_compression::SOURCE); }
                 if options.web_streams { sources.insert(4, web_streams::source(options.text_codecs)); }
                 let mut translator = backend::start_scripts_with_hints(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
-                    4 + usize::from(options.web_streams) + usize::from(web_fetch::fetch(options,None)),
+                    4 + usize::from(options.web_streams) + usize::from(web_fetch::fetch(options,None)) + usize::from(web_compression::enabled(options,None)),
                     hints,
                 )?;
                 javascript::install(&mut translator)?;
@@ -754,6 +761,7 @@ mod text_codec;
 mod web_builtins;
 mod web_streams;
 mod web_fetch;
+mod web_compression;
 mod web_global;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.

@@ -1,0 +1,183 @@
+{
+  "sample_interval_seconds": 0.0002,
+  "sizes": {
+    "baseline": {
+      "wasm_bytes": 2177573,
+      "native_text_bytes": 10334208
+    },
+    "candidate": {
+      "wasm_bytes": 2189533,
+      "native_text_bytes": 10416128
+    }
+  },
+  "visits": [
+    {
+      "engine": "baseline",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 144048757,
+        "page-faults": 5090,
+        "minor-faults": 5090,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 17772,
+      "load": "21.01 20.20 20.39 51/5701 1226395"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 0,
+      "counters": {
+        "instructions:u": 144179437,
+        "page-faults": 5039,
+        "minor-faults": 5038,
+        "major-faults": 1
+      },
+      "peak_rssanon_kib_sampled": 18124,
+      "load": "21.01 20.20 20.39 52/5701 1226399"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 144500741,
+        "page-faults": 5086,
+        "minor-faults": 5086,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18404,
+      "load": "21.01 20.20 20.39 56/5701 1226403"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 1,
+      "counters": {
+        "instructions:u": 144149757,
+        "page-faults": 5038,
+        "minor-faults": 5038,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18132,
+      "load": "21.01 20.20 20.39 20/5701 1226407"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 144031993,
+        "page-faults": 5086,
+        "minor-faults": 5086,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18412,
+      "load": "21.01 20.20 20.39 17/5701 1226412"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 2,
+      "counters": {
+        "instructions:u": 144153152,
+        "page-faults": 5032,
+        "minor-faults": 5032,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18144,
+      "load": "21.01 20.20 20.39 20/5701 1226416"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 144031270,
+        "page-faults": 5084,
+        "minor-faults": 5084,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18376,
+      "load": "21.01 20.20 20.39 18/5701 1226420"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 3,
+      "counters": {
+        "instructions:u": 144130181,
+        "page-faults": 5031,
+        "minor-faults": 5031,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18104,
+      "load": "21.01 20.20 20.39 9/5694 1226425"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 144016741,
+        "page-faults": 5088,
+        "minor-faults": 5088,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18412,
+      "load": "21.01 20.20 20.39 6/5694 1226429"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 4,
+      "counters": {
+        "instructions:u": 144114141,
+        "page-faults": 5028,
+        "minor-faults": 5028,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18132,
+      "load": "21.01 20.20 20.39 6/5694 1226433"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 144035546,
+        "page-faults": 5084,
+        "minor-faults": 5084,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18408,
+      "load": "21.01 20.20 20.39 7/5694 1226437"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 5,
+      "counters": {
+        "instructions:u": 144119124,
+        "page-faults": 5033,
+        "minor-faults": 5033,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18148,
+      "load": "21.01 20.20 20.39 6/5694 1226441"
+    },
+    {
+      "engine": "baseline",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 144035665,
+        "page-faults": 5087,
+        "minor-faults": 5087,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18360,
+      "load": "21.01 20.20 20.39 8/5687 1226445"
+    },
+    {
+      "engine": "candidate",
+      "repeat": 6,
+      "counters": {
+        "instructions:u": 144139843,
+        "page-faults": 5032,
+        "minor-faults": 5032,
+        "major-faults": 0
+      },
+      "peak_rssanon_kib_sampled": 18132,
+      "load": "21.01 20.20 20.39 6/5687 1226449"
+    }
+  ]
+}

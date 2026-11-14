@@ -1,0 +1,30 @@
+primordials true
+shape CompressionStream 1 readable,writable true true true 0 [object CompressionStream] true true
+errors TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+conversion 1 true true
+subclass true true true
+shape DecompressionStream 1 readable,writable true true true 0 [object DecompressionStream] true true
+errors TypeError TypeError TypeError TypeError TypeError TypeError TypeError TypeError
+conversion 1 true true
+subclass true true true
+roundtrip deflate true TypeError TypeError TypeError TypeError
+chunks CompressionStream deflate 7
+chunks DecompressionStream deflate 7
+pressure deflate false number
+roundtrip deflate-raw true TypeError TypeError TypeError TypeError
+chunks CompressionStream deflate-raw 7
+chunks DecompressionStream deflate-raw 7
+pressure deflate-raw false number
+roundtrip gzip true TypeError TypeError TypeError single member
+chunks CompressionStream gzip 7
+chunks DecompressionStream gzip 7
+pressure gzip false number
+roundtrip brotli true TypeError TypeError TypeError TypeError
+chunks CompressionStream brotli 7
+chunks DecompressionStream brotli 7
+pressure brotli false number
+gzip header CRC TypeError
+chunk ordering true
+cancel true
+abort true
+compression complete
