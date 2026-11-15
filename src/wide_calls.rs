@@ -329,6 +329,7 @@ pub(crate) fn lower(
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
+            growable: false,
             signature: SIG.into(),
             functions: table,
         },

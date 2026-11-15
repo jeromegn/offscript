@@ -283,6 +283,7 @@ mod tests {
         module.function_tables.insert(
             "$functions".into(),
             tarnik_ast::StaticFunctionTable {
+                growable: false,
                 signature: "$signature".into(),
                 functions: vec!["$table".into()],
             },

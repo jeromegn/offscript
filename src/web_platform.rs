@@ -35,11 +35,11 @@ const fn name_less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 macro_rules! groups {
-    ($($id:ident { names: [$($name:literal),*], deps: [$($dep:ident),*], option: [$($field:ident = $off:expr)?], enabled: $enabled:expr, prelude: $prelude:expr $(, kernel: $kernel:literal)? $(, sources: [$($source:expr),*])? $(, native: [$($prefix:literal),*])? $(, private: [$($private:ident),*])? }),* $(,)?) => {
+    ($($id:ident { names: [$($name:literal),*], deps: [$($dep:ident),*], option: [$($field:ident = $off:expr)?], enabled: $enabled:expr, prelude: $prelude:expr $(, kernel: $kernel:literal)? $(, sources: [$($source:expr),*])? $(, native: [$($prefix:literal),*])? $(, private: [$($private:ident),*])? $(, host: [$($host:literal),*])? }),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
         pub(crate) enum Group { $($id),* }
-        pub(crate) const GROUPS: &[Row] = &[$(Row { id: Group::$id, names: &[$($name),*], deps: 0 $(| bit(Group::$dep))*, enabled: $enabled, prelude: $prelude, kernels: &[$($kernel)?], sources: &[$($($source),*)?], native: &[$($($prefix),*)?], private: 0 $($(| bit(Group::$private))*)? }),*];
+        pub(crate) const GROUPS: &[Row] = &[$(Row { id: Group::$id, names: &[$($name),*], deps: 0 $(| bit(Group::$dep))*, enabled: $enabled, prelude: $prelude, kernels: &[$($kernel)?], sources: &[$($($source),*)?], native: &[$($($prefix),*)?], private: 0 $($(| bit(Group::$private))*)?, host: &[$($($host),*)?] }),*];
         const NAMES: [(&str,Mask); 0 $($(+ {let _=$name;1usize})*)*] =
             sort_names([$($(($name,bit(Group::$id)),)*)*]);
         pub(crate) fn name_mask(name: &str) -> Mask {
@@ -61,6 +61,9 @@ pub(crate) struct Row {
     sources: &'static [&'static str],
     native: &'static [&'static str],
     private: Mask,
+    /// Host-contract requirements; implementation imports remain lazy.
+    #[allow(dead_code)]
+    pub host: &'static [&'static str],
 }
 pub(crate) const fn bit(group: Group) -> Mask {
     1 << group as u8
@@ -89,7 +92,7 @@ groups! {
     Fetch { names: ["Request", "Response", "fetch"], deps: [Headers, FormData, Clone, Abort], option: [web_fetch = Some(false)], enabled: |o| crate::web_fetch::fetch(o, None), prelude: Some(|_, _| crate::web_fetch::SOURCE), kernel: "fs_web_fetch_", sources: [crate::web_fetch::SOURCE] },
     Task { names: [], deps: [], option: [], enabled: |_| true, prelude: None, native: ["fs_web_task_"] },
     Crypto { names: ["crypto", "Crypto", "CryptoKey", "SubtleCrypto"], deps: [], option: [], enabled: |_| false, prelude: None },
-    Wasm { names: ["WebAssembly"], deps: [], option: [], enabled: |_| false, prelude: None },
+    Wasm { names: ["WebAssembly"], deps: [Fetch], option: [web_assembly = Some(false)], enabled: |o| crate::web_assembly::enabled(o,None), prelude: Some(|_,_|crate::web_assembly::SOURCE), kernel: "fs_web_asm_", sources: [crate::web_assembly::SOURCE], native: ["fs_web_wasm_"], host: ["ferroscript:engines.load", "ferroscript:wasm.bootstrap"] },
     Interop { names: ["JAWSM", "__es"], deps: [Codecs, Exceptions, Base64, Events, Abort, Clone, Url, Pattern, Streams, TextStreams, Console, GlobalEvents, Timers, Performance, Navigator, Messaging, Headers, Blob, FormData, Compression, Fetch, Crypto, Wasm], option: [], enabled: |_| true, prelude: None },
 }
 const _: () = assert!(GROUPS.len() < 64);
@@ -297,7 +300,7 @@ mod tests {
         }
         assert_eq!(
             select(JavascriptOptions::default(), scan("crypto; WebAssembly;")).1,
-            0
+            select(JavascriptOptions::default(),bit(Group::Wasm)).1
         );
         let baseline = crate::units::option_bits(JavascriptOptions::default());
         for policy in [

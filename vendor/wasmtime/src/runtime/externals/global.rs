@@ -422,6 +422,33 @@ impl Global {
         store.id() == self.store
     }
 
+    /// Bind a private growth signal to author resources in this Store.
+    ///
+    /// # Safety
+    /// Every resource allocated under this quota must belong to this Store,
+    /// whose lifetime must cover every subsequent grow. The global is reserved
+    /// for this protocol and cannot be exposed to author modules.
+    #[doc(hidden)]
+    pub unsafe fn ferroscript_growth_signal(&self,store:impl AsContext,quota:&crate::FerroscriptResourceQuota)->Result<()> {
+        let context=store.as_context();
+        ensure!(self.comes_from_same_store(context.0),"wrong store for growth signal");
+        let ty=self.ty(&context);
+        ensure!(matches!(ty.content(),ValType::I32)&&ty.mutability()==crate::Mutability::Var,"growth signal must be mutable i32");
+        unsafe {quota.bind_signal(self.definition(context.0).as_ptr());}
+        Ok(())
+    }
+
+    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
+    /// The key identifies the definition, including re-exported imports, and
+    /// remains stable when a linear memory grows. Never expose it to JavaScript.
+    #[doc(hidden)]
+    pub fn ferroscript_identity(&self, store: impl AsContext) -> usize {
+        let context = store.as_context();
+        let store = context.0;
+        assert!(self.comes_from_same_store(store));
+        self.definition(store).as_ptr().addr()
+    }
+
     /// Returns a stable identifier for this global within its store.
     ///
     /// This allows distinguishing globals when introspecting them

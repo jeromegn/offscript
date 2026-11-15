@@ -109,11 +109,28 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         options.web_compression.is_some(),
         options.web_compression == Some(true),
         cfg!(feature = "web-compression"),
+        options.web_assembly.is_some(),
+        options.web_assembly == Some(true),
     ]
     .iter()
     .enumerate()
     .map(|(bit, enabled)| u64::from(*enabled) << bit)
     .sum()
+}
+
+/// Decode only the runtime policy fields encoded by `option_bits`.
+pub(crate) fn options_from_bits(bits:u64)->crate::JavascriptOptions {
+    let yes=|bit:u32|bits&(1u64<<bit)!=0;
+    let tri=|bit:u32|if yes(bit){Some(yes(bit+1))}else{None};
+    crate::JavascriptOptions {
+        optimize_bindings:yes(0),optimize_numbers:yes(1),optimize_additions:yes(2),optimize_lookups:yes(3),
+        optimize_forwarding:yes(4),optimize_constants:yes(5),optimize_empty_arguments:yes(6),optimize_strings:yes(7),
+        optimize_function_tables:yes(8),optimize_call_arguments:yes(9),optimize_properties:yes(10),
+        text_codecs:yes(11),web_exceptions:yes(12),web_base64:yes(13),web_events:tri(14),web_abort:tri(16),
+        web_clone:yes(18),web_url:yes(19),web_url_pattern:yes(20),web_streams:yes(21),web_global_events:tri(22),
+        web_timers:tri(24),web_performance:tri(26),web_navigator:tri(28),web_messaging:tri(30),web_headers:tri(32),
+        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_assembly:tri(44),..Default::default()
+    }
 }
 
 /// What a script unit needs to know about the compiled runtime.
@@ -547,6 +564,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
     if crate::web_compression::enabled(options,Some(variant)) { sources.push(crate::web_compression::SOURCE); }
     if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::SOURCE); }
+    if crate::web_assembly::enabled(options,Some(variant)) { sources.push(crate::web_assembly::SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
         // Shared browser bindings are translated here, before install() can
@@ -1094,7 +1112,7 @@ fn describe(
             !private.contains(plain)
                 && !plain.strip_prefix("fs_scalar_body_").is_some_and(|body| private.contains(body))
                 && !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
-                && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_")
+                && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_") && name.as_str()!="$fs_engine_load"
                 // __es facade entries are captured by ref.func by installers,
                 // including Streams' private native primitives. Units use the
                 // ordinary callable/code-table path and never name these.
@@ -3084,6 +3102,10 @@ fn print_unit<'m>(
         Entry::Dynamic => None,
     };
     let namespace = manifest.namespace();
+    let native_extension=module.get_function("fs_web_asm_bits").is_some_and(|f| !f.body.borrow().is_empty());
+    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| native_extension && (
+        name.starts_with("func/fs_web_asm_") || name.starts_with("global/fs_web_asm_") || name.starts_with("tag/fs_web_asm_") || name=="tag/JSException"
+        || matches!(name.as_str(),"func/fs_external_buffer"|"func/fs_external_detach"|"table/fs_external_table"))).collect();
     let runtime_types: HashMap<&str, &str> = manifest
         .types
         .iter()
@@ -3109,6 +3131,9 @@ fn print_unit<'m>(
             continue;
         }
         body.push_str(&type_text(definition));
+    }
+    for (tag,ty) in module.tags.iter() {
+        if !manifest.tags.contains_key(tag.as_str()) {let _=writeln!(body,"(tag {tag} (type {ty}))");}
     }
     let mut defined_globals = HashSet::new();
     let mut globals: Vec<_> = module
@@ -3222,6 +3247,7 @@ fn print_unit<'m>(
         if kind == "func" { function_uses.insert(name.to_string()); }
     }
     let mut imports = String::new();
+    if native_extension {imports.push_str("(import \"ferroscript:wasm\" \"bootstrap\" (func $fs_web_asm_bootstrap (param i32) (result i32)))\n");}
     let _ = writeln!(
         imports,
         "(import \"{namespace}\" \"memory\" (memory $memory {}))",
@@ -3231,6 +3257,7 @@ fn print_unit<'m>(
     // Function and global imports, each in index order.
     let mut function_imports: Vec<(String, String)> = Vec::new();
     let mut global_imports: Vec<(String, String)> = Vec::new();
+    for (_,_,target) in &native_exports { referenced.insert(target.to_string()); }
     for name in &referenced {
         if matches!(name.as_str(), "$fs_unit_lazy_base" | "$fs_unit_record" | "$fs_unit_policy_threshold") || module.unit_data_base.is_some() && (name.starts_with("$fs_unit_data_") || name.starts_with("$fs_unit_code_") || name.starts_with("$fs_unit_source_") || name.as_str()=="$fs_unit_table_base" || name.as_str()=="$fs_unit_key_table") {
             global_imports.push((name.clone(), format!("(import \"ferroscript:unit\" \"{}\" (global {name} i32))\n",&name[1..])));
@@ -3336,6 +3363,12 @@ fn print_unit<'m>(
         declare.push_str(")\n");
     }
     let mut exports = String::new();
+    if native_extension {
+        exports.push_str("(export \"memory\" (memory $memory))\n");
+        for (name,kind,target) in &native_exports {
+            let _=writeln!(exports,"(export \"{name}\" ({kind} {target}))");
+        }
+    }
     match variant {
         Some(variant) => {
             exports.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
@@ -3871,6 +3904,33 @@ impl Runtime {
     ) -> std::result::Result<DynamicUnit, DynamicError> {
         self.compile_dynamic_tracked(request,false,false,None).map(|compiled|compiled.unit)
     }
+    /// Only fixed, trusted native facade code is cached. Author Wasm bytes
+    /// never enter this path. Concrete placement and canonical names guard
+    /// reuse; the ordinary private unit cache bounds total retention.
+    pub(crate) fn compile_web_assembly(&self,request:&DynamicRequest,names_digest:&[u8;32],disk:bool)->Result<DynamicUnit> {
+        use sha2::{Digest,Sha256};
+        let mut hash=Sha256::new();hash.update(b"ferroscript-native-webassembly-v1\0");
+        hash.update(self.manifest.id.as_bytes());hash.update(request.data_start.to_le_bytes());
+        hash.update((request.table_length as u64).to_le_bytes());hash.update(names_digest);
+        let name=unit_tokens().map(|(_,build)|format!("unit-v{VERSION}{build}-webassembly-{:x}.bin",hash.finalize()));
+        let files=disk.then(FileStore::open).flatten();
+        if let (Some(files),Some(name))=(&files,&name) {
+            if let Some(record)=files.read(name,2<<20) {
+                type Record<'a>=(&'a [u8],&'a [u8],Vec<(u32,&'a [u8])>);
+                if let Ok((wasm,data,names))=postcard::from_bytes::<Record<'_>>(&record) {
+                    if wasm.starts_with(b"\0asm") && names.len()<=256 {
+                        return Ok(DynamicUnit {wasm:wasm.to_vec(),data:data.to_vec(),names:names.into_iter().map(|(at,text)|(at,text.to_vec())).collect(),sources:Vec::new()});
+                    }
+                }
+            }
+        }
+        let unit=compile_dynamic_unit(self,request,Unit::NativeWebAssembly,Text {parsed:"",shown:None},Interner::default(),true,false,None)?.unit;
+        if unit.sources.is_empty() && let (Some(files),Some(name))=(&files,&name) {
+            let record=postcard::to_allocvec(&(crate::dynamic::MetadataBytes(&unit.wasm),crate::dynamic::MetadataBytes(&unit.data),&unit.names))?;
+            if record.len()<=2<<20 {let _=files.write(name,&record);}
+        }
+        Ok(unit)
+    }
     pub(crate) fn compile_script_for_cache(&self,request:&DynamicRequest)->std::result::Result<CompiledLazyUnit,DynamicError> {
         self.compile_dynamic_tracked(request,true,false,None)
     }
@@ -4216,6 +4276,7 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 
 /// What a dynamic unit lowers: a script, or a module that becomes one.
 enum Unit<'a> {
+    NativeWebAssembly,
     OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
     OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
 }
@@ -4291,11 +4352,16 @@ fn compile_dynamic_unit(
     // unit's data region and the canonical names are known.
     let mut native_module = None;
     let mut native_script = None;
+    let mut web_assembly_extension=false;
     let mut native_names = None;
     let mut fingerprints = None;
     let caller_private = request.kind == DynamicKind::DirectEval && !request.parameters.is_empty();
     let mut inherit_private = false;
     match unit {
+        Unit::NativeWebAssembly => {
+            web_assembly_extension=true;
+            crate::web_assembly::inject(&mut translator.module,runtime.options)?;
+        }
         Unit::OxcScript(mut script, arena) => {
             inherit_private = caller_private && script.catalog.functions.iter().any(|function| function.direct_eval);
             if crate::layout::active() {
@@ -4408,7 +4474,12 @@ fn compile_dynamic_unit(
     // lowering keeps the functions and classes of the module it was given.
     let (lowered, mut sources) = crate::script_sources::transient(|| {
         time("lower", || {
-            if let Some(emit) = native_module { emit(&mut translator) }
+            if web_assembly_extension {
+                let init=translator.function_stack.last_mut().context("extension entry")?;
+                init.add_instructions(vec![W::call("$fs_web_asm_ensure"),W::global_get("$fs_web_asm_namespace"),W::global_set(COMPLETION)]);
+                Ok(())
+            }
+            else if let Some(emit) = native_module { emit(&mut translator) }
             else if let Some((mut script, arena)) = native_script { script.translate_showing(&mut translator, arena, text.shown) }
             else {
                 unreachable!("unit has an Oxc script or module")
@@ -8731,7 +8802,8 @@ mod non_collecting_tests {
         // header without depending on ELF section order or private metadata.
         let at = bytes.windows(MARKER.len() + 2).position(|w|
             w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
-        assert!((2..=3).contains(&bytes[at]));
+        // ABI 4/5 includes the traced exception-wrapper identity edge.
+        assert!((4..=5).contains(&bytes[at]));
         // SAFETY: this is this engine's own trusted artifact. Only its engine
         // version tag is altered below; executable code and relocations stay
         // intact even if rejection were accidentally broken.

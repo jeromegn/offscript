@@ -3546,6 +3546,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let module = module.context("native unit module")?;
     let record = wasm.map(crate::units::script_record::read).transpose().map_err(Failure::Trap)?.flatten();
     let imports = runtime_imports_with(caller, runtime, module, |caller, import| {
+        if import.module()=="ferroscript:wasm" && import.name()=="bootstrap" {return Ok(Some(crate::web_assembly::bootstrap_func(caller).into()));}
         if import.module() != "ferroscript:unit" { return Ok(None); }
         let base = if matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
             let record = record.context("script entry record missing")?;
@@ -3732,6 +3733,35 @@ impl ScriptUnit {
         let owned = |names: Vec<(u32, &[u8])>| names.into_iter().map(|(offset, name)| (offset, name.to_vec())).collect();
         Self { wasm, data, names: owned(names), data_start, table_length, names_digest, dependencies: owned(dependencies), position_independent }
     }
+}
+
+pub(crate) fn enable_native_extensions<T:crate::embedding::Host>(c:&mut wasmtime::Caller<'_,T>,runtime:wasmtime::Instance,variant:Variant,options:crate::JavascriptOptions) {
+    c.data_mut().ferroscript_mut().dynamic=Some(Box::new(State::new(runtime,variant,options)));
+}
+
+/// Trusted engine code, linked at the current arena/code-table positions.
+/// This does not evaluate author JavaScript or use its dynamic compiler hook.
+pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::Caller<'_,T>)->Result<wasmtime::Func> {
+    let snapshot=snapshot_script_unit(c,"")?;
+    let disk=c.data().dynamic_disk_cache();
+    let unit=crate::units::on_compiler_thread(|| {
+        crate::units::runtime_metadata(snapshot.variant,snapshot.options)?.compile_web_assembly(&snapshot.request,&snapshot.names_digest,disk)
+    })?;
+    let engine=c.engine().clone();
+    let module=if disk {crate::units::cached_module(&engine,&unit.wasm)?}else {crate::units::script_module(&engine,&unit.wasm,true)?};
+    let runtime=c.data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    let memory=runtime.get_memory(&mut *c,"memory").context("runtime memory")?;
+    let previous=arena_bounds(c,runtime)?;
+    let pages=unit.data.len().div_ceil(65_536).max(1) as u64;
+    let start=memory.grow(&mut *c,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    anyhow::ensure!(start*65_536==u64::from(snapshot.request.data_start),"native extension placement changed");
+    if previous.0!=0 && previous.1>=previous.0 {arena_moved(c,memory,previous,None);}
+    set_arena(c,runtime,snapshot.request.data_start,u32::try_from((start+pages)*65_536)?)?;
+    let (entry,instance)=link_unit_module(c,runtime,memory,&unit,&module).map_err(|error|match error {
+        Failure::Trap(error)=>error,Failure::Report(code)=>anyhow::anyhow!("native WebAssembly link failed: {code}")
+    })?;
+    entry.typed::<(),Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&*c).and_then(|f|f.call(&mut *c,())).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    instance.get_func(&mut *c,"func/fs_web_asm_namespace_get").context("native namespace getter")
 }
 
 pub fn compile_script_unit<T: crate::embedding::Host>(

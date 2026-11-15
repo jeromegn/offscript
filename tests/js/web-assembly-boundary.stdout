@@ -1,0 +1,7 @@
+buffer sources
+numeric conversions
+reference globals/tables
+global mutability
+SIMD boundary rejection
+growth and start traps
+feature profile

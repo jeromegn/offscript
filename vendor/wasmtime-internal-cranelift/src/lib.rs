@@ -50,6 +50,16 @@ mod trap;
 
 use self::compiler::Compiler;
 
+/// Bound machine emission on the current compiler worker; restore on unwind.
+pub fn ferroscript_with_code_limit<R>(limit:usize,task:impl FnOnce()->R)->R {
+    cranelift_codegen::ferroscript_with_code_limit(limit.min(u32::MAX as usize) as u32,task)
+}
+
+/// Size, including final constants, of a completed native function.
+pub fn ferroscript_function_code_size(function:&dyn std::any::Any)->Option<usize> {
+    function.downcast_ref::<CompiledFunction>().map(|f|f.buffer.data().len())
+}
+
 /// Implementation limit on the number of (non-default) targets in a
 /// `br_table`.
 ///

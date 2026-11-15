@@ -1,0 +1,8 @@
+module 7 21
+numbers 42 9 9007199254740995 1.75 2.75
+reentry 8
+memory 65536 1 0 0 131072
+global/table 45 11
+externref 42
+errors true
+jobs sync,job

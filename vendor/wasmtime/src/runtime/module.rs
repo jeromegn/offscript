@@ -1116,6 +1116,15 @@ impl Module {
 
     /// Get this module's code object's `.text` section, containing its compiled
     /// executable code.
+    /// Ferroscript: allow language traps in this author module to reach a
+    /// trusted zero-payload exception landing pad. Fuel, epoch interruption,
+    /// allocation failures and internal assertions always terminate at the host.
+    /// This permission is not serialized.
+    pub fn ferroscript_translate_language_traps(&self) {
+        self.engine_code().ferroscript_trap_source();
+    }
+
+    /// This module's compiled executable code.
     pub fn text(&self) -> &[u8] {
         self.engine_code().text()
     }

@@ -887,7 +887,7 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
     }
     for (name, table) in &module.function_tables {
         let count = table.functions.len();
-        if module.growable_tables {
+        if module.growable_tables || table.growable {
             let _ = writeln!(f, "  (table {name} {count} (ref null {}))", table.signature);
         } else {
             let _ = writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature);

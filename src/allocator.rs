@@ -8,7 +8,7 @@ pub(crate) fn flat_body(body: &str) -> String {
     let mut output = String::new();
     let mut words = body.split_whitespace().peekable();
     while let Some(word) = words.next() {
-        if matches!(word, "if" | "else" | "end" | "block" | "loop") {
+        if matches!(word, "if" | "else" | "end" | "block" | "loop" | "try_table") {
             output.push('\n');
             output.push_str(word);
             if matches!(word, "block" | "loop") && words.peek().is_some_and(|s| s.starts_with('$'))

@@ -38,6 +38,7 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_web_blob_brand",
     "$fs_web_form_brand",
     "$fs_web_fetch_brand",
+    "$fs_web_asm_function_brand",
     "$fs_web_fetch_watch_brand",
     "$fs_web_fetch_watch_map",
     "$fs_web_fetch_watch_serial",

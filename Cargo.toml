@@ -56,6 +56,8 @@ wast = { version = "262", default-features = false, features = ["wasm-module"] }
 # Link the embedded regular expression engine (src/regex_engine.rs).
 wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }
 wasmparser = { version = "0.262", default-features = false, features = ["std", "simd"] }
+# Reuse Wasmtime's validator and exact feature flags for author modules.
+wasmparser-runtime = { package = "wasmparser", version = "=0.261.0", default-features = false, features = ["std", "simd", "validate", "features"] }
 # The host's named time zones for Temporal (src/temporal.rs): TZif files of
 # the system time zone database, read at run time; nothing is embedded.
 jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }

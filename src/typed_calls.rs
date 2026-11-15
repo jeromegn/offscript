@@ -155,6 +155,7 @@ pub(crate) fn install(
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
+            growable: false,
             signature: SIGNATURE.into(),
             functions: table.into_iter().map(Into::into).collect(),
         },

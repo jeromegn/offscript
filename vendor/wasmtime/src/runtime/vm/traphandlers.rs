@@ -518,6 +518,7 @@ mod call_thread_state {
         /// reached for host-code destinations and right when
         /// performing the jump for Wasm-code destinations).
         pub(super) unwind: Cell<Option<UnwindReason>>,
+        pub(super) ferroscript_trap: Cell<Option<u32>>,
         #[cfg(all(has_native_signals))]
         pub(super) signal_handler: Option<*const SignalHandler>,
         pub(super) capture_backtrace: bool,
@@ -556,6 +557,7 @@ mod call_thread_state {
         ) -> CallThreadState {
             CallThreadState {
                 unwind: Cell::new(None),
+                ferroscript_trap: Cell::new(None),
                 unwinder: store.unwinder(),
                 #[cfg(all(has_native_signals))]
                 signal_handler: store.signal_handler(),
@@ -717,6 +719,44 @@ where
 }
 
 impl CallThreadState {
+    /// Find only out-of-band-authorized, zero-payload private tag handlers.
+    /// Ordinary Wasm exception handlers never match a language trap.
+    fn ferroscript_handler(&self, pc: usize, fp: usize, trap: wasmtime_environ::Trap) -> Option<Handler> {
+        use wasmtime_environ::Trap::*;
+        let kind = match trap {
+            StackOverflow => 4,
+            MemoryOutOfBounds | HeapMisaligned | TableOutOfBounds | IndirectCallToNull |
+            BadSignature | IntegerOverflow | IntegerDivisionByZero | BadConversionToInteger |
+            UnreachableCodeReached | NullReference | ArrayOutOfBounds | CastFailure => 2,
+            // Interruption/fuel, OOM, internal assertions and future trap kinds
+            // are host termination. An explicit allowlist cannot broaden silently.
+            _ => return None,
+        };
+        let (source, _) = lookup_code(pc)?;
+        use core::sync::atomic::Ordering::Acquire;
+        if !source.ferroscript_trap_source.load(Acquire) { return None; }
+        let entry_fp = unsafe { *self.vm_store_context.get().as_ref().last_wasm_entry_fp.get() };
+        let find = |frame: &wasmtime_unwinder::Frame| {
+            let (code, offset) = lookup_code(frame.pc())?;
+            let tag = code.ferroscript_trap_boundary.load(Acquire);
+            if tag == u32::MAX { return None; }
+            let table = wasmtime_unwinder::ExceptionTable::parse(code.exception_tables()).ok()?;
+            let (frame_offset, handlers) = table.lookup_pc(u32::try_from(offset).ok()?);
+            for handler in handlers {
+                if handler.tag == Some(tag) {
+                    let frame_offset = isize::try_from(frame_offset?).ok()?;
+                    let pc = code.text().as_ptr() as usize + handler.handler_offset as usize;
+                    return Some((pc, frame.fp().wrapping_add_signed(-frame_offset)));
+                }
+            }
+            None
+        };
+        // Same contiguous-Wasm-region walk as EH, with no Rust frames skipped.
+        let handler = unsafe { Handler::find(self.unwinder, find, pc, fp, entry_fp) }?;
+        self.ferroscript_trap.set(Some(kind));
+        Some(handler)
+    }
+
     #[inline]
     fn with(mut self, closure: impl FnOnce(&CallThreadState) -> bool) -> Result<(), UnwindReason> {
         let succeeded = tls::set(&mut self, |me| closure(me));
@@ -858,6 +898,18 @@ impl CallThreadState {
                 let mut has_backtrace = trap.backtrace.is_some();
 
                 if let TrapReason::User(err) = &trap.reason {
+                    if let Some(code) = err.downcast_ref::<wasmtime_environ::Trap>() {
+                        let cx = store.vm_store_context();
+                        let pc = unsafe { *cx.last_wasm_exit_pc.get() };
+                        let fp = unsafe { cx.last_wasm_exit_fp() };
+                        if let Some(catch) = self.ferroscript_handler(pc, fp, *code) {
+                            handler = catch;
+                            payload1 = 0;
+                            payload2 = 0;
+                            drop(unwind);
+                            break 'done;
+                        }
+                    }
                     // If this trap indicates an exception is being thrown, aka
                     // `ThrownException`, and there's a stored exception within the
                     // store to lookup tag information for, then do so here. If
@@ -1011,6 +1063,11 @@ impl CallThreadState {
 
         // If all that passed then this is indeed a wasm trap, so return the
         // `Handler` setup in the original wasm frame.
+        if let wasmtime_environ::CompiledTrap::Normal(t) = trap {
+            if let Some(handler) = self.ferroscript_handler(regs.pc, regs.fp, t) {
+                return TrapTest::Trap(handler);
+            }
+        }
         self.set_jit_trap(regs, faulting_addr, trap);
         let entry_handler = self.entry_trap_handler();
         TrapTest::Trap(entry_handler)
@@ -1460,5 +1517,17 @@ pub(crate) mod tls {
     pub fn with<R>(closure: impl FnOnce(Option<&CallThreadState>) -> R) -> R {
         let p = raw::get();
         unsafe { closure(if p.is_null() { None } else { Some(&*p) }) }
+    }
+}
+
+impl<T> StoreContextMut<'_, T> {
+    /// Consume a trap delivered to a trusted Ferroscript landing pad. Outside
+    /// this store's active Wasm entry returns `None`.
+    pub fn ferroscript_take_language_trap(&mut self) -> Option<u32> {
+        tls::with(|state| {
+            let state = state?;
+            if state.vm_store_context.get() != self.0.vm_store_context_ptr() { return None; }
+            state.ferroscript_trap.take()
+        })
     }
 }

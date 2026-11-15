@@ -46,7 +46,7 @@ impl SharedMemory {
         Self::wrap(
             engine,
             ty,
-            LocalMemory::new(ty, &memory_tunables, boxed, None)?,
+            LocalMemory::new(ty, &memory_tunables, boxed, None, None)?,
         )
     }
 

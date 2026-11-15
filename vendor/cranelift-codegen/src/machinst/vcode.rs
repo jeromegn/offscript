@@ -734,7 +734,7 @@ impl<I: VCodeInst> VCode<I> {
     /// and/or a disassembly, as an `EmitResult`. The `VCode` itself
     /// is consumed by the emission process.
     pub fn emit(
-        mut self,
+        self,
         regalloc: &regalloc2::Output,
         want_disasm: bool,
         flags: &settings::Flags,
@@ -742,6 +742,24 @@ impl<I: VCodeInst> VCode<I> {
     ) -> CodegenResult<EmitResult>
     where
         I: VCodeInst,
+    {
+        let limit=crate::ferroscript_code_limit();
+        if limit==u32::MAX {
+            self.emit_with_limit::<false>(regalloc,want_disasm,flags,ctrl_plane,limit)
+        } else {
+            self.emit_with_limit::<true>(regalloc,want_disasm,flags,ctrl_plane,limit)
+        }
+    }
+
+    fn emit_with_limit<const BOUNDED:bool>(
+        mut self,
+        regalloc: &regalloc2::Output,
+        want_disasm: bool,
+        flags: &settings::Flags,
+        ctrl_plane: &mut ControlPlane,
+        code_limit:u32,
+    ) -> CodegenResult<EmitResult>
+    where I:VCodeInst,
     {
         let _tt = timing::vcode_emit();
         let mut buffer = MachBuffer::new();
@@ -838,12 +856,13 @@ impl<I: VCodeInst> VCode<I> {
             let do_emit = |inst: &I,
                            disasm: &mut String,
                            buffer: &mut MachBuffer<I>,
-                           state: &mut I::State| {
+                           state: &mut I::State| -> CodegenResult<()> {
                 if want_disasm && !inst.is_args() {
                     let mut s = state.clone();
                     writeln!(disasm, "  {}", inst.pretty_print_inst(&mut s)).unwrap();
                 }
                 inst.emit(buffer, &self.emit_info, state);
+                if BOUNDED && buffer.cur_offset()>code_limit {return Err(CodegenError::CodeTooLarge);}
                 // The buffer maintains its deadline invariant per-`MachInst`:
                 // after each instruction, ensure that the worst-case end of
                 // any island the buffer might emit lies before the soonest
@@ -855,6 +874,7 @@ impl<I: VCodeInst> VCode<I> {
                     buffer.emit_island(0, state.ctrl_plane_mut());
                     buffer.bind_label(jump_around, state.ctrl_plane_mut());
                 }
+                Ok(())
             };
 
             // Is this the first block? Emit the prologue directly if so.
@@ -862,7 +882,7 @@ impl<I: VCodeInst> VCode<I> {
                 trace!(" -> entry block");
                 buffer.start_srcloc(Default::default());
                 for inst in &self.abi.gen_prologue() {
-                    do_emit(&inst, &mut disasm, &mut buffer, &mut state);
+                    do_emit(&inst, &mut disasm, &mut buffer, &mut state)?;
                 }
                 buffer.end_srcloc();
             }
@@ -895,7 +915,7 @@ impl<I: VCodeInst> VCode<I> {
                 self.block_order.is_indirect_branch_target(block),
                 is_forward_edge_cfi_enabled,
             ) {
-                do_emit(&block_start, &mut disasm, &mut buffer, &mut state);
+                do_emit(&block_start, &mut disasm, &mut buffer, &mut state)?;
             }
 
             for inst_or_edit in regalloc.block_insts_and_edits(&self, block) {
@@ -1001,7 +1021,7 @@ impl<I: VCodeInst> VCode<I> {
                         if self.insts[iix.index()].is_term() == MachTerminator::Ret {
                             log::trace!("emitting epilogue");
                             for inst in self.abi.gen_epilogue() {
-                                do_emit(&inst, &mut disasm, &mut buffer, &mut state);
+                                do_emit(&inst, &mut disasm, &mut buffer, &mut state)?;
                             }
                         } else {
                             // Update the operands for this inst using the
@@ -1034,7 +1054,7 @@ impl<I: VCodeInst> VCode<I> {
                                 &mut disasm,
                                 &mut buffer,
                                 &mut state,
-                            );
+                            )?;
 
                             if debug_tag_pos == MachDebugTagPos::Post {
                                 place_debug_tags(&self, debug_tag_pos, &mut buffer);
@@ -1062,21 +1082,21 @@ impl<I: VCodeInst> VCode<I> {
                                 debug_assert_eq!(from.class(), to.class());
                                 let ty = I::canonical_type_for_rc(from.class());
                                 let mv = I::gen_move(to_rreg, from_rreg, ty);
-                                do_emit(&mv, &mut disasm, &mut buffer, &mut state);
+                                do_emit(&mv, &mut disasm, &mut buffer, &mut state)?;
                             }
                             (Some(from), None) => {
                                 // Spill from register to spillslot.
                                 let to = to.as_stack().unwrap();
                                 let from_rreg = RealReg::from(from);
                                 let spill = self.abi.gen_spill(to, from_rreg);
-                                do_emit(&spill, &mut disasm, &mut buffer, &mut state);
+                                do_emit(&spill, &mut disasm, &mut buffer, &mut state)?;
                             }
                             (None, Some(to)) => {
                                 // Load from spillslot to register.
                                 let from = from.as_stack().unwrap();
                                 let to_rreg = Writable::from_reg(RealReg::from(to));
                                 let reload = self.abi.gen_reload(to_rreg, from);
-                                do_emit(&reload, &mut disasm, &mut buffer, &mut state);
+                                do_emit(&reload, &mut disasm, &mut buffer, &mut state)?;
                             }
                             (None, None) => {
                                 panic!("regalloc2 should have eliminated stack-to-stack moves!");
@@ -1164,8 +1184,10 @@ impl<I: VCodeInst> VCode<I> {
         // Store metadata about frame layout in the MachBuffer.
         buffer.set_frame_layout(self.abi.frame_slot_metadata());
 
+        let buffer=buffer.finish(&self.constants, ctrl_plane);
+        if BOUNDED && buffer.data().len()>code_limit as usize {return Err(CodegenError::CodeTooLarge);}
         Ok(EmitResult {
-            buffer: buffer.finish(&self.constants, ctrl_plane),
+            buffer,
             bb_offsets,
             bb_edges,
             disasm: if want_disasm { Some(disasm) } else { None },

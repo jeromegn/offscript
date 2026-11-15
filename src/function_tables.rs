@@ -390,6 +390,7 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, us
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
+            growable: false,
             signature: SIGNATURE.into(),
             functions: table,
         },

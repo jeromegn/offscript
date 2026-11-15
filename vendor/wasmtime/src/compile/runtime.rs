@@ -124,17 +124,24 @@ impl<'a> CodeBuilder<'a> {
         );
 
         let custom_alignment = self.custom_alignment();
+        if let Some(limit)=self.code_limit {
+            let wasm=self.get_wasm()?;
+            let dwarf=self.get_dwarf_package();
+            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit))?;
+            let code=publish_mmap(self.engine,mmap.0)?;
+            return Module::from_parts(self.engine,code,info);
+        }
         // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
         // function, which cannot capture it.
         let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
                 assert!(unsafe_intrinsics_import.is_none());
-                super::build_module_artifacts(engine, wasm, dwarf, state, true)
+                super::build_module_artifacts(engine, wasm, dwarf, state, true, None)
             }
         } else {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
                 assert!(unsafe_intrinsics_import.is_none());
-                super::build_module_artifacts(engine, wasm, dwarf, state, false)
+                super::build_module_artifacts(engine, wasm, dwarf, state, false, None)
             }
         };
         let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;

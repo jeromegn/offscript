@@ -75,6 +75,7 @@
 //! they should be merged together.
 
 use crate::Engine;
+use crate::runtime::ferroscript_quota::ResourceCharge;
 use crate::prelude::*;
 use crate::runtime::store::StoreResourceLimiter;
 use crate::runtime::vm::vmcontext::VMMemoryDefinition;
@@ -237,6 +238,10 @@ pub enum Memory {
 }
 
 impl Memory {
+    pub fn ferroscript_growth_generation(&self) -> u64 {
+        match self { Self::Local(m) => m.ferroscript_growth_generation, Self::Shared(_) => 0 }
+    }
+
     /// Create a new dynamic (movable) memory instance for the specified plan.
     pub async fn new_dynamic(
         ty: &wasmtime_environ::Memory,
@@ -249,9 +254,10 @@ impl Memory {
         let (minimum, maximum) = Self::limit_new(ty, limiter).await?;
         let tunables = engine.tunables();
         let memory_tunables = MemoryTunables::new(tunables, kind);
+        let quota = ResourceCharge::allocate(0,minimum)?;
         let allocation = creator.new_memory(ty, &memory_tunables, minimum, maximum)?;
 
-        let memory = LocalMemory::new(ty, &memory_tunables, allocation, memory_image)?;
+        let memory = LocalMemory::new(ty, &memory_tunables, allocation, memory_image, quota)?;
         Ok(if ty.shared {
             Memory::Shared(SharedMemory::wrap(engine, ty, memory)?)
         } else {
@@ -270,6 +276,7 @@ impl Memory {
         limiter: Option<&mut StoreResourceLimiter<'_>>,
     ) -> Result<Self> {
         let (minimum, maximum) = Self::limit_new(ty, limiter).await?;
+        let quota = ResourceCharge::allocate(0,minimum)?;
         let pooled_memory = StaticMemory::new(base, base_capacity, minimum, maximum)?;
         let allocation = try_new::<Box<_>>(pooled_memory)?;
 
@@ -277,7 +284,7 @@ impl Memory {
         // `LocalMemory` structure created, notably we already have
         // `memory_image` and regardless of configuration settings this memory
         // can't move its base pointer since it's a fixed allocation.
-        let mut memory = LocalMemory::new(ty, memory_tunables, allocation, None)?;
+        let mut memory = LocalMemory::new(ty, memory_tunables, allocation, None, quota)?;
         assert!(memory.memory_image.is_none());
         memory.memory_image = Some(memory_image);
         memory.memory_may_move = false;
@@ -623,6 +630,9 @@ impl Memory {
 /// the implementation basis for a `SharedMemory` behind an `RwLock` for
 /// example.
 pub struct LocalMemory {
+    // Includes successful grow(0), whose byte length cannot reveal a change.
+    ferroscript_growth_generation: u64,
+    ferroscript_quota: Option<ResourceCharge>,
     /// Ferroscript: registered file ranges mapped into this memory. Declared
     /// first so it is dropped (unregistered) before `alloc` unmaps them.
     ferroscript_file_ranges: FerroscriptFileRanges,
@@ -647,6 +657,7 @@ impl LocalMemory {
         memory_tunables: &MemoryTunables<'_>,
         alloc: Box<dyn RuntimeLinearMemory>,
         memory_image: Option<&Arc<MemoryImage>>,
+        quota: Option<ResourceCharge>,
     ) -> Result<LocalMemory> {
         // If a memory image was specified, try to create the MemoryImageSlot on
         // top of our mmap.
@@ -681,6 +692,8 @@ impl LocalMemory {
             None => None,
         };
         Ok(LocalMemory {
+            ferroscript_growth_generation: 0,
+            ferroscript_quota: quota,
             ferroscript_file_ranges: FerroscriptFileRanges::default(),
             ferroscript_pooled: false,
             ty: *ty,
@@ -711,6 +724,8 @@ impl LocalMemory {
 
         // Wasm spec: when growing by 0 pages, always return the current size.
         if delta_pages == 0 {
+            self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
+            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
             return Ok(Some((old_byte_size, old_byte_size)));
         }
 
@@ -755,6 +770,11 @@ impl LocalMemory {
                 return Ok(None);
             }
         }
+
+        let growth = match &self.ferroscript_quota {
+            Some(quota) => match quota.grow(new_byte_size) {Ok(g)=>Some(g),Err(_)=>return Ok(None)},
+            None=>None,
+        };
 
         // Save the original base pointer to assert the invariant that growth up
         // to the byte capacity never relocates the base pointer.
@@ -815,6 +835,9 @@ impl LocalMemory {
                     self.ferroscript_file_ranges = FerroscriptFileRanges::default();
                 }
 
+                if let Some(growth)=growth {self.ferroscript_quota.as_mut().unwrap().commit(growth);}
+                self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
+            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
                 Ok(Some((old_byte_size, new_byte_size)))
             }
             Err(e) => {

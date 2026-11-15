@@ -31,6 +31,27 @@ pub type FxHashMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 /// Type alias for a hash set that uses the Fx hashing algorithm.
 pub type FxHashSet<V> = HashSet<V, rustc_hash::FxBuildHasher>;
 
+// A bounded compilation installs this per-worker, then restores it even on
+// unwinding. Ordinary compilations keep the sentinel and pay one cached check
+// in machine emission, with no TLS access per instruction.
+#[cfg(feature = "std")]
+std::thread_local! { static FERROSCRIPT_CODE_LIMIT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) }; }
+
+/// Run a compiler task with a machine-code size ceiling for each function.
+/// This is thread-local, nestable, and restored if the task unwinds.
+#[cfg(feature = "std")]
+pub fn ferroscript_with_code_limit<R>(limit: u32, task: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {fn drop(&mut self) {FERROSCRIPT_CODE_LIMIT.with(|s|s.set(self.0));}}
+    let _restore=Restore(FERROSCRIPT_CODE_LIMIT.with(|s|s.replace(limit)));
+    task()
+}
+
+pub(crate) fn ferroscript_code_limit() -> u32 {
+    #[cfg(feature = "std")] {FERROSCRIPT_CODE_LIMIT.with(|s|s.get())}
+    #[cfg(not(feature = "std"))] {u32::MAX}
+}
+
 pub use crate::context::Context;
 pub use crate::value_label::{LabelValueLoc, ValueLabelsRanges, ValueLocRange};
 pub use crate::verifier::verify_function;

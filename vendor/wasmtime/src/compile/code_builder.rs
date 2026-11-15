@@ -50,6 +50,7 @@ pub struct CodeBuilder<'a> {
 
     /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
     pub(super) quick: bool,
+    pub(super) code_limit: Option<(usize,usize)>,
 
     /// A map from import name to the Wasm bytes of the associated compile-time
     /// builtin and its file path, if any.
@@ -83,6 +84,7 @@ impl<'a> CodeBuilder<'a> {
             dwarf_package_path: None,
             unsafe_intrinsics_import: None,
             quick: false,
+            code_limit:None,
             #[cfg(feature = "compile-time-builtins")]
             compile_time_builtins: HashMap::default(),
         }
@@ -95,6 +97,14 @@ impl<'a> CodeBuilder<'a> {
     pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
         self.quick = quick;
         self
+    }
+
+    /// Bound native text produced by `compile_module`, including trampolines.
+    /// Bounded compilation bypasses disk caches and module-wide inlining.
+    /// Unsupported compiler backends fail closed. The per-function ceiling is
+    /// checked during emission; the total is checked before publishing code.
+    pub fn ferroscript_code_limit(&mut self, per_function:usize, total:usize)->&mut Self {
+        self.code_limit=Some((per_function,total));self
     }
 
     /// Configures the WebAssembly binary that is being compiled.
@@ -830,6 +840,7 @@ impl<'a> CodeBuilder<'a> {
             dwarf_package.as_deref(),
             &(),
             self.quick,
+            self.code_limit,
         )?;
         Ok(v)
     }

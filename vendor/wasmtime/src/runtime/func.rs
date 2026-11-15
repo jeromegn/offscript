@@ -2015,6 +2015,10 @@ pub struct Caller<'a, T: 'static> {
 }
 
 impl<T> Caller<'_, T> {
+    /// Ferroscript: the instance that directly called this host function.
+    /// The returned handle belongs to this caller's store.
+    pub fn ferroscript_instance(&self) -> Instance { self.caller }
+
     fn sub_caller(&mut self) -> Caller<'_, T> {
         Caller {
             store: self.store.as_context_mut(),

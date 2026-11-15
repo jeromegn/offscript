@@ -262,6 +262,9 @@ pub struct CompiledFunctionBody {
 ///           +--------+
 /// ```
 pub trait Compiler: Send + Sync {
+    /// Whether this backend enforces Ferroscript's per-function emission limit.
+    fn supports_ferroscript_code_limits(&self) -> bool { false }
+
     /// Whether this backend honors bounded non-collecting effects, including
     /// omitting entry epoch checks in those helpers. Unpatched backends must
     /// never advertise the effect on their exported functions.

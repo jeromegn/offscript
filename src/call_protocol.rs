@@ -341,6 +341,12 @@ fn enters_code(name: &str) -> bool {
         || name.starts_with("$External")
         || name == "$fs_dynamic_compile_type"
         || name == "$fs_throw_type"
+        // Author Wasm has no access to the runtime's protocol globals.
+        // Its JS imports, and every service coercion/re-entry, use the JS
+        // call frontends, which establish and restore the callee's context.
+        || name == "$fs_web_asm_ii_i_type"
+        || name == "$fs_web_wasm_iii_i_type"
+        || name == "$fs_web_asm_service_type"
         || name == RECEIVER_TYPE
         || name == DEPTH_TYPE)
 }
@@ -1847,7 +1853,14 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
     let result = function.results.first().cloned();
     let mut body = function.body.borrow().clone();
     if let Some(ty) = &result {
-        function.add_local_exact("$fs_entry_result", ty.clone());
+        // Native facade entries return non-null GC arrays/exceptions. An EH
+        // join does not preserve definite initialization of a non-defaultable
+        // local, even when each handler rethrows. Default the private spill
+        // slot to null and refine it only on the normal return edge.
+        let ty=if function.name.starts_with("fs_web_asm_") {
+            match ty {tarnik_ast::WasmType::Ref(name,tarnik_ast::Nullable::False)=>tarnik_ast::WasmType::Ref(name.clone(),tarnik_ast::Nullable::True),ty=>ty.clone()}
+        } else {ty.clone()};
+        function.add_local_exact("$fs_entry_result", ty);
         body.push(W::local_set("$fs_entry_result"));
     }
     function.add_local_exact("$fs_entry_exception", tarnik_ast::WasmType::Anyref);
@@ -1868,6 +1881,7 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
     )];
     if result.is_some() {
         wrapped.push(W::local_get("$fs_entry_result"));
+        if function.name.starts_with("fs_web_asm_")&&matches!(result,Some(tarnik_ast::WasmType::Ref(_,tarnik_ast::Nullable::False))) {wrapped.push(W::RefAsNonNull);}
     }
     function.set_body(wrapped);
 }

@@ -465,6 +465,8 @@ fn start_scripts_options(
     let _lowering = crate::timings::phase("lower");
     translator.prelude = true;
     for (index, mut script) in scripts.into_iter().enumerate() {
+        // Keep caller source indices/hints stable while omitting the optional
+        // prelude and all its native kernels from provably unrelated programs.
         if index == temporal_index {
             for prelude in &mut late_preludes { prelude.translate(&mut translator, &arena)?; }
             // The program's own scripts follow the preludes.
@@ -521,6 +523,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: crate::WebLinking::Names,
+        web_assembly: None,
             optimize_bindings: false,
             optimize_numbers: false,
             optimize_additions: false,
@@ -882,9 +885,10 @@ fn finish_partition(
     // which the host fills: declared by the module that owns the accessor
     // calls, a runtime or a whole program (units call the runtime's).
     if module.get_function(&jawsm::wasm::EXTERNAL_TABLE_USER[1..]).is_some() {
+        let growable = module.get_function("fs_web_asm_host").is_some() || module.globals.contains_key("$fs_web_lazy_configured");
         module.function_tables.insert(
             jawsm::wasm::EXTERNAL_TABLE.into(),
-            tarnik_ast::StaticFunctionTable { signature: "func".into(), functions: Vec::new() },
+            tarnik_ast::StaticFunctionTable { growable, signature: "func".into(), functions: Vec::new() },
         );
     }
     let call_argument_stats = (options.optimize_call_arguments

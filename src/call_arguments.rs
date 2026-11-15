@@ -574,7 +574,9 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         // adapter that adds another call frame, unless each passes at most
         // four plain arguments: the scalar body then calls itself
         // (`scalar_self_calls`).
-        if contains_self_return_call(&function.body.borrow(), name)
+        // This hidden getter runs once per realm. Keep one generic entry
+        // instead of generating scalar bodies/wrappers for an unused group.
+        if name.trim_start_matches('$')=="fs_web_lazy_materialize" || contains_self_return_call(&function.body.borrow(), name)
             && !scalar_self_calls(&mut function.body.borrow_mut().clone(), name, None)
         {
             return Ok((
@@ -724,6 +726,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         module.function_tables.insert(
             TABLE.into(),
             StaticFunctionTable {
+                growable: false,
                 signature: SIGNATURE.into(),
                 functions: table.into_iter().map(Into::into).collect(),
             },
@@ -775,6 +778,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
+            growable: false,
             signature: SIGNATURE.into(),
             functions: table.into_iter().map(Into::into).collect(),
         },

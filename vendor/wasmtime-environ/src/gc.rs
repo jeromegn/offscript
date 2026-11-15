@@ -221,7 +221,14 @@ fn common_exn_layout(
     assert!(header_align >= 8);
     let header_size = header_size + 2 * u32::try_from(core::mem::size_of::<u32>()).unwrap();
 
-    let (size, align, fields) = common_struct_or_exn_layout(&ty.fields, header_size, header_align)?;
+    let (mut size, mut align, mut fields) = common_struct_or_exn_layout(&ty.fields, header_size, header_align)?;
+    // Ferroscript: a private, traced identity edge. It is outside the Wasm
+    // payload and cannot be read by author code. Cycles between an exception
+    // and its JS wrapper remain ordinary collectible GC cycles.
+    let offset = field(&mut size, &mut align, 4);
+    fields.push(GcStructLayoutField { offset, is_gc_ref: true })?;
+    let final_align=align;
+    align_up(&mut size,&mut align,final_align);
 
     Ok(GcStructLayout {
         size,
@@ -410,7 +417,8 @@ pub struct GcStructLayout {
     pub align: u32,
 
     /// The fields of this struct. The `i`th entry contains information about
-    /// the `i`th struct field's layout.
+    /// the `i`th struct field's layout. Exceptions append one private traced
+    /// wrapper-identity field after the public Wasm payload fields.
     pub fields: TryVec<GcStructLayoutField>,
 
     /// Whether this is an exception object layout.

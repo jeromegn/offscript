@@ -195,6 +195,8 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     }
     crate::web_global::configure(module, options, variant, compact)?;
     crate::web_fetch::configure(module, options, variant, compact)?;
+    crate::web_assembly::configure(module, options, variant, compact)?;
+    crate::web_assembly::finish_clone_hook(module);
     // The low-level whole-module backend can omit javascript::install; it
     // still uses the same clock contract. Shared runtimes already import it.
     if variant.is_none() && module.get_function("fs_web_evt_host_now").is_some()

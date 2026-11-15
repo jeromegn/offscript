@@ -1374,9 +1374,11 @@ impl fmt::Display for TypeDefinition {
     }
 }
 
-/// A fixed, fully initialized table of functions with one concrete signature.
+/// An initialized table of functions with one concrete signature.
 #[derive(Debug, Clone)]
 pub struct StaticFunctionTable {
+    /// Allow growth even when the owning module otherwise fixes its tables.
+    pub growable: bool,
     pub signature: Name,
     pub functions: Vec<Name>,
 }
@@ -2180,7 +2182,7 @@ impl fmt::Display for WatModule {
 
         for (name, table) in &self.function_tables {
             let count = table.functions.len();
-            if self.growable_tables {
+            if self.growable_tables || table.growable {
                 writeln!(f, "  (table {name} {count} (ref null {}))", table.signature)?;
             } else {
                 writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature)?;

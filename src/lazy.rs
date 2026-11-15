@@ -2665,6 +2665,7 @@ mod tests {
         for feedback in [false, true] {
             let mut module = WatModule::new();
             module.function_tables.insert("$fs_scalar_code_table".into(), StaticFunctionTable {
+                growable: false,
                 signature: "$fs_scalar_signature".into(),
                 functions: vec!["$scalar_body".into(), "$fs_scalar_fallback".into()],
             });

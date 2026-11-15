@@ -22,6 +22,9 @@ use wasmtime_unwinder::ExceptionTable;
 /// executable permissions of the contained JIT code as necessary.
 pub struct CodeMemory {
     mmap: MmapVec,
+    // Host-only permissions, never serialized or read from Wasm metadata.
+    pub(crate) ferroscript_trap_source: core::sync::atomic::AtomicBool,
+    pub(crate) ferroscript_trap_boundary: core::sync::atomic::AtomicU32,
     #[cfg(has_host_compiler_backend)]
     unwind_registration: Option<crate::runtime::vm::UnwindRegistration>,
     #[cfg(feature = "debug-builtins")]
@@ -268,6 +271,8 @@ impl CodeMemory {
             debug_registration: None,
             published: false,
             registered: false,
+            ferroscript_trap_source: core::sync::atomic::AtomicBool::new(false),
+            ferroscript_trap_boundary: core::sync::atomic::AtomicU32::new(u32::MAX),
             enable_branch_protection: enable_branch_protection
                 .ok_or_else(|| format_err!("missing `{}` section", obj::ELF_WASM_BTI))?,
             needs_executable,
@@ -665,7 +670,11 @@ impl CodeMemory {
     #[cfg(feature = "debug")]
     pub(crate) fn deep_clone(self: &Arc<Self>, engine: &Engine) -> Result<CodeMemory> {
         let mmap = self.mmap.deep_clone()?;
-        Self::new(engine, mmap)
+        let copy = Self::new(engine, mmap)?;
+        use core::sync::atomic::Ordering::Relaxed;
+        copy.ferroscript_trap_source.store(self.ferroscript_trap_source.load(Relaxed), Relaxed);
+        copy.ferroscript_trap_boundary.store(self.ferroscript_trap_boundary.load(Relaxed), Relaxed);
+        Ok(copy)
     }
 
     /// Obtain a frame-table parser on this module's frame state slot

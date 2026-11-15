@@ -155,11 +155,20 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
+            growable: false,
             signature: "func".into(),
             functions: trampolines,
         },
     );
     module.add_export(TABLE_EXPORT, "table", TABLE);
+    request_loader(module);
+
+    Ok(())
+}
+
+/// Share the existing numeric loader with lazy native platform services.
+pub(crate) fn request_loader(module:&mut WatModule) {
+    if module.imports.iter().any(|(_,_,ty)| matches!(ty,T::Func {name:Some(name),..} if name.as_str()==LOAD)) {return;}
     module.add_import(
         LOAD_MODULE,
         LOAD_NAME,
@@ -171,7 +180,6 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             }),
         },
     );
-    Ok(())
 }
 
 /// Compiled engine modules, per Wasmtime engine and engine index. A process
@@ -303,6 +311,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         LOAD_MODULE,
         LOAD_NAME,
         |mut caller: wasmtime::Caller<'_, T>, index: i32| -> wasmtime::Result<i32> {
+            if index<0 {return crate::web_assembly::engine_bootstrap(caller,index);}
             load(&mut caller, index).map_err(|error| wasmtime::Error::msg(format!("{error:#}")))
         },
     )?;

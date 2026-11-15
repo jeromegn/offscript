@@ -525,7 +525,10 @@ pub fn generate_module() -> WatModule {
             strict: mut i32,
             // The byte address of a source-defined function's descriptor
             // (fs_function_with_site, function_source.rs), when bit 4 of
-            // `strict` is set; 0 otherwise. The field fits in the object's
+            // `strict` is set. With that bit clear, engine-private native
+            // functions may use it for dispatch metadata (negative Wasm fast
+            // adapter slots; positive hidden lazy-property keys).
+            // The field fits in the object's
             // 8-byte alignment: a Function stays 48 bytes.
             source: mut i32,
         }
@@ -37414,6 +37417,8 @@ pub fn generate_module() -> WatModule {
             return call_function(getter, receiver, create_arguments_0(), null);
         }
 
+        fn fs_web_lazy_materialize(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {return null;}
+
         fn get_value_of_property(property_arg: anyref, target: anyref) -> anyref {
             if ref_test!(property_arg, Property) {
                 let property: Property = property_arg as Property;
@@ -52613,6 +52618,1065 @@ pub fn generate_module() -> WatModule {
 
         // Fetch native membrane: no byte conversion or mutable intrinsic lookup
         // occurs in the prelude. All records and hook roots are per realm.
+        fn fs_web_asm_patch_fs_freeze_descriptor(property: Property) -> Property {
+            if fs_is_frozen_descriptor(property) { return property; }
+            let flags: i32 = property.flags & -5;
+            if !ref_test!(property.value, AccessorMethod) {flags = flags & -2;}
+            else {if property.flags & 64 != 0 {fs_call_getter((property.value as AccessorMethod).get as Function,global_this);return fs_freeze_descriptor(property);}}
+            // Descriptors can be shared by internal property-map operations.
+            // Replace rather than mutate a possibly shared record.
+            return Property { value: property.value, flags: flags, key: property.key };
+        }
+        fn fs_web_asm_patch_fs_seal_descriptor(property: Property) -> Property {
+            if property.flags & 64 != 0 {fs_call_getter((property.value as AccessorMethod).get as Function,global_this);}
+            if property.flags & PROPERTY_CONFIGURABLE == 0 { return property; }
+            return Property { value: property.value, flags: property.flags & -5, key: property.key };
+        }
+        fn fs_web_asm_patch_fs_descriptor_object(value: anyref, flags: i32) -> Object {
+            let accessor:i32=ref_test!(value,AccessorMethod);
+            if accessor {if flags & 64 != 0 {let data_flags:i32=5|(flags&2);if flags&128!=0 {data_flags=4|(flags&2);}return fs_descriptor_object(fs_call_getter((value as AccessorMethod).get as Function,global_this),data_flags);}}
+            let result: Object = create_object();
+            if accessor {
+                fs_define_literal_named(result, data!("get"), (value as AccessorMethod).get);
+                fs_define_literal_named(result, data!("set"), (value as AccessorMethod).set);
+            } else {
+                fs_define_literal_named(result, data!("value"), value);
+                fs_define_literal_named(result, data!("writable"), new_boolean((flags & PROPERTY_WRITABLE) != 0));
+            }
+            fs_define_literal_named(result, data!("enumerable"), new_boolean((flags & PROPERTY_ENUMERABLE) != 0));
+            fs_define_literal_named(result, data!("configurable"), new_boolean((flags & PROPERTY_CONFIGURABLE) != 0));
+            return result;
+        }
+        fn fs_web_asm_patch_fs_apply_property_descriptor(
+            target: anyref, key: anyref,
+            has_enumerable: i32, enumerable: i32,
+            has_configurable: i32, configurable: i32,
+            has_value: i32, value: anyref,
+            has_writable: i32, writable: i32,
+            has_get: i32, getter: anyref,
+            has_set: i32, setter: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(target), null) {
+                let flags: i32 = 0;
+                if has_enumerable { flags = flags | 1; if enumerable { flags = flags | 2; } }
+                if has_configurable { flags = flags | 4; if configurable { flags = flags | 8; } }
+                if has_value { flags = flags | 16; }
+                if has_writable { flags = flags | 32; if writable { flags = flags | 64; } }
+                if has_get { flags = flags | 128; }
+                if has_set { flags = flags | 256; }
+                return fs_proxy_define_property(target, key, FSSavedDescriptor { flags: flags, value: value, getter: getter, setter: setter });
+            }
+            let is_accessor: i32 = has_get || has_set;
+            let is_data: i32 = has_value || has_writable;
+            if is_accessor && is_data { fs_invalid_descriptor(); }
+            // An indexed property defined on Array.prototype or Object.prototype can be an
+            // inherited setter or read-only element; the dense-hole fast paths must see it.
+            if ref_test!(key, String) {
+                let key_text: String = key as String;
+                let key_offset: i32 = get_data_offset_str(key_text);
+                if key_offset == 0 { current_string_lookup = key_text; }
+                fs_invalidate_array_indexed_prototype(target, key_offset);
+            }
+            if ref_test!(target, Object) && ref_test!(key, String) {
+                let intrinsic: Nullable<Property> = fs_string_exotic_property(target as Object, key as String);
+                if !ref_test!(intrinsic, null) {
+                    let own: Property = intrinsic as Property;
+                    if is_accessor || (has_configurable && configurable) || (has_writable && writable) { return 0; }
+                    if has_enumerable && enumerable != ((own.flags & PROPERTY_ENUMERABLE) != 0) { return 0; }
+                    if has_value && !fs_same_value(value, own.value) { return 0; }
+                    return 1;
+                }
+            }
+
+            if fs_is_uint8array(target) && ref_test!(key, String) {
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index != (-1 as i64) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                    if !fs_uint8array_valid_index(view, index) { return 0; }
+                    if is_accessor || (has_configurable && !configurable) || (has_enumerable && !enumerable) || (has_writable && !writable) { return 0; }
+                    if has_value { fs_uint8array_set_index(view, index as f64, value); }
+                    return 1;
+                }
+            }
+
+            if ref_test!(target, Array) && ref_test!(key, String) {
+                if get_data_offset_str(key as String) == data!("length") {
+                    let array: Array = target as Array;
+                    let new_length: i32 = array.length;
+                    // ArraySetLength performs both numeric conversions before
+                    // inspecting the current, potentially mutated descriptor.
+                    if has_value { new_length = fs_array_checked_length(value); }
+                    if is_accessor || (has_configurable && configurable) || (has_enumerable && enumerable) { return 0; }
+                    if (array.length_writable & 1) == 0 {
+                        if has_writable && writable { return 0; }
+                        if has_value && new_length != array.length { return 0; }
+                    }
+                    let resized: i32 = 1;
+                    if has_value && new_length != array.length { resized = fs_array_resize(array, new_length); }
+                    if has_writable && !writable { array.length_writable = array.length_writable & -2; }
+                    if !resized { return 0; }
+                    return 1;
+                }
+                let array: Array = target as Array;
+                if (array.length_writable & 1) == 0 {
+                    let index: i64 = fs_array_index_key(key as String);
+                    if index >= (array.length as i64) { return 0; }
+                }
+            }
+
+            let existing: Nullable<Property>;
+            if ref_test!(key, Symbol) { existing = get_own_property_sym(target, key as Symbol); }
+            else { existing = get_own_property_str(target, key); }
+            // Dense array elements have the ordinary default data descriptor;
+            // synthesize it only when reflection actually asks for it.
+            if ref_test!(existing, null) && ref_test!(target, Array) && ref_test!(key, String) {
+                let array: Array = target as Array;
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    if is_array_element_available(array, index as i32) {
+                        let data: AnyrefArray = fs_array_cells(array);
+                        existing = create_property(data[index as i32]);
+                    }
+                }
+            }
+            if ref_test!(existing, null) && !fs_is_extensible(target) { return 0; }
+            let flags: i32 = 0;
+            let result_value: anyref = null;
+            let was_accessor: i32 = 0;
+            if !ref_test!(existing, null) {
+                let old: Property = existing as Property;
+                flags = old.flags;
+                result_value = old.value;
+                was_accessor = ref_test!(old.value, AccessorMethod);
+                if was_accessor {if flags & 64 != 0 {result_value=fs_call_getter((old.value as AccessorMethod).get as Function,target);flags=old.flags;was_accessor=0;}}
+                if flags & PROPERTY_CONFIGURABLE == 0 {
+                    if has_configurable && configurable { return 0; }
+                    if has_enumerable && enumerable != ((flags & PROPERTY_ENUMERABLE) != 0) { return 0; }
+                    if (is_accessor && !was_accessor) || (is_data && was_accessor) { return 0; }
+                    if was_accessor {
+                        let old_accessor: AccessorMethod = old.value as AccessorMethod;
+                        if has_get && !fs_same_value(getter, old_accessor.get) { return 0; }
+                        if has_set && !fs_same_value(setter, old_accessor.set) { return 0; }
+                    } else if flags & PROPERTY_WRITABLE == 0 {
+                        if has_writable && writable { return 0; }
+                        if has_value && !fs_same_value(value, old.value) { return 0; }
+                    }
+                }
+            }
+            if has_enumerable {
+                flags = flags & 253;
+                if enumerable { flags = flags | PROPERTY_ENUMERABLE; }
+            }
+            if has_configurable {
+                flags = flags & 251;
+                if configurable { flags = flags | PROPERTY_CONFIGURABLE; }
+            }
+            if is_accessor || (was_accessor && !is_data) {
+                let get_fn: Nullable<Function> = null;
+                let set_fn: Nullable<Function> = null;
+                if was_accessor {
+                    get_fn = (result_value as AccessorMethod).get;
+                    set_fn = (result_value as AccessorMethod).set;
+                }
+                if has_get { if ref_test!(getter, Function) { get_fn = getter as Function; } else { get_fn = null; } }
+                if has_set { if ref_test!(setter, Function) { set_fn = setter as Function; } else { set_fn = null; } }
+                flags = (flags & 254) | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+                result_value = AccessorMethod { get: get_fn, set: set_fn };
+            } else {
+                if was_accessor { result_value = null; flags = flags & 230; }
+                if has_value { result_value = value; }
+                if has_writable {
+                    flags = flags & 254;
+                    if writable { flags = flags | PROPERTY_WRITABLE; }
+                }
+            }
+            let property: Property = Property { value: result_value, flags: flags, key: 0 };
+            if ref_test!(target, Array) && ref_test!(key, String) {
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    let array: Array = target as Array;
+                    if index >= (array.length as i64) { array_set_length(array, (index as i32) + 1); }
+                    // An exceptional descriptor lives in the map. A hole in
+                    // dense storage prevents the fast path from bypassing it.
+                    let data: AnyrefArray = fs_array_cells(array);
+                    let hole: i31ref = 3 as i31ref;
+                    data[index as i32] = hole;
+                }
+            }
+            if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
+            else {
+                if ref_test!(target, ArgumentsObject) {
+                    let args: ArgumentsObject = target as ArgumentsObject;
+                    let key_string: String = key as String;
+                    let key_offset: i32 = get_data_offset_str(key_string);
+                    if key_offset == 0 { current_string_lookup = key_string; }
+                    let args_mapping_index: i32 = fs_arguments_index_from_name(args, key_offset);
+                    if args_mapping_index >= 0 {
+                        if !is_accessor && has_value { fs_arguments_sync_mapped_index(args, args_mapping_index, value); }
+                        if is_accessor || (has_writable && !writable) {
+                            fs_arguments_unmap_index(args, args_mapping_index);
+                        }
+                    }
+                }
+                set_property_str(target, key, property);
+            }
+            return 1;
+        }
+        fn fs_web_asm_patch_fs_object_lookup_legacy_accessor(this: anyref, key_argument: anyref, is_getter: i32) -> anyref {
+            let object: anyref = ToObject(this);
+            let key: anyref = ToPropertyKey(key_argument);
+            let current: anyref = object;
+            while !ref_test!(current, null) {
+                // Proxy [[GetOwnProperty]] is observable here and can throw.
+                // The ordinary property-map helpers below deliberately bypass
+                // proxies, so route only proxy receivers through the internal
+                // descriptor operation before continuing the prototype walk.
+                if !ref_test!(fs_proxy_record(current), null) {
+                    let descriptor: anyref = fs_proxy_get_own_property_descriptor(current, key);
+                    if !is_null_or_undefined(descriptor) {
+                        let accessor_property: Nullable<Property> = null;
+                        if is_getter { accessor_property = get_own_property(descriptor, data!("get")); }
+                        else { accessor_property = get_own_property(descriptor, data!("set")); }
+                        // Descriptor records have internal [[Get]]/[[Set]]
+                        // fields. The materialized descriptor object represents
+                        // them as own data properties; a missing own field must
+                        // stay undefined even if Object.prototype.get/set is
+                        // polluted with an accessor.
+                        if ref_test!(accessor_property, null) { return null; }
+                        return (accessor_property as Property).value;
+                    }
+                    current = get_own_prototype(current);
+                } else {
+                    let property: Nullable<Property> = null;
+                    if ref_test!(key, Symbol) { property = get_own_property_sym(current, key as Symbol); }
+                    else { property = get_own_property_str(current, key); }
+                    if !ref_test!(property, null) {
+                        let entry: Property = property as Property;
+                        if entry.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER) != 0 &&
+                            ref_test!(entry.value, AccessorMethod) {
+                            if entry.flags & 64 != 0 {fs_call_getter((entry.value as AccessorMethod).get as Function,current);return null;}
+                            let accessor: AccessorMethod = entry.value as AccessorMethod;
+                            if is_getter { return accessor.get; }
+                            return accessor.set;
+                        }
+                        return null;
+                    }
+                    // Dense array elements and binary/string exotic indices are
+                    // not stored in the property map, but still shadow ancestors.
+                    if fs_has_own_key(current, key) { return null; }
+                    if ref_test!(current, Array) { current = (current as Array).own_prototype; }
+                    else { current = get_own_prototype(current); }
+                }
+            }
+            return null;
+        }
+        fn fs_web_asm_patch_fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
+            let lookup: Nullable<String> = current_string_lookup;
+            let current: anyref = get_own_prototype(target);
+            let inherited: Nullable<Property> = null;
+            while !ref_test!(current, null) {
+                // Ordinary Objects need only their own map. A compact map holds
+                // only writable data properties, which allow the assignment.
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    if fs_plain_object_value(object.value) {
+                        let map: PropertyMap = object;
+                        if !ref_test!(map.shape, null) {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 {
+                                if !ref_test!((map.shape as PropertyShape).attributes, null) {
+                                    if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { inherited = propertymap_peek(map, name); }
+                                }
+                                break;
+                            }
+                        } else {
+                            inherited = propertymap_get(map, name);
+                            if !ref_test!(inherited, null) { break; }
+                        }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                }
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(proxy, null) {
+                    let key: anyref = null;
+                    if name == 0 { key = lookup; }
+                    else { key = offset_to_string(name); }
+                    if !fs_proxy_set_with_record(proxy as ProxyRecord, key, value, target) {
+                        fs_assignment_rejected();
+                    }
+                    return;
+                }
+                // An integer-indexed prototype ends the walk for canonical numeric
+                // keys: an invalid index succeeds without storing (the receiver
+                // is never the view here), and a valid index is an element.
+                if fs_is_uint8array(current) && fs_typedarray_name_may_be_index(name) {
+                    let typed_key: Nullable<String> = null;
+                    if name == 0 { typed_key = lookup; }
+                    else { typed_key = offset_to_string(name); }
+                    if !ref_test!(typed_key, null) {
+                        let typed_index: i64 = fs_uint8array_index_key(typed_key as String);
+                        if typed_index != (-1 as i64) && !fs_uint8array_valid_index(fs_uint8array_record(current), typed_index) {
+                            current_string_lookup = lookup;
+                            return;
+                        }
+                    }
+                }
+                inherited = get_own_property(current, name);
+                if !ref_test!(inherited, null) { break; }
+                current = get_own_prototype(current);
+            }
+            current_string_lookup = lookup;
+            if !ref_test!(inherited, null) {
+                let inherited_value: anyref = (inherited as Property).value;
+                if ref_test!(inherited_value, AccessorMethod) {
+                    if inherited.flags & 64 != 0 {fs_call_getter((inherited_value as AccessorMethod).get as Function,current);current_string_lookup=lookup;}
+                    else {
+                        let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
+                        if !ref_test!(setter, null) {call_function(setter as Function, target, create_arguments_1(value), null);}
+                        else {fs_assignment_rejected();}return;
+                    }
+                }
+                if (inherited as Property).flags & PROPERTY_WRITABLE == 0 {
+                    fs_assignment_rejected();
+                    return;
+                }
+            }
+            // A compact map belongs to the non-Proxy Object target, so its
+            // identity flag is that target's [[Extensible]] state.
+            if ref_test!(compact_map, null) {
+                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            }
+            if !ref_test!(compact_map, null) {
+                let map: PropertyMap = compact_map as PropertyMap;
+                if map.identity < 0 { fs_assignment_rejected(); return; }
+                if fs_compact_store(map, name, value) { return; }
+                fs_materialize_propertymap(map);
+            }
+            // Primitive receivers have no own properties to create.
+            if fs_is_primitive_receiver(target) != 0 {
+                fs_assignment_rejected();
+                return;
+            }
+            set_property(target, name, create_property(value));
+        }
+        fn fs_web_asm_patch_set_property_value(target: anyref, name: i32, value: anyref) {
+            // An Object is never nullish and is a Proxy only through its
+            // internal value; test that directly before the generic checks.
+            let object_target: i32 = ref_test!(target, Object);
+            let proxy: Nullable<ProxyRecord> = null;
+            if object_target {
+                let inner: anyref = (target as Object).value;
+                if ref_test!(inner, ProxyRecord) { proxy = inner as ProxyRecord; }
+            } else {
+                if is_null_or_undefined(target) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+                }
+                proxy = fs_proxy_record(target);
+            }
+            if !ref_test!(proxy, null) {
+                // A dynamic key arrives as offset 0 with its text in
+                // current_string_lookup (see set_property_value_str).
+                let key_text: Nullable<String> = null;
+                if name == 0 { key_text = current_string_lookup; }
+                else { key_text = offset_to_string(name); }
+                if !fs_proxy_set(target, key_text, value, target) { fs_assignment_rejected(); }
+                return;
+            }
+            if object_target {
+                // TypedArraySetElement for a canonical numeric name (10.4.5.5),
+                // which never reaches the prototype chain or own properties.
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) && fs_typedarray_name_may_be_index(name) {
+                    if (typed as Uint8ArrayRecord).length_tracking & 8 == 0 {
+                        let typed_text: Nullable<String> = null;
+                        if name == 0 { typed_text = current_string_lookup; }
+                        else { typed_text = offset_to_string(name); }
+                        if !ref_test!(typed_text, null) {
+                            let typed_index: i64 = fs_uint8array_index_key(typed_text as String);
+                            if typed_index >= (0 as i64) { fs_uint8array_set_index(typed as Uint8ArrayRecord, typed_index as f64, value); return; }
+                            if typed_index == (-2 as i64) { fs_uint8array_set_index(typed as Uint8ArrayRecord, -1 as f64, value); return; }
+                        }
+                    }
+                }
+                if fs_try_compact_assignment(target as Object, name, value) { return; }
+            }
+            if ref_test!(target, Array) && name == data!("length") {
+                if ((target as Array).length_writable & 1) == 0 { fs_assignment_rejected(); return; }
+                ArraySetLength(target as Array, value, 0);
+                return;
+            }
+
+            let property: Nullable<Property> = get_own_property(target, name);
+            let value_property: Property;
+            if ref_test!(property, null) {
+                fs_set_named_after_own_miss(target, name, value, null);
+                return;
+            } else {
+                value_property = property as Property;
+                if ref_test!(value_property.value, AccessorMethod) {
+                    if value_property.flags & 64 != 0 {if value_property.flags&128!=0 {fs_assignment_rejected();return;}value_property.value=value;value_property.flags=5|(value_property.flags&2);fs_global_read_epoch+=1;return;}
+                    let accessor: AccessorMethod = value_property.value as AccessorMethod;
+                    if !ref_test!(accessor.set, null) {
+                        let function: Function = accessor.set as Function;
+                        let arguments: JSArgs = create_arguments_1(value);
+                        call_function(function, target, arguments, null);
+                    } else { fs_assignment_rejected(); }
+                } else {
+                    if value_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                    if ref_test!(target, ArgumentsObject) {
+                        let args: ArgumentsObject = target as ArgumentsObject;
+                        let args_mapping_index: i32 = fs_arguments_index_from_name(args, name);
+                        if args_mapping_index >= 0 {
+                            fs_arguments_sync_mapped_index(args, args_mapping_index, value);
+                            return;
+                        }
+                    }
+                    if fs_compact_own_write(target, name, value) { return; }
+                    value_property.value = value;
+                }
+                return;
+            }
+
+            // A primitive receiver cannot hold the property: sloppy assignment is
+            // ignored and strict assignment throws a TypeError.
+            fs_assignment_rejected();
+        }
+        // Experimental WebAssembly interface. Host work is absent until used.
+        fn fs_web_wasm_text(index:i32)->i32 { return 0; }
+        fn fs_web_wasm_host()->i32 { return 0; }
+        fn fs_web_wasm_get()->anyref {return null;}
+        fn fs_web_wasm_resolve(property_arg:anyref)->anyref {
+            if ref_test!(property_arg,null) {property_arg=fs_global_own_property(fs_web_wasm_text(0));}
+            let property:Property=property_arg as Property;
+            let value:anyref=fs_web_wasm_get();
+            property.value=value;property.flags=5;fs_global_read_epoch+=1;return value;
+        }
+        fn fs_web_wasm_install() {
+            // Bit 6 is an internal lazy data property. Reuse the realm's poison
+            // accessor as an opaque sentinel; no new Function or Scope roots.
+            set_property(global_this,fs_web_wasm_text(0),Property {value:fs_throw_type_error_accessor,flags:92,key:0});
+        }
+        // Compact native facade: one method entry; branded records contain
+        // only kind, native handle and lazily decoded immutable module info.
+        static mut fs_web_asm_namespace: anyref = null;
+        static mut fs_web_asm_classes: anyref = null;
+        static mut fs_web_asm_prototypes: anyref = null;
+        static mut fs_web_asm_brand: anyref = null;
+        static mut fs_web_asm_function_cache: anyref = null;
+        static mut fs_web_asm_object_cache: anyref = null;
+        static mut fs_web_asm_function_brand: anyref = null;
+        static mut fs_web_asm_memory_views: i32 = 0;
+        static mut fs_web_asm_service_slot: i32 = 0;
+        static mut fs_web_asm_fast_slot: i32 = -1;
+        fn fs_web_asm_text(index: i32) -> i32 { return 0; }
+        fn fs_web_asm_host(op: i32, value: anyref, argument: anyref) -> anyref { return null; }
+        fn fs_web_asm_boundary(op: i32) { fs_web_asm_host(op,null,null); }
+        fn fs_web_asm_field(value: anyref, field: i32) -> anyref { return get_property_value(value,fs_web_asm_text(field)); }
+        fn fs_web_asm_fail(kind: i32) -> anyref {
+            if kind==3 { throw!(JSException,create_error(data!("TypeError"),ToString(offset_to_string(fs_web_asm_text(16))))); }
+            if kind==4 { throw!(JSException,create_error(data!("RangeError"),ToString(offset_to_string(fs_web_asm_text(17))))); }
+            fs_web_asm_ensure();
+            let proto: Object=get_array_element(fs_web_asm_prototypes as Array,kind+5) as Object;
+            let message: anyref=ToString(offset_to_string(fs_web_asm_text(18)));
+            if kind==1 { message=ToString(offset_to_string(fs_web_asm_text(19))); }
+            if kind==2 { message=ToString(offset_to_string(fs_web_asm_text(20))); }
+            throw!(JSException,fs_native_error(null,1,message,null,null,null,proto));
+        }
+        fn fs_web_asm_record(value: anyref, kind: i32) -> anyref {
+            if ref_test!(value,Object) && !ref_test!(fs_web_asm_brand,null) {
+                let stored:anyref=(value as Object).value;
+                if ref_test!(stored,AnyrefArray) { let r:AnyrefArray=stored as AnyrefArray;
+                    if len!(r)==4 && ref_test!(r[0],Object) {
+                        if (r[0] as Object)==(fs_web_asm_brand as Object) {
+                            if kind<0 || (r[1] as i31ref as i32)==kind { return r; }
+                        }
+                    }
+                }
+            }
+            if kind>=0 { fs_web_asm_fail(3); }
+            return null;
+        }
+        fn fs_web_asm_wrap(kind: i32, handle: anyref, info: anyref) -> anyref {
+            let id:i32=-1;
+            if (kind>=2&&kind<=4)||kind==8 {
+                id=ToInt32(fs_web_asm_host(7,handle,null));
+                if ref_test!(fs_web_asm_object_cache,null) { fs_web_asm_object_cache=create_array(0); }
+                let previous:anyref=get_array_element(fs_web_asm_object_cache as Array,id);
+                if !ref_test!(previous,null) { return previous; }
+            }
+            let record:AnyrefArray=[fs_web_asm_brand,kind as i31ref,handle,info];
+            let value:anyref=fs_new_object(get_array_element(fs_web_asm_prototypes as Array,kind),record);
+            if id>=0 { fs_create_array_data_property(fs_web_asm_object_cache as Array,id,value); }
+            return value;
+        }
+        fn fs_web_asm_info(raw: anyref, which: i32) -> anyref {
+            let r:AnyrefArray=raw as AnyrefArray;
+            if ref_test!(r[3],null) { r[3]=fs_json_parse(ToString(fs_web_asm_host(2,r[2],null)),0); }
+            return fs_web_asm_field(r[3],which);
+        }
+        fn fs_web_asm_import(value: anyref) -> anyref {
+            let function:anyref=fs_web_asm_function_handle(value); if !ref_test!(function,null) { return function; }
+            let stored:anyref=fs_web_asm_record(value,-1); if !ref_test!(stored,null) {
+                let r:AnyrefArray=stored as AnyrefArray;let kind:i32=r[1] as i31ref as i32;
+                if (kind>=2&&kind<=4)||kind==8 { return r[2]; }
+            } return value;
+        }
+        fn fs_web_asm_mark_fast(function:Function) {}
+        fn fs_web_asm_function(handle: anyref) -> anyref {
+            let info:Array=fs_json_parse(ToString(fs_web_asm_host(6,handle,null)),0) as Array;
+            let id:i32=ToInt32(get_array_element(info,0));
+            if ref_test!(fs_web_asm_function_cache,null) { fs_web_asm_function_cache=create_array(0); }
+            let cache:Array=fs_web_asm_function_cache as Array;
+            let old:anyref=get_array_element(cache,id); if !ref_test!(old,null) { return old; }
+            if ref_test!(fs_web_asm_function_brand,null) { fs_web_asm_function_brand=create_object(); }
+            let entries:EntriesArray=[handle,fs_web_asm_function_brand,ToInt32(get_array_element(info,3)) as i31ref,null];
+            let child:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
+            let candidate:Nullable<Function>=null;
+            if ToInt32(get_array_element(info,3))>=0 {
+                // Private native scopes never allocate lexical bindings. Reuse
+                // their existing size word for the immutable scalar-call slot.
+                let fast_child:Scope=Scope {parent:global_scope,entries:entries,size:ToInt32(get_array_element(info,3)),index:null};
+                let twin:Function=fs_named_builtin(new_function(child,fs_web_asm_exported_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));
+                twin.properties=ToString(get_array_element(info,1));entries[3]=twin;
+                candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_fast_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));fs_web_asm_mark_fast(candidate as Function);
+            }
+            else { candidate=fs_named_builtin(new_function(child,fs_web_asm_exported,null),data!(""),ToInt32(get_array_element(info,2))); }
+            let function:Function=candidate as Function;function.properties=ToString(get_array_element(info,1));
+            fs_create_array_data_property(cache,id,function); return function;
+        }
+        // WebIDL [EnforceRange] unsigned long: truncate before range check,
+        // reject NaN/infinities and preserve user coercion exceptions.
+        fn fs_web_asm_u32(value:anyref)->anyref {
+            let n:f64=ToNumber(value).value;
+            if n!=n || n<=-1.0 || n>=4294967296.0 { fs_web_asm_fail(3); }
+            return new_number((n as i64) as f64);
+        }
+        fn fs_web_asm_memory(descriptor:anyref,meta:anyref)->anyref {
+            if !is_object(descriptor) { fs_web_asm_fail(3); }
+            let address:anyref=fs_web_asm_field(descriptor,46);
+            if !ref_test!(address,null) {
+                if !fs_string_equals(ToString(address),ToString(offset_to_string(fs_web_asm_text(47)))) { fs_web_asm_fail(3); }
+            }
+            let initial:anyref=fs_web_asm_field(descriptor,43);
+            if ref_test!(initial,null) { fs_web_asm_fail(3); }
+            initial=fs_web_asm_u32(initial);
+            let maximum:anyref=fs_web_asm_field(descriptor,44);
+            if !ref_test!(maximum,null) { maximum=fs_web_asm_u32(maximum); }
+            let shared:anyref=fs_web_asm_field(descriptor,45);
+            // This profile supports unshared memory32 only.
+            if (ToBoolean(shared) as i32)!=0 { fs_web_asm_fail(3); }
+            let pair:JSArgs=[initial,maximum];let handle:anyref=fs_web_asm_host(11,null,pair);
+            let result:Object=fs_web_asm_wrap(2,handle,null) as Object;
+            result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,2));return result;
+        }
+        fn fs_web_asm_table(descriptor:anyref,initial_value:anyref,meta:anyref)->anyref {
+            if !is_object(descriptor) { fs_web_asm_fail(3); }
+            let address:anyref=fs_web_asm_field(descriptor,46);
+            if !ref_test!(address,null) { if !fs_string_equals(ToString(address),ToString(offset_to_string(fs_web_asm_text(47)))) { fs_web_asm_fail(3); } }
+            let element:String=ToString(fs_web_asm_field(descriptor,48));let function:i32=0;
+            if fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(49)))) { function=1; }
+            else { if !fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(50)))) { fs_web_asm_fail(3); } }
+            let initial:anyref=fs_web_asm_field(descriptor,43);if ref_test!(initial,null) { fs_web_asm_fail(3); }initial=fs_web_asm_u32(initial);
+            let maximum:anyref=fs_web_asm_field(descriptor,44);if !ref_test!(maximum,null) { maximum=fs_web_asm_u32(maximum); }
+            if function!=0 { if ref_test!(initial_value,null) { let null_value:i31ref=2 as i31ref;initial_value=null_value; }initial_value=fs_web_asm_import(initial_value); }
+            let args:JSArgs=[initial,maximum,new_number(function as f64),initial_value];
+            let handle:anyref=fs_web_asm_host(26,null,args);let result:Object=fs_web_asm_wrap(3,handle,new_number(function as f64)) as Object;
+            result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,3));return result;
+        }
+        fn fs_web_asm_global(descriptor:anyref,value:anyref,meta:anyref)->anyref {
+            if !is_object(descriptor) { fs_web_asm_fail(3); }
+            let mutable:i32=ToBoolean(fs_web_asm_field(descriptor,51)) as i32;
+            let value_type:String=ToString(fs_web_asm_field(descriptor,38));let kind:i32=-1;
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(47)))) { kind=0; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(52)))) { kind=1; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(53)))) { kind=2; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(54)))) { kind=3; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(50)))) { kind=4; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(49)))) { kind=5; }
+            if kind<0 { fs_web_asm_fail(3); }
+            if kind==5&&!ref_test!(value,null) { value=fs_web_asm_import(value); }
+            let args:JSArgs=[new_number(kind as f64),new_number(mutable as f64),value];
+            let handle:anyref=fs_web_asm_host(13,null,args);let detail:i32=0;if kind==5 { detail=1; }
+            let result:Object=fs_web_asm_wrap(4,handle,new_number(detail as f64)) as Object;
+            result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,4));return result;
+        }
+        fn fs_web_asm_tag(descriptor:anyref,meta:anyref)->anyref {
+            if !is_object(descriptor) {fs_web_asm_fail(3);}
+            let values:JSArgs=fs_web_asm_results(fs_web_asm_field(descriptor,61),-1);
+            let types:JSArgs=[null;len!(values)];let i:i32=0;
+            while i<len!(values) {
+                let text:String=ToString(values[i]);let kind:i32=-1;
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(47)))) {kind=0;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(52)))) {kind=1;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(53)))) {kind=2;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(54)))) {kind=3;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(50)))) {kind=4;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(49)))) {kind=5;}
+                if fs_string_equals(text,ToString(offset_to_string(fs_web_asm_text(68)))) {kind=6;}
+                if kind<0 {fs_web_asm_fail(3);}types[i]=new_number(kind as f64);i+=1;
+            }
+            let handle:anyref=fs_web_asm_host(50,null,types);
+            let result:Object=fs_web_asm_wrap(8,handle,null) as Object;
+            result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,8));return result;
+        }
+        fn fs_web_asm_exception(tag:anyref,values:anyref,options:anyref,meta:anyref)->anyref {
+            let record:AnyrefArray=fs_web_asm_record(tag,8) as AnyrefArray;
+            let args:JSArgs=fs_web_asm_results(values,-1);
+            let data:anyref=fs_web_asm_host(51,record[2],args);
+            if !is_null_or_undefined(options)&&!is_object(options) {fs_web_asm_fail(3);}
+            let trace:i32=0;if !is_null_or_undefined(options) {trace=ToBoolean(fs_web_asm_field(options,64)) as i32;}
+            let result:Object=fs_web_asm_exception_wrap(data) as Object;
+            result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,9));
+            if trace!=0 {let error:anyref=create_error(data!("Error"),create_string_from_array(""));set_property(result,data!("stack"),Property {value:fs_error_stack_string(error),flags:5,key:0});}
+            fs_web_asm_host(54,data,result);return result;
+        }
+        fn fs_web_asm_exception_wrap(data:anyref)->anyref {return fs_web_asm_wrap(9,data,null);}
+        fn fs_web_asm_exception_data(value:anyref)->anyref {
+            let stored:anyref=fs_web_asm_record(value,-1);
+            if !ref_test!(stored,null) {let record:AnyrefArray=stored as AnyrefArray;if (record[1] as i31ref as i32)==9 {return record[2];}}
+            return null;
+        }
+        fn fs_web_asm_throw_value(value:anyref) {throw!(JSException,value);}
+        fn fs_web_asm_callable(value:anyref)->i32 { return ref_test!(value,Function); }
+        fn fs_web_asm_imports(module: anyref, imports: anyref) -> JSArgs {
+            let r:AnyrefArray=fs_web_asm_record(module,0) as AnyrefArray;
+            let info:Array=fs_web_asm_info(r,21) as Array;
+            if !ref_test!(imports,null) && !is_object(imports) { fs_web_asm_fail(3); }
+            let values:JSArgs=[null;info.length];let bad_function:i32=0;let i:i32=0;
+            while i<info.length {
+                let item:anyref=get_array_element(info,i);let namespace:anyref=null;
+                if !ref_test!(imports,null) { namespace=get_property_value_str(imports,ToString(fs_web_asm_field(item,22))); }
+                if !is_object(namespace) { fs_web_asm_fail(3); }
+                let value:anyref=get_property_value_str(namespace,ToString(fs_web_asm_field(item,23)));
+                let kind:String=ToString(fs_web_asm_field(item,24));
+                if fs_string_equals(kind,ToString(offset_to_string(fs_web_asm_text(25)))) && !fs_web_asm_callable(value) { bad_function=1; }
+                // Const global imports accept ordinary JS values. Only a real
+                // Global wrapper is unwrapped for native type matching.
+                if fs_string_equals(kind,create_string_from_array("global")) {
+                    let g:anyref=fs_web_asm_record(value,-1);if !ref_test!(g,null) {let record:AnyrefArray=g as AnyrefArray;if (record[1] as i31ref as i32)==4 {value=record[2];}}values[i]=value;
+                } else {values[i]=fs_web_asm_import(value);}
+                i+=1;
+            }
+            if bad_function!=0 {fs_web_asm_fail(1);}return values;
+        }
+        fn fs_web_asm_instance(module:anyref,imports:anyref,meta:anyref)->anyref {
+            return fs_web_asm_instance_prepared(module,fs_web_asm_imports(module,imports),meta);
+        }
+        fn fs_web_asm_instance_prepared(module:anyref,values:JSArgs,meta:anyref)->anyref {
+            let r:AnyrefArray=fs_web_asm_record(module,0) as AnyrefArray;
+            let info:Array=create_array(0);let i:i32=0;
+            let handle:anyref=fs_web_asm_host(3,r[2],values);
+            let null_proto:i31ref=2 as i31ref;let exports:Object=fs_new_object(null_proto,null);
+            let cache:Object=fs_new_object(null_proto,fs_collection_table(0));
+            info=fs_web_asm_info(r,26) as Array;i=0;
+            while i<info.length {
+                let item:anyref=get_array_element(info,i);let kind:String=ToString(fs_web_asm_field(item,24));
+                let class:i32=4; if fs_string_equals(kind,ToString(offset_to_string(fs_web_asm_text(25)))) { class=0; }
+                if fs_string_equals(kind,ToString(offset_to_string(fs_web_asm_text(27)))) { class=2; } if fs_string_equals(kind,ToString(offset_to_string(fs_web_asm_text(28)))) { class=3; }
+                if fs_string_equals(kind,create_string_from_array("tag")) {class=8;}
+                let key:anyref=new_number((ToInt32(fs_web_asm_field(item,29))*16+class) as f64);
+                let table:CollectionTable=cache.value as CollectionTable;
+                let at:i32=fs_collection_find(table,key,fs_collection_hash(key));let value:anyref=null;
+                if at>=0 { let entries:AnyrefArray=table.entries;value=entries[at*2+1]; }
+                else {
+                    let h:anyref=fs_web_asm_host(4,handle,new_number(i as f64));
+                    if class==0 { value=fs_web_asm_function(h); }
+                    else { let detail:anyref=null;if class==3 { detail=fs_web_asm_host(25,h,null); }if class==4 { detail=fs_web_asm_host(14,h,null); }value=fs_web_asm_wrap(class,h,detail); }
+                    fs_collection_put(cache,table,key,value);
+                }
+                set_property_str(exports,fs_web_asm_field(item,23),Property {value:value,flags:PROPERTY_ENUMERABLE,key:0});i+=1;
+            }
+            Object_freeze(global_scope as Scope,null,create_arguments_1(exports),null);
+            let result:Object=fs_web_asm_wrap(1,handle,exports) as Object;
+            if !ref_test!(meta,null) { result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,1)); }return result;
+        }
+        // Completion is a timer task, never a microtask busy loop. The
+        // existing host timer hook also serves Browser embeddings with their
+        // own scheduler. No polling hook or worker exists until async use.
+        fn fs_web_asm_schedule(callback:anyref) {
+            if ref_test!(fs_timeout_hook,null) { set_timeout(callback,new_number(1.0)); }
+            else { call_function(fs_timeout_hook,null,create_arguments_2(callback,new_number(1.0)),null); }
+        }
+        fn fs_web_asm_async(kind:i32,source:anyref,imports:anyref)->anyref {
+            let promise:Object=fs_promise_new();let ticket:anyref=null;
+            try {
+                let mode:i32=0;let payload:anyref=null;let values:anyref=null;if kind==31 { values=imports; }
+                let record:anyref=fs_web_asm_record(source,-1);
+                if kind==31&&!ref_test!(record,null) {
+                    let branded:AnyrefArray=record as AnyrefArray;if (branded[1] as i31ref as i32)==0 {
+                        // A compiled Module reads imports and runs its start
+                        // synchronously, resolving the intrinsic promise before
+                        // return, as the JS interface requires.
+                        let instance:anyref=fs_web_asm_instance_prepared(source,fs_web_asm_imports(source,imports),null);
+                        fs_promise_resolve(promise,instance);return promise;
+                    }
+                }
+                if kind==31 { mode=1;if !ref_test!(imports,null)&&!is_object(imports) { fs_web_asm_fail(3); } }
+                ticket=fs_web_asm_host(30,source,null);payload=ticket;
+                let entries:EntriesArray=[promise,payload,values,mode as i31ref,null];
+                let child:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
+                let callback:Function=fs_named_builtin(new_function(child,fs_web_asm_complete,null),data!(""),0);entries[4]=callback;
+                fs_web_asm_schedule(callback);
+            } catch(JSException,error:anyref) {
+                if !ref_test!(ticket,null) { fs_web_asm_host(32,ticket,null); }
+                fs_promise_settle(promise,2,error);
+            }
+            return promise;
+        }
+        fn fs_web_asm_complete(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let entries:EntriesArray=scope.entries;
+            if ref_test!(entries[0],null) { return null; }
+            let promise:Object=entries[0] as Object;let mode:i32=entries[3] as i31ref as i32;
+            try {
+                let value:anyref=null;
+                {
+                    let handle:anyref=fs_web_asm_host(31,entries[1],null);
+                    if ref_test!(handle,null) { fs_web_asm_schedule(entries[4]);return null; }
+                    let module:anyref=fs_web_asm_wrap(0,handle,null);
+                    value=module;
+                    if mode==1 {
+                        let instance:anyref=fs_web_asm_instance(module,entries[2],null);let result:Object=create_object();
+                        set_property(result,fs_web_asm_text(22),Property {value:module,flags:7,key:0});
+                        set_property(result,fs_web_asm_text(58),Property {value:instance,flags:7,key:0});value=result;
+                    }
+                }
+                fs_promise_resolve(promise,value);
+            } catch(JSException,error:anyref) {
+                fs_web_asm_host(32,entries[1],null);
+                fs_promise_settle(promise,2,error);
+            }
+            let i:i32=0;while i<len!(entries) { entries[i]=null;i+=1; }return null;
+        }
+        fn fs_web_asm_method(kind: i32, name: i32, arity: i32) -> Function {
+            let entries:EntriesArray=[kind as i31ref];let scope:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
+            return fs_named_builtin(new_function(scope,fs_web_asm_call,null),fs_web_asm_text(name),arity);
+        }
+        // Fetch owns the private Response state; public methods and accessors
+        // are never consulted. All additions stay in this registry group.
+        fn fs_web_asm_fetch(op:i32,value:anyref,argument:anyref)->anyref {return null;}
+        fn fs_web_asm_response(value:anyref)->anyref {
+            let state:anyref=fs_web_asm_fetch(-1,value,null);
+            if ref_test!(state,null)||ToInt32(fs_web_asm_field(state,24))!=1 {fs_web_asm_fail(3);}
+            let status:i32=ToInt32(fs_web_asm_field(state,71));
+            if status<200||status>299 {fs_web_asm_fail(3);}
+            let response_type:String=ToString(get_property_value(state,data!("type")));
+            if ToInt32(fs_web_asm_fetch(-3,null,null))!=0&&!fs_string_equals(response_type,create_string_from_array("default"))&&!fs_string_equals(response_type,create_string_from_array("basic"))&&!fs_string_equals(response_type,create_string_from_array("cors")) {fs_web_asm_fail(3);}
+            let headers:anyref=fs_web_asm_field(state,72);
+            let mime:anyref=fs_web_asm_fetch(2,headers,create_string_from_array("content-type"));
+            if !fs_string_equals(ToString(mime),create_string_from_array("application/wasm")) {fs_web_asm_fail(3);}
+            let used:anyref=fs_web_asm_fetch(-2,value,new_number(1.0));
+            if is_true(ToBoolean(used)) {fs_web_asm_fail(3);}
+            let stream:anyref=fs_web_asm_fetch(-2,value,new_number(0.0));
+            if is_null_or_undefined(stream) {return fs_promise_resolve_intrinsic(fs_web_asm_fetch(6,create_string_from_array(""),new_number(2.0)));}
+            let builder:anyref=fs_web_asm_fetch(14,null,null);
+            let entries:EntriesArray=[builder,stream];let scope:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
+            let append:Function=new_function(scope,fs_web_asm_stream_chunk,null);
+            let consumed:anyref=fs_web_asm_fetch(33,stream,append);
+            let child:Object=fs_promise_new();let end:Function=new_function(scope,fs_web_asm_stream_end,null);let fail:Function=new_function(scope,fs_web_asm_stream_fail,null);
+            fs_promise_perform_then_guest(consumed,end,fail,child,null,null);return child;
+        }
+        fn fs_web_asm_stream_chunk(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let value:anyref=first_argument_or_null(arguments);
+            if !fs_is_uint8array(value)||fs_typedarray_kind(fs_uint8array_record(value))!=0 {fs_web_asm_fail(3);}
+            let size:i32=fs_typedarray_live_length(fs_uint8array_record(value));
+            let entries:EntriesArray=scope.entries;let builder:AnyrefArray=entries[0] as AnyrefArray;
+            if size<0||ToNumber(builder[1]).value+(size as f64)>8388608.0 {fs_web_asm_fail(0);}
+            fs_web_asm_fetch(14,builder,value);return null;
+        }
+        fn fs_web_asm_stream_end(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let entries:EntriesArray=scope.entries;let builder:anyref=entries[0];entries[0]=null;entries[1]=null;
+            let blob:anyref=fs_web_asm_fetch(15,builder,null);return fs_web_asm_fetch(6,blob,new_number(2.0));
+        }
+        fn fs_web_asm_stream_fail(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let entries:EntriesArray=scope.entries;entries[0]=null;let reason:anyref=first_argument_or_null(arguments);
+            let cancelled:anyref=fs_web_asm_fetch(74,entries[1],reason);entries[1]=null;
+            let ignore:Function=new_function(global_scope as Scope,fs_web_asm_stream_ignore,null);
+            fs_promise_perform_then_guest(cancelled,null,ignore,null,null,null);
+            throw!(JSException,reason);return null;
+        }
+        fn fs_web_asm_stream_ignore(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {return null;}
+        fn fs_web_asm_streaming(kind:i32,source:anyref,imports:anyref)->anyref {
+            let child:Object=fs_promise_new();
+            if kind==35&&!ref_test!(imports,null)&&!is_object(imports) {
+                try {fs_web_asm_fail(3);}catch(JSException,error:anyref) {fs_promise_settle(child,2,error);}return child;
+            }
+            let promise:Object=fs_promise_resolve_intrinsic(source);
+            let phase:i32=0;let entries:EntriesArray=[kind as i31ref,imports,phase as i31ref];let scope:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
+            let handler:Function=new_function(scope,fs_web_asm_streaming_step,null);
+            fs_promise_perform_then_guest(promise,handler,null,child,null,null);return child;
+        }
+        fn fs_web_asm_streaming_step(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let entries:EntriesArray=scope.entries;let value:anyref=first_argument_or_null(arguments);
+            if (entries[2] as i31ref as i32)==1 {let kind:i32=30;if (entries[0] as i31ref as i32)==35 {kind=31;}return fs_web_asm_async(kind,value,entries[1]);}
+            let consumed:anyref=fs_web_asm_response(value);let child:Object=fs_promise_new();
+            let phase:i32=1;let next_entries:EntriesArray=[entries[0],entries[1],phase as i31ref];let next_scope:Scope=Scope {parent:global_scope,entries:next_entries,size:0,index:null};
+            let handler:Function=new_function(next_scope,fs_web_asm_streaming_step,null);
+            fs_promise_perform_then_guest(consumed,handler,null,child,null,null);return child;
+        }
+        fn fs_web_asm_ensure() {
+            if !ref_test!(fs_web_asm_namespace,null) { return; }
+            fs_web_asm_brand=create_object();let namespace:Object=create_object();
+            let classes:Array=create_array(10);let prototypes:Array=create_array(10);fs_web_asm_classes=classes;fs_web_asm_prototypes=prototypes;
+            let i:i32=0;while i<10 {
+                let name:i32=3+i;let arity:i32=1;if i==8 {name=59;}if i==9 {name=60;arity=2;}
+                let ctor:Function=fs_web_asm_method(i,name,arity);ctor.builtin=ctor.builtin&-3;ctor.strict=ctor.strict|140;
+                let proto:Object=create_object();
+                if i>=5&&i<8 { ctor.own_prototype=fs_error_constructor;proto.own_prototype=fs_error_prototype; }
+                fs_create_array_data_property(classes,i,ctor);fs_create_array_data_property(prototypes,i,proto);
+                set_property(ctor,data!("prototype"),create_bare_property(proto));set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0});
+                if i<5 { set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:ToString(offset_to_string(fs_web_asm_text(11+i))),flags:4,key:0}); }
+                else {if i<8 {set_property(proto,data!("name"),Property {value:ToString(offset_to_string(fs_web_asm_text(name))),flags:5,key:0});}else {let tag_name:i32=66;if i==9 {tag_name=67;}set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:ToString(offset_to_string(fs_web_asm_text(tag_name))),flags:4,key:0});}}
+                set_property(namespace,fs_web_asm_text(name),Property {value:ctor,flags:5,key:0});i+=1;
+            }
+            let module:Function=get_array_element(classes,0) as Function;
+            set_property(module,fs_web_asm_text(21),Property {value:fs_web_asm_method(16,21,1),flags:7,key:0});
+            set_property(module,fs_web_asm_text(26),Property {value:fs_web_asm_method(17,26,1),flags:7,key:0});
+            set_property(module,fs_web_asm_text(55),Property {value:fs_web_asm_method(29,55,2),flags:7,key:0});
+            let proto:Object=get_array_element(prototypes,1) as Object;
+            set_property(proto,fs_web_asm_text(26),Property {value:AccessorMethod {get:fs_web_asm_method(18,30,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+            proto=get_array_element(prototypes,2) as Object;
+            set_property(proto,fs_web_asm_text(31),Property {value:AccessorMethod {get:fs_web_asm_method(19,32,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+            set_property(proto,fs_web_asm_text(33),Property {value:fs_web_asm_method(20,33,1),flags:7,key:0});
+            proto=get_array_element(prototypes,3) as Object;
+            set_property(proto,fs_web_asm_text(34),Property {value:AccessorMethod {get:fs_web_asm_method(24,35,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+            set_property(proto,fs_web_asm_text(36),Property {value:fs_web_asm_method(25,36,1),flags:7,key:0});
+            set_property(proto,fs_web_asm_text(37),Property {value:fs_web_asm_method(26,37,1),flags:7,key:0});
+            set_property(proto,fs_web_asm_text(33),Property {value:fs_web_asm_method(28,33,1),flags:7,key:0});
+            proto=get_array_element(prototypes,4) as Object;
+            set_property(proto,fs_web_asm_text(38),Property {value:AccessorMethod {get:fs_web_asm_method(21,39,0),set:fs_web_asm_method(22,40,1)},flags:PROPERTY_IS_GETTER|PROPERTY_IS_SETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+            set_property(proto,fs_web_asm_text(41),Property {value:fs_web_asm_method(23,41,0),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(42),Property {value:fs_web_asm_method(27,42,1),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(56),Property {value:fs_web_asm_method(30,56,1),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(57),Property {value:fs_web_asm_method(31,57,1),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(69),Property {value:fs_web_asm_method(34,69,1),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(70),Property {value:fs_web_asm_method(35,70,1),flags:7,key:0});
+            proto=get_array_element(prototypes,9) as Object;
+            set_property(proto,fs_web_asm_text(62),Property {value:fs_web_asm_method(32,62,1),flags:7,key:0});
+            set_property(proto,fs_web_asm_text(63),Property {value:fs_web_asm_method(33,63,2),flags:7,key:0});
+            set_property(namespace,fs_web_asm_text(65),Property {value:fs_web_asm_wrap(8,fs_web_asm_host(55,null,null),null),flags:4,key:0});
+            set_property_sym(namespace,symbol_to_string_tag as Symbol,Property {value:ToString(offset_to_string(fs_web_asm_text(0))),flags:4,key:0});
+            (fs_web_asm_brand as Object).value=get_array_element(prototypes,0);
+            fs_web_asm_fetch(-4,fs_web_asm_brand,null);
+            fs_web_asm_namespace=namespace;
+        }
+        fn fs_web_asm_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries:EntriesArray=scope.entries;let kind:i32=entries[0] as i31ref as i32;
+            let a:anyref=first_argument_or_null(arguments);let b:anyref=second_argument_or_null(arguments);
+            if kind<10 {
+                fs_web_asm_ensure();
+                if kind>=5&&kind<8 { return fs_native_error(this,len!(arguments),a,b,get_arguments_element(arguments,2),meta,get_array_element(fs_web_asm_prototypes as Array,kind) as Object); }
+                if !is_new_target(meta) { fs_web_asm_fail(3); }
+                if kind==0 {
+                    let handle:anyref=fs_web_asm_host(0,a,null);let result:Object=fs_web_asm_wrap(0,handle,null) as Object;
+                    result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,0));return result;
+                }
+                if kind==1 { return fs_web_asm_instance(a,b,meta); }
+                if kind==2 { return fs_web_asm_memory(a,meta); }
+                if kind==3 { return fs_web_asm_table(a,b,meta); }
+                if kind==4 { return fs_web_asm_global(a,b,meta); }
+                if kind==8 {return fs_web_asm_tag(a,meta);}
+                if kind==9 {return fs_web_asm_exception(a,b,get_arguments_element(arguments,2),meta);}
+                fs_web_asm_fail(3);
+            }
+            fs_require_call(meta);
+            if kind==27 { return fs_web_asm_host(1,a,null); }
+            if kind==30||kind==31 { return fs_web_asm_async(kind,a,b); }
+            if kind==34||kind==35 {return fs_web_asm_streaming(kind,a,b);}
+            if kind==16||kind==17 {
+                let r:AnyrefArray=fs_web_asm_record(a,0) as AnyrefArray;let field:i32=21;if kind==17 { field=26; }
+                let list:Array=fs_web_asm_info(r,field) as Array;let out:Array=create_array(list.length);let i:i32=0;
+                while i<list.length {
+                    let item:anyref=get_array_element(list,i);let entry:Object=create_object();
+                    if kind==16 { set_property(entry,fs_web_asm_text(22),Property {value:fs_web_asm_field(item,22),flags:7,key:0}); }
+                    set_property(entry,fs_web_asm_text(23),Property {value:fs_web_asm_field(item,23),flags:7,key:0});
+                    set_property(entry,fs_web_asm_text(24),Property {value:fs_web_asm_field(item,24),flags:7,key:0});
+                    fs_create_array_data_property(out,i,entry);i+=1;
+                }return out;
+            }
+            if kind==29 {
+                if len!(arguments)<2 { fs_web_asm_fail(3); }
+                let r:AnyrefArray=fs_web_asm_record(a,0) as AnyrefArray;
+                let name:String=ToString(b);if name.length>8388608 { return create_array(0); }
+                let raw:JSArgs=fs_web_asm_host(8,r[2],fs_web_asm_name_bytes(name)) as JSArgs;
+                let out:Array=create_array(len!(raw));let i:i32=0;
+                while i<len!(raw) { fs_create_array_data_property(out,i,raw[i]);i+=1; }return out;
+            }
+            if kind==32||kind==33 {
+                let r:AnyrefArray=fs_web_asm_record(this,9) as AnyrefArray;
+                let tag:AnyrefArray=fs_web_asm_record(a,8) as AnyrefArray;
+                let at:anyref=null;if kind==33 {
+                    if len!(arguments)<2 {fs_web_asm_fail(3);}
+                    let n:f64=ToNumber(b).value;if n!=n {n=0.0;}if n<=-1.0||n>=4294967296.0 {fs_web_asm_fail(4);}
+                    at=new_number((n as i64) as f64);
+                }
+                let args:JSArgs=[tag[2],at];let op:i32=52;if kind==33 {op=53;}
+                return fs_web_asm_host(op,r[2],args);
+            }
+            let expected:i32=1;if kind>=19&&kind<=20 { expected=2; }if kind>=21&&kind<=23 { expected=4; }if kind>=24 { expected=3; }
+            let r:AnyrefArray=fs_web_asm_record(this,expected) as AnyrefArray;
+            if kind==18 { return r[3]; }
+            if kind==19 { return fs_web_asm_host(10,r[2],null); }
+            if kind==20 { return fs_web_asm_host(12,r[2],fs_web_asm_u32(a)); }
+            if kind==21||kind==23 { let value:anyref=fs_web_asm_host(20,r[2],null);if ToInt32(r[3])==1&&!is_null_or_undefined(value) { return fs_web_asm_function(value); }return value; }
+            if kind==22 { if ToInt32(r[3])==1 { a=fs_web_asm_import(a); }fs_web_asm_host(21,r[2],a);return null; }
+            if kind==24 { return fs_web_asm_host(22,r[2],null); }
+            if kind==25 { let value:anyref=fs_web_asm_host(23,r[2],fs_web_asm_u32(a));if ToInt32(r[3])==1&&!is_null_or_undefined(value) { return fs_web_asm_function(value); }return value; }
+            if kind==26||kind==28 {
+                let index:anyref=fs_web_asm_u32(a);let value:anyref=b;
+                if len!(arguments)<2&&ToInt32(r[3])==1 { let null_value:i31ref=2 as i31ref;value=null_value; }
+                if ToInt32(r[3])==1 { value=fs_web_asm_import(value); }
+                let pair:JSArgs=[index,value];if kind==28 { return fs_web_asm_host(27,r[2],pair); }fs_web_asm_host(24,r[2],pair);return null;
+            }
+            fs_web_asm_fail(3);return null;
+        }
+
+        fn fs_web_asm_function_handle(value: anyref) -> anyref {
+            if ref_test!(value, Function) && !ref_test!(fs_web_asm_function_brand, null) {
+                let entries: EntriesArray = (value as Function).scope.entries;
+                if len!(entries) >= 2 && ref_test!(entries[1], Object) {
+                    if (entries[1] as Object) == (fs_web_asm_function_brand as Object) { return entries[0]; }
+                }
+            }
+            return null;
+        }
+        fn fs_web_asm_exported(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); let entries: EntriesArray = scope.entries;
+            return fs_web_asm_host(5, entries[0], arguments);
+        }
+        fn fs_web_asm_call_ii_i(slot: i32, a: i32, b: i32) -> i32 { return 0; }
+        fn fs_web_asm_exported_ii_i(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // Created only by fs_named_builtin with the non-constructor bit.
+            // The call frontend rejects construction before entering this body.
+            let entries: EntriesArray = scope.entries;
+            let av:anyref=get_arguments_element(arguments,0);let a:i32=0;
+            if fs_is_small_integer(av) {a=fs_small_integer_value(av);}else{a=ToInt32(av);}
+            let bv:anyref=get_arguments_element(arguments,1);let b:i32=0;
+            if fs_is_small_integer(bv) {b=fs_small_integer_value(bv);}else{b=ToInt32(bv);}
+            return Number {value:fs_web_asm_call_ii_i((entries[2] as i31ref) as i32,a,b) as f64};
+        }
+        // This entry uses only explicit parameters and its immutable captures.
+        // The marked scalar protocol can enter it directly. Any coercion or
+        // unusual arity delegates through a private unmarked native twin.
+        fn fs_web_asm_exported_fast_ii_i(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let a:anyref=first_argument_or_null(arguments);let b:anyref=second_argument_or_null(arguments);
+            if len!(arguments)==2&&ref_test!(meta,null)&&fs_is_small_integer(a)&&fs_is_small_integer(b) {
+                return Number {value:fs_web_asm_call_ii_i(scope.size,fs_small_integer_value(a),fs_small_integer_value(b)) as f64};
+            }
+            // Tier zero and non-SMI numeric callers already carry primitive
+            // Number records. Convert their payloads without the coercion twin,
+            // argument allocation or another JavaScript call-protocol entry.
+            if len!(arguments)==2&&ref_test!(meta,null)&&(fs_is_small_integer(a)||ref_test!(a,Number))&&(fs_is_small_integer(b)||ref_test!(b,Number)) {
+                let av:i32=0;let bv:i32=0;
+                if fs_is_small_integer(a) {av=fs_small_integer_value(a);}else{av=fs_number_int32((a as Number).value);}
+                if fs_is_small_integer(b) {bv=fs_small_integer_value(b);}else{bv=fs_number_int32((b as Number).value);}
+                return Number {value:fs_web_asm_call_ii_i(scope.size,av,bv) as f64};
+            }
+            let entries:EntriesArray=scope.entries;
+            let pair:JSArgs=[a,b];return call_function(entries[3],this,pair,meta);
+        }
+        fn fs_web_asm_invoke_ii_i(function: anyref, a: i32, b: i32) -> i32 {
+            if fs_web_asm_memory_views { fs_web_asm_boundary(37); }
+            let result:anyref=call_function(function,null,create_arguments_2(Number {value:a as f64},Number {value:b as f64}),null);
+            if fs_is_small_integer(result) {return fs_small_integer_value(result);}return ToInt32(result);
+        }
+        // Pure getter: the unit entry has already initialized this namespace.
+        fn fs_web_asm_namespace_get()->anyref {return fs_web_asm_namespace;}
+        fn fs_web_asm_lazy(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            if ((entries[0] as i31ref) as i32) != 0 {
+                set_property(this, fs_web_asm_text(0), Property {value: first_argument_or_null(arguments), flags: 5, key: 0}); return null;
+            }
+            fs_web_asm_ensure();
+            set_property(this, fs_web_asm_text(0), Property {value: fs_web_asm_namespace, flags: 5, key: 0});
+            return fs_web_asm_namespace;
+        }
+        fn fs_web_asm_install() {
+            let zero: i31ref = 0 as i31ref; let one: i31ref = 1 as i31ref;
+            let a: EntriesArray = [zero]; let b: EntriesArray = [one];
+            let get_scope: Scope = Scope {parent: global_scope, entries: a, size: 0, index: null};
+            let set_scope: Scope = Scope {parent: global_scope, entries: b, size: 0, index: null};
+            let get: Function = fs_named_builtin(new_function(get_scope, fs_web_asm_lazy, null), fs_web_asm_text(1), 0);
+            let set: Function = fs_named_builtin(new_function(set_scope, fs_web_asm_lazy, null), fs_web_asm_text(2), 1);
+            set_property(global_this, fs_web_asm_text(0), Property {value: AccessorMethod {get: get, set: set}, flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0});
+        }
+        // These helpers are the typed, cached host boundary. Conversion stays
+        // in Wasm; no strings or decimal BigInt round trips per invocation.
+        fn fs_web_asm_name_bytes(name:String)->ArrayBufferBytes {
+            let flat:anyref=fs_string_flat(name);let bytes:ArrayBufferBytes=[0;name.length*2];let i:i32=0;
+            while i<name.length { let code:i32=fs_string_code(name,i);bytes[i*2]=code;bytes[i*2+1]=code>>8;i+=1; }return bytes;
+        }
+        fn fs_web_asm_buffer(bytes:ArrayBufferBytes)->anyref {
+            return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:bytes,max_byte_length:len!(bytes),resizable:0,detached:0});
+        }
+        fn fs_web_asm_string(bytes: ArrayBufferBytes, length: i32) -> anyref { return fs_string_from_ascii_bytes(bytes, length); }
+        fn fs_web_asm_bits(kind: i32, value: anyref) -> i64 {
+            if kind == 0 { return ToInt32(value) as i64; }
+            if kind == 1 { return fs_dataview_bigint_bits(value); }
+            return f64_to_bits!(ToNumber(value).value);
+        }
+        fn fs_web_asm_box(kind: i32, bits: i64) -> anyref {
+            if kind == 0 { return new_number((bits as i32) as f64); }
+            if kind == 1 { return fs_bigint_from_64_bits(bits, 1); }
+            return new_number(f64_from_bits!(bits));
+        }
+        fn fs_web_asm_primitive(value:anyref)->i32 {if fs_is_small_integer(value)||ref_test!(value,Number) {return 1;}if ref_test!(value,BigInt) {return 2;}return 0;}
+        fn fs_web_asm_list(values:JSArgs)->anyref {
+            let list:Array=create_array(len!(values));let i:i32=0;
+            while i<len!(values) {fs_create_array_data_property(list,i,values[i]);i+=1;}return list;
+        }
+        fn fs_web_asm_results(value:anyref,count:i32)->JSArgs {
+            let iterator:anyref=get_iterator(value);let next:anyref=get_iterator_next_method(iterator);
+            let list:Array=create_array(0);
+            while 1 {
+                let step:anyref=get_iterator_next(iterator,next);
+                if is_iterator_done(step) {break;}
+                if list.length>=10000 {fs_iterator_close(iterator,0);fs_web_asm_fail(3);}
+                fs_spread_append(list,get_iterator_result_value(step));
+            }
+            if list.length!=count {fs_web_asm_fail(3);}return fs_web_asm_args(list);
+        }
+        fn fs_web_asm_args(value: anyref) -> JSArgs {
+            let array: Array = value as Array; let length: i32 = array.length;
+            let out: JSArgs = [null; length]; let i: i32 = 0;
+            while i < length { out[i] = get_array_element(array, i); i += 1; }
+            return out;
+        }
+        fn fs_web_asm_invoke(function: anyref, arguments: JSArgs) -> anyref {
+            return call_function(function, null, arguments, null);
+        }
+        fn fs_web_asm_bytes(value: anyref) -> anyref {
+            if !ref_test!(value, Object) { fs_web_asm_fail(3); }
+            let data: anyref = (value as Object).value;
+            let buffer: anyref = value; let offset: i32 = 0; let size: i32 = 0;
+            if ref_test!(data, Uint8ArrayRecord) {
+                let view: Uint8ArrayRecord = data as Uint8ArrayRecord;
+                buffer = view.buffer; offset = view.byte_offset;
+                if fs_is_shared_buffer(buffer) { fs_web_asm_fail(3); }
+                let view_record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
+                size = fs_typedarray_live_length(view);
+                // DataView and typed-array records share a structural layout.
+                if (view.length_tracking & 8) != 0 { size = fs_dataview_length_for(data as DataViewRecord, view_record); }
+                else { if size >= 0 { size = size * fs_uint8array_element_size(view); } }
+            } else {
+                if !ref_test!(data, ArrayBufferRecord) { fs_web_asm_fail(3); }
+                size = fs_buffer_byte_length(data as ArrayBufferRecord);
+            }
+            let record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
+            if record.detached != 0 || size < 0 { return fs_empty_binary_bytes; }
+            // Profile rejection before allocating a snapshot. The empty
+            // sentinel makes validate false and Module throw CompileError.
+            if size > 8388608 { return fs_empty_binary_bytes; }
+            // The host snapshots this rooted array before any JS can run.
+            // Reuse a complete GC-backed source instead of copying it twice.
+            if offset==0&&ref_test!(record.storage,ArrayBufferBytes) {
+                let original:ArrayBufferBytes=record.storage as ArrayBufferBytes;
+                if size==len!(original) { return original; }
+            }
+            let bytes: ArrayBufferBytes = [0; size];
+            fs_storage_copy_bytes(bytes, 0, record.storage, offset, size);
+            return bytes;
+        }
+
         static mut fs_web_fetch_initializer: anyref=null;
         static mut fs_web_fetch_classes: anyref=null;
         static mut fs_web_fetch_handler: anyref=null;

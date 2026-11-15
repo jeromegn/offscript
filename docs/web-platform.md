@@ -41,6 +41,7 @@ suite was run for this integration.
 | Blob, File, URL.createObjectURL/revokeObjectURL | web_blob (tri-state) | on / off / off | None | Requires codecs, Streams and URL; immutable native part lists. [Fetch/files/forms](web-fetch.md). |
 | FormData | web_form_data (tri-state) | on / off / off | None | Requires Blob/File; native multipart and URL-encoded codecs. [Fetch/files/forms](web-fetch.md). |
 | Request, Response, Body, fetch | web_fetch (tri-state) | on / off / off | JAWSM.setFetchHandler | data:/blob: local; transport owns network policy. Browser filtering is opt-in through web_fetch_browser_rules. [Fetch/files/forms](web-fetch.md). |
+| WebAssembly (experimental spine) | web_assembly (tri-state) | on / off / off | Engine-owned Rust service; allow_web_assembly policy | Module/Instance/validate; Memory/Table/Global constructors; module reflection; background compile/instantiate; numeric/reference bridge and errors. Restricted author profile; streaming and public EH remain. [Study](web-assembly.md). |
 | queueMicrotask | Core runtime (no group option) | on / on / on | Existing job checkpoint/reporter | Global error reporting follows web_global_events when enabled. [Host contract](host-contract.md). |
 | console: log/info/debug/dir/dirxml/table/warn/error/group/groupCollapsed/groupEnd/trace/assert/count/countReset/time/timeLog/timeEnd | Core runtime (no group option) | on / on / on | Existing stdout/stderr and clock imports | Text output; no interactive inspector. [Host contract](host-contract.md). |
 
@@ -736,3 +737,13 @@ ok   crypto.run_peak_rss_kib             36,520.00 ->    31,700.00 (-13.2%)
 | agents.py check --path . | 120 s | Passed | agent-check.log |
 
 Every check uses scripts/agent-cargo.sh where applicable and a foreground scope capped at MemoryMax=24G, MemorySwapMax=0. The policy fixture runs under pinned Node 24.16.0 as a classic script using vm.runInThisContext; CLI tests extract each marked case into a separate closed program and explicitly assert the names-policy misses. The combined fixture has static references and therefore keeps the Node output under either policy and the shared runtime. No new Rust integration-test binary, protected script change, third-party test/source import, Test262 run or push was made.
+
+The WebAssembly placeholder is now implemented by `src/web_assembly.rs` and its
+native facade, through the registry row above. Its standalone roots include the
+Fetch family for the streaming methods; all additions to the private Fetch
+bridge remain in the WebAssembly group. The separate whole-program feature
+selector has been removed. Script and Browser enable the lazy namespace;
+Test262 disables it. See [web-assembly.md](web-assembly.md) for implemented
+surface, feature/size limits, conformance and measurements, and
+[host-contract.md](host-contract.md#engine-owned-webassembly-service) for the
+requirements of a host that does not use the Rust host layer.

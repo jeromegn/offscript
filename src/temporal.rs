@@ -750,7 +750,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
             .ok_or_else(|| wasmtime::format_err!("missing Temporal engine memory"))
     }
     fn zones<'a, T: crate::embedding::Host>(caller: &'a mut Caller<'_, T>) -> &'a mut Zones {
-        caller.data_mut().ferroscript_mut().temporal.get_or_insert_with(Default::default)
+        caller.data_mut().ferroscript_mut().temporal()
     }
     fn write_bytes<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, out: i32, capacity: i32, bytes: &[u8]) -> wasmtime::Result<i32> {
         if bytes.len() <= capacity as usize {

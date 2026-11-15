@@ -1,0 +1,4 @@
+namespace true [object WebAssembly] true false true
+materialized true true true true function
+descriptor true true true function true
+frozen true true

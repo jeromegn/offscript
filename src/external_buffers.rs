@@ -120,14 +120,22 @@ impl ExternalMemory {
         memory: Memory,
     ) -> Result<Self> {
         let mut store = store.as_context_mut();
-        let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
         let own = runtime.get_memory(&mut store, "memory").context("runtime memory")?;
+        let table = runtime.get_table(&mut store, TABLE).context("this runtime has no external buffers")?;
+        Self::from_exports(store, own, table, memory)
+    }
+
+    /// Same accessor construction when called from a runtime host import.
+    pub(crate) fn from_exports<T: 'static>(
+        mut store: impl AsContextMut<Data = T>, own: Memory, table: wasmtime::Table, memory: Memory,
+    ) -> Result<Self> {
+        let mut store = store.as_context_mut();
+        let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
         let engine = store.engine().clone();
         let mut linker = Linker::new(&engine);
         linker.define(&store, "ferroscript", "memory", own).map_err(convert)?;
         linker.define(&store, "external", "memory", memory).map_err(convert)?;
         let instance = linker.instantiate(&mut store, &accessors(&engine)?).map_err(convert)?;
-        let table = runtime.get_table(&mut store, TABLE).context("this runtime has no external buffers")?;
         let base = table.grow(&mut store, EXPORTS.len() as u64, Ref::Func(None)).map_err(convert)?;
         for (slot, name) in (base..).zip(EXPORTS) {
             let function = instance.get_func(&mut store, name).with_context(|| format!("external accessor {name}"))?;
@@ -152,12 +160,18 @@ impl ExternalMemory {
         runtime: Instance,
     ) -> Result<Rooted<AnyRef>> {
         let mut store = store.as_context_mut();
-        let length = i32::try_from(self.memory.data_size(&store))
-            .ok()
-            .context("external memory is larger than an ArrayBuffer")?;
         let create = runtime
             .get_func(&mut store, "func/fs_external_buffer")
             .context("this runtime has no external buffers")?;
+        self.buffer_with(store, create)
+    }
+
+    pub(crate) fn buffer_with<T: 'static>(
+        &self, mut store: impl AsContextMut<Data = T>, create: wasmtime::Func,
+    ) -> Result<Rooted<AnyRef>> {
+        let mut store = store.as_context_mut();
+        let length = i32::try_from(self.memory.data_size(&store)).ok()
+            .context("external memory is larger than an ArrayBuffer")?;
         let arguments = [Val::I32(length), Val::I32(self.base)];
         let mut buffer = [Val::AnyRef(None)];
         create

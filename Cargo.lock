@@ -802,6 +802,7 @@ dependencies = [
  "tsrs_tsoptions",
  "tsrs_vfs",
  "wasm-encoder 0.262.0",
+ "wasmparser 0.261.0",
  "wasmparser 0.262.0",
  "wasmprinter",
  "wasmtime",

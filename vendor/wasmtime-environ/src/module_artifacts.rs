@@ -680,7 +680,7 @@ pub struct CompiledModuleInfo {
 
 /// The name of a function stored in the
 /// [`ELF_NAME_DATA`](crate::obj::ELF_NAME_DATA) section.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 pub struct FunctionName {
     /// The Wasm function index of this function.
     pub idx: FuncIndex,
@@ -689,6 +689,70 @@ pub struct FunctionName {
     pub offset: u32,
     /// The length of the name in bytes.
     pub len: u32,
+}
+
+// Keep this three-word decode inside the vector loop. Depending on the final
+// link graph, deriving it outlined a fallible call per runtime function (over
+// 6,000 even for an empty script). Preserve the struct wire format and its map
+// representation; only the inlining decision changes.
+impl<'de> serde::Deserialize<'de> for FunctionName {
+    #[inline(always)]
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier)]
+        enum Field {
+            #[serde(rename = "idx")]
+            Index,
+            #[serde(rename = "offset")]
+            Offset,
+            #[serde(rename = "len")]
+            Length,
+            #[serde(other)]
+            Other,
+        }
+        struct NameVisitor;
+        impl<'de> serde::de::Visitor<'de> for NameVisitor {
+            type Value = FunctionName;
+            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str("FunctionName")
+            }
+            #[inline(always)]
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                let idx = fields.next_element()?.ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let offset = fields.next_element()?.ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                let len = fields.next_element()?.ok_or_else(|| A::Error::invalid_length(2, &self))?;
+                Ok(FunctionName { idx, offset, len })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+                use serde::de::Error;
+                let (mut idx, mut offset, mut len) = (None, None, None);
+                while let Some(field) = fields.next_key()? {
+                    match field {
+                        Field::Index => {
+                            if idx.is_some() { return Err(A::Error::duplicate_field("idx")); }
+                            idx = Some(fields.next_value()?);
+                        }
+                        Field::Offset => {
+                            if offset.is_some() { return Err(A::Error::duplicate_field("offset")); }
+                            offset = Some(fields.next_value()?);
+                        }
+                        Field::Length => {
+                            if len.is_some() { return Err(A::Error::duplicate_field("len")); }
+                            len = Some(fields.next_value()?);
+                        }
+                        Field::Other => { let _: serde::de::IgnoredAny = fields.next_value()?; }
+                    }
+                }
+                Ok(FunctionName {
+                    idx: idx.ok_or_else(|| A::Error::missing_field("idx"))?,
+                    offset: offset.ok_or_else(|| A::Error::missing_field("offset"))?,
+                    len: len.ok_or_else(|| A::Error::missing_field("len"))?,
+                })
+            }
+        }
+        input.deserialize_struct("FunctionName", &["idx", "offset", "len"], NameVisitor)
+    }
 }
 
 /// Metadata associated with a compiled ELF artifact.

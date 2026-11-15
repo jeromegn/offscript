@@ -5,7 +5,7 @@ pub struct State {
     pub(crate) compression: Option<std::sync::Arc<crate::web_compression::Quota>>,
     pub(crate) dynamic: Option<Box<crate::dynamic::State>>,
     weak: std::sync::OnceLock<std::sync::Arc<crate::host::WeakDeaths>>,
-    pub(crate) temporal: Option<Box<crate::temporal::Zones>>,
+    native: Option<Box<NativeServices>>,
     pub(crate) weak_limit: usize,
     pub(crate) intl_payload: Option<ferroscript_intl_host::Payload>,
     pub(crate) lazy_profiles: Option<Vec<LazyCompilation>>,
@@ -16,6 +16,14 @@ pub struct State {
     /// Each loaded module's `import.meta.url`, by key, from the host's
     /// `load_module` answers.
     pub(crate) module_urls: std::collections::HashMap<String, String>,
+}
+
+/// Cold native groups share an existing optional slot, so adding a service does
+/// not grow every Store's Host state or change its frequently accessed layout.
+#[derive(Default)]
+struct NativeServices {
+    temporal: Option<Box<crate::temporal::Zones>>,
+    web_assembly: Option<Box<crate::web_assembly::State>>,
 }
 
 /// Cost of an explicit between-turn memory-pressure action.
@@ -205,8 +213,17 @@ impl Default for State {
     fn default() -> Self { Self::with_weak_limit(usize::MAX) }
 }
 impl State {
+    pub(crate) fn temporal(&mut self)->&mut crate::temporal::Zones {
+        self.native.get_or_insert_with(Default::default).temporal.get_or_insert_with(Default::default)
+    }
+    pub(crate) fn web_assembly(&self)->Option<&crate::web_assembly::State> {
+        self.native.as_ref()?.web_assembly.as_deref()
+    }
+    pub(crate) fn web_assembly_mut(&mut self)->&mut crate::web_assembly::State {
+        self.native.get_or_insert_with(Default::default).web_assembly.get_or_insert_with(Default::default)
+    }
     pub fn with_weak_limit(limit: usize) -> Self {
-        Self { #[cfg(feature = "web-compression")] compression: None, dynamic: None, weak: Default::default(), temporal: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default(), module_urls: Default::default() }
+        Self { #[cfg(feature = "web-compression")] compression: None, dynamic: None, weak: Default::default(), native: None, intl_payload: None, weak_limit: limit, lazy_profiles: None, lazy_totals: LazyTotals::default(), lazy_promotion: None, stacks: Default::default(), module_urls: Default::default() }
     }
 
     /// Disabled by default. At most 128 compilations and 256 phases per
@@ -293,6 +310,8 @@ pub trait Host: 'static {
     fn ferroscript_mut(&mut self) -> &mut State;
     /// The embedding host accounts resources and checks interruption here.
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
+    /// Deny author Wasm compilation even when the runtime includes the interface.
+    fn allow_web_assembly(&self) -> bool { true }
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
@@ -499,6 +518,7 @@ pub(crate) fn install_module_host(module: &mut tarnik_ast::WatModule) {
 pub fn link<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<()> {
     crate::javascript::link_host(linker)?;
     crate::web_compression::link(linker)?;
+    crate::engines::link_host(linker)?;
     // Standalone artifacts embed their own sources or none. Unknown sources
     // must fall back to native-function text, never a process-global lookup.
     linker.func_wrap(

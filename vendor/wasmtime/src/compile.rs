@@ -63,6 +63,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     dwarf_package: Option<&[u8]>,
     obj_state: &T::State,
     quick: bool,
+    code_limit:Option<(usize,usize)>,
 ) -> Result<(
     T,
     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
@@ -70,6 +71,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     // Ferroscript: `CodeBuilder::ferroscript_quick`.
     let quick = quick && engine.ferroscript_has_quick_compiler();
     let compiler = engine.try_compiler_for(quick)?;
+    ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
     let tunables = engine.tunables();
 
     // First a `ModuleEnvironment` is created which records type information
@@ -113,7 +115,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         }
     }
     prepare_translation(engine, compiler, &mut translation, &mut types);
-    translation.pretranslation_inlining = !quick && tunables.inlining != Inlining::No;
+    translation.pretranslation_inlining = code_limit.is_none() && !quick && tunables.inlining != Inlining::No;
     let functions = mem::take(&mut translation.function_body_inputs);
 
     let compile_inputs = CompileInputs::for_module(
@@ -121,9 +123,9 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         &translation,
         functions,
         engine.config().host_entries_for_exports_only,
-        quick || tunables.inlining == Inlining::No,
+        code_limit.is_some() || quick || tunables.inlining == Inlining::No,
     );
-    let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types)?;
+    let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types,code_limit)?;
     let PreLinkOutput {
         needs_gc_heap,
         compiled_funcs,
@@ -153,6 +155,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         compiled_funcs,
         std::iter::once(translation).collect(),
         dwarf_package,
+        code_limit.map(|(_,total)|total),
     )?;
 
     if tunables.debug_guest {
@@ -227,7 +230,7 @@ pub(crate) fn build_component_artifacts<T: FinishedObject>(
         }),
     );
     let unlinked_compile_outputs =
-        compile_inputs.compile(&engine, compiler, false, types.module_types_builder())?;
+        compile_inputs.compile(&engine, compiler, false, types.module_types_builder(),None)?;
 
     let PreLinkOutput {
         needs_gc_heap,
@@ -259,6 +262,7 @@ pub(crate) fn build_component_artifacts<T: FinishedObject>(
         compiled_funcs,
         module_translations,
         None, // TODO: Support dwarf packages for components.
+        None,
     )?;
 
     if tunables.debug_guest {
@@ -681,6 +685,7 @@ impl<'a> CompileInputs<'a> {
         compiler: &dyn Compiler,
         quick: bool,
         types: &'a ModuleTypesBuilder,
+        code_limit:Option<(usize,usize)>,
     ) -> Result<UnlinkedCompileOutputs<'a>> {
 
         if self.inputs.len() > 0 && cfg!(miri) {
@@ -701,26 +706,49 @@ the use case.
             );
         }
 
+        let used=std::sync::atomic::AtomicUsize::new(0);
+        let charge=|compiled:&CompileOutput<'_>|->Result<()> {
+            if let Some((per_function,total))=code_limit {
+                #[cfg(feature="cranelift")]
+                let bytes=wasmtime_cranelift::ferroscript_function_code_size(&*compiled.function.code).context("bounded compilation requires Cranelift")?;
+                #[cfg(not(feature="cranelift"))]
+                let bytes={bail!("bounded compilation requires Cranelift");0usize};
+                ensure!(bytes<=per_function,"WebAssembly function native code limit exceeded");
+                let charged=used.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,
+                    |previous|previous.checked_add(bytes).filter(|&next|next<=total));
+                ensure!(charged.is_ok(),"WebAssembly native code limit exceeded");
+            }
+            Ok(())
+        };
+        let run=|f:CompileInput<'a>|->Result<CompileOutput<'a>> {
+            let work=|| {
+                let mut compiled=f(compiler)?;
+                if let Some(inliner)=compiler.inlining_compiler() {
+                    inliner.finish_compiling(&mut compiled.function,compiled.func_body.take(),&compiled.symbol)?;
+                }
+                charge(&compiled)?;Ok(compiled)
+            };
+            if let Some((per_function,total))=code_limit {
+                ensure!(used.load(std::sync::atomic::Ordering::Relaxed)<=total,"WebAssembly native code limit exceeded");
+                #[cfg(feature="cranelift")]
+                {return wasmtime_cranelift::ferroscript_with_code_limit(per_function,work);}
+                #[cfg(not(feature="cranelift"))]
+                {let _=per_function;bail!("bounded compilation requires Cranelift");}
+            }
+            work()
+        };
         let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
-            if engine.tunables().inlining != Inlining::No && !quick {
+            if code_limit.is_none() && engine.tunables().inlining != Inlining::No && !quick {
                 self.compile_with_inlining(engine, compiler, inlining_compiler, types)?
             } else {
                 // Inlining compiler but inlining is disabled: compile each
                 // input and immediately finish its output in parallel, skipping
                 // call graph computation and all that.
-                engine.run_maybe_parallel::<_, _, Error, _>(self.inputs, |f| {
-                    let mut compiled = f(compiler)?;
-                    inlining_compiler.finish_compiling(
-                        &mut compiled.function,
-                        compiled.func_body.take(),
-                        &compiled.symbol,
-                    )?;
-                    Ok(compiled)
-                })?
+                engine.run_maybe_parallel::<_, _, Error, _>(self.inputs, run)?
             }
         } else {
             // No inlining: just compile each individual input in parallel.
-            engine.run_maybe_parallel(self.inputs, |f| f(compiler))?
+            engine.run_maybe_parallel(self.inputs, run)?
         };
 
         if cfg!(debug_assertions) {
@@ -738,7 +766,9 @@ the use case.
         // wasmtime-builtin functions are necessary. If so those need to be
         // collected and then those trampolines additionally need to be
         // compiled.
+        let previous=raw_outputs.len();
         compile_required_builtins(engine, compiler, types, &mut raw_outputs)?;
+        for output in &raw_outputs[previous..] {charge(output)?;}
 
         // Sort the outputs by their `FuncKey` which enables deterministically
         // linking this output by function kind.
@@ -1394,6 +1424,7 @@ impl FunctionIndices {
         compiled_funcs: Vec<(String, FuncKey, Box<dyn Any + Send + Sync>)>,
         translations: PrimaryMap<StaticModuleIndex, ModuleTranslation<'_>>,
         dwarf_package_bytes: Option<&[u8]>,
+        code_limit:Option<usize>,
     ) -> Result<(wasmtime_environ::ObjectBuilder<'a>, Artifacts)> {
         // Append all the functions to the ELF file.
         //
@@ -1411,6 +1442,10 @@ impl FunctionIndices {
             },
         )?;
 
+        if let Some(limit)=code_limit {
+            let text=obj.section_id(object::write::StandardSection::Text);
+            ensure!(obj.section(text).data().len()<=limit,"WebAssembly native text limit exceeded");
+        }
         // If requested, generate and add DWARF information.
         if tunables.debug_native {
             compiler.append_dwarf(

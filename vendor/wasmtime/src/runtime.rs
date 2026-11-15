@@ -205,3 +205,7 @@ fn _assertions_runtime() {
         _assert_send(Instance::new_async(s, m, &[]))
     }
 }
+
+mod ferroscript_quota;
+#[doc(hidden)]
+pub use ferroscript_quota::{FerroscriptResourceQuota,FerroscriptQuotaScope};

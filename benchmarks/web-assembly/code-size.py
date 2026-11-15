@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Generate dynamic integer/memory Wasm shapes and measure native code size.
+
+This is original encoding code, not external assembler output. No downloads.
+--binary must be built with scripts/agent-cargo.sh. Compilation time is recorded
+inside JS after initializing WebAssembly; process time is not compile time.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+p=argparse.ArgumentParser(description=__doc__)
+p.add_argument('--binary',required=True)
+p.add_argument('--out',required=True)
+p.add_argument('--cpu',default='3')
+p.add_argument('--compiler',choices=['quick','full'],default='quick')
+p.add_argument('--runs',type=int,default=3)
+a=p.parse_args()
+root=Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
+binary=str(Path(a.binary).resolve())
+def u(n):
+    result=[]
+    while True:
+        b=n&127;n>>=7;result.append(b|(128 if n else 0))
+        if not n:return bytes(result)
+def signed(n):
+    result=[]
+    while True:
+        b=n&127;n>>=7;done=(n==0 and not b&64) or (n==-1 and b&64)
+        result.append(b|(0 if done else 128))
+        if done:return bytes(result)
+def section(i,b):return bytes([i])+u(len(b))+b
+def module(shape):
+    if shape=='integer-many':
+        count=4096;locals=bytes([0])
+        # x = x * 1664525 + 1013904223. x is the dynamic parameter.
+        operation=bytes([32,0,65])+signed(1664525)+bytes([108,65])+signed(1013904223)+bytes([106,33,0])
+    else:
+        count=16;locals=bytes([1,1,127])
+        # a = x & 0x1ffffc; mem[a] ^= x; x += 4, all dynamic/observable.
+        operation=bytes([32,0,65])+signed(2097148)+bytes([113,34,1,32,1,40,2,0,32,0,115,54,2,0,32,0,65,4,106,33,0])
+    repeats=max(1,(1048576//count-8)//len(operation))
+    body=locals+operation*repeats+bytes([32,0,11])
+    code=u(count)+(u(len(body))+body)*count
+    exports=u(1)+u(3)+b'run'+bytes([0])+u(0)
+    return b'\0asm\1\0\0\0'+section(1,bytes([1,96,1,127,1,127]))+section(3,u(count)+bytes(count))+section(5,bytes([1,1,32,32]))+section(7,exports)+section(10,code),count,repeats
+
+record={'binary':binary,'sha256':hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),
+        'compiler':a.compiler,'cpu':a.cpu,'rows':[]}
+for shape in ['integer-many','memory-few']:
+    wasm,count,repeats=module(shape)
+    (root/(shape+'.wasm')).write_bytes(wasm)
+    # Hex source is compact relative to a decimal array; the engine's decoder
+    # runs before the timed compile region and preserves byte reproducibility.
+    script=root/(shape+'.js')
+    script.write_text("const hex='"+wasm.hex()+"';const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));const start=performance.now();const module=new WebAssembly.Module(bytes);console.log('COMPILE',bytes.length,performance.now()-start);const run=new WebAssembly.Instance(module).exports.run;console.log('RESULT',run(17));\n")
+    env=dict(os.environ,FERROSCRIPT_WASM_TRACE='1',FERROSCRIPT_WASM_COMPILER=a.compiler,
+             FERROSCRIPT_CACHE_DIR=str(root/'cache'))
+    for name in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY']:
+        env.pop(name,None)
+    for repeat in range(-1,a.runs):
+        result=subprocess.run(['systemd-run','--user','--scope','-q','-p','MemoryMax=24G',
+            '-p','MemorySwapMax=0','--','timeout','300','taskset','-c',a.cpu,binary,'run',str(script)],
+            env=env,capture_output=True,text=True,timeout=330)
+        (root/f'{shape}-{repeat}.log').write_text(result.stdout+result.stderr)
+        if result.returncode:raise RuntimeError(result.stderr)
+        if repeat<0:continue
+        text=int(re.findall(r'WebAssembly compiled:.*text_bytes=(\d+)',result.stderr)[-1])
+        image=int(re.findall(r'WebAssembly layout:.*native_image=(\d+)',result.stderr)[-1])
+        elapsed=float(re.search(r'COMPILE\s+\d+\s+(\S+)',result.stdout)[1])
+        row=dict(shape=shape,functions=count,repeats=repeats,wasm_bytes=len(wasm),
+                 text_bytes=text,native_image_bytes=image,text_per_mib=text*1048576/len(wasm),
+                 native_image_per_mib=image*1048576/len(wasm),compile_ms=elapsed,load=list(os.getloadavg()))
+        record['rows'].append(row);print(json.dumps(row),flush=True)
+        (root/'results.json').write_text(json.dumps(record,indent=2)+'\n')

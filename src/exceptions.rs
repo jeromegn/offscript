@@ -37,7 +37,7 @@ fn name_branches(wat: &str) -> Result<String> {
         let op = words.next().unwrap_or("");
         let mut replacement = text.to_string();
         match op {
-            "block" | "loop" | "if" | "try" => {
+            "block" | "loop" | "if" | "try" | "try_table" => {
                 let existing = words.next().filter(|word| word.starts_with('$'));
                 let label = existing.map(str::to_owned).unwrap_or_else(|| {
                     let label = format!("$fs_control_{counter}");
@@ -128,6 +128,7 @@ fn transform(lines: &[&str], counter: &mut usize) -> Result<String> {
                 Some("$JSException") => " (result anyref)",
                 Some("$GeneratorReturn") => " (result anyref)",
                 Some("$InternalException") => " (result i32)",
+                Some("$fs_web_asm_trap") => "",
                 None => "",
                 Some(tag) => bail!("unknown exception tag {tag}"),
             };

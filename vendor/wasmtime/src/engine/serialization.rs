@@ -40,18 +40,20 @@ use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, ob
 /// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
 /// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 /// the other layout must not load, so it has its own version byte.
+/// Versions 4/5 add the traced exception-wrapper identity slot. Older native
+/// code does not initialize/trace that edge and must be rejected.
 /// Versions 2/3 also require the non-collecting function flags and Store context
 /// depth field. Reject earlier ABIs before decoding their serialized metadata.
 #[cfg(feature = "gc-copying")]
 pub(crate) const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
     && wasmtime_environ::copying::ALIGN == 16
 {
-    2
+    4
 } else {
-    3
+    5
 };
 #[cfg(not(feature = "gc-copying"))]
-pub(crate) const VERSION: u8 = 2;
+pub(crate) const VERSION: u8 = 4;
 
 /// Verifies that the serialized engine in `mmap` is compatible with the
 /// `engine` provided.

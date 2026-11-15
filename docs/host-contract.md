@@ -1687,3 +1687,62 @@ while processing. Backpressure and expanded output live in the ordinary
 TransformStream queues; see [web-compress.md](web-compress.md) for limits and
 measured memory. Hosts must check all gzip checksums, reject additional gzip
 members and trailing bytes in every format, and restrict Brotli to RFC7932.
+
+### Engine-owned WebAssembly service
+
+`web_assembly` now defaults on in Script and Browser and off in Test262. This
+supersedes the older Browser inventory for this namespace. The Rust embedding
+API's `HostLayer` supplies the service automatically; implementing the
+`embedding::Host` trait requires no new callback. `Host::allow_web_assembly()`
+may deny author compilation: synchronous and asynchronous compilation then
+produce `WebAssembly.CompileError`. Store fuel, epoch deadlines and an installed
+ResourceLimiter apply to author Wasm as well as JavaScript. The additional
+author allocation quota supplements that limiter.
+
+A host implementing the Wasm contract without the Rust host layer has two
+choices: build the runtime with `web_assembly: Some(false)` and supply its own
+namespace, or implement the native-facade service. Its lazy requirements are
+recorded in the `WebAssembly` row in `src/web_platform.rs`:
+
+* `ferroscript:engines.load (i32) -> i32` loads the trusted native facade at the
+  runtime's current data/code-table positions. Negative configuration addresses
+  identify the namespace request. The configuration cell contains option bits
+  and a table slot for the private guest-to-guest Fetch bridge. The result is
+  the namespace getter's external-table slot plus one; zero means unavailable
+  and class materialization throws TypeError. No author bytes are engine code.
+* The facade imports `ferroscript:wasm.bootstrap (i32) -> i32`. Kind 1 returns
+  the external-table slot of the service `(i32, anyref, anyref) -> anyref`;
+  kinds 2 and 3 return escaped-exception converters `(ref exn) -> anyref` and
+  `anyref -> (ref exn)`; kind 4 returns the private guest bridge's slot
+  (Fetch consumption and Module-clone brand registration). These
+  slots are installed only when first requested. Whole modules route these
+  requests through reserved negative `engines.load` operations instead.
+* The class service implements the operation ABI in `src/web_assembly.rs`, using
+  the same Engine and Store, the facade's exported conversion helpers, and its
+  JSException tag. It must root/traverse all retained JS references, preserve
+  wrapper/exception identity, and synchronize/detach exposed buffers after
+  successful growth before re-entering JS. Import callbacks re-enter the JS
+  call protocol; they do not run a microtask checkpoint.
+* A direct-call implementation requires this vendored Wasmtime's private trap
+  landing pad, traced exception-wrapper slot, resource accounting and growth
+  signal. A different host may use typed host frames to catch language traps
+  instead. It must preserve JS try/catch placement and exception identity;
+  epoch/fuel interruption remains host termination and is never translated
+  into a catchable JavaScript or Wasm exception.
+
+The prototype's ABI is internal, not an independent stable C interface. A host
+without these operations must disable the group or return the documented lazy
+loader failure, rather than installing a partly functional service. Built-in
+Response streaming additionally requires the built-in Fetch/Streams family;
+a host's foreign Response class does not carry its private brand.
+
+For an Engine with run-time compilation disabled, a precompiled **whole**
+module can carry the complete facade and report CompileError for author bytes.
+A separately precompiled shared runtime still needs a matching precompiled
+native facade or the compiler for its first class materialization. The current
+runtime distribution does not yet bundle that facade. The whole-module test
+establishes compilation-denial behavior, not every resource API: first use of
+an external-memory accessor or generated adapter also needs its trusted helper
+module precompiled or the compiler available. Compiler-disabled deployments
+should disable the group until they supply those trusted modules. Compiler
+presence is distinct from `allow_web_assembly` policy.

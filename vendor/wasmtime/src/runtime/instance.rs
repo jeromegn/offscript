@@ -128,6 +128,25 @@ impl Instance {
         })
     }
 
+    /// Ferroscript needs to charge retained instances even if active segment
+    /// initialization traps. `allocated` becomes true exactly when the VM
+    /// instance has entered the Store; import mismatches never set it.
+    #[doc(hidden)]
+    pub fn ferroscript_new(mut store:impl AsContextMut,module:&Module,imports:&[Extern],allocated:&mut bool)->Result<Instance> {
+        *allocated=false;
+        let mut store=store.as_context_mut();
+        store.0.validate_sync_call()?;
+        let imports=Self::typecheck_externs(store.0,module,imports)?;
+        let (instance,needs_startup)={
+            let (mut limiter,store)=store.0.resource_limiter_and_store_opaque();
+            // SAFETY: typecheck_externs validated every same-Store import.
+            vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})?
+        };
+        *allocated=true;
+        if needs_startup {instance.start_raw(&mut store)?;}
+        Ok(instance)
+    }
+
     /// Same as [`Instance::new`], except for usage in [asynchronous stores].
     ///
     /// For more details about this function see the documentation on

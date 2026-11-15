@@ -241,6 +241,9 @@ pub struct JavascriptOptions {
     /// None selects Script on / Browser off; Test262 always omits the group.
     #[serde(default)]
     pub web_compression: Option<bool>,
+    /// Experimental WebAssembly JS interface. Script on; Browser/Test262 off.
+    #[serde(default)]
+    pub web_assembly: Option<bool>,
     pub optimize_bindings: bool,
     pub optimize_numbers: bool,
     /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
@@ -345,6 +348,7 @@ impl JavascriptOptions {
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: WebLinking::Names,
+        web_assembly: None,
         optimize_bindings: false,
         optimize_numbers: false,
         optimize_additions: false,
@@ -385,6 +389,7 @@ impl Default for JavascriptOptions {
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: WebLinking::Names,
+        web_assembly: None,
             optimize_bindings: true,
             optimize_numbers: true,
             optimize_additions: true,
@@ -786,6 +791,7 @@ mod web_streams;
 mod web_platform;
 mod web_fetch;
 mod web_compression;
+mod web_assembly;
 mod web_global;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.

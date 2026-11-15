@@ -2224,7 +2224,8 @@ fn initialize_struct_fields(
     let struct_layout = func_env.struct_or_exn_layout(struct_ty);
     let struct_size = struct_layout.size;
     let field_offsets: SmallVec<[_; 8]> = struct_layout.fields.iter().map(|f| f.offset).collect();
-    assert_eq!(field_offsets.len(), field_values.len());
+    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception));
+    let identity_offset=struct_layout.is_exception.then(|| *field_offsets.last().unwrap());
 
     assert!(!func_env.types[struct_ty].composite_type.shared);
     // Struct and exception payloads use different alias region keys.
@@ -2270,6 +2271,13 @@ fn initialize_struct_fields(
         )?;
     }
 
+    if let Some(offset)=identity_offset {
+        // Fresh objects have no JS wrapper. Use a plain null initialization;
+        // no prior edge exists and no GC can run during field initialization.
+        let zero=builder.ins().iconst(ir::types::I32,0);
+        let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:struct_ty,field:field_values.len() as u32});
+        builder.ins().store(flags,zero,raw_ptr_to_struct,i32::try_from(offset).unwrap());
+    }
     Ok(())
 }
 

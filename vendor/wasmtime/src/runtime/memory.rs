@@ -781,6 +781,25 @@ impl Memory {
         store.id() == self.instance.store_id()
     }
 
+    /// Successful unshared growth, including grow(0), for buffer detachment.
+    #[doc(hidden)]
+    pub fn ferroscript_growth_generation(&self, store: impl AsContext) -> u64 {
+        let context = store.as_context(); let store = context.0;
+        assert!(self.comes_from_same_store(store));
+        store[self.instance].get_defined_memory(self.index).ferroscript_growth_generation()
+    }
+
+    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
+    /// The key identifies the definition, including re-exported imports, and
+    /// remains stable when a linear memory grows. Never expose it to JavaScript.
+    #[doc(hidden)]
+    pub fn ferroscript_identity(&self, store: impl AsContext) -> usize {
+        let context = store.as_context();
+        let store = context.0;
+        assert!(self.comes_from_same_store(store));
+        store[self.instance].memory_ptr(self.index).as_ptr().addr()
+    }
+
     /// Returns a stable identifier for this memory within its store.
     ///
     /// This allows distinguishing memories when introspecting them

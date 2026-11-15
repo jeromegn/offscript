@@ -149,7 +149,7 @@ fn scalar_call_name(arity: i32, split: bool) -> String {
 
 /// `fs_call_scalarN(func, this, a0 .. aN-1)`: `fs_call_scalar` with the
 /// remaining argument slots and the metadata null.
-fn scalar_call_entry(arity: i32, split: bool) -> WatFunction {
+fn scalar_call_entry(arity: i32, split: bool, wasm: bool) -> WatFunction {
     let mut function = WatFunction::new(scalar_call_name(arity, split));
     function.add_param("$func", &WasmType::Anyref);
     function.add_param("$this", &WasmType::Anyref);
@@ -163,6 +163,22 @@ fn scalar_call_entry(arity: i32, split: bool) -> WatFunction {
     body.extend([W::I32Const(arity), W::RefNull(WasmType::Anyref), W::return_call(if split { crate::numeric_returns::CALL } else { "$fs_call_scalar" })]);
     if split { function.add_result(WasmType::F64); }
     function.add_result(WasmType::Anyref);
+    if arity==2 && split && wasm {
+        function.add_local_exact("$native",WasmType::ref_null("$Function"));
+        body.insert(0,W::Identifier(crate::allocator::flat_body(
+            "local.get $func ref.test (ref $Function) if
+               local.get $func ref.cast (ref $Function) local.tee $native struct.get $Function $source i32.const 0 i32.lt_s
+               local.get $native ref.as_non_null struct.get $Function $strict i32.const 16 i32.and i32.eqz i32.and
+               local.get $native ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and i32.eqz i32.and
+               local.get $a0 call $fs_is_small_integer i32.and local.get $a1 call $fs_is_small_integer i32.and
+               if
+                 local.get $native ref.as_non_null struct.get $Function $scope struct.get $Scope $size
+                 local.get $a0 call $fs_small_integer_value local.get $a1 call $fs_small_integer_value
+                 i32.const -1 local.get $native ref.as_non_null struct.get $Function $source i32.sub
+                 call $fs_web_wasm_fast_number ref.null any return
+               end
+             end")));
+    }
     function.set_body(body);
     function
 }
@@ -194,7 +210,7 @@ fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
         if split_entry && !split { continue; }
         for arity in SCALAR_ARITIES {
             if module.get_function(&scalar_call_name(arity, split_entry)).is_none() {
-                module.add_function(scalar_call_entry(arity, split_entry));
+                module.add_function(scalar_call_entry(arity, split_entry, module.get_function("fs_web_wasm_fast_number").is_some()));
             }
         }
     }

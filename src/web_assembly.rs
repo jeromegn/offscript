@@ -1,0 +1,3448 @@
+//! Experimental same-store WebAssembly JS interface. See docs/web-assembly.md.
+use crate::embedding::Host;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
+use wasmtime::{
+    AnyRef, ArrayRef, ArrayRefPre, AsContext, AsContextMut, Caller, ExnRef, ExnRefPre, ExnType,
+    Extern, ExternRef, Func, Global, Instance, Linker, Memory, Module, OwnedRooted, Ref, Rooted,
+    Table, Tag, Trap, TypedFunc, Val, ValType,
+};
+
+type Js = Option<Rooted<AnyRef>>;
+type Result<T> = std::result::Result<T, Failure>;
+pub(crate) const SOURCE: &str = "// Native WebAssembly facade marker.\n";
+const MAX_MODULE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CUSTOM_SECTIONS: usize = 4096;
+const MAX_NATIVE_TEXT: usize = 64 * 1024 * 1024;
+const MAX_FUNCTION_TEXT: usize = 16 * 1024 * 1024;
+fn native_text_limit(bytes: usize) -> usize {
+    (64 * 1024 + bytes.saturating_mul(16)).min(MAX_NATIVE_TEXT)
+}
+const MAX_FUNCTIONS: u32 = 10_000;
+const MAX_INSTANCES: usize = 256;
+const MAX_PAGES: u64 = 4096;
+const MAX_TABLE: u64 = 100_000;
+const MAX_DEPTH: usize = 64;
+const MAX_MEMORIES: usize = 128;
+const MAX_TABLES: usize = 128;
+const MAX_GLOBALS: usize = 10_000;
+
+pub(crate) fn enabled(o: crate::JavascriptOptions, v: Option<crate::units::Variant>) -> bool {
+    v != Some(crate::units::Variant::Test262) && o.web_assembly.unwrap_or(true)
+}
+pub(crate) fn configure(
+    m: &mut tarnik_ast::WatModule,
+    o: crate::JavascriptOptions,
+    v: Option<crate::units::Variant>,
+    compact: bool,
+) -> anyhow::Result<()> {
+    configure_inner(m, o, v, compact, false)
+}
+fn configure_inner(
+    m: &mut tarnik_ast::WatModule,
+    o: crate::JavascriptOptions,
+    v: Option<crate::units::Variant>,
+    compact: bool,
+    extension: bool,
+) -> anyhow::Result<()> {
+    use tarnik_ast::{Signature, WasmType as T, WatInstruction as W};
+    // Shared runtimes keep one private, generic lazy-property entry. Class
+    // kernels and their types live in the native unit, linked on first use.
+    if !extension && v.is_none() && m.globals.contains_key("$fs_web_lazy_configured") {
+        return Ok(());
+    }
+    let allowed = !compact && enabled(o, v) && m.get_function("fs_web_asm_text").is_some();
+    let slim = allowed && v.is_some() && !extension;
+    // Native lazy-data descriptors are needed only with this group. The
+    // registry prunes these private templates when the group is absent.
+    if allowed && !extension {
+        for name in [
+            "fs_freeze_descriptor",
+            "fs_seal_descriptor",
+            "fs_descriptor_object",
+            "fs_apply_property_descriptor",
+            "fs_object_lookup_legacy_accessor",
+            "fs_set_named_after_own_miss",
+            "set_property_value",
+        ] {
+            let patch = format!("fs_web_asm_patch_{name}");
+            if let Some(mut function) = m.get_function(&patch).cloned() {
+                function.name = name.into();
+                if let Some(original) = m.get_function_mut(name) {
+                    *original = function;
+                }
+            }
+        }
+    }
+    if !extension {
+        m.retain_functions(|f| !f.name.starts_with("fs_web_asm_patch_"));
+    }
+
+    if !allowed && !extension {
+        m.retain_functions(|f| {
+            !matches!(
+                f.name.as_str(),
+                "fs_web_lazy_materialize" | "fs_web_wasm_fast_number"
+            )
+        });
+    }
+    if !extension {
+        m.retain_functions(|f| !f.name.starts_with("fs_web_wasm_"));
+        m.globals
+            .retain(|name, _| !name.starts_with("$fs_web_wasm_"));
+    }
+    if allowed && !extension {
+        let (name, _) = m.add_data(
+            "WebAssembly"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        );
+        m.globals.insert(
+            "$fs_web_lazy_configured".into(),
+            tarnik_ast::Global {
+                name: "$fs_web_lazy_configured".into(),
+                ty: T::I32,
+                mutable: false,
+                init: vec![W::I32Const(1)],
+            },
+        );
+        m.get_function_mut("install_globals")
+            .unwrap()
+            .add_instructions(vec![
+                W::global_get("$global_this"),
+                W::I32Const(name as i32),
+                W::global_get("$global_scope"),
+                W::ref_cast(T::r#ref("$Scope")),
+                W::RefFunc("$fs_web_lazy_materialize".into()),
+                W::ref_null_any(),
+                W::call("$new_function"),
+                W::I32Const(name as i32),
+                W::I32Const(0),
+                W::call("$fs_named_builtin"),
+                W::ref_null(T::r#ref("$Function")),
+                W::StructNew("$AccessorMethod".into()),
+                W::I32Const(76),
+                W::I32Const(0),
+                W::StructNew("$Property".into()),
+                W::call("$set_property"),
+            ]);
+        let value = if slim {
+            let bits = crate::units::option_bits(o)
+                | if v == Some(crate::units::Variant::Browser) {
+                    1u64 << 62
+                } else {
+                    0
+                };
+            let mut configuration = bits.to_le_bytes().to_vec();
+            configuration.extend_from_slice(&0u32.to_le_bytes());
+            let (at, _) = m.add_data(configuration);
+            crate::engines::request_loader(m);
+            let (type_error, _) = m.add_data(
+                "TypeError"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            );
+            let signature = if o.optimize_call_arguments && o.optimize_function_tables {
+                "$fs_throw_type"
+            } else {
+                m.add_type(
+                    "$fs_engine_wasm_namespace_type",
+                    T::Func {
+                        name: None,
+                        signature: Box::new(Signature {
+                            params: vec![],
+                            result: Some(T::Anyref),
+                        }),
+                    },
+                );
+                "$fs_engine_wasm_namespace_type"
+            };
+            vec![
+                W::Identifier(crate::allocator::flat_body(&format!(
+                    "i32.const {} ref.func $fs_web_asm_fetch_core i32.const 1 table.grow $fs_external_table i32.store",
+                    at + 8
+                ))),
+                W::I32Const(-(at as i32)),
+                W::call("$fs_engine_load"),
+                W::local_tee("$slot"),
+                W::I32Eqz,
+                W::r#if(
+                    vec![
+                        W::I32Const(type_error as i32),
+                        W::I32Const(name as i32),
+                        W::call("$offset_to_string"),
+                        W::call("$ToString"),
+                        W::call("$create_error"),
+                        W::throw("$JSException"),
+                    ],
+                    None,
+                ),
+                W::local_get("$slot"),
+                W::I32Const(1),
+                W::I32Sub,
+                W::CallIndirect {
+                    table: "$fs_external_table".into(),
+                    signature: signature.into(),
+                },
+            ]
+        } else {
+            vec![
+                W::call("$fs_web_asm_ensure"),
+                W::global_get("$fs_web_asm_namespace"),
+            ]
+        };
+        let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
+        if !f.body.borrow().is_empty() {
+            f.add_local_exact("$slot", T::I32);
+            f.add_local_exact("$value", T::Anyref);
+            f.add_local_exact("$property_arg", T::Anyref);
+            let mut body = vec![
+                W::global_get("$global_this"),
+                W::I32Const(name as i32),
+                W::call("$get_own_property"),
+                W::local_set("$property_arg"),
+            ];
+            body.extend(value.clone());
+            body.push(W::local_set("$value"));
+            body.push(W::Identifier(crate::allocator::flat_body("local.get $property_arg ref.cast (ref $Property) local.get $value struct.set $Property $value local.get $property_arg ref.cast (ref $Property) i32.const 5 struct.set $Property $flags global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $value")));
+            f.set_body(body);
+        }
+        if slim {
+            configure_lazy_namespace(m, name, value)?;
+        }
+    }
+    if allowed && !extension && o.optimize_call_arguments && o.optimize_function_tables {
+        install_numeric_entry(m);
+    }
+    let active = allowed && !slim;
+    crate::web_builtins::group(
+        m,
+        "fs_web_asm_",
+        active,
+        &[
+            "WebAssembly",
+            "get WebAssembly",
+            "set WebAssembly",
+            "Module",
+            "Instance",
+            "Memory",
+            "Table",
+            "Global",
+            "CompileError",
+            "LinkError",
+            "RuntimeError",
+            "WebAssembly.Module",
+            "WebAssembly.Instance",
+            "WebAssembly.Memory",
+            "WebAssembly.Table",
+            "WebAssembly.Global",
+            "Invalid WebAssembly value",
+            "WebAssembly range or stack limit exceeded",
+            "Invalid WebAssembly module or compilation disabled",
+            "WebAssembly import mismatch or resource limit",
+            "WebAssembly execution trapped",
+            "imports",
+            "module",
+            "name",
+            "kind",
+            "function",
+            "exports",
+            "memory",
+            "table",
+            "index",
+            "get exports",
+            "buffer",
+            "get buffer",
+            "grow",
+            "length",
+            "get length",
+            "get",
+            "set",
+            "value",
+            "get value",
+            "set value",
+            "valueOf",
+            "validate",
+            "initial",
+            "maximum",
+            "shared",
+            "address",
+            "i32",
+            "element",
+            "anyfunc",
+            "externref",
+            "mutable",
+            "i64",
+            "f32",
+            "f64",
+            "customSections",
+            "compile",
+            "instantiate",
+            "instance",
+            "Tag",
+            "Exception",
+            "parameters",
+            "is",
+            "getArg",
+            "traceStack",
+            "JSTag",
+            "WebAssembly.Tag",
+            "WebAssembly.Exception",
+            "v128",
+            "compileStreaming",
+            "instantiateStreaming",
+            "status",
+            "headers",
+        ],
+        false,
+    );
+    if allowed && !extension {
+        let mut f = tarnik_ast::WatFunction::new("fs_web_asm_fetch_core");
+        f.add_param("$op", &T::I32);
+        f.add_param("$value", &T::Anyref);
+        f.add_param("$argument", &T::Anyref);
+        f.add_result(T::Anyref);
+        f.set_body(vec![W::Identifier(crate::allocator::flat_body("local.get $op i32.const -1 i32.eq if local.get $value call $fs_web_fetch_probe return end local.get $op i32.const -3 i32.eq if global.get $fs_web_hdr_browser_rules f64.convert_i32_s call $new_number return end local.get $op i32.const -2 i32.eq if global.get $fs_web_fetch_classes ref.is_null if global.get $fs_web_fetch_initializer ref.null any global.get $fs_empty_js_args ref.null any call $call_function global.set $fs_web_fetch_classes end global.get $fs_web_fetch_classes ref.cast (ref $Array) i32.const 4 call $get_array_element ref.null any local.get $value local.get $argument call $create_arguments_2 ref.null any call $call_function return end local.get $op local.get $value local.get $argument call $fs_web_fetch_op"))]);
+        if !crate::web_fetch::fetch(o, v)
+            || m.get_function("fs_web_fetch_probe").is_none()
+            || m.get_function("fs_web_fetch_op").is_none()
+        {
+            let (at, _) = m.add_data(
+                "TypeError"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            );
+            f.set_body(vec![
+                W::I32Const(at as i32),
+                W::I32Const(at as i32),
+                W::call("$offset_to_string"),
+                W::call("$ToString"),
+                W::call("$create_error"),
+                W::throw("$JSException"),
+            ]);
+        }
+        // One private GC root is enough to recognize native Module records.
+        // Its brand also owns the intrinsic Module prototype; no reflection or
+        // replaceable global lookup is needed while cloning.
+        m.globals.insert(
+            "$fs_web_asm_clone_brand".into(),
+            tarnik_ast::Global {
+                name: "$fs_web_asm_clone_brand".into(),
+                ty: T::Anyref,
+                mutable: true,
+                init: vec![W::ref_null_any()],
+            },
+        );
+        let mut bridge = vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $op i32.const -4 i32.eq if local.get $value global.set $fs_web_asm_clone_brand ref.null any return end",
+        ))];
+        bridge.extend(f.body.borrow().iter().cloned());
+        f.set_body(bridge);
+        m.add_function(f);
+        if let Some(clone) = m.get_function_mut("fs_web_clone_platform") {
+            let mut body = vec![W::Identifier(crate::allocator::flat_body(
+                "local.get $value call $fs_web_asm_clone_probe local.tee $fs_web_asm_cloned ref.is_null i32.eqz if local.get $fs_web_asm_cloned return end",
+            ))];
+            clone.add_local_exact("$fs_web_asm_cloned", T::Anyref);
+            body.extend(clone.body.borrow().iter().cloned());
+            clone.set_body(body);
+            let mut f = tarnik_ast::WatFunction::new("fs_web_asm_clone_probe");
+            f.add_param("$value", &T::Anyref);
+            f.add_result(T::Anyref);
+            f.add_local_exact("$stored", T::Anyref);
+            f.add_local_exact("$record", T::Anyref);
+            f.set_body(vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_clone_brand ref.is_null if ref.null any return end local.get $value ref.test (ref $Object) i32.eqz if ref.null any return end local.get $value ref.cast (ref $Object) struct.get $Object $value local.tee $stored ref.test (ref $AnyrefArray) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) array.len i32.const 4 i32.ne if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.test (ref $Object) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.cast (ref $Object) global.get $fs_web_asm_clone_brand ref.cast (ref $Object) ref.eq i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray ref.cast (ref i31) i31.get_s i32.eqz if global.get $fs_web_asm_clone_brand i32.const 0 ref.i31 local.get $stored ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray ref.null any array.new_fixed $AnyrefArray 4 local.set $record global.get $fs_web_asm_clone_brand ref.cast (ref $Object) struct.get $Object $value local.get $record call $fs_new_object return end ref.null any"))]);
+            m.add_function(f);
+        }
+    }
+    if active
+        && m.get_function("fs_web_asm_host").is_some()
+        && !m
+            .exports
+            .iter()
+            .any(|(name, _, _)| name == "func/fs_web_asm_bits")
+    {
+        for name in [
+            "fs_web_asm_bits",
+            "fs_web_asm_box",
+            "fs_web_asm_invoke",
+            "fs_web_asm_bytes",
+            "fs_web_asm_fail",
+            "fs_web_asm_string",
+            "fs_web_asm_buffer",
+            "fs_web_asm_function_handle",
+            "fs_web_asm_invoke_ii_i",
+            "fs_web_asm_list",
+            "fs_web_asm_results",
+            "fs_web_asm_primitive",
+            "fs_web_asm_function",
+            "fs_web_asm_exn_box",
+            "fs_web_asm_exn_value",
+            "fs_web_asm_exception_wrap",
+            "fs_web_asm_exception_data",
+            "fs_web_asm_throw_value",
+        ] {
+            m.add_export(format!("func/{name}"), "func", format!("${name}"));
+        }
+        if v.is_none() {
+            // Only the external-buffer table grows (backend table creation).
+            // Keep ordinary whole-program dispatch tables fixed for Cranelift.
+            for name in ["fs_external_buffer", "fs_external_detach"] {
+                let export = format!("func/{name}");
+                if !m.exports.iter().any(|(known, _, _)| known == &export) {
+                    m.add_export(export, "func", format!("${name}"));
+                }
+            }
+            if !m
+                .exports
+                .iter()
+                .any(|(known, _, _)| known == "table/fs_external_table")
+            {
+                m.add_export("table/fs_external_table", "table", "$fs_external_table");
+            }
+        }
+        m.add_export("tag/JSException", "tag", "$JSException");
+        m.add_type(
+            "$FsWebAsmExceptionData",
+            T::Struct(vec![tarnik_ast::StructField {
+                name: Some("$exception".into()),
+                ty: T::ref_null("exn"),
+                mutable: false,
+            }]),
+        );
+        for (name, params, result, body) in [
+            (
+                "fs_web_asm_exn_box",
+                vec![("$exception", T::r#ref("exn"))],
+                T::Anyref,
+                "local.get $exception struct.new $FsWebAsmExceptionData",
+            ),
+            (
+                "fs_web_asm_exn_value",
+                vec![("$data", T::Anyref)],
+                T::r#ref("exn"),
+                "local.get $data ref.cast (ref $FsWebAsmExceptionData) struct.get $FsWebAsmExceptionData $exception ref.as_non_null",
+            ),
+            (
+                "fs_web_asm_exn_to_js",
+                vec![("$exception", T::r#ref("exn"))],
+                T::Anyref,
+                "global.get $fs_web_asm_exn_to_js_slot i32.eqz if i32.const 2 call $fs_web_asm_bootstrap i32.const 1 i32.add global.set $fs_web_asm_exn_to_js_slot end local.get $exception global.get $fs_web_asm_exn_to_js_slot i32.const 1 i32.sub call_indirect $fs_external_table (type $fs_web_asm_exn_to_js_type)",
+            ),
+            (
+                "fs_web_asm_js_to_exn",
+                vec![("$value", T::Anyref)],
+                T::r#ref("exn"),
+                "global.get $fs_web_asm_js_to_exn_slot i32.eqz if i32.const 3 call $fs_web_asm_bootstrap i32.const 1 i32.add global.set $fs_web_asm_js_to_exn_slot end local.get $value global.get $fs_web_asm_js_to_exn_slot i32.const 1 i32.sub call_indirect $fs_external_table (type $fs_web_asm_js_to_exn_type)",
+            ),
+        ] {
+            let mut f = tarnik_ast::WatFunction::new(name);
+            for (param, ty) in &params {
+                f.add_param(*param, ty);
+            }
+            f.add_result(result.clone());
+            let mut body = body.to_string();
+            if !extension {
+                body = body
+                    .replace(
+                        "i32.const 2 call $fs_web_asm_bootstrap i32.const 1 i32.add",
+                        "i32.const -2147483647 call $fs_engine_load",
+                    )
+                    .replace(
+                        "i32.const 3 call $fs_web_asm_bootstrap i32.const 1 i32.add",
+                        "i32.const -2147483646 call $fs_engine_load",
+                    );
+            }
+            f.set_body(vec![W::Identifier(crate::allocator::flat_body(&body))]);
+            m.add_function(f);
+        }
+        for (name, param, result) in [
+            ("exn_to_js", T::r#ref("exn"), T::Anyref),
+            ("js_to_exn", T::Anyref, T::r#ref("exn")),
+        ] {
+            m.add_type(
+                format!("$fs_web_asm_{name}_type"),
+                T::Func {
+                    name: None,
+                    signature: Box::new(Signature {
+                        params: vec![(None, param)],
+                        result: Some(result),
+                    }),
+                },
+            );
+            let name = format!("$fs_web_asm_{name}_slot");
+            m.globals.insert(
+                name.clone(),
+                tarnik_ast::Global {
+                    name,
+                    ty: T::I32,
+                    mutable: true,
+                    init: vec![W::I32Const(0)],
+                },
+            );
+        }
+        m.add_export("func/fs_web_asm_js_to_exn", "func", "$fs_web_asm_js_to_exn");
+        // Keep iterator temporaries nullable: loop exits must not rely on the
+        // DSL's non-null local refinement across an early branch.
+        {
+            let f = m.get_function_mut("fs_web_asm_results").unwrap();
+            for name in ["$iterator_raw", "$next_raw", "$step_raw", "$list_raw"] {
+                f.add_local_exact(name, T::Anyref);
+            }
+            f.set_body(vec![W::Identifier(crate::allocator::flat_body("local.get $value call $get_iterator local.tee $iterator_raw call $get_iterator_next_method local.set $next_raw i32.const 0 call $create_array local.set $list_raw block $done loop $next local.get $iterator_raw local.get $next_raw call $get_iterator_next local.tee $step_raw call $is_iterator_done br_if $done local.get $list_raw ref.cast (ref $Array) struct.get $Array $length i32.const 10000 i32.ge_u if local.get $iterator_raw i32.const 0 call $fs_iterator_close i32.const 3 call $fs_web_asm_fail drop end local.get $list_raw ref.cast (ref $Array) local.get $step_raw call $get_iterator_result_value call $fs_spread_append br $next end end local.get $count i32.const 0 i32.ge_s if local.get $list_raw ref.cast (ref $Array) struct.get $Array $length local.get $count i32.ne if i32.const 3 call $fs_web_asm_fail drop end end local.get $list_raw call $fs_web_asm_args"))]);
+        }
+        m.add_type(
+            "$fs_web_asm_ii_i_type",
+            T::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: vec![(None, T::I32), (None, T::I32)],
+                    result: Some(T::I32),
+                }),
+            },
+        );
+        m.add_type(
+            "$fs_web_asm_trap_type",
+            T::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: vec![],
+                    result: None,
+                }),
+            },
+        );
+        m.tags
+            .insert("$fs_web_asm_trap".into(), "$fs_web_asm_trap_type".into());
+        if v.is_none() {
+            m.add_export("tag/fs_web_asm_trap", "tag", "$fs_web_asm_trap");
+        }
+        m.add_export(
+            "global/fs_web_asm_memory_views",
+            "global",
+            "$fs_web_asm_memory_views",
+        );
+        let f = m.get_function_mut("fs_web_asm_call_ii_i").unwrap();
+        f.add_local_exact("$answer", T::I32);
+        f.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $a local.get $b local.get $slot call_indirect $fs_external_table (type $fs_web_asm_ii_i_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $answer return end unreachable end i32.const 36 call $fs_web_asm_boundary unreachable end call $fs_web_asm_exn_to_js throw $JSException"))]);
+        // Scalar JS entry: no transient argument array in the optimized runtime.
+        if o.optimize_call_arguments
+            && o.optimize_function_tables
+            && (extension || m.get_function("fs_call_scalar").is_some())
+        {
+            let f = m.get_function_mut("fs_web_asm_invoke_ii_i").unwrap();
+            f.add_local_exact("$converted", T::Anyref);
+            f.set_body(vec![W::Identifier(crate::allocator::flat_body(
+                "global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $function ref.null any local.get $a f64.convert_i32_s struct.new $Number local.get $b f64.convert_i32_s struct.new $Number ref.null any ref.null any i32.const 2 ref.null any call $fs_call_scalar local.tee $converted call $fs_is_small_integer if (result i32) local.get $converted call $fs_small_integer_value else local.get $converted call $ToInt32 end"
+            ))]);
+        }
+        m.add_type(
+            "$fs_web_asm_service_type",
+            T::Func {
+                name: None,
+                signature: Box::new(Signature {
+                    params: vec![(None, T::I32), (None, T::Anyref), (None, T::Anyref)],
+                    result: Some(T::Anyref),
+                }),
+            },
+        );
+        if o.optimize_call_arguments && o.optimize_function_tables {
+            m.get_function_mut("fs_web_asm_exported_fast_ii_i")
+                .unwrap()
+                .add_local_exact(crate::call_protocol::LEVEL, T::I32);
+            // The signature-specific entry reads no ambient JS protocol state.
+            // Its cold coercion path re-enters the complete protocol through an
+            // unmarked private twin, rather than making all scalar calls test a
+            // WebAssembly marker. PLAIN|AGNOSTIC is valid only for this entry.
+            m.get_function_mut("fs_web_asm_mark_fast").unwrap().set_body(vec![
+                W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_fast_slot i32.const 0 i32.lt_s if ref.func $fs_web_asm_call_ii_i i32.const 1 table.grow $fs_external_table global.set $fs_web_asm_fast_slot end global.get $fs_web_asm_fast_slot i32.const 0 i32.ge_s if local.get $function i32.const -1 global.get $fs_web_asm_fast_slot i32.sub struct.set $Function $source end")),
+                W::local_get("$function"), W::local_get("$function"),
+                W::StructGet("$Function".into(), "$strict".into()),
+                W::I32Const(crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC), W::I32Or,
+                W::StructSet("$Function".into(), "$strict".into()),
+            ]);
+        }
+        if extension {
+            m.add_import(
+                "ferroscript:wasm",
+                "bootstrap",
+                T::Func {
+                    name: Some("$fs_web_asm_bootstrap".into()),
+                    signature: Box::new(Signature {
+                        params: vec![(None, T::I32)],
+                        result: Some(T::I32),
+                    }),
+                },
+            );
+        }
+        if extension {
+            let name = "$fs_web_asm_fetch_slot";
+            m.globals.insert(
+                name.into(),
+                tarnik_ast::Global {
+                    name: name.into(),
+                    ty: T::I32,
+                    mutable: true,
+                    init: vec![W::I32Const(0)],
+                },
+            );
+            m.get_function_mut("fs_web_asm_fetch").unwrap().set_body(vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_fetch_slot i32.eqz if i32.const 4 call $fs_web_asm_bootstrap i32.const 1 i32.add global.set $fs_web_asm_fetch_slot end local.get $op local.get $value local.get $argument global.get $fs_web_asm_fetch_slot i32.const 1 i32.sub call_indirect $fs_external_table (type $fs_web_asm_service_type)"))]);
+        } else {
+            m.get_function_mut("fs_web_asm_fetch")
+                .unwrap()
+                .set_body(vec![W::Identifier(
+                "local.get $op local.get $value local.get $argument call $fs_web_asm_fetch_core\n"
+                    .into(),
+            )]);
+        }
+        m.get_function_mut("fs_web_asm_host").unwrap().set_body(vec![
+            W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_service_slot i32.eqz if i32.const 1 call $fs_web_asm_bootstrap i32.const 1 i32.add global.set $fs_web_asm_service_slot end")),
+            W::local_get("$op"),W::local_get("$value"),W::local_get("$argument"),
+            W::global_get("$fs_web_asm_service_slot"),W::I32Const(1),W::I32Sub,
+            W::CallIndirect { table:"$fs_external_table".into(),signature:"$fs_web_asm_service_type".into() }
+        ]);
+        if extension {
+            m.add_export(
+                "func/fs_web_asm_namespace_get",
+                "func",
+                "$fs_web_asm_namespace_get",
+            );
+        } else {
+            crate::engines::request_loader(m);
+            let f = m.get_function_mut("fs_web_asm_host").unwrap();
+            f.add_local_exact("$slot", T::I32);
+            for op in f.body.borrow_mut().iter_mut() {
+                if let W::Identifier(text) = op {
+                    *text=text.replace("i32.const 1 call $fs_web_asm_bootstrap i32.const 1 i32.add","i32.const -2147483648 call $fs_engine_load local.tee $slot i32.eqz if i32.const 0 call $fs_web_asm_fail drop unreachable end local.get $slot");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Fetch may refresh its platform-clone dispatcher during a later configure
+// pass. Reapply the WebAssembly extension after that pass, idempotently.
+pub(crate) fn finish_clone_hook(m: &mut tarnik_ast::WatModule) {
+    use tarnik_ast::{WasmType as T, WatInstruction as W};
+    if m.get_function("fs_web_asm_clone_probe").is_none() {
+        return;
+    }
+    let Some(f) = m.get_function_mut("fs_web_clone_platform") else {
+        return;
+    };
+    if f.body
+        .borrow()
+        .iter()
+        .any(|op| matches!(op,W::Identifier(text)if text.contains("call $fs_web_asm_clone_probe")))
+    {
+        return;
+    }
+    f.add_local_exact("$fs_web_asm_cloned", T::Anyref);
+    let mut body = vec![W::Identifier(crate::allocator::flat_body(
+        "local.get $value call $fs_web_asm_clone_probe local.tee $fs_web_asm_cloned ref.is_null i32.eqz if local.get $fs_web_asm_cloned return end",
+    ))];
+    body.extend(f.body.borrow().iter().cloned());
+    f.set_body(body);
+}
+
+// Narrow numeric callers already have two scalar Number values and consume
+// an unboxed result. The guarded prefix decodes once, then enters this raw
+// adapter; its counted frame preserves the budget without ambient JS context.
+fn install_numeric_entry(m: &mut tarnik_ast::WatModule) {
+    use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
+    m.add_type(
+        "$fs_web_wasm_iii_i_type",
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: vec![(None, T::I32); 3],
+                result: Some(T::I32),
+            }),
+        },
+    );
+    let mut f = WatFunction::new("fs_web_wasm_fast_number");
+    for name in ["$slot", "$a", "$b", "$entry"] {
+        f.add_param(name, &T::I32);
+    }
+    f.add_result(T::F64);
+    f.add_local_exact(crate::call_protocol::LEVEL, T::I32);
+    f.set_body(vec![W::Identifier(crate::allocator::flat_body("local.get $slot local.get $a local.get $b local.get $entry call_indirect $fs_external_table (type $fs_web_wasm_iii_i_type) f64.convert_i32_s"))]);
+    m.add_function(f);
+}
+
+pub(crate) fn inject(
+    m: &mut tarnik_ast::WatModule,
+    o: crate::JavascriptOptions,
+) -> anyhow::Result<()> {
+    let native = tarnik_ast::with_body_filter(
+        |name| name.starts_with("fs_web_asm_"),
+        jawsm::wasm::generate_module,
+    );
+    for f in native.functions() {
+        if f.name.starts_with("fs_web_asm_") && !f.name.starts_with("fs_web_asm_patch_") {
+            m.add_function(f.clone());
+        }
+    }
+    for (name, global) in native.globals.iter() {
+        if name.starts_with("$fs_web_asm_") {
+            m.globals.insert(name.clone(), global.clone());
+        }
+    }
+    configure_inner(m, o, None, false, true)
+}
+
+#[derive(Debug)]
+enum Failure {
+    Host(wasmtime::Error),
+    Api(u8, String),
+}
+impl From<wasmtime::Error> for Failure {
+    fn from(e: wasmtime::Error) -> Self {
+        Self::Host(e)
+    }
+}
+fn api(kind: u8, message: impl Into<String>) -> Failure {
+    Failure::Api(kind, message.into())
+}
+fn mapped(e: wasmtime::Error, kind: u8) -> Failure {
+    // A host budget failure is never made catchable. Only ordinary Wasm traps
+    // and explicitly fallible API operations are classified here.
+    if e.is::<wasmtime::ThrownException>()
+        || matches!(
+            e.downcast_ref::<Trap>(),
+            Some(Trap::OutOfFuel | Trap::Interrupt)
+        )
+    {
+        Failure::Host(e)
+    } else if matches!(e.downcast_ref::<Trap>(), Some(Trap::StackOverflow)) {
+        api(4, "Maximum call stack size exceeded")
+    } else if e.downcast_ref::<Trap>().is_some() {
+        api(2, format!("{e:#}"))
+    } else {
+        api(kind, format!("{e:#}"))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    runtime: Option<Arc<Runtime>>,
+    namespace_entry: Option<i32>,
+    fetch_bridge: Option<u32>,
+    async_pending: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    instances: usize,
+    quota: Option<Arc<wasmtime::FerroscriptResourceQuota>>,
+    reserved_functions: usize,
+
+    reserved_globals: usize,
+    tags: usize,
+    js_tag: Option<Tag>,
+    depth: usize,
+    serial: u32,
+    function_prune_at: usize,
+    functions: HashMap<usize, Weak<Function>>,
+    // Native function identity/index is immutable for each store-owned
+    // instance. No JS roots; bounded by the cumulative function-slot budget.
+    function_indices: HashMap<usize, u32>,
+    // Wasmtime definitions live until the store dies. Keep their canonical
+    // native data (not JS roots) alongside bounded wrapper identifiers.
+    objects: HashMap<(u8, usize), (u32, Native)>,
+    // Only memories whose buffers have been exposed need growth checks.
+    memories: Vec<Arc<MemoryData>>,
+}
+fn state<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut State {
+    s.data_mut().ferroscript_mut().web_assembly_mut()
+}
+
+fn allocation_quota<T: Host>(
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+) -> Arc<wasmtime::FerroscriptResourceQuota> {
+    if let Some(quota) = state(s).quota.as_ref() {
+        return quota.clone();
+    }
+    let quota = wasmtime::FerroscriptResourceQuota::new(
+        8192 * 65536,
+        MAX_PAGES as usize * 65536,
+        MAX_MEMORIES,
+        MAX_TABLE as usize,
+        MAX_TABLE as usize,
+        MAX_TABLES,
+    );
+    let signal = state(s).runtime.as_ref().unwrap().memory_views;
+    // SAFETY: this quota is private to this Store and scopes only author
+    // allocations. The VM definition outlives every such non-shared resource.
+    unsafe {
+        signal
+            .ferroscript_growth_signal(&*s, &quota)
+            .expect("private growth signal");
+    }
+    state(s).quota = Some(quota.clone());
+    quota
+}
+
+struct Runtime {
+    bits: TypedFunc<(i32, Js), i64>,
+    boxed: TypedFunc<(i32, i64), Js>,
+    invoke: TypedFunc<(Js, Rooted<ArrayRef>), Js>,
+    bytes: TypedFunc<Js, Js>,
+    fail: TypedFunc<i32, Js>,
+    function_handle: TypedFunc<Js, Js>,
+    make_string: TypedFunc<(Rooted<ArrayRef>, i32), Js>,
+    make_buffer: TypedFunc<Rooted<ArrayRef>, Js>,
+    args_pre: ArrayRefPre,
+    bytes_pre: ArrayRefPre,
+    own_memory: Memory,
+    external_table: Table,
+    external_buffer: Func,
+    detach: TypedFunc<Js, i32>,
+    invoke_ii_i: Func,
+    primitive: TypedFunc<Js, i32>,
+    list: TypedFunc<Rooted<ArrayRef>, Js>,
+    results: TypedFunc<(Js, i32), Rooted<ArrayRef>>,
+    memory_views: Global,
+    js_exception: Tag,
+    exn_box: TypedFunc<Rooted<ExnRef>, Js>,
+    exn_value: TypedFunc<Js, Rooted<ExnRef>>,
+    exception_wrap: TypedFunc<Js, Js>,
+    exception_data: TypedFunc<Js, Js>,
+    throw_value: TypedFunc<Js, ()>,
+    js_to_exn: Func,
+    make_function: TypedFunc<Js, Js>,
+    import_ii_i: std::sync::OnceLock<Module>,
+}
+impl Runtime {
+    fn from_caller<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Self> {
+        fn f<T: Host>(c: &mut Caller<'_, T>, name: &str) -> wasmtime::Result<Func> {
+            c.get_export(&format!("func/{name}"))
+                .and_then(Extern::into_func)
+                .ok_or_else(|| wasmtime::format_err!("missing runtime export {name}"))
+        }
+        let tag = c
+            .get_export("tag/fs_web_asm_trap")
+            .and_then(Extern::into_tag)
+            .ok_or_else(|| wasmtime::format_err!("private trap tag"))?;
+        // SAFETY: configure emits only empty non-ref catches, immediately
+        // consuming the TLS trap before any call that can collect or re-enter.
+        unsafe {
+            tag.ferroscript_trap_boundary(&*c)?;
+        }
+        let invoke = f(c, "fs_web_asm_invoke")?;
+        let make_string = f(c, "fs_web_asm_string")?;
+        let array_ty = invoke
+            .ty(&*c)
+            .param(1)
+            .and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
+            .ok_or_else(|| wasmtime::format_err!("runtime argument array type"))?;
+        let bytes_ty = make_string
+            .ty(&*c)
+            .param(0)
+            .and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
+            .ok_or_else(|| wasmtime::format_err!("runtime string byte type"))?;
+        Ok(Self {
+            bits: f(c, "fs_web_asm_bits")?.typed(&*c)?,
+            boxed: f(c, "fs_web_asm_box")?.typed(&*c)?,
+            bytes: f(c, "fs_web_asm_bytes")?.typed(&*c)?,
+            fail: f(c, "fs_web_asm_fail")?.typed(&*c)?,
+            function_handle: f(c, "fs_web_asm_function_handle")?.typed(&*c)?,
+            invoke: invoke.typed(&*c)?,
+            make_string: make_string.typed(&*c)?,
+            make_buffer: f(c, "fs_web_asm_buffer")?.typed(&*c)?,
+            args_pre: ArrayRefPre::new(&mut *c, array_ty),
+            bytes_pre: ArrayRefPre::new(&mut *c, bytes_ty),
+            own_memory: c
+                .get_export("memory")
+                .and_then(Extern::into_memory)
+                .ok_or_else(|| wasmtime::format_err!("runtime memory"))?,
+            external_table: c
+                .get_export("table/fs_external_table")
+                .and_then(Extern::into_table)
+                .ok_or_else(|| wasmtime::format_err!("external table"))?,
+            external_buffer: f(c, "fs_external_buffer")?,
+            detach: f(c, "fs_external_detach")?.typed(&*c)?,
+            invoke_ii_i: f(c, "fs_web_asm_invoke_ii_i")?,
+            primitive: f(c, "fs_web_asm_primitive")?.typed(&*c)?,
+            list: f(c, "fs_web_asm_list")?.typed(&*c)?,
+            results: f(c, "fs_web_asm_results")?.typed(&*c)?,
+            js_exception: c
+                .get_export("tag/JSException")
+                .and_then(Extern::into_tag)
+                .ok_or_else(|| wasmtime::format_err!("JS exception tag"))?,
+            exn_box: f(c, "fs_web_asm_exn_box")?.typed(&*c)?,
+            exn_value: f(c, "fs_web_asm_exn_value")?.typed(&*c)?,
+            exception_wrap: f(c, "fs_web_asm_exception_wrap")?.typed(&*c)?,
+            exception_data: f(c, "fs_web_asm_exception_data")?.typed(&*c)?,
+            throw_value: f(c, "fs_web_asm_throw_value")?.typed(&*c)?,
+            js_to_exn: f(c, "fs_web_asm_js_to_exn")?,
+            make_function: f(c, "fs_web_asm_function")?.typed(&*c)?,
+            import_ii_i: Default::default(),
+            memory_views: c
+                .get_export("global/fs_web_asm_memory_views")
+                .and_then(Extern::into_global)
+                .ok_or_else(|| wasmtime::format_err!("memory view flag"))?,
+        })
+    }
+    fn string<T: Host>(&self, s: &mut impl AsContextMut<Data = T>, text: &str) -> Result<Js> {
+        // JSON metadata is ASCII-escaped. A single bulk array copy, not one
+        // host/Wasm call per character.
+        let b = ArrayRef::new_from_i8_slice(&mut *s, &self.bytes_pre, text.as_bytes())?;
+        Ok(self.make_string.call(s, (b, text.len() as i32))?)
+    }
+    fn number<T: Host>(&self, s: &mut impl AsContextMut<Data = T>, n: f64) -> Result<Js> {
+        Ok(self.boxed.call(s, (3, n.to_bits() as i64))?)
+    }
+    fn from_js<T: Host>(
+        &self,
+        s: &mut impl AsContextMut<Data = T>,
+        v: Js,
+        ty: &ValType,
+    ) -> Result<Val> {
+        if matches!(ty, ValType::Ref(_)) && !js_compatible(ty) {
+            return Err(api(3, "Reference type is not exposed by this prototype"));
+        }
+        Ok(match ty {
+            ValType::I32 => Val::I32(self.bits.call(s, (0, v))? as i32),
+            ValType::I64 => Val::I64(self.bits.call(s, (1, v))?),
+            ValType::F32 => {
+                Val::F32((f64::from_bits(self.bits.call(s, (2, v))? as u64) as f32).to_bits())
+            }
+            ValType::F64 => Val::F64(self.bits.call(s, (3, v))? as u64),
+            ValType::Ref(r) if r.heap_type().is_extern() => {
+                // JS null is 2i31, undefined is the null anyref. Undefined
+                // externalizes as a NON-null host value, preserving both.
+                if is_null(&*s, v)? {
+                    Val::ExternRef(None)
+                } else {
+                    Val::ExternRef(Some(match v {
+                        Some(v) => ExternRef::convert_any(&mut *s, v)?,
+                        None => {
+                            let u = AnyRef::from_i31(&mut *s, wasmtime::I31::wrapping_i32(3));
+                            ExternRef::convert_any(&mut *s, u)?
+                        }
+                    }))
+                }
+            }
+            ValType::Ref(r) if r.heap_type().is_func() => {
+                if is_null(&*s, v)? {
+                    Val::FuncRef(None)
+                } else {
+                    let handle = if let Ok(Native::Function(f)) = native(s, v) {
+                        return Ok(Val::FuncRef(Some(f.func)));
+                    } else {
+                        self.function_handle.call(&mut *s, v)?
+                    };
+                    match native(s, handle)? {
+                        Native::Function(f) => Val::FuncRef(Some(f.func)),
+                        _ => return Err(api(3, "Expected a Wasm function")),
+                    }
+                }
+            }
+            _ => return Err(api(3, "Wasm value cannot cross the JavaScript boundary")),
+        })
+    }
+    fn to_js<T: Host>(&self, s: &mut impl AsContextMut<Data = T>, v: &Val) -> Result<Js> {
+        Ok(match v {
+            Val::I32(v) => self.boxed.call(s, (0, *v as i64))?,
+            Val::I64(v) => self.boxed.call(s, (1, *v))?,
+            Val::F32(v) => self
+                .boxed
+                .call(s, (3, (f32::from_bits(*v) as f64).to_bits() as i64))?,
+            Val::F64(v) => self.boxed.call(s, (3, *v as i64))?,
+            Val::ExternRef(Some(v)) => {
+                let value = AnyRef::convert_extern(&mut *s, *v)?;
+                if value.as_i31(&*s)?.is_some_and(|v| v.get_i32() == 3) {
+                    None
+                } else {
+                    Some(value)
+                }
+            }
+            Val::ExternRef(None) => Some(AnyRef::from_i31(s, wasmtime::I31::wrapping_i32(2))),
+            Val::FuncRef(Some(f)) => {
+                let mut context = s.as_context_mut();
+                let key = f.to_raw(&mut context) as usize;
+                let index = state(&mut context)
+                    .function_indices
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0);
+                let function = signature(&mut context, *f, index);
+                let handle = handle(&mut context, Native::Function(function))?;
+                self.make_function.call(&mut context, handle)?
+            }
+            Val::FuncRef(None) => Some(AnyRef::from_i31(s, wasmtime::I31::wrapping_i32(2))),
+            _ => return Err(api(3, "Wasm value cannot cross the JavaScript boundary")),
+        })
+    }
+}
+fn is_null(s: &impl AsContext, v: Js) -> wasmtime::Result<bool> {
+    Ok(match v {
+        Some(v) => v.as_i31(s)?.is_some_and(|v| v.get_i32() == 2),
+        None => false,
+    })
+}
+
+#[derive(Clone)]
+enum Native {
+    Module(Arc<Compiled>),
+    Compilation(Arc<Compilation>),
+    Instance(Arc<InstanceData>),
+    Function(Arc<Function>),
+    Memory(Arc<MemoryData>),
+    Global(Global),
+    Table(Arc<TableData>),
+    Tag(Tag),
+}
+impl Native {
+    fn identity(&self, s: &impl AsContext) -> Option<(u8, usize)> {
+        match self {
+            Self::Memory(m) => Some((2, m.memory.ferroscript_identity(s))),
+            Self::Table(t) => Some((3, t.table.ferroscript_identity(s))),
+            Self::Global(g) => Some((4, g.ferroscript_identity(s))),
+            Self::Tag(t) => Some((8, t.ferroscript_identity(s))),
+            _ => None,
+        }
+    }
+}
+fn canonical<T: Host>(s: &mut wasmtime::StoreContextMut<'_, T>, value: Native) -> Native {
+    value
+        .identity(s)
+        .and_then(|key| state(s).objects.get(&key).map(|(_, n)| n.clone()))
+        .unwrap_or(value)
+}
+type CompileResult = std::result::Result<Arc<Compiled>, (u8, String)>;
+const MAX_ASYNC_PER_STORE: usize = 16;
+const MAX_ASYNC_TOTAL: usize = 32;
+static ASYNC_TOTAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct CompilePermit {
+    local: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl Drop for CompilePermit {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::AcqRel;
+        self.local.fetch_sub(1, AcqRel);
+        ASYNC_TOTAL.fetch_sub(1, AcqRel);
+    }
+}
+struct Compilation {
+    inner: Mutex<CompilationInner>,
+}
+struct CompilationInner {
+    receiver: Option<std::sync::mpsc::Receiver<CompileResult>>,
+    permit: Option<Arc<CompilePermit>>,
+}
+fn compile_pool() -> Result<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<std::result::Result<rayon::ThreadPool, String>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .stack_size(8 * 1024 * 1024)
+            .thread_name(|i| format!("ferroscript-wasm-{i}"))
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(|e| api(0, e.clone()))
+}
+fn reserve_compile<T: Host>(
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+) -> Result<Arc<CompilePermit>> {
+    use std::sync::atomic::Ordering::{AcqRel, Relaxed};
+    let local = state(s)
+        .async_pending
+        .get_or_insert_with(|| Arc::new(std::sync::atomic::AtomicUsize::new(0)))
+        .clone();
+    local
+        .fetch_update(AcqRel, Relaxed, |n| {
+            (n < MAX_ASYNC_PER_STORE).then_some(n + 1)
+        })
+        .map_err(|_| api(0, "Pending compilation limit exceeded"))?;
+    if ASYNC_TOTAL
+        .fetch_update(AcqRel, Relaxed, |n| (n < MAX_ASYNC_TOTAL).then_some(n + 1))
+        .is_err()
+    {
+        local.fetch_sub(1, AcqRel);
+        return Err(api(0, "Background compilation capacity exceeded"));
+    }
+    Ok(Arc::new(CompilePermit { local }))
+}
+fn snapshot<T: Host>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    value: Js,
+) -> Result<Vec<u8>> {
+    let bytes = r
+        .bytes
+        .call(&mut *s, value)?
+        .ok_or_else(|| api(0, "Missing module bytes"))?
+        .as_array(&*s)?
+        .ok_or_else(|| api(0, "Invalid module bytes"))?;
+    let length = bytes.len(&*s)? as usize;
+    if length > MAX_MODULE_BYTES {
+        return Err(api(0, "Module byte limit exceeded"));
+    }
+    let mut out = vec![0; length];
+    bytes.copy_to_i8_slice(&mut *s, &mut out)?;
+    Ok(out)
+}
+
+struct Compiled {
+    module: Module,
+    custom: Vec<(String, Arc<[u8]>)>,
+    info: std::sync::OnceLock<String>,
+    imports: std::sync::OnceLock<Vec<wasmtime::ExternType>>,
+    exports: Vec<Export>,
+    function_exports: Vec<(u32, String)>,
+    function_count: usize,
+    start: Option<u32>,
+    globals: usize,
+    tags: usize,
+}
+impl Compiled {
+    fn imports(&self) -> std::borrow::Cow<'_, [wasmtime::ExternType]> {
+        if self.module.imports().len() > 128 {
+            return std::borrow::Cow::Owned(
+                self.module.imports().map(|import| import.ty()).collect(),
+            );
+        }
+        std::borrow::Cow::Borrowed(
+            self.imports
+                .get_or_init(|| self.module.imports().map(|import| import.ty()).collect()),
+        )
+    }
+}
+struct Export {
+    name: String,
+    kind: u8,
+    index: u32,
+}
+struct InstanceData {
+    instance: Instance,
+    module: Arc<Compiled>,
+}
+struct Function {
+    func: Func,
+    params: Vec<ValType>,
+    results: Vec<ValType>,
+    index: u32,
+    id: u32,
+    js_compatible: bool,
+    fast_index: std::sync::OnceLock<u32>,
+}
+struct TableData {
+    table: Table,
+}
+struct MemoryData {
+    memory: Memory,
+    view: Mutex<MemoryView>,
+}
+#[derive(Default)]
+struct MemoryView {
+    accessors: Option<crate::external_buffers::ExternalMemory>,
+    buffer: Option<OwnedRooted<AnyRef>>,
+    generation: u64,
+}
+fn native<T: Host>(s: &mut impl AsContextMut<Data = T>, v: Js) -> Result<Native> {
+    let v = v.ok_or_else(|| api(3, "Invalid WebAssembly receiver"))?;
+    let e = ExternRef::convert_any(&mut *s, v)?;
+    e.data(&*s)?
+        .and_then(|d| d.downcast_ref::<Native>())
+        .cloned()
+        .ok_or_else(|| api(3, "Invalid WebAssembly receiver"))
+}
+fn import_native<T: Host>(s: &mut impl AsContextMut<Data = T>, v: Js) -> Result<Native> {
+    native(s, v).map_err(|e| match e {
+        Failure::Api(_, message) => api(1, message),
+        e => e,
+    })
+}
+fn handle<T: Host>(s: &mut impl AsContextMut<Data = T>, v: Native) -> Result<Js> {
+    let e = ExternRef::new(&mut *s, v)?;
+    Ok(Some(AnyRef::convert_extern(s, e)?))
+}
+fn js_array<T: Host>(s: &mut impl AsContextMut<Data = T>, a: Js) -> Result<Rooted<ArrayRef>> {
+    a.ok_or_else(|| api(3, "Missing argument array"))?
+        .as_array(s)?
+        .ok_or_else(|| api(3, "Invalid argument array"))
+}
+fn arg<T: Host>(s: &mut impl AsContextMut<Data = T>, a: Rooted<ArrayRef>, i: u32) -> Result<Js> {
+    if i >= a.len(&*s)? {
+        return Ok(None);
+    }
+    match a.get(s, i)? {
+        Val::AnyRef(value) => Ok(value),
+        _ => Err(api(3, "Expected JavaScript argument values")),
+    }
+}
+fn index<T: Host>(r: &Runtime, s: &mut impl AsContextMut<Data = T>, v: Js) -> Result<u64> {
+    let n = f64::from_bits(r.bits.call(s, (3, v))? as u64);
+    let n = n.trunc();
+    if !n.is_finite() || n < 0.0 || n > u32::MAX as f64 {
+        return Err(api(3, "Index outside supported unsigned-32 range"));
+    }
+    Ok(n as u64)
+}
+
+/// First-use runtime handles are cached; host data remains empty for scripts
+/// that never touch WebAssembly. Wasmtime's hostcall activation bounds temporary
+/// GC roots, so none of the per-call Rooted handles escape that activation.
+pub(crate) fn engine_bootstrap<T: Host>(c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> {
+    if kind == i32::MIN {
+        bootstrap(c, 1).map(|slot| slot + 1)
+    } else if kind == i32::MIN + 1 || kind == i32::MIN + 2 {
+        bootstrap(c, kind - i32::MIN + 1).map(|slot| slot + 1)
+    } else {
+        bootstrap(c, kind).map(|slot| slot + 1)
+    }
+}
+pub(crate) fn bootstrap_func<T: Host>(s: &mut impl AsContextMut<Data = T>) -> Func {
+    Func::wrap(s, bootstrap::<T>)
+}
+fn bootstrap<T: Host>(mut c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> {
+    c.data_mut().runtime_charge(0)?;
+    if kind < 0 {
+        return load_namespace(&mut c, (-kind) as usize);
+    }
+    if kind == 4 {
+        return c
+            .data()
+            .ferroscript()
+            .web_assembly()
+            .and_then(|s| s.fetch_bridge)
+            .map(|n| n as i32)
+            .ok_or_else(|| wasmtime::format_err!("missing private Fetch bridge"));
+    }
+    let service = match kind {
+        2 => Func::wrap(&mut c, exception_to_js::<T>),
+        3 => Func::wrap(&mut c, js_to_exception::<T>),
+        _ => Func::wrap(&mut c, service::<T>),
+    };
+    let table = c
+        .get_export("table/fs_external_table")
+        .and_then(Extern::into_table)
+        .ok_or_else(|| wasmtime::format_err!("external table"))?;
+    Ok(table.grow(&mut c, 1, Ref::Func(Some(service)))? as i32)
+}
+fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime::Result<i32> {
+    if let Some(entry) = c
+        .data()
+        .ferroscript()
+        .web_assembly()
+        .and_then(|s| s.namespace_entry)
+    {
+        return Ok(entry);
+    }
+    let runtime = c.ferroscript_instance();
+    if c.data().ferroscript().dynamic.is_none() {
+        let memory = c
+            .get_export("memory")
+            .and_then(Extern::into_memory)
+            .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
+        let bytes = memory
+            .data(&*c)
+            .get(options_at..options_at + 8)
+            .ok_or_else(|| wasmtime::format_err!("WebAssembly configuration"))?;
+        let bits = u64::from_le_bytes(bytes.try_into().unwrap());
+        let variant = if bits & (1 << 62) != 0 {
+            crate::units::Variant::Browser
+        } else {
+            crate::units::Variant::Script
+        };
+        crate::dynamic::enable_native_extensions(
+            c,
+            runtime,
+            variant,
+            crate::units::options_from_bits(bits),
+        );
+    }
+    let memory = c
+        .get_export("memory")
+        .and_then(Extern::into_memory)
+        .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
+    let slot = memory
+        .data(&*c)
+        .get(options_at + 8..options_at + 12)
+        .ok_or_else(|| wasmtime::format_err!("Fetch bridge configuration"))?;
+    let slot = u32::from_le_bytes(slot.try_into().unwrap());
+    state(&mut c.as_context_mut()).fetch_bridge = Some(slot);
+    let entry =
+        crate::dynamic::web_assembly_namespace(c).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    let table = c
+        .get_export("table/fs_external_table")
+        .and_then(Extern::into_table)
+        .ok_or_else(|| wasmtime::format_err!("external table"))?;
+    let slot = table.grow(&mut *c, 1, Ref::Func(Some(entry)))? as i32;
+    state(&mut c.as_context_mut()).namespace_entry = Some(slot);
+    Ok(slot)
+}
+
+// A capability probe should allocate the namespace only. Its class properties
+// use the same private lazy data-property protocol; loading a class installs
+// the remaining untouched properties into this original namespace object.
+fn configure_lazy_namespace(
+    m: &mut tarnik_ast::WatModule,
+    namespace_name: usize,
+    load: Vec<tarnik_ast::WatInstruction>,
+) -> anyhow::Result<()> {
+    use tarnik_ast::{WasmType as T, WatInstruction as W};
+    let mut names = Vec::new();
+    for name in [
+        "Module",
+        "Instance",
+        "Memory",
+        "Table",
+        "Global",
+        "CompileError",
+        "LinkError",
+        "RuntimeError",
+        "validate",
+        "compile",
+        "instantiate",
+        "Tag",
+        "Exception",
+        "JSTag",
+        "compileStreaming",
+        "instantiateStreaming",
+    ] {
+        let (at, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        names.push(at);
+    }
+    let mut create = vec![W::Identifier(crate::allocator::flat_body(
+        "call $create_object local.tee $namespace call $get_propertymap ref.cast (ref $PropertyMap) call $fs_materialize_propertymap global.get $global_scope local.get $namespace array.new_fixed $EntriesArray 1 i32.const 0 ref.null $I32Array struct.new $Scope local.set $namespace_scope",
+    ))];
+    for (i, at) in names.iter().enumerate() {
+        let flags = if (8..11).contains(&i) || i >= 14 {
+            78
+        } else {
+            76
+        };
+        // Bit 7 records the future read-only data descriptor without loading
+        // the facade. The generic lazy descriptor path must preserve it.
+        let flags = flags | if i == 13 { 128 } else { 0 };
+        create.push(W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $namespace i32.const {at} local.get $namespace_scope ref.as_non_null"
+        ))));
+        create.push(W::RefFunc("$fs_web_lazy_materialize".into()));
+        create.push(W::Identifier(crate::allocator::flat_body(&format!("ref.null any call $new_function i32.const {at} i32.const 0 call $fs_named_builtin local.set $getter local.get $getter ref.as_non_null i32.const {at} struct.set $Function $source local.get $getter ref.as_non_null ref.null $Function struct.new $AccessorMethod i32.const {flags} i32.const 0 struct.new $Property call $set_property"))));
+    }
+    create.push(W::Identifier(crate::allocator::flat_body(&format!("local.get $namespace global.get $symbol_to_string_tag ref.cast (ref $Symbol) i32.const {namespace_name} call $offset_to_string call $ToString i32.const 4 i32.const 0 struct.new $Property call $set_property_sym global.get $global_this i32.const {namespace_name} call $get_own_property ref.cast (ref $Property) local.tee $property_arg ref.cast (ref $Property) local.get $namespace struct.set $Property $value local.get $property_arg ref.cast (ref $Property) i32.const 5 struct.set $Property $flags global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace return"))));
+    let mut finish = String::new();
+    for at in &names {
+        finish.push_str(&format!("local.get $namespace i32.const {at} call $get_own_property local.tee $property_arg ref.is_null i32.eqz if local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and if local.get $property_arg ref.cast (ref $Property) local.get $value i32.const {at} call $get_property_value struct.set $Property $value local.get $property_arg ref.cast (ref $Property) local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 2 i32.and local.get $value i32.const {at} call $get_own_property ref.cast (ref $Property) struct.get $Property $flags i32.const 5 i32.and i32.or struct.set $Property $flags end end "));
+    }
+    finish.push_str("global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace local.get $key call $get_property_value");
+    let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
+    f.add_local_exact("$namespace", T::Anyref);
+    f.add_local_exact("$namespace_scope", T::ref_null("$Scope"));
+    f.add_local_exact("$getter", T::ref_null("$Function"));
+    f.add_local_exact("$key", T::I32);
+    let mut body = vec![
+        W::local_get("$scope"),
+        W::global_get("$global_scope"),
+        W::RefEq,
+        W::r#if(create, None),
+        W::Identifier(crate::allocator::flat_body(
+            "local.get $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray local.set $namespace global.get $current_function ref.as_non_null struct.get $Function $source local.set $key",
+        )),
+    ];
+    body.extend(load);
+    body.push(W::local_set("$value"));
+    body.push(W::Identifier(crate::allocator::flat_body(&finish)));
+    f.set_body(body);
+    Ok(())
+}
+
+fn runtime<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Runtime>> {
+    if let Some(r) = c
+        .data()
+        .ferroscript()
+        .web_assembly()
+        .and_then(|s| s.runtime.clone())
+    {
+        return Ok(r);
+    }
+    let r = Arc::new(Runtime::from_caller(c)?);
+    state(&mut c.as_context_mut()).runtime = Some(r.clone());
+    Ok(r)
+}
+fn js_tag<T: Host>(s: &mut wasmtime::StoreContextMut<'_, T>) -> Result<Tag> {
+    if let Some(t) = state(s).js_tag {
+        return Ok(t);
+    }
+    let ty = ExnType::new(s.engine(), [ValType::EXTERNREF])?;
+    let tag = Tag::new(&mut *s, &ty.tag_type())?;
+    state(s).js_tag = Some(tag);
+    Ok(tag)
+}
+fn into_exception<T: Host>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    value: Js,
+) -> Result<Rooted<ExnRef>> {
+    let data = r.exception_data.call(&mut *s, value)?;
+    if data.is_some() {
+        return Ok(r.exn_value.call(s, data)?);
+    }
+    let tag = js_tag(s)?;
+    let payload = r.from_js(s, value, &ValType::EXTERNREF)?;
+    let ty = ExnType::from_tag_type(&tag.ty(&*s))?;
+    let pre = ExnRefPre::new(&mut *s, ty);
+    Ok(ExnRef::new(s, &pre, &tag, &[payload])?)
+}
+fn from_exception<T: Host>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    exception: Rooted<ExnRef>,
+) -> Result<Js> {
+    let tag = exception.tag(&mut *s)?;
+    sync_memories(r, s)?;
+    if Tag::eq(&tag, &r.js_exception, &*s) {
+        return Ok(exception.field(&mut *s, 0)?.unwrap_anyref().copied());
+    }
+    if state(s).js_tag.is_some_and(|t| Tag::eq(&t, &tag, &*s)) {
+        let value = exception.field(&mut *s, 0)?;
+        return r.to_js(s, &value);
+    }
+    if let Some(wrapper) = exception.ferroscript_wrapper(&mut *s)? {
+        return Ok(Some(wrapper));
+    }
+    let data = r.exn_box.call(&mut *s, exception)?;
+    let wrapper = r.exception_wrap.call(&mut *s, data)?;
+    exception.ferroscript_set_wrapper(s, wrapper)?;
+    Ok(wrapper)
+}
+fn exception_to_js<T: Host>(
+    mut c: Caller<'_, T>,
+    exception: Rooted<ExnRef>,
+) -> wasmtime::Result<Js> {
+    c.data_mut().runtime_charge(0)?;
+    let r = runtime(&mut c)?;
+    match from_exception(&r, &mut c.as_context_mut(), exception) {
+        Ok(v) => Ok(v),
+        Err(Failure::Host(e)) => Err(e),
+        Err(Failure::Api(k, _)) => r.fail.call(&mut c, k as i32),
+    }
+}
+fn js_to_exception<T: Host>(mut c: Caller<'_, T>, value: Js) -> wasmtime::Result<Rooted<ExnRef>> {
+    c.data_mut().runtime_charge(0)?;
+    let r = runtime(&mut c)?;
+    match into_exception(&r, &mut c.as_context_mut(), value) {
+        Ok(v) => Ok(v),
+        Err(Failure::Host(e)) => Err(e),
+        Err(Failure::Api(k, _)) => {
+            r.fail.call(&mut c, k as i32)?;
+            unreachable!()
+        }
+    }
+}
+fn import_exception<T: Host>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    error: wasmtime::Error,
+) -> wasmtime::Error {
+    if !error.is::<wasmtime::ThrownException>() {
+        return error;
+    }
+    let Some(exception) = s.take_pending_exception() else {
+        return error;
+    };
+    let result = (|| -> Result<Rooted<ExnRef>> {
+        let tag = exception.tag(&mut *s)?;
+        if !Tag::eq(&tag, &r.js_exception, &*s) {
+            return Ok(exception);
+        }
+        let value = exception.field(&mut *s, 0)?.unwrap_anyref().copied();
+        into_exception(r, s, value)
+    })();
+    match result {
+        Ok(exn) => s.throw::<()>(exn).unwrap_err(),
+        Err(Failure::Host(e)) => e,
+        Err(Failure::Api(k, _)) => r.fail.call(s, k as i32).unwrap_err(),
+    }
+}
+
+fn service<T: Host>(mut c: Caller<'_, T>, op: i32, v: Js, a: Js) -> wasmtime::Result<Js> {
+    c.data_mut().runtime_charge(0)?;
+    let r = if let Some(r) = c
+        .data()
+        .ferroscript()
+        .web_assembly()
+        .and_then(|s| s.runtime.clone())
+    {
+        r
+    } else {
+        let r = Arc::new(Runtime::from_caller(&mut c)?);
+        state(&mut c.as_context_mut()).runtime = Some(r.clone());
+        r
+    };
+    if state(&mut c.as_context_mut()).depth >= MAX_DEPTH {
+        return r.fail.call(&mut c, 4);
+    }
+    state(&mut c.as_context_mut()).depth += 1;
+    // Keep the budget active during error construction too: public
+    // error constructors and numeric coercions can re-enter JS.
+    let outcome = match operation(&r, &mut c.as_context_mut(), op, v, a) {
+        Ok(v) => Ok(v),
+        Err(Failure::Host(e)) => Err(e),
+        Err(Failure::Api(kind, message)) => {
+            if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {
+                eprintln!("WebAssembly operation {op}: {message}");
+            }
+            r.fail.call(&mut c, kind as i32)
+        }
+    };
+    state(&mut c.as_context_mut()).depth -= 1;
+    outcome
+}
+
+fn signature<T: Host>(
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    func: Func,
+    index: u32,
+) -> Arc<Function> {
+    let key = func.to_raw(&mut *s) as usize;
+    if let Some(f) = state(s).functions.get(&key).and_then(Weak::upgrade) {
+        return f;
+    }
+    let index = state(s)
+        .function_indices
+        .get(&key)
+        .copied()
+        .unwrap_or(index);
+    let ty = func.ty(&*s);
+    let st = state(s);
+    st.serial += 1;
+    let f = Arc::new(Function {
+        func,
+        params: ty.params().collect(),
+        results: ty.results().collect(),
+        index,
+        id: st.serial,
+        js_compatible: ty.params().chain(ty.results()).all(|t| js_compatible(&t)),
+        fast_index: Default::default(),
+    });
+    // Grow the sweep threshold with the live set: scanning at every
+    // insertion or fixed-size interval is quadratic for large live sets.
+    // The store-wide function-slot budget bounds keys between sweeps.
+    if st.functions.len() >= st.function_prune_at {
+        st.functions.retain(|_, f| f.strong_count() != 0);
+        let live = st.functions.len();
+        st.function_prune_at = (live * 2).max(live + 128);
+    }
+    st.functions.insert(key, Arc::downgrade(&f));
+    f
+}
+
+fn operation<T: Host>(
+    r: &Arc<Runtime>,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    op: i32,
+    v: Js,
+    a: Js,
+) -> Result<Js> {
+    match op {
+        0 | 1 => {
+            let trace = std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some();
+            let started = std::time::Instant::now();
+            let bytes = snapshot(r, s, v)?;
+            let length = bytes.len();
+            if trace {
+                eprintln!(
+                    "WebAssembly snapshot: bytes={length} ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            if op == 1 {
+                let valid = validate(s.as_context().engine(), &bytes, false).is_ok();
+                return Ok(Some(AnyRef::from_i31(
+                    s,
+                    wasmtime::I31::wrapping_i32(valid as i32),
+                )));
+            }
+            if !s.as_context().data().allow_web_assembly() {
+                return Err(api(0, "Wasm compilation is disabled by this host"));
+            }
+            s.as_context_mut().data_mut().runtime_charge(length)?;
+            let module = compile(s.as_context().engine(), &bytes)?;
+            let image = module.module.image_range();
+            s.data_mut()
+                .runtime_charge(image.end as usize - image.start as usize)?;
+            handle(s, Native::Module(Arc::new(module)))
+        }
+        2 => {
+            let Native::Module(m) = native(s, v)? else {
+                return Err(api(3, "Expected Module"));
+            };
+            r.string(s, m.info.get_or_init(|| module_info(&m)))
+        }
+        3 => {
+            let Native::Module(m) = native(s, v)? else {
+                return Err(api(3, "Expected Module"));
+            };
+            let st = state(s);
+            if st.instances >= MAX_INSTANCES
+                || st.reserved_functions + m.function_count > MAX_FUNCTIONS as usize
+                || st.reserved_globals + m.globals > MAX_GLOBALS
+                || st.tags + m.tags > MAX_GLOBALS
+            {
+                return Err(api(1, "Wasm store resource limit exceeded"));
+            }
+            let args = js_array(s, a)?;
+            // Import trampolines are store-owned even if a later import fails.
+            // Reserve before constructing any, and never refund a partial attempt.
+            let st = state(s);
+
+            let imports = m.imports();
+            let mut supplied = Vec::with_capacity(imports.len());
+            let mut imported_functions: Vec<Option<Arc<Function>>> = Vec::new();
+            for (i, import) in imports.iter().enumerate() {
+                let value = arg(s, args, i as u32)?;
+                supplied.push(match import.clone() {
+                    wasmtime::ExternType::Func(ty) => {
+                        // A direct Wasm function import keeps its native type.
+                        if let Ok(Native::Function(f)) = native(s, value) {
+                            imported_functions.push(Some(f.clone()));
+                            Extern::Func(f.func)
+                        } else {
+                            imported_functions.push(None);
+                            let value = value.ok_or_else(|| api(1, "Missing function import"))?;
+                            if state(s).reserved_functions >= MAX_FUNCTIONS as usize {
+                                return Err(api(1, "Wasm function quota exceeded"));
+                            }
+                            state(s).reserved_functions += 1;
+                            if ii_i(
+                                &ty.params().collect::<Vec<_>>(),
+                                &ty.results().collect::<Vec<_>>(),
+                            ) {
+                                supplied.push(Extern::Func(fast_import(r, s, value)?));
+                                continue;
+                            }
+                            let function = value.to_owned_rooted(&mut *s)?;
+                            let compatible =
+                                ty.params().chain(ty.results()).all(|t| js_compatible(&t));
+                            let results = ty.results().collect::<Vec<_>>();
+                            let runtime = r.clone();
+                            Extern::Func(Func::new(&mut *s, ty, move |mut c, p, out| {
+                                c.data_mut().runtime_charge(0)?;
+                                let result = (|| -> Result<()> {
+                                    if !compatible {
+                                        return Err(api(3, "Signature cannot cross JavaScript"));
+                                    }
+                                    sync_memories(&runtime, &mut c.as_context_mut())?;
+                                    let mut small: [Val; 8] =
+                                        std::array::from_fn(|_| Val::AnyRef(None));
+                                    let mut large;
+                                    let values = if p.len() <= 8 {
+                                        &mut small[..p.len()]
+                                    } else {
+                                        large = vec![Val::AnyRef(None); p.len()];
+                                        &mut large
+                                    };
+                                    for (slot, v) in values.iter_mut().zip(p) {
+                                        *slot = Val::AnyRef(runtime.to_js(&mut c, v)?)
+                                    }
+                                    let args =
+                                        ArrayRef::new_fixed(&mut c, &runtime.args_pre, values)?;
+                                    let f = function.to_rooted(&mut c);
+                                    let value = runtime.invoke.call(&mut c, (Some(f), args))?;
+                                    if results.len() == 1 {
+                                        out[0] = runtime.from_js(&mut c, value, &results[0])?;
+                                    } else if !results.is_empty() {
+                                        let values = runtime
+                                            .results
+                                            .call(&mut c, (value, results.len() as i32))?;
+                                        for (index, ty) in results.iter().enumerate() {
+                                            let v = arg(&mut c, values, index as u32)?;
+                                            out[index] = runtime.from_js(&mut c, v, ty)?;
+                                        }
+                                    }
+                                    Ok(())
+                                })();
+                                match result {
+                                    Ok(()) => Ok(()),
+                                    Err(Failure::Host(e)) => {
+                                        Err(import_exception(&runtime, &mut c.as_context_mut(), e))
+                                    }
+                                    Err(Failure::Api(k, _)) => {
+                                        let error =
+                                            runtime.fail.call(&mut c, k as i32).unwrap_err();
+                                        Err(import_exception(
+                                            &runtime,
+                                            &mut c.as_context_mut(),
+                                            error,
+                                        ))
+                                    }
+                                }
+                            }))
+                        }
+                    }
+                    wasmtime::ExternType::Memory(_) => match import_native(s, value)? {
+                        Native::Memory(m) => Extern::Memory(m.memory),
+                        _ => return Err(api(1, "Memory import mismatch")),
+                    },
+                    wasmtime::ExternType::Global(ty) => {
+                        if let Ok(Native::Global(g)) = native(s, value) {
+                            Extern::Global(g)
+                        } else {
+                            if ty.mutability() != wasmtime::Mutability::Const {
+                                return Err(api(1, "Mutable global requires a Global import"));
+                            }
+                            let primitive = r.primitive.call(&mut *s, value)?;
+                            let valid = match ty.content() {
+                                ValType::I32 | ValType::F32 | ValType::F64 => primitive == 1,
+                                ValType::I64 => primitive == 2,
+                                ValType::Ref(_) => true,
+                                _ => false,
+                            };
+                            if !valid {
+                                return Err(api(
+                                    1,
+                                    "Global import requires a primitive of the correct type",
+                                ));
+                            }
+                            let converted =
+                                r.from_js(s, value, ty.content()).map_err(|e| match e {
+                                    Failure::Api(_, m) => api(1, m),
+                                    e => e,
+                                })?;
+                            if state(s).reserved_globals >= MAX_GLOBALS {
+                                return Err(api(1, "Global quota exceeded"));
+                            }
+                            let global =
+                                Global::new(&mut *s, ty, converted).map_err(|e| mapped(e, 1))?;
+                            state(s).reserved_globals += 1;
+                            Extern::Global(global)
+                        }
+                    }
+                    wasmtime::ExternType::Table(_) => match import_native(s, value)? {
+                        Native::Table(t) => Extern::Table(t.table),
+                        _ => return Err(api(1, "Table import mismatch")),
+                    },
+                    wasmtime::ExternType::Tag(_) => match import_native(s, value)? {
+                        Native::Tag(t) => Extern::Tag(t),
+                        _ => return Err(api(1, "Tag import mismatch")),
+                    },
+                });
+            }
+            if state(s).reserved_globals + m.globals > MAX_GLOBALS {
+                return Err(api(1, "Wasm global quota exceeded"));
+            }
+            if state(s).reserved_functions + m.function_count > MAX_FUNCTIONS as usize {
+                return Err(api(1, "Wasm function quota exceeded"));
+            }
+            let quota = allocation_quota(s);
+            let mut allocated = false;
+            let outcome = {
+                let _allocation = quota.enter();
+                Instance::ferroscript_new(&mut *s, &m.module, &supplied, &mut allocated)
+            };
+            if allocated {
+                state(s).instances += 1;
+                state(s).tags += m.tags;
+                state(s).reserved_functions += m.function_count;
+                state(s).reserved_globals += m.globals;
+            }
+            let instance = outcome.map_err(|e| mapped(e, 1))?;
+            for (index, name) in &m.function_exports {
+                let f = instance
+                    .get_func(&mut *s, name)
+                    .ok_or_else(|| api(1, "Missing native function entry"))?;
+                let key = f.to_raw(&mut *s) as usize;
+                if let Some(Some(imported)) = imported_functions.get(*index as usize) {
+                    state(s).functions.insert(key, Arc::downgrade(imported));
+                    state(s).function_indices.insert(key, imported.index);
+                } else {
+                    state(s).function_indices.entry(key).or_insert(*index);
+                }
+            }
+            if let Some(start) = m.start {
+                if state(s).depth >= MAX_DEPTH {
+                    return Err(api(4, "Maximum call stack size exceeded"));
+                }
+                let name = &m
+                    .function_exports
+                    .iter()
+                    .find(|(i, _)| *i == start)
+                    .unwrap()
+                    .1;
+                let f = instance
+                    .get_func(&mut *s, name)
+                    .ok_or_else(|| api(1, "Missing start function"))?;
+                state(s).depth += 1;
+                let result = invoke_wasm(r, s, f, &[], &mut []);
+                state(s).depth -= 1;
+                result?;
+            }
+            handle(
+                s,
+                Native::Instance(Arc::new(InstanceData {
+                    instance,
+                    module: m,
+                })),
+            )
+        }
+        4 => {
+            let Native::Instance(i) = native(s, v)? else {
+                return Err(api(3, "Expected Instance"));
+            };
+            let at = index(r, s, a)? as usize;
+            let e = i
+                .module
+                .exports
+                .get(at)
+                .ok_or_else(|| api(3, "Invalid export"))?;
+            let ext = i
+                .instance
+                .get_export(&mut *s, &e.name)
+                .ok_or_else(|| api(3, "Missing export"))?;
+            let n = match ext {
+                Extern::Func(f) => Native::Function(signature(s, f, e.index)),
+                Extern::Memory(m) => Native::Memory(Arc::new(MemoryData {
+                    memory: m,
+                    view: Mutex::new(MemoryView::default()),
+                })),
+                Extern::Global(g) => Native::Global(g),
+                Extern::Table(t) => Native::Table(Arc::new(TableData { table: t })),
+                Extern::Tag(t) => Native::Tag(t),
+                _ => return Err(api(3, "Unsupported shared memory export")),
+            };
+            let n = canonical(s, n);
+            handle(s, n)
+        }
+        5 => {
+            let Native::Function(f) = native(s, v)? else {
+                return Err(api(3, "Expected function"));
+            };
+            if !f.js_compatible {
+                return Err(api(3, "Signature cannot cross JavaScript"));
+            }
+            let args = js_array(s, a)?;
+            // The common signatures need no Rust Vec allocation.
+            let mut small_p: [Val; 8] = std::array::from_fn(|_| Val::I32(0));
+            let mut large_p;
+            let p = if f.params.len() <= 8 {
+                &mut small_p[..f.params.len()]
+            } else {
+                large_p = vec![Val::I32(0); f.params.len()];
+                &mut large_p
+            };
+            for (j, ty) in f.params.iter().enumerate() {
+                let value = arg(s, args, j as u32)?;
+                p[j] = r.from_js(s, value, ty)?;
+            }
+            let mut small_out: [Val; 8] = std::array::from_fn(|_| Val::I32(0));
+            let mut large_out;
+            let out = if f.results.len() <= 8 {
+                &mut small_out[..f.results.len()]
+            } else {
+                large_out = vec![Val::I32(0); f.results.len()];
+                &mut large_out
+            };
+            invoke_wasm(r, s, f.func, p, out)?;
+            if out.is_empty() {
+                Ok(None)
+            } else if out.len() == 1 {
+                r.to_js(s, &out[0])
+            } else {
+                let mut values = Vec::with_capacity(out.len());
+                for value in out {
+                    values.push(Val::AnyRef(r.to_js(s, value)?));
+                }
+                let values = ArrayRef::new_fixed(&mut *s, &r.args_pre, &values)?;
+                Ok(r.list.call(&mut *s, values)?)
+            }
+        }
+        6 => {
+            let Native::Function(f) = native(s, v)? else {
+                return Err(api(3, "Expected function"));
+            };
+            let slot = if ii_i(&f.params, &f.results) {
+                Some(fast_export(r, s, &f)?)
+            } else {
+                None
+            };
+            r.string(
+                s,
+                &format!(
+                    "[{},{},{},{}]",
+                    f.id,
+                    f.index,
+                    f.params.len(),
+                    slot.map(|n| n as i64).unwrap_or(-1)
+                ),
+            )
+        }
+        7 => {
+            let value = native(s, v)?;
+            let key = value
+                .identity(s)
+                .ok_or_else(|| api(3, "Expected memory, table or global"))?;
+            let id = if let Some((id, _)) = state(s).objects.get(&key) {
+                *id
+            } else {
+                let st = state(s);
+                st.serial += 1;
+                let id = st.serial;
+                st.objects.insert(key, (id, value));
+                id
+            };
+            r.number(s, id as f64)
+        }
+        8 => {
+            let Native::Module(m) = native(s, v)? else {
+                return Err(api(3, "Expected Module"));
+            };
+            let array = js_array(s, a)?;
+            let mut name = vec![0; array.len(&*s)? as usize];
+            array.copy_to_i8_slice(&mut *s, &mut name)?;
+            if name.len() > MAX_MODULE_BYTES * 2 || name.len() % 2 != 0 {
+                return Err(api(3, "Invalid custom section name"));
+            }
+            let matches = |text: &str| {
+                text.encode_utf16().eq(name
+                    .chunks_exact(2)
+                    .map(|v| u16::from_le_bytes([v[0], v[1]])))
+            };
+            let count = m.custom.iter().filter(|(n, _)| matches(n)).count();
+            let out = ArrayRef::new(&mut *s, &r.args_pre, &Val::AnyRef(None), count as u32)?;
+            let mut at = 0;
+            for (_, bytes) in m.custom.iter().filter(|(n, _)| matches(n)) {
+                let bytes = ArrayRef::new_from_i8_slice(&mut *s, &r.bytes_pre, bytes)?;
+                let buffer = r.make_buffer.call(&mut *s, bytes)?;
+                out.set(&mut *s, at, Val::AnyRef(buffer))?;
+                at += 1;
+            }
+            Ok(Some(out.to_anyref()))
+        }
+        10 => {
+            let Native::Memory(m) = native(s, v)? else {
+                return Err(api(3, "Expected Memory"));
+            };
+            sync_memory(r, s, &m)?;
+            let (accessors, old) = {
+                let view = m.view.lock().unwrap();
+                (view.accessors, view.buffer.clone())
+            };
+            if let Some(b) = old {
+                return Ok(Some(b.to_rooted(s)));
+            }
+            let accessors = match accessors {
+                Some(a) => a,
+                None => crate::external_buffers::ExternalMemory::from_exports(
+                    &mut *s,
+                    r.own_memory,
+                    r.external_table,
+                    m.memory,
+                )
+                .map_err(|e| api(4, e.to_string()))?,
+            };
+            let buffer = accessors
+                .buffer_with(&mut *s, r.external_buffer)
+                .map_err(|e| api(4, e.to_string()))?;
+            let owned = buffer.to_owned_rooted(&mut *s)?;
+            let mut view = m.view.lock().unwrap();
+            view.accessors = Some(accessors);
+            view.buffer = Some(owned);
+            view.generation = m.memory.ferroscript_growth_generation(&*s);
+            drop(view);
+            let flags = r.memory_views.get(&mut *s).unwrap_i32();
+            r.memory_views.set(&mut *s, Val::I32(flags | 1))?;
+            let st = state(s);
+            if !st.memories.iter().any(|v| Arc::ptr_eq(v, &m)) {
+                st.memories.push(m);
+            }
+            Ok(Some(buffer))
+        }
+        11 => {
+            let args = js_array(s, a)?;
+            let vmin = arg(s, args, 0)?;
+            let minimum = index(r, s, vmin)?;
+            let vmax = arg(s, args, 1)?;
+            let maximum = if vmax.is_none() {
+                None
+            } else {
+                Some(index(r, s, vmax)?)
+            };
+            if minimum > 65536 || maximum.is_some_and(|n| n > 65536 || minimum > n) {
+                return Err(api(4, "Invalid memory limits"));
+            }
+            let quota = allocation_quota(s);
+            let memory = {
+                let _allocation = quota.enter();
+                Memory::new(
+                    &mut *s,
+                    wasmtime::MemoryType::new(minimum as u32, maximum.map(|n| n as u32)),
+                )
+                .map_err(|e| mapped(e, 4))?
+            };
+            handle(
+                s,
+                Native::Memory(Arc::new(MemoryData {
+                    memory,
+                    view: Mutex::new(MemoryView::default()),
+                })),
+            )
+        }
+        12 => {
+            let Native::Memory(m) = native(s, v)? else {
+                return Err(api(3, "Expected Memory"));
+            };
+            let delta = index(r, s, a)?;
+            let old = m.memory.grow(&mut *s, delta).map_err(|e| mapped(e, 4))?;
+            detach(r, s, &m)?;
+            sync_memories(r, s)?;
+            r.number(s, old as f64)
+        }
+        26 => {
+            let args = js_array(s, a)?;
+            let minimum = arg(s, args, 0)?;
+            let minimum = index(r, s, minimum)?;
+            let maximum = arg(s, args, 1)?;
+            let maximum = if maximum.is_none() {
+                None
+            } else {
+                Some(index(r, s, maximum)?)
+            };
+            let function = arg(s, args, 2)?;
+            let function = index(r, s, function)? != 0;
+            if maximum.is_some_and(|n| minimum > n) {
+                return Err(api(4, "Table size exceeds maximum"));
+            }
+            let ty = if function {
+                wasmtime::RefType::FUNCREF
+            } else {
+                wasmtime::RefType::EXTERNREF
+            };
+            let value = arg(s, args, 3)?;
+            let value = r
+                .from_js(s, value, &ValType::Ref(ty.clone()))?
+                .ref_()
+                .unwrap();
+            let quota = allocation_quota(s);
+            let _allocation = quota.enter();
+            let table = Table::new(
+                &mut *s,
+                wasmtime::TableType::new(ty, minimum as u32, maximum.map(|n| n as u32)),
+                value,
+            )
+            .map_err(|e| mapped(e, 4))?;
+            handle(s, Native::Table(Arc::new(TableData { table })))
+        }
+        27 => {
+            let Native::Table(t) = native(s, v)? else {
+                return Err(api(3, "Expected Table"));
+            };
+            let args = js_array(s, a)?;
+            let delta = arg(s, args, 0)?;
+            let delta = index(r, s, delta)?;
+            let value = arg(s, args, 1)?;
+            let ty = ValType::Ref(t.table.ty(&*s).element().clone());
+            let value = r.from_js(s, value, &ty)?.ref_().unwrap();
+            let old = t
+                .table
+                .grow(&mut *s, delta, value)
+                .map_err(|e| mapped(e, 4))?;
+            r.number(s, old as f64)
+        }
+        13 => {
+            let args = js_array(s, a)?;
+            let kind = arg(s, args, 0)?;
+            let kind = index(r, s, kind)?;
+            let mutable = arg(s, args, 1)?;
+            let mutable = index(r, s, mutable)? != 0;
+            let value = arg(s, args, 2)?;
+            let ty = match kind {
+                0 => ValType::I32,
+                1 => ValType::I64,
+                2 => ValType::F32,
+                3 => ValType::F64,
+                4 => ValType::EXTERNREF,
+                5 => ValType::FUNCREF,
+                _ => return Err(api(3, "Global value type is not exposed")),
+            };
+            let value = if value.is_none() && kind < 4 {
+                match kind {
+                    0 => Val::I32(0),
+                    1 => Val::I64(0),
+                    2 => Val::F32(0),
+                    _ => Val::F64(0),
+                }
+            } else if value.is_none() && kind == 5 {
+                Val::FuncRef(None)
+            } else {
+                r.from_js(s, value, &ty)?
+            };
+            if state(s).reserved_globals >= MAX_GLOBALS {
+                return Err(api(4, "Wasm store global limit exceeded"));
+            }
+            let global = Global::new(
+                &mut *s,
+                wasmtime::GlobalType::new(
+                    ty,
+                    if mutable {
+                        wasmtime::Mutability::Var
+                    } else {
+                        wasmtime::Mutability::Const
+                    },
+                ),
+                value,
+            )
+            .map_err(|e| mapped(e, 3))?;
+            state(s).reserved_globals += 1;
+            handle(s, Native::Global(global))
+        }
+        14 => {
+            let Native::Global(g) = native(s, v)? else {
+                return Err(api(3, "Expected Global"));
+            };
+            let function = matches!(g.ty(&*s).content(),ValType::Ref(t) if t.heap_type().is_func());
+            r.number(s, function as u8 as f64)
+        }
+        20 => {
+            let Native::Global(g) = native(s, v)? else {
+                return Err(api(3, "Expected Global"));
+            };
+            let value = g.get(&mut *s);
+            if let Val::FuncRef(Some(f)) = value {
+                let key = f.to_raw(&mut *s) as usize;
+                let index = state(s).function_indices.get(&key).copied().unwrap_or(0);
+                let function = signature(s, f, index);
+                return handle(s, Native::Function(function));
+            }
+            r.to_js(s, &value)
+        }
+        21 => {
+            let Native::Global(g) = native(s, v)? else {
+                return Err(api(3, "Expected Global"));
+            };
+            let ty = g.ty(&*s);
+            if ty.mutability() == wasmtime::Mutability::Const {
+                return Err(api(3, "Immutable WebAssembly global"));
+            }
+            let value = r.from_js(s, a, ty.content())?;
+            g.set(&mut *s, value).map_err(|e| mapped(e, 3))?;
+            Ok(None)
+        }
+        22 => {
+            let Native::Table(t) = native(s, v)? else {
+                return Err(api(3, "Expected Table"));
+            };
+            r.number(s, t.table.size(&*s) as f64)
+        }
+        23 => {
+            let Native::Table(t) = native(s, v)? else {
+                return Err(api(3, "Expected Table"));
+            };
+            let at = index(r, s, a)?;
+            match t
+                .table
+                .get(&mut *s, at)
+                .ok_or_else(|| api(4, "Table index out of bounds"))?
+            {
+                Ref::Func(Some(f)) => {
+                    let key = f.to_raw(&mut *s) as usize;
+                    if let Some(f) = state(s).functions.get(&key).and_then(Weak::upgrade) {
+                        return handle(s, Native::Function(f));
+                    }
+                    let index = state(s).function_indices.get(&key).copied().unwrap_or(0);
+                    let f = signature(s, f, index);
+                    handle(s, Native::Function(f))
+                }
+                Ref::Func(None) => Ok(Some(AnyRef::from_i31(s, wasmtime::I31::wrapping_i32(2)))),
+                Ref::Extern(e) => r.to_js(s, &Val::ExternRef(e)),
+                _ => Err(api(3, "Unsupported table value")),
+            }
+        }
+        25 => {
+            let Native::Table(t) = native(s, v)? else {
+                return Err(api(3, "Expected Table"));
+            };
+            r.number(
+                s,
+                if t.table.ty(&*s).element().heap_type().is_func() {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+        }
+        24 => {
+            let Native::Table(t) = native(s, v)? else {
+                return Err(api(3, "Expected Table"));
+            };
+            let args = js_array(s, a)?;
+            let at = arg(s, args, 0)?;
+            let at = index(r, s, at)?;
+            let value = arg(s, args, 1)?;
+            let ty = ValType::Ref(t.table.ty(&*s).element().clone());
+            let value = r.from_js(s, value, &ty)?.ref_().unwrap();
+            if at >= t.table.size(&*s) {
+                return Err(api(4, "Table index out of bounds"));
+            }
+            t.table.set(&mut *s, at, value).map_err(|e| mapped(e, 3))?;
+            Ok(None)
+        }
+        30 => {
+            if !s.data().allow_web_assembly() {
+                return Err(api(0, "Wasm compilation is disabled by this host"));
+            }
+            // BufferSource errors have priority over queue admission. Keep
+            // reservation ownership out of any call that can run guest code.
+            let bytes = snapshot(r, s, v)?;
+            let permit = reserve_compile(s)?;
+            s.data_mut().runtime_charge(bytes.len())?;
+            let pool = compile_pool()?;
+            let engine = s.engine().clone();
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            let ticket = Arc::new(Compilation {
+                inner: Mutex::new(CompilationInner {
+                    receiver: Some(receiver),
+                    permit: Some(permit.clone()),
+                }),
+            });
+            pool.spawn(move || {
+                let _permit = permit;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    compile(&engine, &bytes)
+                }));
+                let result = match outcome {
+                    Ok(Ok(module)) => Ok(Arc::new(module)),
+                    Ok(Err(Failure::Api(kind, message))) => Err((kind, message)),
+                    Ok(Err(Failure::Host(error))) => Err((0, error.to_string())),
+                    Err(_) => Err((0, "Background compiler failed".into())),
+                };
+                let result = result.map_err(|(kind, mut message)| {
+                    if message.len() > 4096 {
+                        let mut at = 4096;
+                        while !message.is_char_boundary(at) {
+                            at -= 1;
+                        }
+                        message.truncate(at);
+                    }
+                    (kind, message)
+                });
+                let _ = sender.send(result);
+            });
+            handle(s, Native::Compilation(ticket))
+        }
+        31 | 32 => {
+            let Native::Compilation(ticket) = native(s, v)? else {
+                return Err(api(3, "Expected compilation ticket"));
+            };
+            let result = {
+                let mut inner = ticket.inner.lock().unwrap();
+                if op == 32 {
+                    inner.receiver.take();
+                    inner.permit.take();
+                    return Ok(None);
+                }
+                let receiver = inner
+                    .receiver
+                    .as_ref()
+                    .ok_or_else(|| api(3, "Compilation already consumed"))?;
+                let result = match receiver.try_recv() {
+                    Ok(result) => result,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return Ok(None),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        Err((0, "Background compiler stopped".into()))
+                    }
+                };
+                inner.receiver.take();
+                inner.permit.take();
+                result
+            };
+            let module = result.map_err(|(kind, message)| api(kind, message))?;
+            let image = module.module.image_range();
+            s.data_mut()
+                .runtime_charge(image.end as usize - image.start as usize)?;
+            handle(s, Native::Module(module))
+        }
+        36 => {
+            let kind = s
+                .ferroscript_take_language_trap()
+                .ok_or_else(|| wasmtime::format_err!("missing private trap"))?;
+            sync_memories(r, s)?;
+            Err(api(kind as u8, "WebAssembly execution trapped"))
+        }
+        37 => {
+            sync_memories(r, s)?;
+            Ok(None)
+        }
+        50 => {
+            let args = js_array(s, a)?;
+            let mut types = Vec::with_capacity(args.len(&*s)? as usize);
+            for i in 0..args.len(&*s)? {
+                let value = arg(s, args, i)?;
+                types.push(match index(r, s, value)? {
+                    0 => ValType::I32,
+                    1 => ValType::I64,
+                    2 => ValType::F32,
+                    3 => ValType::F64,
+                    4 => ValType::EXTERNREF,
+                    5 => ValType::FUNCREF,
+                    6 => ValType::V128,
+                    _ => return Err(api(3, "Invalid tag parameter")),
+                });
+            }
+            if state(s).tags >= MAX_GLOBALS {
+                return Err(api(4, "Tag quota exceeded"));
+            }
+            let ty = ExnType::new(s.engine(), types)?;
+            let tag = Tag::new(&mut *s, &ty.tag_type())?;
+            state(s).tags += 1;
+            handle(s, Native::Tag(tag))
+        }
+        51 => {
+            let Native::Tag(tag) = native(s, v)? else {
+                return Err(api(3, "Expected Tag"));
+            };
+            if state(s).js_tag.is_some_and(|t| Tag::eq(&t, &tag, &*s)) {
+                return Err(api(3, "Cannot construct a JSTag exception"));
+            }
+            let args = js_array(s, a)?;
+            let ty = ExnType::from_tag_type(&tag.ty(&*s))?;
+            if args.len(&*s)? as usize != ty.fields().len() {
+                return Err(api(3, "Exception payload arity mismatch"));
+            }
+            let mut fields = Vec::with_capacity(ty.fields().len());
+            for (i, ty) in tag.ty(&*s).ty().params().enumerate() {
+                let value = arg(s, args, i as u32)?;
+                fields.push(r.from_js(s, value, &ty)?);
+            }
+            let pre = ExnRefPre::new(&mut *s, ty);
+            let exception = ExnRef::new(&mut *s, &pre, &tag, &fields)?;
+            Ok(r.exn_box.call(s, exception)?)
+        }
+        52 | 53 => {
+            let args = js_array(s, a)?;
+            let value = arg(s, args, 0)?;
+            let Native::Tag(tag) = native(s, value)? else {
+                return Err(api(3, "Expected Tag"));
+            };
+            let exception = r.exn_value.call(&mut *s, v)?;
+            let actual = exception.tag(&mut *s)?;
+            let same = Tag::eq(&tag, &actual, &*s);
+            if op == 52 {
+                return Ok(Some(AnyRef::from_i31(
+                    s,
+                    wasmtime::I31::wrapping_i32(same as i32),
+                )));
+            }
+            if !same {
+                return Err(api(3, "Exception tag mismatch"));
+            }
+            let value = arg(s, args, 1)?;
+            let at = index(r, s, value)? as usize;
+            if at >= tag.ty(&*s).ty().params().len() {
+                return Err(api(4, "Exception argument out of bounds"));
+            }
+            let value = exception.field(&mut *s, at)?;
+            r.to_js(s, &value)
+        }
+        54 => {
+            let exception = r.exn_value.call(&mut *s, v)?;
+            exception.ferroscript_set_wrapper(s, a)?;
+            Ok(None)
+        }
+        55 => {
+            let tag = js_tag(s)?;
+            handle(s, Native::Tag(tag))
+        }
+        _ => Err(api(3, "Unsupported WebAssembly operation")),
+    }
+}
+fn ii_i(p: &[ValType], out: &[ValType]) -> bool {
+    p.len() == 2 && out.len() == 1 && p.iter().chain(out).all(|t| matches!(t, ValType::I32))
+}
+fn fast_call<T: Host>(
+    r: &Runtime,
+    c: &mut Caller<'_, T>,
+    target: &TypedFunc<(i32, i32), i32>,
+    a: i32,
+    b: i32,
+    before: bool,
+) -> wasmtime::Result<i32> {
+    c.data_mut().runtime_charge(0)?;
+    if state(&mut c.as_context_mut()).depth >= MAX_DEPTH {
+        r.fail.call(&mut *c, 4)?;
+        unreachable!()
+    }
+    state(&mut c.as_context_mut()).depth += 1;
+    let result = (|| -> Result<i32> {
+        if before {
+            sync_memories(r, &mut c.as_context_mut())?;
+        }
+        let call = target.call(&mut *c, (a, b));
+        finish_call(r, &mut c.as_context_mut(), call)
+    })();
+    let outcome = match result {
+        Ok(v) => Ok(v),
+        Err(Failure::Host(e)) => Err(e),
+        Err(Failure::Api(k, _)) => r
+            .fail
+            .call(&mut *c, k as i32)
+            .and_then(|_| Err(wasmtime::format_err!("error helper returned"))),
+    };
+    state(&mut c.as_context_mut()).depth -= 1;
+    outcome
+}
+fn fast_export<T: Host>(
+    r: &Arc<Runtime>,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    f: &Function,
+) -> Result<u32> {
+    if let Some(index) = f.fast_index.get() {
+        return Ok(*index);
+    }
+    if !s.engine().is_pulley()
+        && std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
+    {
+        let index = r.external_table.grow(&mut *s, 1, Ref::Func(Some(f.func)))? as u32;
+        let _ = f.fast_index.set(index);
+        return Ok(index);
+    }
+    let target = f.func.typed::<(i32, i32), i32>(&*s)?;
+    let runtime = r.clone();
+    let bridge = Func::wrap(&mut *s, move |mut c: Caller<'_, T>, a: i32, b: i32| {
+        fast_call(&runtime, &mut c, &target, a, b, false)
+    });
+    let index = r.external_table.grow(&mut *s, 1, Ref::Func(Some(bridge)))? as u32;
+    let _ = f.fast_index.set(index);
+    Ok(index)
+}
+fn fast_import<T: Host>(
+    r: &Arc<Runtime>,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    value: Rooted<AnyRef>,
+) -> Result<Func> {
+    if r.import_ii_i.get().is_none() {
+        let m = Module::new(
+            s.engine(),
+            r#"(module
+          (import "r" "f" (func $f (param anyref i32 i32) (result i32)))
+          (import "r" "cb" (global $cb anyref))
+          (import "r" "js" (tag $js (param anyref)))
+          (import "r" "exn" (func $exn (param anyref) (result (ref exn))))
+          (func (export "call") (param i32 i32) (result i32)
+            block $thrown (result anyref)
+              try_table (catch $js $thrown)
+                global.get $cb local.get 0 local.get 1 call $f return
+              end unreachable
+            end call $exn throw_ref))"#,
+        )?;
+        m.ferroscript_translate_language_traps();
+        let _ = r.import_ii_i.set(m);
+    }
+    let callback = Global::new(
+        &mut *s,
+        wasmtime::GlobalType::new(ValType::ANYREF, wasmtime::Mutability::Const),
+        Val::AnyRef(Some(value)),
+    )?;
+    let instance = Instance::new(
+        &mut *s,
+        r.import_ii_i.get().unwrap(),
+        &[
+            r.invoke_ii_i.into(),
+            callback.into(),
+            r.js_exception.into(),
+            r.js_to_exn.into(),
+        ],
+    )?;
+    let target = instance.get_typed_func::<(i32, i32), i32>(&mut *s, "call")?;
+    if !s.engine().is_pulley()
+        && std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref() != Ok("typed")
+    {
+        return Ok(*target.func());
+    }
+    let runtime = r.clone();
+    Ok(Func::wrap(
+        &mut *s,
+        move |mut c: Caller<'_, T>, a: i32, b: i32| {
+            fast_call(&runtime, &mut c, &target, a, b, true)
+        },
+    ))
+}
+
+fn invoke_wasm<T: Host>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    func: Func,
+    p: &[Val],
+    out: &mut [Val],
+) -> Result<()> {
+    let call = func.call(&mut *s, p, out);
+    finish_call(r, s, call)
+}
+fn finish_call<T: Host, V>(
+    r: &Runtime,
+    s: &mut wasmtime::StoreContextMut<'_, T>,
+    call: wasmtime::Result<V>,
+) -> Result<V> {
+    // A growth preceding a trap/throw still detaches before JS
+    // catches it. Temporarily move a pending exception out of the
+    // store while trusted buffer-detach code re-enters the runtime.
+    let pending = if call
+        .as_ref()
+        .is_err_and(|e| e.is::<wasmtime::ThrownException>())
+    {
+        s.take_pending_exception()
+    } else {
+        None
+    };
+    let sync = if call.as_ref().is_err_and(|e| {
+        !e.is::<wasmtime::ThrownException>() && e.downcast_ref::<Trap>().is_none()
+            || matches!(
+                e.downcast_ref::<Trap>(),
+                Some(Trap::OutOfFuel | Trap::Interrupt)
+            )
+    }) {
+        Ok(())
+    } else {
+        sync_memories(r, s)
+    };
+    if let Some(exception) = pending {
+        sync?;
+        let value = from_exception(r, s, exception)?;
+        r.throw_value.call(s, value)?;
+        unreachable!();
+    }
+    let value = call.map_err(|e| {
+        if e.downcast_ref::<Trap>().is_some() {
+            mapped(e, 2)
+        } else {
+            Failure::Host(e)
+        }
+    })?;
+    sync?;
+    Ok(value)
+}
+
+fn detach<T: Host>(r: &Runtime, s: &mut impl AsContextMut<Data = T>, m: &MemoryData) -> Result<()> {
+    let old = {
+        let mut view = m.view.lock().unwrap();
+        // Keep the root and an explicit dirty-generation sentinel until the guest
+        // helper succeeds. Fuel/epoch interruption must not lose bookkeeping,
+        // including after grow(0), whose byte size does not change.
+        if view.buffer.is_some() {
+            view.generation = u64::MAX;
+        }
+        view.buffer.clone()
+    };
+    if let Some(old) = old {
+        let old = old.to_rooted(&mut *s);
+        r.detach.call(s, Some(old))?;
+        m.view.lock().unwrap().buffer.take();
+    }
+    Ok(())
+}
+fn sync_memory<T: Host>(
+    r: &Runtime,
+    s: &mut impl AsContextMut<Data = T>,
+    m: &MemoryData,
+) -> Result<()> {
+    let changed = {
+        let view = m.view.lock().unwrap();
+        view.buffer.is_some() && view.generation != m.memory.ferroscript_growth_generation(&*s)
+    };
+    if changed {
+        detach(r, s, m)?
+    }
+    Ok(())
+}
+fn sync_memories<T: Host>(r: &Runtime, s: &mut wasmtime::StoreContextMut<'_, T>) -> Result<()> {
+    // Only trusted, non-callback buffer detach code runs here. Take and
+    // restore the list so there is no allocation/copy per boundary crossing
+    // and no borrow of host state across a guest call.
+    let flags = r.memory_views.get(&mut *s).unwrap_i32();
+    if flags & 2 == 0 {
+        return Ok(());
+    }
+    if state(s).memories.is_empty() {
+        r.memory_views.set(&mut *s, Val::I32(flags & !2))?;
+        return Ok(());
+    }
+    let memories = std::mem::take(&mut state(s).memories);
+    let result = memories.iter().try_for_each(|m| sync_memory(r, s, m));
+    let mut memories = memories;
+    if result.is_ok() {
+        memories.retain(|m| m.view.lock().unwrap().buffer.is_some());
+    }
+    let views = !memories.is_empty();
+    state(s).memories = memories;
+    if result.is_ok() {
+        r.memory_views.set(&mut *s, Val::I32(i32::from(views)))?;
+    }
+    result
+}
+
+fn js_compatible(ty: &ValType) -> bool {
+    match ty {
+        ValType::V128 => false,
+        // Typed/non-nullable references need subtype-aware JS conversions.
+        // Reject before conversions/body, rather than leaking a host type error.
+        ValType::Ref(r) => {
+            r.is_nullable()
+                && matches!(
+                    r.heap_type(),
+                    wasmtime::HeapType::Func | wasmtime::HeapType::Extern
+                )
+        }
+        _ => true,
+    }
+}
+
+fn limits(memory: wasmparser::MemoryType) -> Result<u64> {
+    if memory.memory64 || memory.shared || memory.page_size_log2.is_some() {
+        return Err(api(0, "Unsupported WebAssembly memory kind"));
+    }
+    if memory.initial > MAX_PAGES {
+        return Err(api(0, "WebAssembly memory limit exceeded"));
+    }
+    Ok(memory.initial)
+}
+fn table_limits(table: wasmparser::TableType) -> Result<u64> {
+    if table.table64 || table.shared {
+        return Err(api(0, "Unsupported WebAssembly table kind"));
+    }
+    if table.initial > MAX_TABLE {
+        return Err(api(0, "WebAssembly table limit exceeded"));
+    }
+    Ok(table.initial)
+}
+struct Parsed {
+    custom: Vec<(String, Arc<[u8]>)>,
+    custom_count: usize,
+    exports: Vec<Export>,
+    export_count: usize,
+    address_taken: BTreeSet<u32>,
+    start: Option<u32>,
+    functions: u32,
+    defined_functions: u32,
+    defined_globals: usize,
+    tags: usize,
+    pages: u64,
+    table: u64,
+    memories: usize,
+    tables: usize,
+    globals: usize,
+}
+fn author_name(name: &str) -> Result<()> {
+    // Vendored Cranelift recognizes these trusted runtime entry names as
+    // intrinsics. Do not let arbitrary author code opt into those rewrites.
+    if name.starts_with("func/fs_") || name.starts_with("fs_") {
+        return Err(api(0, "Compiler-private runtime name is reserved"));
+    }
+    Ok(())
+}
+fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Parsed> {
+    use wasmparser::{Parser, Payload, TypeRef};
+    if bytes.len() > MAX_MODULE_BYTES || !bytes.starts_with(b"\0asm\x01\0\0\0") {
+        return Err(api(0, "Expected a core WebAssembly binary"));
+    }
+    // Raw JS GC values are safe as opaque externrefs only in this restricted
+    // feature profile. Explicitly deny structural casts and every GC type.
+    let mut features = engine.get_wasm_features();
+    features.set(wasmparser_runtime::WasmFeatures::GC, false);
+    features.set(wasmparser_runtime::WasmFeatures::MEMORY64, false);
+    features.set(wasmparser_runtime::WasmFeatures::THREADS, false);
+    wasmparser_runtime::Validator::new_with_features(features)
+        .validate_all(bytes)
+        .map_err(|e| api(0, e.to_string()))?;
+    let mut parsed = Parsed {
+        custom: Vec::new(),
+        custom_count: 0,
+        exports: Vec::new(),
+        export_count: 0,
+        address_taken: BTreeSet::new(),
+        start: None,
+        functions: 0,
+        defined_functions: 0,
+        defined_globals: 0,
+        tags: 0,
+        pages: 0,
+        table: 0,
+        memories: 0,
+        tables: 0,
+        globals: 0,
+    };
+    for p in Parser::new(0).parse_all(bytes) {
+        match p.map_err(|e| api(0, e.to_string()))? {
+            Payload::ImportSection(r) => {
+                for i in r.into_imports() {
+                    let i = i.map_err(|e| api(0, e.to_string()))?;
+                    author_name(i.name)?;
+                    match i.ty {
+                        TypeRef::Func(_) | TypeRef::FuncExact(_) => parsed.functions += 1,
+                        TypeRef::Memory(m) => {
+                            parsed.pages += limits(m)?;
+                            parsed.memories += 1;
+                        }
+                        TypeRef::Table(t) => {
+                            parsed.table += table_limits(t)?;
+                            parsed.tables += 1;
+                        }
+                        TypeRef::Global(_) => parsed.globals += 1,
+                        TypeRef::Tag(_) => {}
+                    }
+                }
+            }
+            Payload::CustomSection(r) if r.name().starts_with("ferroscript.") => {
+                return Err(api(0, "Compiler-private annotation is reserved"));
+            }
+            Payload::CustomSection(r) => {
+                parsed.custom_count += 1;
+                if parsed.custom_count > MAX_CUSTOM_SECTIONS {
+                    return Err(api(0, "Custom section count limit exceeded"));
+                }
+                if collect {
+                    parsed
+                        .custom
+                        .push((r.name().to_owned(), Arc::from(r.data())));
+                }
+            }
+            Payload::FunctionSection(r) => {
+                parsed.functions += r.count();
+                parsed.defined_functions += r.count();
+            }
+            Payload::StartSection { func, .. } => {
+                parsed.start = Some(func);
+                if collect {
+                    parsed.address_taken.insert(func);
+                }
+            }
+            Payload::GlobalSection(r) => {
+                parsed.globals += r.count() as usize;
+                parsed.defined_globals += r.count() as usize;
+                if collect {
+                    for g in r {
+                        let g = g.map_err(|e| api(0, e.to_string()))?;
+                        collect_refs(
+                            g.init_expr.get_operators_reader(),
+                            &mut parsed.address_taken,
+                        )?;
+                    }
+                }
+            }
+            Payload::MemorySection(r) => {
+                parsed.memories += r.count() as usize;
+                for m in r {
+                    parsed.pages += limits(m.map_err(|e| api(0, e.to_string()))?)?;
+                }
+            }
+            Payload::TableSection(r) => {
+                parsed.tables += r.count() as usize;
+                for t in r {
+                    let t = t.map_err(|e| api(0, e.to_string()))?;
+                    parsed.table += table_limits(t.ty)?;
+                    if collect {
+                        if let wasmparser::TableInit::Expr(e) = t.init {
+                            collect_refs(e.get_operators_reader(), &mut parsed.address_taken)?;
+                        }
+                    }
+                }
+            }
+            Payload::TagSection(r) => {
+                parsed.tags += r.count() as usize;
+            }
+            Payload::ExportSection(r) => {
+                parsed.export_count += r.count() as usize;
+                for e in r {
+                    let e = e.map_err(|e| api(0, e.to_string()))?;
+                    author_name(e.name)?;
+                    let kind = match e.kind {
+                        wasmparser::ExternalKind::Func => 0,
+                        wasmparser::ExternalKind::Table => 1,
+                        wasmparser::ExternalKind::Memory => 2,
+                        wasmparser::ExternalKind::Global => 3,
+                        wasmparser::ExternalKind::Tag => 4,
+                        _ => return Err(api(0, "Unsupported export kind")),
+                    };
+                    if collect {
+                        parsed.exports.push(Export {
+                            name: e.name.to_owned(),
+                            kind,
+                            index: e.index,
+                        });
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) if collect => collect_refs(
+                body.get_operators_reader()
+                    .map_err(|e| api(0, e.to_string()))?,
+                &mut parsed.address_taken,
+            )?,
+            Payload::ElementSection(r) if collect => {
+                for element in r {
+                    match element.map_err(|e| api(0, e.to_string()))?.items {
+                        wasmparser::ElementItems::Functions(functions) => {
+                            for f in functions {
+                                parsed
+                                    .address_taken
+                                    .insert(f.map_err(|e| api(0, e.to_string()))?);
+                            }
+                        }
+                        wasmparser::ElementItems::Expressions(_, expressions) => {
+                            for e in expressions {
+                                collect_refs(
+                                    e.map_err(|e| api(0, e.to_string()))?.get_operators_reader(),
+                                    &mut parsed.address_taken,
+                                )?;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if parsed.functions > MAX_FUNCTIONS
+            || parsed.pages > MAX_PAGES
+            || parsed.table > MAX_TABLE
+            || parsed.export_count > MAX_FUNCTIONS as usize
+            || parsed.memories > MAX_MEMORIES
+            || parsed.tables > MAX_TABLES
+            || parsed.globals > MAX_GLOBALS
+            || parsed.tags > MAX_GLOBALS
+        {
+            return Err(api(0, "WebAssembly module resource limit exceeded"));
+        }
+    }
+    Ok(parsed)
+}
+fn collect_refs(
+    mut reader: wasmparser::OperatorsReader<'_>,
+    refs: &mut BTreeSet<u32>,
+) -> Result<()> {
+    while !reader.eof() {
+        if let wasmparser::Operator::RefFunc { function_index } =
+            reader.read().map_err(|e| api(0, e.to_string()))?
+        {
+            refs.insert(function_index);
+        }
+    }
+    Ok(())
+}
+
+fn compile(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Compiled> {
+    use wasm_encoder::{ExportKind, ExportSection, RawSection};
+    let started = std::time::Instant::now();
+    let parsed = validate(engine, bytes, true)?;
+    let validated = started.elapsed();
+    // Only exported or address-taken functions can escape to JavaScript.
+    // Private exports make their host trampolines available without paying
+    // for every ordinary internal function in a large application.
+    let names: HashSet<&str> = parsed.exports.iter().map(|e| e.name.as_str()).collect();
+    let mut callable = BTreeMap::new();
+    let mut exports = ExportSection::new();
+    for e in &parsed.exports {
+        exports.export(
+            &e.name,
+            match e.kind {
+                0 => ExportKind::Func,
+                1 => ExportKind::Table,
+                2 => ExportKind::Memory,
+                3 => ExportKind::Global,
+                _ => ExportKind::Tag,
+            },
+            e.index,
+        );
+        if e.kind == 0 {
+            callable.entry(e.index).or_insert_with(|| e.name.clone());
+        }
+    }
+    let mut next = 0;
+    for index in &parsed.address_taken {
+        if callable.contains_key(index) {
+            continue;
+        }
+        let name = loop {
+            let name = format!("\0ferroscript.function.{next}");
+            next += 1;
+            if !names.contains(name.as_str()) {
+                break name;
+            }
+        };
+        exports.export(&name, ExportKind::Func, *index);
+        callable.insert(*index, name);
+    }
+    let function_exports: Vec<_> = callable.into_iter().collect();
+    let mut transformed = wasm_encoder::Module::new();
+    let mut inserted = false;
+    for p in wasmparser::Parser::new(0).parse_all(bytes) {
+        let p = p.map_err(|e| api(0, e.to_string()))?;
+        if let Some((id, range)) = p.as_section() {
+            if id == 8 {
+                continue;
+            } // Start runs after private entry registration.
+            if id == 7 {
+                transformed.section(&exports);
+                inserted = true;
+            } else {
+                if !inserted && id > 7 && id != 13 {
+                    transformed.section(&exports);
+                    inserted = true;
+                }
+                transformed.section(&RawSection {
+                    id,
+                    data: &bytes[range.start as usize..range.end as usize],
+                });
+            }
+        }
+    }
+    if !inserted {
+        transformed.section(&exports);
+    }
+    // Author modules want fast first execution, independently of the engine's
+    // optimized runtime. Never use the experimental, trusted-code-only
+    // single-pass register allocator for bytes supplied by JavaScript.
+    let quick = std::env::var("FERROSCRIPT_WASM_COMPILER").as_deref() != Ok("full")
+        && matches!(
+            engine.ferroscript_quick_compiler_settings(),
+            Some((_, wasmtime::RegallocAlgorithm::Backtracking))
+        );
+    let transformed = transformed.finish();
+    let prepared = started.elapsed();
+    let mut builder = wasmtime::CodeBuilder::new(engine);
+    builder
+        .wasm_binary(&transformed, None)
+        .map_err(|e| mapped(e, 0))?;
+    builder.ferroscript_quick(quick);
+    builder.ferroscript_code_limit(MAX_FUNCTION_TEXT, native_text_limit(bytes.len()));
+    let module = builder.compile_module().map_err(|e| mapped(e, 0))?;
+    module.ferroscript_translate_language_traps();
+    if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {
+        eprintln!(
+            "WebAssembly compile phases: quick={quick} validate_ms={:.3} transform_ms={:.3} codegen_ms={:.3} parallel_threads={}",
+            validated.as_secs_f64() * 1000.0,
+            (prepared - validated).as_secs_f64() * 1000.0,
+            (started.elapsed() - prepared).as_secs_f64() * 1000.0,
+            rayon::current_num_threads()
+        );
+        let image = module.image_range();
+        eprintln!(
+            "WebAssembly layout: state={} runtime={} function={} value_type={} val={} memory={} compiled={} native_image={}",
+            std::mem::size_of::<State>(),
+            std::mem::size_of::<Runtime>(),
+            std::mem::size_of::<Function>(),
+            std::mem::size_of::<ValType>(),
+            std::mem::size_of::<Val>(),
+            std::mem::size_of::<MemoryData>(),
+            std::mem::size_of::<Compiled>(),
+            image.end as usize - image.start as usize
+        );
+        eprintln!(
+            "WebAssembly compiled: bytes={} functions={} host_entries={} text_bytes={}",
+            bytes.len(),
+            parsed.functions,
+            function_exports.len(),
+            module.text().len()
+        );
+    }
+    if module.text().len() > 64 * 1024 * 1024 {
+        return Err(api(0, "Compiled WebAssembly code limit exceeded"));
+    }
+    Ok(Compiled {
+        module,
+        custom: parsed.custom,
+        info: Default::default(),
+        imports: Default::default(),
+        exports: parsed.exports,
+        function_exports,
+        function_count: parsed.defined_functions as usize,
+        start: parsed.start,
+        globals: parsed.defined_globals,
+        tags: parsed.tags,
+    })
+}
+fn module_info(m: &Compiled) -> String {
+    let imports=m.module.imports().map(|i|serde_json::json!({"module":i.module(),"name":i.name(),"kind":match i.ty(){
+        wasmtime::ExternType::Func(_)=>"function",wasmtime::ExternType::Memory(_)=>"memory",
+        wasmtime::ExternType::Table(_)=>"table",wasmtime::ExternType::Global(_)=>"global",_=>"tag"}})).collect::<Vec<_>>();
+    let exports=m.exports.iter().map(|e|serde_json::json!({"name":e.name,"kind":(["function","table","memory","global","tag"][e.kind as usize]),"index":e.index})).collect::<Vec<_>>();
+    let json = serde_json::json!({"imports":imports,"exports":exports}).to_string();
+    let mut info = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_ascii() {
+            info.push(c)
+        } else {
+            for u in c.encode_utf16(&mut [0; 2]) {
+                use std::fmt::Write;
+                write!(&mut info, "\\u{u:04x}").unwrap();
+            }
+        }
+    }
+    info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        JavascriptOptions,
+        units::{Variant, testing},
+    };
+
+    #[test]
+    fn serialized_function_names_keep_indices_offsets_and_lengths() {
+        let engine = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
+        let original = Module::new(&engine, "(module (func $ignored) (func $named_boundary_metadata (export \"trap\") unreachable))").unwrap();
+        let image = original.serialize().unwrap();
+        // SAFETY: trusted code just serialized in this process, for this Engine.
+        let restored = unsafe { Module::deserialize(&engine, &image) }.unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &restored, &[]).unwrap();
+        let function = instance
+            .get_typed_func::<(), ()>(&mut store, "trap")
+            .unwrap();
+        let error = function.call(&mut store, ()).unwrap_err();
+        let frames = error
+            .downcast_ref::<wasmtime::WasmBacktrace>()
+            .unwrap()
+            .frames();
+        assert_eq!(frames[0].func_index(), 1);
+        assert_eq!(frames[0].func_name(), Some("named_boundary_metadata"));
+    }
+
+    #[test]
+    fn browser_default_service_runs_without_the_fetch_group() {
+        let (runtime, unit) = crate::units::on_compiler_thread(|| {
+            let runtime = crate::units::Runtime::build(Variant::Browser, Default::default())?;
+            let unit =
+                runtime.compile_page(&[include_str!("../tests/js/web-assembly-exceptions.js")])?;
+            Ok((runtime.wasm, unit.wasm))
+        })
+        .unwrap();
+        let engine = testing::engine();
+        let runtime = Module::new(engine, &runtime).unwrap();
+        let unit = Module::new(engine, &unit).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let mut linker = crate::host::linker(engine).unwrap();
+        linker
+            .alias(
+                "wasi_snapshot_preview1",
+                "fd_write",
+                "bowser_console_v1",
+                "fd_write",
+            )
+            .unwrap();
+        linker.define_unknown_imports_as_traps(&runtime).unwrap();
+        let (_, unit) = crate::units::instantiate(&mut store, &linker, &runtime, &unit).unwrap();
+        unit.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        assert_eq!(
+            unit.get_typed_func::<i32, i32>(&mut store, crate::units::PAGE_SCRIPT)
+                .unwrap()
+                .call(&mut store, 0)
+                .unwrap(),
+            0,
+            "Browser output: {}",
+            String::from_utf8_lossy(&store.data().stdout)
+        );
+
+        assert_eq!(
+            store.data().stdout,
+            include_bytes!("../tests/js/web-assembly-exceptions.stdout")
+        );
+    }
+
+    #[test]
+    fn fuel_and_epoch_bypass_author_and_javascript_handlers() {
+        let source = format!(
+            "globalThis.__wasmInterruptionTest=true;\n{}",
+            include_str!("../tests/js/web-assembly-interruption.js")
+        );
+        let artifact = crate::compile_javascript(&source).unwrap();
+        for fuel in [true, false] {
+            let mut config = crate::runtime_config();
+            config
+                .compiler_inlining(wasmtime::Inlining::No)
+                .consume_fuel(fuel)
+                .epoch_interruption(!fuel);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let module = Module::new(&engine, &artifact.wasm).unwrap();
+            let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
+            if fuel {
+                store.set_fuel(100_000_000).unwrap();
+            } else {
+                store.set_epoch_deadline(1);
+            }
+            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+            let mut linker = crate::host::linker(&engine).unwrap();
+            linker.allow_shadowing(true);
+            linker
+                .func_wrap(
+                    "wasi_snapshot_preview1",
+                    "fd_write",
+                    move |mut caller: Caller<'_, crate::host::Host>,
+                          fd: i32,
+                          iovs: i32,
+                          count: i32,
+                          written: i32|
+                          -> wasmtime::Result<i32> {
+                        let memory = caller.get_export("memory").unwrap().into_memory().unwrap();
+                        let mut bytes = Vec::new();
+                        for i in 0..count as usize {
+                            let data = memory.data(&caller);
+                            let at = iovs as usize + i * 8;
+                            let pointer =
+                                u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+                            let length =
+                                u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap())
+                                    as usize;
+                            bytes.extend_from_slice(&data[pointer..pointer + length]);
+                        }
+                        if bytes.windows(7).any(|s| s == b"ENTERED") {
+                            let _ = sender.try_send(());
+                        }
+                        if fd == 1 {
+                            caller.data_mut().stdout.extend_from_slice(&bytes);
+                        } else {
+                            caller.data_mut().stdout.extend_from_slice(&bytes);
+                        }
+                        memory.write(
+                            &mut caller,
+                            written as usize,
+                            &(bytes.len() as u32).to_le_bytes(),
+                        )?;
+                        Ok(0)
+                    },
+                )
+                .unwrap();
+            let instance = linker.instantiate(&mut store, &module).unwrap();
+            let timer = if fuel {
+                None
+            } else {
+                let engine = engine.clone();
+                Some(std::thread::spawn(move || {
+                    receiver
+                        .recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                    engine.increment_epoch();
+                }))
+            };
+            let error = instance
+                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                .unwrap()
+                .call(&mut store, ())
+                .unwrap_err();
+            if let Some(timer) = timer {
+                timer.join().unwrap();
+            }
+            assert!(
+                matches!(error.downcast_ref::<Trap>(), Some(Trap::OutOfFuel)) && fuel
+                    || matches!(error.downcast_ref::<Trap>(), Some(Trap::Interrupt)) && !fuel,
+                "{error:#}"
+            );
+            assert_eq!(store.data().stdout, b"ENTERED\n");
+        }
+    }
+
+    #[test]
+    fn exception_wrapper_cycles_are_collectible() {
+        let mut samples = Vec::new();
+        for count in [1000, 10000] {
+            let source = format!(
+                "{}\nfor(let cycle=0;cycle<{count};cycle++){{new WebAssembly.Exception(tag,[0,0n,0,0,{{}},null]);}}",
+                include_str!("../tests/js/web-assembly-exceptions.js")
+            );
+            let unit = testing::units(Variant::Script, Default::default(), &[&source]).remove(0);
+            let (mut store, runtime, result) = testing::start(Default::default(), &unit, false);
+            assert_eq!(result.unwrap(), 0);
+            let drain = runtime
+                .get_typed_func::<(), ()>(&mut store, "func/fs_promise_drain")
+                .unwrap();
+            for _ in 0..3 {
+                store.gc(None).unwrap();
+                drain.call(&mut store, ()).unwrap();
+            }
+            store.gc(None).unwrap();
+            samples.push(store.gc_heap_allocated_bytes());
+        }
+        eprintln!("exception wrapper churn: {samples:?}");
+        assert!(
+            samples[1] < samples[0] + 16384,
+            "retained exception cycles: {samples:?}"
+        );
+    }
+
+    impl wasmtime::ResourceLimiter for crate::host::Host {
+        fn memory_growing(
+            &mut self,
+            _current: usize,
+            desired: usize,
+            maximum: Option<usize>,
+        ) -> wasmtime::Result<bool> {
+            Ok(maximum != Some(7 * 65536) || desired <= 65536)
+        }
+        fn table_growing(
+            &mut self,
+            _current: usize,
+            desired: usize,
+            maximum: Option<usize>,
+        ) -> wasmtime::Result<bool> {
+            Ok(maximum != Some(7) || desired <= 1)
+        }
+    }
+    #[test]
+    fn author_growth_honors_the_embedding_store_limiter() {
+        let source = format!(
+            "globalThis.__wasmLimiterTest=true;\n{}",
+            include_str!("../tests/js/web-assembly-limits.js")
+        );
+        let artifact = crate::compile_javascript(&source).unwrap();
+        let engine = testing::engine();
+        let module = wasmtime::Module::new(engine, &artifact.wasm).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        store.set_epoch_deadline(1);
+        store.limiter(|host| host);
+        let instance = crate::host::linker(engine)
+            .unwrap()
+            .instantiate(&mut store, &module)
+            .unwrap();
+        assert_eq!(
+            instance
+                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                .unwrap()
+                .call(&mut store, ())
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store.data().stdout,
+            include_bytes!("../tests/js/web-assembly-limits.stdout")
+        );
+    }
+
+    #[test]
+    fn native_code_limits_restore_compiler_workers_after_failure() {
+        let engine = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
+        let bytes =
+            wat::parse_str("(module (func (export \"f\") (result i32) i32.const 7))").unwrap();
+        for (function_limit, total_limit) in [(1, 65536), (65536, 1)] {
+            let mut builder = wasmtime::CodeBuilder::new(&engine);
+            builder.wasm_binary(&bytes, None).unwrap();
+            builder
+                .ferroscript_quick(true)
+                .ferroscript_code_limit(function_limit, total_limit);
+            assert!(builder.compile_module().is_err());
+            // A failed bounded task must not leave its limit in a reused worker.
+            assert!(wasmtime::Module::new(&engine, &bytes).is_ok());
+        }
+    }
+
+    #[test]
+    fn decoded_extension_policy_preserves_fetch_and_wasm_options() {
+        for web_assembly in [None, Some(false), Some(true)] {
+            for web_compression in [None, Some(false), Some(true)] {
+                for web_fetch_browser_rules in [false, true] {
+                    for mut options in
+                        [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED]
+                    {
+                        options.web_assembly = web_assembly;
+                        options.web_compression = web_compression;
+                        options.web_fetch_browser_rules = web_fetch_browser_rules;
+                        let bits = crate::units::option_bits(options);
+                        let restored = crate::units::options_from_bits(bits);
+                        assert_eq!(crate::units::option_bits(restored), bits);
+                        assert_eq!(restored.web_assembly, web_assembly);
+                        assert_eq!(restored.web_compression, web_compression);
+                        assert_eq!(restored.web_fetch_browser_rules, web_fetch_browser_rules);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn option_defaults_and_cache_identity() {
+        // The vendored Config's memory64 doc comment is stale; its actual
+        // WASM3 defaults include it. Keep profile filtering independent.
+        let engine = wasmtime::Engine::new(&crate::host::runtime_config()).unwrap();
+        use wasmparser_runtime::WasmFeatures as F;
+        assert!(
+            engine.get_wasm_features().contains(
+                F::GC | F::EXCEPTIONS | F::TAIL_CALL | F::SIMD | F::THREADS | F::MEMORY64
+            )
+        );
+        assert!(enabled(Default::default(), Some(Variant::Script)));
+        assert!(enabled(Default::default(), Some(Variant::Browser)));
+        assert!(!enabled(Default::default(), Some(Variant::Test262)));
+        let mut ids = std::collections::HashSet::new();
+        for setting in [None, Some(false), Some(true)] {
+            let options = JavascriptOptions {
+                web_assembly: setting,
+                ..Default::default()
+            };
+            assert!(ids.insert(crate::units::option_bits(options)));
+            assert!(!enabled(options, Some(Variant::Test262)));
+        }
+    }
+
+    #[test]
+    fn omission_removes_service_and_guest_implementation() {
+        for (variant, setting) in [
+            (Variant::Script, Some(false)),
+            (Variant::Browser, None),
+            (Variant::Test262, Some(true)),
+        ] {
+            crate::units::on_compiler_thread(move || {
+                let runtime = crate::units::Runtime::build(
+                    variant,
+                    JavascriptOptions {
+                        web_assembly: setting,
+                        ..Default::default()
+                    },
+                )?;
+                assert!(!testing::has_runtime_function(&runtime, "fs_web_asm_"));
+                for p in wasmparser::Parser::new(0).parse_all(&runtime.wasm) {
+                    if let wasmparser::Payload::ImportSection(imports) = p? {
+                        assert!(
+                            !imports
+                                .into_imports()
+                                .any(|i| i.is_ok_and(|i| i.module == "ferroscript:wasm"))
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn whole_program_only_external_table_can_grow() {
+        for active in [false, true] {
+            let artifact = crate::compile_javascript_with_options(
+                "void WebAssembly;",
+                JavascriptOptions {
+                    web_assembly: Some(active),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut tables = Vec::new();
+            let mut external = None;
+            for p in wasmparser::Parser::new(0).parse_all(&artifact.wasm) {
+                match p.unwrap() {
+                    wasmparser::Payload::TableSection(r) => {
+                        tables.extend(r.into_iter().map(|t| t.unwrap().ty));
+                    }
+                    wasmparser::Payload::ExportSection(r) => {
+                        for e in r {
+                            let e = e.unwrap();
+                            if e.name == "table/fs_external_table" {
+                                external = Some(e.index as usize);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(external.is_some(), active);
+            for (i, t) in tables.iter().enumerate() {
+                if Some(i) == external {
+                    assert_eq!(t.maximum, None);
+                } else {
+                    assert_eq!(t.maximum, Some(t.initial), "dispatch table {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compiler_disabled_precompiled_whole_artifact() {
+        let source = format!(
+            "var __engineCompilerDisabled=true;\n{}",
+            include_str!("../tests/js/web-assembly-compiler.js")
+        );
+        let artifact = crate::compile_javascript(&source).unwrap();
+        let config = crate::runtime_config();
+        let compiling = wasmtime::Engine::new(&config).unwrap();
+        let bytes = wasmtime::Module::new(&compiling, &artifact.wasm)
+            .unwrap()
+            .serialize()
+            .unwrap();
+        let mut disabled_config = config;
+        disabled_config.enable_compiler(false);
+        let disabled = wasmtime::Engine::new(&disabled_config).unwrap();
+        // SAFETY: this process just serialized trusted code for the same target
+        // and execution configuration; only compilation has been disabled.
+        let module = unsafe { wasmtime::Module::deserialize(&disabled, &bytes) }.unwrap();
+        let mut store = wasmtime::Store::new(&disabled, crate::host::Host::default());
+        let instance = crate::host::linker(&disabled)
+            .unwrap()
+            .instantiate(&mut store, &module)
+            .unwrap();
+        let result = instance
+            .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+            .unwrap()
+            .call(&mut store, ());
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(store.data().stdout, b"compiler policy true true\n");
+    }
+
+    #[test]
+    fn capability_probe_does_not_load_native_facade() {
+        let unit =
+            testing::units(Variant::Script, Default::default(), &["void WebAssembly;"]).remove(0);
+        let (mut store, runtime, result) = testing::start(Default::default(), &unit, false);
+        assert_eq!(result.unwrap(), 0);
+        assert!(store.data().embedded.web_assembly().is_none());
+        assert!(
+            runtime
+                .get_global(&mut store, "global/fs_web_asm_namespace")
+                .is_none(),
+            "native facade must be absent before first use"
+        );
+        for active in [false, true] {
+            let options = JavascriptOptions {
+                web_assembly: Some(active),
+                ..Default::default()
+            };
+            let unit = testing::units(Variant::Script, options, &[""]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &unit, false);
+            assert_eq!(result.unwrap(), 0);
+            let value = runtime
+                .get_global(&mut store, "global/global_this")
+                .unwrap()
+                .get(&mut store)
+                .unwrap_anyref()
+                .unwrap()
+                .as_struct(&store)
+                .unwrap()
+                .unwrap();
+            let value = value
+                .field(&mut store, 0)
+                .unwrap()
+                .unwrap_anyref()
+                .unwrap()
+                .as_struct(&store)
+                .unwrap()
+                .unwrap();
+            let entries = value
+                .field(&mut store, 1)
+                .unwrap()
+                .unwrap_anyref()
+                .map(|v| v.as_array(&store).unwrap().unwrap().len(&store).unwrap())
+                .unwrap_or(0);
+            let values = value
+                .field(&mut store, 6)
+                .unwrap()
+                .unwrap_anyref()
+                .unwrap()
+                .as_array(&store)
+                .unwrap()
+                .unwrap()
+                .len(&store)
+                .unwrap();
+            eprintln!(
+                "wasm presence active={active} heap={} global_entries={entries} size={} values={values}",
+                store.gc_heap_allocated_bytes(),
+                value.field(&mut store, 2).unwrap().unwrap_i32()
+            );
+            assert!(store.data().embedded.web_assembly().is_none());
+        }
+    }
+}

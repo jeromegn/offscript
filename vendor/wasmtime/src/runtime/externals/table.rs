@@ -556,6 +556,17 @@ impl Table {
         store.id() == self.instance.store_id()
     }
 
+    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
+    /// The key identifies the definition, including re-exported imports, and
+    /// remains stable when a linear memory grows. Never expose it to JavaScript.
+    #[doc(hidden)]
+    pub fn ferroscript_identity(&self, store: impl AsContext) -> usize {
+        let context = store.as_context();
+        let store = context.0;
+        assert!(self.comes_from_same_store(store));
+        store[self.instance].table_ptr(self.index).as_ptr().addr()
+    }
+
     /// Returns a stable identifier for this table within its store.
     ///
     /// This allows distinguishing tables when introspecting them
