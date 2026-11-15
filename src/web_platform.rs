@@ -102,10 +102,20 @@ pub(crate) const ALL: Mask = (1 << GROUPS.len()) - 1;
 /// Names are a deliberate closed-program policy, independent of capability
 /// escape analysis. Ordinary reflection and computed expressions add no roots.
 pub(crate) fn names(program: &oxc_ast::ast::Program<'_>) -> Mask {
+    scan_names(program, true)
+}
+
+/// Eligibility hints for guarded native calls; dynamic code alone must not
+/// add speculative branches to unrelated callers. This does not select roots.
+pub(crate) fn call_hint_names(program: &oxc_ast::ast::Program<'_>) -> Mask {
+    scan_names(program, false)
+}
+fn scan_names(program: &oxc_ast::ast::Program<'_>, dynamic: bool) -> Mask {
     use oxc_ast::ast::*;
     use oxc_ast_visit::{Visit, walk};
     struct Scan {
         mask: Mask,
+        dynamic: bool,
     }
     impl Scan {
         fn name(&mut self, name: &str) {
@@ -115,7 +125,7 @@ pub(crate) fn names(program: &oxc_ast::ast::Program<'_>) -> Mask {
     impl<'a> Visit<'a> for Scan {
         fn visit_identifier_reference(&mut self, i: &IdentifierReference<'a>) {
             self.name(i.name.as_str());
-            if matches!(i.name.as_str(), "eval" | "Function") {
+            if self.dynamic && matches!(i.name.as_str(), "eval" | "Function") {
                 self.mask = ALL;
             }
         }
@@ -141,20 +151,20 @@ pub(crate) fn names(program: &oxc_ast::ast::Program<'_>) -> Mask {
             walk::walk_template_literal(self, t);
         }
         fn visit_import_expression(&mut self, i: &ImportExpression<'a>) {
-            if !matches!(i.source.without_parentheses(), Expression::StringLiteral(_)) {
+            if self.dynamic && !matches!(i.source.without_parentheses(), Expression::StringLiteral(_)) {
                 self.mask = ALL;
             }
             walk::walk_import_expression(self, i);
         }
         fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
-            if matches!(c.callee.without_parentheses(),Expression::StaticMemberExpression(m) if matches!(m.property.name.as_str(),"eval"|"Function"|"constructor"))
+            if self.dynamic && matches!(c.callee.without_parentheses(),Expression::StaticMemberExpression(m) if matches!(m.property.name.as_str(),"eval"|"Function"|"constructor"))
             {
                 self.mask = ALL;
             }
             walk::walk_call_expression(self, c);
         }
     }
-    let mut scan = Scan { mask: 0 };
+    let mut scan = Scan { mask: 0, dynamic };
     scan.visit_program(program);
     scan.mask
 }

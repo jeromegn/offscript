@@ -49,10 +49,9 @@ pub(crate) const BOXED_HOLE_TEST: &str = "block $fs_boxed_hole (param anyref) (r
 /// and the Float64Array cases of `fs_typedarray_get_f64`/`_set_f64` (8-byte
 /// storage, and SharedArrayBuffers, whose fixed-length views stay in
 /// bounds), so the runtime's unhinted element paths call these directly.
-/// Anything else goes to `fs_typedarray_get_f64_other`/`_set_f64_other`:
-/// multi-byte views of byte storage, then external storage (ExternalBytes),
-/// and for the rest, including detached, length-tracking and out-of-range
-/// accesses, the general function, unchanged.
+/// ExternalBytes uses the same validated prefix before entering its memory
+/// accessor. Other mixed storage, detached, length-tracking and out-of-range
+/// accesses keep the general function, unchanged.
 fn element_paths(module: &mut WatModule) -> Result<()> {
     let view = T::r#ref("$Uint8ArrayRecord");
     let locals = [
@@ -65,6 +64,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         ("$storage", T::Anyref),
         ("$bytes", T::ref_null("$ArrayBufferBytes")),
         ("$bits", T::I64),
+        ("$external", T::ref_null("$ExternalBytes")),
     ];
     // Shared prefix: flags, an exact signed-i32 index, an ArrayBufferRecord's
     // storage, and the view's offset and length. Every storage path bounds the
@@ -107,7 +107,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 128 i32.and i32.eqz br_if $fs_words_other
           (block $fs_words (result (ref $I64Array))
             local.get $storage br_on_cast $fs_words anyref (ref $I64Array)
-            drop br $fs_slow)
+            drop br $fs_external_fallback)
           local.get $i local.get $length i32.const 3 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 3 i32.shr_u local.get $i i32.add {access})"
         )
@@ -119,14 +119,17 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
     // one call_indirect into the memory's accessor block (load at `base`,
     // store at `base + 1`). Such a buffer is fixed-length and attached while
     // its storage is ExternalBytes (detaching replaces the storage), and the
-    // fixed view's extent was checked against its length on construction, so
-    // the element bound is the only check. Kinds as in the linear block.
+    // fixed view's extent is checked against the live storage length as well
+    // (resizable memory views can become out of bounds). Kinds as in the
+    // linear block.
     let external = |byte: &str, word: &str, wide: &str, half: &str| {
         format!(
             "(block $fs_external (result (ref $ExternalBytes))
           local.get $storage br_on_cast $fs_external anyref (ref $ExternalBytes)
           drop br $fs_slow)
-        struct.get $ExternalBytes $base local.set $base
+        local.tee $external struct.get $ExternalBytes $length
+        local.get $offset local.get $length i32.add i32.lt_u br_if $fs_slow
+        local.get $external ref.as_non_null struct.get $ExternalBytes $base local.set $base
         local.get $flags i32.const 776 i32.and br_if $fs_slow
         local.get $flags i32.const 2032 i32.and i32.eqz
         if
@@ -251,19 +254,20 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 2 i32.and
           if local.get $base i32.load16_s f64.convert_i32_s return end
           local.get $base i32.load16_u f64.convert_i32_u return)
+        block $fs_external_fallback
         {get_words}
         (block $fs_bytes_other
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_slow)
+            drop br $fs_external_fallback)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add array.get $I32Array local.set $word
           {WORD_NUMBER})
         local.get $flags i32.const 2032 i32.and br_if $fs_slow
         (block $fs_bytes (result (ref $ArrayBufferBytes))
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
-          drop br $fs_slow)
+          drop br $fs_external_fallback)
         local.tee $bytes array.len local.set $base
         local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
@@ -273,6 +277,8 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $bytes local.get $base array.get_s $ArrayBufferBytes f64.convert_i32_s return
         end
         local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return
+        end
+        {get_external}
         end
         local.get $view local.get $index return_call $fs_typedarray_get_f64_other"
     );
@@ -307,23 +313,26 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
           local.get $flags i32.const 1040 i32.and i32.const 16 i32.ne br_if $fs_slow
           local.get $i local.get $length i32.const 1 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $base local.get $i i32.const 1 i32.shl i32.add {integer_bits} i32.store16 return)
+        block $fs_external_fallback
         {set_words}
         (block $fs_bytes_other
           local.get $flags i32.const 96 i32.and i32.eqz br_if $fs_bytes_other
           (block $fs_quads (result (ref $I32Array))
             local.get $storage br_on_cast $fs_quads anyref (ref $I32Array)
-            drop br $fs_slow)
+            drop br $fs_external_fallback)
           local.get $i local.get $length i32.const 2 i32.shr_u i32.ge_u br_if $fs_slow
           local.get $offset i32.const 2 i32.shr_u local.get $i i32.add {word_bits} array.set $I32Array return)
         local.get $flags i32.const 2032 i32.and br_if $fs_slow
         (block $fs_bytes (result (ref $ArrayBufferBytes))
           local.get $storage br_on_cast $fs_bytes anyref (ref $ArrayBufferBytes)
-          drop br $fs_slow)
+          drop br $fs_external_fallback)
         local.tee $bytes array.len local.set $base
         local.get $offset local.get $length i32.add local.get $base i32.gt_u br_if $fs_slow
         local.get $i local.get $length i32.ge_u br_if $fs_slow
         local.get $bytes local.get $offset local.get $i i32.add
         {byte_bits} array.set $ArrayBufferBytes return
+        end
+        {set_external}
         end
         local.get $view local.get $index local.get $value return_call $fs_typedarray_set_f64_other"
     );

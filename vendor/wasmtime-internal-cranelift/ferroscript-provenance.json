@@ -71,7 +71,8 @@
     "GC array element addresses under index_space_slack skip the heap-range check (FERROSCRIPT_GC_ADDRESS_CHECK=1 keeps it): the element offset is array_ref + base_size + index * elem_size in wrapping 32-bit arithmetic, zero-extended and added to the GC heap base, so the access stays inside the reservation and guard whatever the length field says; a constant index keeps the reference plus a guard-sized constant offset. For a valid array the index < length check already proves the 32-bit sum exact (an allocated array lies inside the 32-bit GC heap). A corrupt length now reads or writes elsewhere in the GC heap or faults (TRAP_GC_HEAP_CORRUPT) instead of trapping first, which is what a corrupt reference in any struct field already allows. docs/gc-array-access.md",
     "Array lengths of loop-invariant locals load once per loop (src/func_environ/gc.rs hoist_loop_array_lengths, recorded in translate/code_translator.rs at loop and local.get, called from translate/func_translator.rs before finalize): a loop header parameter that local.get returned for a local whose declared type is a subtype of (ref null array), once sealed as trivial, is the local's value on entry (or, when it equals another parameter of the same header, the preheader's argument for that one); by Wasm typing that is null or an array, so its length is loaded at the end of the preheader with the original flags and every length load of it in the loop becomes an alias. Requires a guard-covered GC heap and a nonzero gc_heap_initial_size (null reads heap index 12). Only when the loop loads that length at least twice (FERROSCRIPT_HOIST_ARRAY_LENGTHS_MIN, default 2) and has at most FERROSCRIPT_LICM_MAX_LOOP_BLOCKS (1,024) blocks; FERROSCRIPT_HOIST_ARRAY_LENGTHS=0 turns it off. docs/gc-array-access.md",
     "Calls to fs_units_index_of_u8/_u16 (defined functions found by name-section name, imported ones by import name func/NAME, with the signature (ref null? array of i8/i16, i32, i32, i32) -> i32) become a bulk search: the null trap and length load, the range clamped to [max(start, 0), min(end, len)), -1 for an empty range or a unit outside the element range, the function's own loop below FERROSCRIPT_ARRAY_SEARCH_MIN (default 16) elements and the array_index_of_u8/_u16 builtin on the elements' native address above it. FERROSCRIPT_ARRAY_SEARCH=0 keeps plain calls. The pre-translation cache's function fingerprint includes whether a callee is one of them. docs/gc-array-access.md",
-    "WebAssembly landing: actual author memory/table quotas, retained-instance accounting, growth dirty signal, and traced exception-wrapper identity; serialized ABI version 4/5. See docs/web-assembly.md."
+    "WebAssembly landing: actual author memory/table quotas, retained-instance accounting, growth dirty signal, and traced exception-wrapper identity; serialized ABI version 4/5. See docs/web-assembly.md.",
+    "Bounded numeric array-to-Wasm entry templates: primitive signatures only, no inlining/debugging, copy immutable code/metadata and patch the single defined-function relocation; 16 signatures, <=16 KiB code each, released with compiler caches."
   ],
   "modified_files": [
     "Cargo.toml",
@@ -79,6 +80,7 @@
     "src/alias_region.rs",
     "src/bounds_checks.rs",
     "src/builder.rs",
+    "src/compiled_function.rs",
     "src/compiler.rs",
     "src/func_environ/gc/drc.rs",
     "src/func_environ/gc.rs",
@@ -89,7 +91,7 @@
     "src/translate/mod.rs",
     "src/translate/stack.rs"
   ],
-  "patch_sha256": "38ed1942eb31ae69d6caadcde613172b6e69d1dca46ce1618807a230f0d8200e",
+  "patch_sha256": "2e439954f6d99c366bd731d7eaea996cded7b52aa0cbf6d2d7a647f1ecbc6122",
   "patched_sha256": {
     "Cargo.toml": "f38f6fe8ccc3040c9252744214360f9b2f52fe9b9a334443580fcfbffb7f4c70",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
@@ -97,7 +99,7 @@
     "src/bounds_checks.rs": "6d6a6d9702c6a44a2e230f7db89c6bc3ecc2c7d0d8523085172c3665684ec2b6",
     "src/builder.rs": "c06fcd41e2382358a4b8c9286b23393e94623e72e78920b149774e6047d66bb5",
     "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
-    "src/compiler.rs": "24630a6547f6401f0147ed86cabf427a20d29c1f616265f74f3bbbcc96385ace",
+    "src/compiler.rs": "ed2f0e41caddfcbcdb264e38a6249a10e931fe1c70799198f63308ead7d1c97d",
     "src/func_environ/gc/drc.rs": "139a572a56b771f696dd7a1ef1655977b1d5b7228193bac550b55c346906ee34",
     "src/func_environ/gc.rs": "725b0224b39fde2eb4eb5089f75ef1663d3041c69f0fba063d7d517fc4d1190e",
     "src/func_environ/text_codec.rs": "2803aa984ead6795c4ce75676b9e24f403c1da90344ad043ec2c7180ac1ec12e",
@@ -109,7 +111,8 @@
     "src/translate/code_translator.rs": "a8451f86c001763c1820f4d4f5be5a3bc931a88834031bc377f50032a29076f7",
     "src/translate/func_translator.rs": "d0ec88aa49d59c28075e74fc89c8d446484ada2f7461e099491ec9bfeab47a0a",
     "src/translate/mod.rs": "517a6589cc56bbcabf0d58ed70ed9fb87d4bc3bcdba0ba4d59ee66b26b8d6b99",
-    "src/translate/stack.rs": "954eca63d80ff2f6094cb44710a495096b53bb327c0613cee3ea41f61d947f42"
+    "src/translate/stack.rs": "954eca63d80ff2f6094cb44710a495096b53bb327c0613cee3ea41f61d947f42",
+    "src/compiled_function.rs": "fe08853373577bf2042bc5ac3d1856da833a3b1d24f2b1dbf8ebbff65b26a30d"
   },
   "added_files": [
     "src/compilation_progress.rs",

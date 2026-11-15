@@ -53550,7 +53550,8 @@ pub fn generate_module() -> WatModule {
             let cache:Array=fs_web_asm_function_cache as Array;
             let old:anyref=get_array_element(cache,id); if !ref_test!(old,null) { return old; }
             if ref_test!(fs_web_asm_function_brand,null) { fs_web_asm_function_brand=create_object(); }
-            let entries:EntriesArray=[handle,fs_web_asm_function_brand,ToInt32(get_array_element(info,3)) as i31ref,null];
+            let entries:EntriesArray=[handle,fs_web_asm_function_brand,ToInt32(get_array_element(info,3)) as i31ref,null,null];
+            if ToInt32(get_array_element(info,3))>=0 {entries[4]=fs_web_asm_host(59,handle,null);}
             let child:Scope=Scope {parent:global_scope,entries:entries,size:0,index:null};
             let candidate:Nullable<Function>=null;
             if ToInt32(get_array_element(info,3))>=0 {
@@ -53906,7 +53907,16 @@ pub fn generate_module() -> WatModule {
             let a:anyref=first_argument_or_null(arguments);let b:anyref=second_argument_or_null(arguments);
             if kind<10 {
                 fs_web_asm_ensure();
-                if kind>=5&&kind<8 { return fs_native_error(this,len!(arguments),a,b,get_arguments_element(arguments,2),meta,get_array_element(fs_web_asm_prototypes as Array,kind) as Object); }
+                if kind>=5&&kind<8 {
+                    let prototype:Object=get_array_element(fs_web_asm_prototypes as Array,kind) as Object;
+                    let receiver:anyref=this;
+                    // Like the other custom intrinsic constructors, this
+                    // facade opts out of the generic receiver allocation.
+                    // NativeError still needs its own correctly initialized
+                    // receiver, before converting message or reading cause.
+                    if is_new_target(meta) { receiver=fs_new_object(fs_binary_prototype(meta,prototype),null); }
+                    return fs_native_error(receiver,len!(arguments),a,b,get_arguments_element(arguments,2),meta,prototype);
+                }
                 if !is_new_target(meta) { fs_web_asm_fail(3); }
                 if kind==0 {
                     let handle:anyref=fs_web_asm_host(0,a,null);let result:Object=fs_web_asm_wrap(0,handle,null) as Object;

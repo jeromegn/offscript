@@ -1311,6 +1311,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
     let mut translator = crate::timings::time("fork runtime view", || -> Result<_> {
         Ok(runtime.baseline()?.fork_unit(Interner::default()))
     })?;
+    translator.web_features=scripts.iter().fold(0,|mask,script|mask | crate::web_platform::call_hint_names(&script.program));
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     detach_runtime_bodies(&mut translator.module);
@@ -1626,11 +1627,11 @@ fn unit_passes(
 
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
-fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
-    lower_tables_with_feedback(module, runtime, base, None, None)
+fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize, native_wasm: bool) -> Result<()> {
+    lower_tables_with_feedback(module, runtime, base, None, None, native_wasm)
 }
 
-fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>) -> Result<()> {
+fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool) -> Result<()> {
     if script_record::recipe_only(module) { return Ok(()); }
     use crate::timings::time;
     let options = runtime.options;
@@ -1650,7 +1651,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         // compile lookups. Warm cached units never compile, so they keep the
         // compact manifest text mapped without allocating this name set.
         let context = runtime.call_context();
-        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors))?;
+        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors, native_wasm))?;
     }
     Ok(())
 }
@@ -1853,7 +1854,7 @@ fn finish_unit(
         .tables
         .get("$fs_js_code_table")
         .map_or(0, |table| table.functions.len());
-    if !minimal { lower_tables(&mut module, runtime, runtime_length)?; }
+    if !minimal { lower_tables(&mut module, runtime, runtime_length, translator.web_features != u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0)?; }
     if options.optimize_function_tables {
         crate::timings::time("tier0 creator code cells", || crate::tier0::place_creator_codes(&mut module))?;
     }
@@ -4564,7 +4565,7 @@ fn compile_dynamic_unit(
         (end, site_bytes + (end - sites_end))
     } else { (sites_end, site_bytes) };
     module.data_offset = sites_end;
-    lower_tables(&mut module, runtime, request.table_length)?;
+    lower_tables(&mut module, runtime, request.table_length, false)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
     // A module is a page's or program's code, run like a classic script's
     // unit (finish_unit): its global reads through per-name records, and
@@ -5047,7 +5048,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
     time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, request.table_length,
-        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref()))?;
+        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false))?;
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), request.table_length)?;
     }

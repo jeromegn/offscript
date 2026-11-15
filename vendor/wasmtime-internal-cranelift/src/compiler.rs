@@ -69,6 +69,7 @@ struct CompilerContext {
     validator_allocations: FuncValidatorAllocations,
     debug_slot_descriptor: Option<FrameStateSlotBuilder>,
     abi: Option<Abi>,
+    numeric_entry: Option<(Vec<u8>, FuncKey)>,
     pretranslation: Option<([u8; 32], bool)>,
     pretranslation_reloc_funcs: Vec<ir::UserExternalName>,
     verify_pretranslation: Option<Box<(CompiledCode, Vec<ir::UserExternalName>)>>,
@@ -83,6 +84,7 @@ impl Default for CompilerContext {
             validator_allocations: Default::default(),
             debug_slot_descriptor: None,
             abi: None,
+            numeric_entry: None,
             pretranslation: None,
             pretranslation_reloc_funcs: Vec::new(),
             verify_pretranslation: None,
@@ -97,6 +99,7 @@ pub struct Compiler {
     // Note that `CompilerContext` is quite large so the `Box` here is intended
     // to ensure that this can be efficiently removed/added from this list.
     contexts: Mutex<Vec<Box<CompilerContext>>>,
+    numeric_entries: Mutex<Vec<(Vec<u8>, CompiledFunction)>>,
     isa: OwnedTargetIsa,
     emit_debug_checks: bool,
     linkopts: LinkOptions,
@@ -150,6 +153,7 @@ impl Compiler {
         let _ = wmemcheck;
         Compiler {
             contexts: Default::default(),
+            numeric_entries: Default::default(),
             tunables,
             isa,
             emit_debug_checks,
@@ -1124,6 +1128,7 @@ impl wasmtime_environ::Compiler for Compiler {
 
     fn release_caches(&self) {
         *self.contexts.lock().unwrap() = Vec::new();
+        self.numeric_entries.lock().unwrap().clear();
     }
 }
 
@@ -1262,6 +1267,20 @@ impl InliningCompiler for Compiler {
             .unwrap()
             .take()
             .unwrap();
+        let numeric_entry = cx.numeric_entry.clone();
+        // Compilation orchestration can translate all entries before any is
+        // finished. Look up again here to share codegen within that batch.
+        if let Some((key, callee)) = &numeric_entry {
+            let entries = self.numeric_entries.lock().unwrap();
+            if let Some((_, template)) = entries.iter().find(|(k, _)| k == key) {
+                if let Some(compiled) = template.numeric_entry_copy(*callee) {
+                    drop(entries);
+                    self.contexts.lock().unwrap().push(cx);
+                    func_body.code = box_dyn_any_compiled_function(compiled);
+                    return Ok(());
+                }
+            }
+        }
         let compiler = FunctionCompiler { compiler: self, cx };
 
         let symbol = match compiler.cx.abi {
@@ -1285,6 +1304,20 @@ impl InliningCompiler for Compiler {
             log::trace!("`{symbol}` timing info\n{timing}");
         }
 
+        if let Some((key, callee)) = numeric_entry {
+            // At most sixteen signatures, with at most 16 KiB of code each.
+            // Do not hold the lock during compilation; duplicate cold builds
+            // in parallel are harmless. This cache owns no store/GC values.
+            if compiled_func.buffer.data().len() <= 16384 {
+                if let Some(template) = compiled_func.numeric_entry_copy(callee) {
+                    let mut entries = self.numeric_entries.lock().unwrap();
+                    if !entries.iter().any(|(k, _)| *k == key) {
+                        if entries.len() == 16 { entries.remove(0); }
+                        entries.push((key, template));
+                    }
+                }
+            }
+        }
         func_body.code = box_dyn_any_compiled_function(compiled_func);
         if let Some(bytes) = progress_bytes { crate::compilation_progress::finished(bytes); }
         Ok(())
@@ -1524,6 +1557,7 @@ impl Compiler {
             cx: saved_context
                 .map(|mut ctx| {
                     ctx.codegen_context.clear();
+                    ctx.numeric_entry = None;
                     // Ferroscript: `DataFlowGraph::clear` (Cranelift 0.137)
                     // keeps the exception tables of earlier functions. They
                     // are hashed into the incremental cache key, so without
@@ -1696,6 +1730,36 @@ impl Compiler {
     ) -> Result<CompiledFunctionBody, CompileError> {
         log::trace!("compiling array-to-wasm trampoline: {trampoline_key:?} = {symbol:?}");
 
+        // Only ordinary core-function entries have this invariant. Component
+        // and startup entries can use different store-context accessors. Ref
+        // signatures require type/collector metadata and are not templates.
+        let numeric_entry = if matches!(trampoline_key, FuncKey::ArrayToWasmTrampoline(..))
+            && matches!(self.tunables.inlining, wasmtime_environ::Inlining::No)
+            && !self.tunables.debug_guest && !self.tunables.debug_native
+            && callee_sig.params().len() <= 128 && callee_sig.results().len() <= 16 {
+            let numeric = |ty: &WasmValType| Some(match ty {
+                WasmValType::I32 => 1, WasmValType::I64 => 2,
+                WasmValType::F32 => 3, WasmValType::F64 => 4,
+                WasmValType::V128 => 5, _ => return None,
+            });
+            (|| {
+                let mut key=Vec::with_capacity(callee_sig.params().len()+1+callee_sig.results().len());
+                for ty in callee_sig.params() { key.push(numeric(ty)?); }
+                key.push(0);
+                for ty in callee_sig.results() { key.push(numeric(ty)?); }
+                Some(key)
+            })()
+        } else { None };
+        if let Some(key) = &numeric_entry {
+            let entries = self.numeric_entries.lock().unwrap();
+            if let Some((_, template)) = entries.iter().find(|(k, _)| k == key) {
+                if let Some(compiled) = template.numeric_entry_copy(callee_key) {
+                    return Ok(CompiledFunctionBody {
+                        code: box_dyn_any_compiled_function(compiled), needs_gc_heap: false,
+                    });
+                }
+            }
+        }
         let isa = &*self.isa;
         let pointer_type = isa.pointer_type();
         let mut alias_regions = AliasRegions::new(isa.pointer_bytes());
@@ -1703,6 +1767,7 @@ impl Compiler {
         let array_call_sig = array_call_signature(isa);
 
         let mut compiler = self.function_compiler();
+        compiler.cx.numeric_entry = numeric_entry.map(|key| (key, callee_key));
         let func = ir::Function::with_name_signature(key_to_name(trampoline_key), array_call_sig);
         let (mut builder, block0) = compiler.builder(func);
 

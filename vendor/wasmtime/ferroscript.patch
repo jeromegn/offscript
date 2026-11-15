@@ -1006,7 +1006,7 @@
          let target = self.compiler_target();
 
          // The target passed to the builders below is an `Option<Triple>` where
-@@ -3159,7 +3235,42 @@
+@@ -3159,7 +3235,50 @@
 
          compiler.wmemcheck(self.compiler_config_mut().wmemcheck);
 
@@ -1040,17 +1040,25 @@
 +        // `prepare_compiler` already settled these tunables for the engine's
 +        // compiler; building the quick one must agree with them.
 +        let mut quick_tunables = tunables.clone();
++        // Quick compilation already bypasses the module inliner in
++        // compile.rs. Tell the compiler the same fact, enabling reuse of
++        // numeric entry stubs independently of their author callee bodies.
++        // This is an optimization setting, not a calling-convention change.
++        config.compiler_inlining(Inlining::No);
++        quick_tunables.inlining = Inlining::No;
 +        let (_, compiler) = config.prepare_compiler(&mut quick_tunables, features)?;
++        let mut expected = tunables.clone();
++        expected.inlining = Inlining::No;
 +        debug_assert_eq!(
 +            format!("{quick_tunables:?}"),
-+            format!("{tunables:?}"),
-+            "the quick compiler's tunables differ from the engine's"
++            format!("{expected:?}"),
++            "the quick compiler's ABI tunables differ from the engine's"
 +        );
 +        Ok(Some(compiler))
      }
 
      /// Internal setting for whether adapter modules for components will have
-@@ -3693,6 +3804,30 @@
+@@ -3693,6 +3812,30 @@
      /// Note that this collector is still under construction and is not yet
      /// functional.
      Copying,
@@ -1081,7 +1089,7 @@
  }
 
  impl Default for Collector {
-@@ -3744,6 +3879,14 @@
+@@ -3744,6 +3887,14 @@
              #[cfg(not(feature = "gc-copying"))]
              Some(Collector::Copying) => bail!(
                  "cannot create an engine using the copying collector because \
@@ -1096,7 +1104,7 @@
                   the `gc-copying` feature was not enabled at compile time",
              ),
 
-@@ -4966,7 +5109,7 @@
+@@ -4966,7 +5117,7 @@
      /// Returns the configured [`Config::cranelift_opt_level`] value.
      pub fn get_cranelift_opt_level(&self) -> Option<OptLevel> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1105,7 +1113,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Enum(opt)) = flags.iter().find(|(f, _)| *f == "opt_level")? else {
                  return None;
-@@ -4984,7 +5127,7 @@
+@@ -4984,7 +5135,7 @@
      /// Returns the configured [`Config::cranelift_regalloc_algorithm`] value.
      pub fn get_cranelift_regalloc_algorithm(&self) -> Option<RegallocAlgorithm> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1114,7 +1122,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Enum(opt)) =
                  flags.iter().find(|(f, _)| *f == "regalloc_algorithm")?
-@@ -5016,7 +5159,7 @@
+@@ -5016,7 +5167,7 @@
      /// Returns the configured [`Config::cranelift_debug_verifier`] value.
      pub fn get_cranelift_debug_verifier(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1123,7 +1131,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "enable_verifier")?
              else {
-@@ -5035,7 +5178,7 @@
+@@ -5035,7 +5186,7 @@
      /// Returns the configured [`Config::native_unwind_info`] value.
      pub fn get_native_unwind_info(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1132,7 +1140,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "unwind_info")? else {
                  return None;
-@@ -5116,7 +5259,7 @@
+@@ -5116,7 +5267,7 @@
      /// Returns the configured [`Config::cranelift_nan_canonicalization`] value.
      pub fn get_cranelift_nan_canonicalization(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1141,7 +1149,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags
                  .iter()
-@@ -5170,7 +5313,7 @@
+@@ -5170,7 +5321,7 @@
      /// Returns the configured [`Config::target`] value.
      pub fn get_target(&self) -> Option<String> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]

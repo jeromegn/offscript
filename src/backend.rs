@@ -920,7 +920,7 @@ fn finish_partition(
                 .into_iter()
                 .collect();
             time("call protocol", || {
-                crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program))
+                crate::call_protocol::mark(&mut module, None, &Default::default(), None, false, Some(&program), translator.web_features != u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0)
             })
         })
         .transpose()?;

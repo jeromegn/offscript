@@ -4,8 +4,8 @@ Inputs, logs and perf counters remain in target/. Builds are separate.
 """
 import argparse,json,os,statistics,struct,subprocess,time,hashlib
 from pathlib import Path
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',required=True);p.add_argument('--out',required=True);p.add_argument('--modes',default='native,2,inf');p.add_argument('--kinds',default='i32,f64,void,externref');p.add_argument('--runs',type=int,default=3);p.add_argument('--cpu',default='3');p.add_argument('--max-load',type=float,default=5);a=p.parse_args();out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True);binary=str(Path(a.binary).resolve());node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-(out/'conditions.json').write_text(json.dumps(dict(binary=binary,binary_sha256=hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),node=node,node_sha256=hashlib.file_digest(open(node,'rb'),'sha256').hexdigest(),cpu=a.cpu,modes=a.modes,kinds=a.kinds,runs=a.runs,max_load=a.max_load),indent=2)+'\n')
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',required=True);p.add_argument('--out',required=True);p.add_argument('--modes',default='native,2,inf');p.add_argument('--kinds',default='i32,f64,void,externref');p.add_argument('--runs',type=int,default=3);p.add_argument('--cpu',default='3');p.add_argument('--max-load',type=float,default=5);p.add_argument('--node-no-inline',action='store_true',help='Disable Node JS-to-Wasm wrapper/body inlining for a boundary control');p.add_argument('--identity-control',action='store_true',help='Use an ordinary JS identity function; select only externref');a=p.parse_args();out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True);binary=str(Path(a.binary).resolve());node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
+(out/'conditions.json').write_text(json.dumps(dict(binary=binary,binary_sha256=hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),node=node,node_sha256=hashlib.file_digest(open(node,'rb'),'sha256').hexdigest(),cpu=a.cpu,modes=a.modes,kinds=a.kinds,runs=a.runs,max_load=a.max_load,node_no_inline=a.node_no_inline,identity_control=a.identity_control),indent=2)+'\n')
 def u(n):
  r=[]
  while True:
@@ -25,6 +25,9 @@ for mode in a.modes.split(','):
   expression={'i32':'sum+=e.f(i&1023,1)','f64':'sum+=e.f((i&1023)+0.25)','void':'e.f()','externref':'sum+=e.f(object)===object?1:0'}[kind]
   result='e.g.value'if kind=='void'else'sum'
   prelude='var e=new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array('+json.dumps(module(kind))+'))).exports;var object={x:1};\nfunction work(n){var sum=0;for(var i=0;i<n;i++){'+expression+'}return '+result+'}\n'
+  if a.identity_control:
+   if kind!='externref':raise ValueError('--identity-control requires --kinds externref')
+   prelude='var e={f:function identityControl(x){return x}};var object={x:1};\nfunction work(n){var sum=0;for(var i=0;i<n;i++){'+expression+'}return '+result+'}\n'
   for engine,exe in [('ferro',binary),('node',node)]:
    # Node's long window makes optimizing-worker/GC/startup subtraction noise
    # negligible, including beside the deliberately slower interpreter control.
@@ -36,7 +39,7 @@ for mode in a.modes.split(','):
    env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'))
    for k in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY','FERROSCRIPT_PERF_MAP']:env.pop(k,None)
    if mode!='native'and engine=='ferro':env['FERROSCRIPT_TIER_THRESHOLD']=mode
-   args=['run']if engine=='ferro'else[];tail=['--tiered']if engine=='ferro'and mode!='native'else[]
+   args=['run']if engine=='ferro'else(['--no-turbo-inline-js-wasm-calls']if a.node_no_inline else[]);tail=['--tiered']if engine=='ferro'and mode!='native'else[]
    for n,f in files.items():
     subprocess.run(['systemd-run','--user','--scope','-q','-p','MemoryMax=24G','-p','MemorySwapMax=0','--','timeout','180','taskset','-c',a.cpu,exe,*args,str(f),*tail],env=env,stdout=subprocess.DEVNULL,check=True)
    for repeat in range(a.runs):

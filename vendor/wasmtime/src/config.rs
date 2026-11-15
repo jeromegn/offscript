@@ -3264,11 +3264,19 @@ impl Config {
         // `prepare_compiler` already settled these tunables for the engine's
         // compiler; building the quick one must agree with them.
         let mut quick_tunables = tunables.clone();
+        // Quick compilation already bypasses the module inliner in
+        // compile.rs. Tell the compiler the same fact, enabling reuse of
+        // numeric entry stubs independently of their author callee bodies.
+        // This is an optimization setting, not a calling-convention change.
+        config.compiler_inlining(Inlining::No);
+        quick_tunables.inlining = Inlining::No;
         let (_, compiler) = config.prepare_compiler(&mut quick_tunables, features)?;
+        let mut expected = tunables.clone();
+        expected.inlining = Inlining::No;
         debug_assert_eq!(
             format!("{quick_tunables:?}"),
-            format!("{tunables:?}"),
-            "the quick compiler's tunables differ from the engine's"
+            format!("{expected:?}"),
+            "the quick compiler's ABI tunables differ from the engine's"
         );
         Ok(Some(compiler))
     }

@@ -558,7 +558,7 @@ fn configure_inner(
         );
         let f = m.get_function_mut("fs_web_asm_call_ii_i").unwrap();
         f.add_local_exact("$answer", T::I32);
-        f.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $a local.get $b local.get $slot call_indirect $fs_external_table (type $fs_web_asm_ii_i_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $answer return end unreachable end i32.const 36 call $fs_web_asm_boundary unreachable end call $fs_web_asm_exn_to_js throw $JSException"))]);
+        f.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $a local.get $b local.get $slot call_indirect $fs_external_table (type $fs_web_asm_ii_i_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end local.get $answer return end unreachable end i32.const 36 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type unreachable end global.get $fs_web_asm_cold_exn_to_js call_ref $fs_web_asm_cold_exn_to_js_type throw $JSException"))]);
         // The typed stubs share the private trap/exception landing. Reference
         // conversion externalizes the runtime GC edge directly, just as from_js.
         for (suffix, params, result, arguments, returned) in [
@@ -575,9 +575,29 @@ fn configure_inner(
             if suffix=="r_r" { f.add_local_exact("$converted",T::Anyref); }
             let save=if suffix=="v_v" {""}else{"local.set $answer"};
             f.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
-                "block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) {arguments} local.get $slot call_indirect $fs_external_table (type {signature}) {save} global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end {returned} return end unreachable end i32.const 36 call $fs_web_asm_boundary unreachable end call $fs_web_asm_exn_to_js throw $JSException"
+                "block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) {arguments} local.get $slot call_indirect $fs_external_table (type {signature}) {save} global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end {returned} return end unreachable end i32.const 36 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type unreachable end global.get $fs_web_asm_cold_exn_to_js call_ref $fs_web_asm_cold_exn_to_js_type throw $JSException"
             )))]);
         }
+        // Keep exception conversion and view synchronization out of the hot
+        // adapter's register allocation/inlining budget. Immutable references
+        // are private to this lazy facade; they add no Core startup entities.
+        for (suffix,params,result) in [("boundary",vec![T::I32],None),
+            ("exn_to_js",m.get_function("fs_web_asm_exn_to_js").unwrap().params.iter().map(|(_,t)|t.clone()).collect(),Some(T::Anyref))] {
+            let ty=format!("$fs_web_asm_cold_{suffix}_type");
+            m.add_type(&ty,T::Func {name:None,signature:Box::new(Signature {params:params.into_iter().map(|t|(None,t)).collect(),result})});
+            let name=format!("$fs_web_asm_cold_{suffix}");
+            m.globals.insert(name.clone().into(),tarnik_ast::Global {name:name.into(),ty:T::r#ref(&ty),mutable:false,init:vec![W::ref_func(format!("$fs_web_asm_{suffix}"))]});
+        }
+        // The private per-export scalar slot is an immediate; storing a
+        // funcref in a GC field would invoke Wasmtime's intern-table libcall on
+        // every read. The checked Wasm function table roots the target instead.
+        if !m.globals.contains_key(crate::numeric_locals::TYPED_RESULT_NUMBER) {
+            let name=crate::numeric_locals::TYPED_RESULT_NUMBER;
+            m.globals.insert(name.into(),tarnik_ast::Global {name:name.into(),ty:T::F64,mutable:true,init:vec![W::F64Const(0.0)]});
+        }
+        m.add_export("global/fs_typed_result_number","global",crate::numeric_locals::TYPED_RESULT_NUMBER);
+        m.add_export("func/fs_web_asm_boundary","func","$fs_web_asm_boundary");
+        m.add_export("func/fs_web_asm_exn_to_js","func","$fs_web_asm_exn_to_js");
         // Scalar JS entry: no transient argument array in the optimized runtime.
         if o.optimize_call_arguments
             && o.optimize_function_tables
@@ -586,7 +606,7 @@ fn configure_inner(
             let f = m.get_function_mut("fs_web_asm_invoke_ii_i").unwrap();
             f.add_local_exact("$converted", T::Anyref);
             f.set_body(vec![W::Identifier(crate::allocator::flat_body(
-                "global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $function ref.null any local.get $a f64.convert_i32_s struct.new $Number local.get $b f64.convert_i32_s struct.new $Number ref.null any ref.null any i32.const 2 ref.null any call $fs_call_scalar local.tee $converted call $fs_is_small_integer if (result i32) local.get $converted call $fs_small_integer_value else local.get $converted call $ToInt32 end"
+                "global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end local.get $function ref.null any local.get $a f64.convert_i32_s struct.new $Number local.get $b f64.convert_i32_s struct.new $Number ref.null any ref.null any i32.const 2 ref.null any call $fs_call_scalar local.tee $converted call $fs_is_small_integer if (result i32) local.get $converted call $fs_small_integer_value else local.get $converted call $ToInt32 end"
             ))]);
         }
         m.add_type(
@@ -622,13 +642,24 @@ fn configure_inner(
             }
             let store=m.get_function_mut("fs_web_asm_call_ii_store").unwrap();
             store.add_local_exact("$answer",T::I32);
-            store.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $a local.get $b i32.wrap_i64 local.get $slot call_indirect $fs_external_table (type $fs_web_asm_ii_i_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $answer f64.convert_i32_s global.set $fs_typed_result_number return end unreachable end i32.const 36 call $fs_web_asm_boundary unreachable end call $fs_web_asm_exn_to_js throw $JSException"))]);
+            store.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $a local.get $b i32.wrap_i64 local.get $slot call_indirect $fs_external_table (type $fs_web_asm_ii_i_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end local.get $answer f64.convert_i32_s global.set $fs_typed_result_number return end unreachable end i32.const 36 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type unreachable end global.get $fs_web_asm_cold_exn_to_js call_ref $fs_web_asm_cold_exn_to_js_type throw $JSException"))]);
             let store=m.get_function_mut("fs_web_asm_call_d_store").unwrap();
             store.add_local_exact("$answer",T::F64);
-            store.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $b f64.reinterpret_i64 local.get $slot call_indirect $fs_external_table (type $fs_web_asm_d_d_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 call $fs_web_asm_boundary end local.get $answer global.set $fs_typed_result_number return end unreachable end i32.const 36 call $fs_web_asm_boundary unreachable end call $fs_web_asm_exn_to_js throw $JSException"))]);
+            store.set_body(vec![W::Identifier(crate::allocator::flat_body("block $escaped (result (ref exn)) block $trapped try_table (catch $fs_web_asm_trap $trapped) (catch_all_ref $escaped) local.get $b f64.reinterpret_i64 local.get $slot call_indirect $fs_external_table (type $fs_web_asm_d_d_type) local.set $answer global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end local.get $answer global.set $fs_typed_result_number return end unreachable end i32.const 36 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type unreachable end global.get $fs_web_asm_cold_exn_to_js call_ref $fs_web_asm_cold_exn_to_js_type throw $JSException"))]);
+            // Reuse the existing PollableFunction type in the Core. The first
+            // slot accepts a live Scope and a GC argument; the adjacent slot is
+            // the unit's unboxed entry. No reference is represented as an integer.
+            for (suffix, body) in [("v_v", "local.get $scope struct.get $Scope $size call $fs_web_asm_call_v_v ref.null any"),
+                ("r_r", "local.get $scope struct.get $Scope $size local.get $value call $fs_web_asm_call_r_r")] {
+                let name = format!("$fs_web_asm_fast_{suffix}_slot");
+                m.globals.insert(name.clone().into(), tarnik_ast::Global {name:name.into(),ty:T::I32,mutable:true,init:vec![W::I32Const(-1)]});
+                crate::ecmascript::raw(m, &format!("fs_web_asm_poll_{suffix}"),
+                    &[("$scope",T::r#ref("$Scope")),("$value",T::Anyref)],Some(T::Anyref),&[],body);
+            }
             m.get_function_mut("fs_web_asm_mark_scalar").unwrap().set_body(vec![W::Identifier(crate::allocator::flat_body(
-                "local.get $signature i32.const 1 i32.eq if global.get $fs_web_asm_fast_double_slot i32.const 0 i32.lt_s if ref.null func i32.const 2 table.grow $fs_external_table global.set $fs_web_asm_fast_double_slot global.get $fs_web_asm_fast_double_slot i32.const 0 i32.ge_s if global.get $fs_web_asm_fast_double_slot ref.func $fs_web_asm_call_d_store table.set $fs_external_table global.get $fs_web_asm_fast_double_slot i32.const 1 i32.add ref.func $fs_web_asm_call_d_d table.set $fs_external_table end end global.get $fs_web_asm_fast_double_slot i32.const 0 i32.ge_s global.get $fs_web_asm_fast_double_slot i32.const 65535 i32.lt_u i32.and if local.get $function global.get $fs_web_asm_fast_double_slot i32.const 1 i32.add i32.const -8 i32.mul i32.const 1 i32.or struct.set $Function $source end end local.get $function local.get $function struct.get $Function $strict i32.const 96 i32.or struct.set $Function $strict"))]);
+                "local.get $signature i32.const 1 i32.eq if global.get $fs_web_asm_fast_double_slot i32.const 0 i32.lt_s if ref.null func i32.const 2 table.grow $fs_external_table global.set $fs_web_asm_fast_double_slot global.get $fs_web_asm_fast_double_slot i32.const 0 i32.ge_s if global.get $fs_web_asm_fast_double_slot ref.func $fs_web_asm_call_d_store table.set $fs_external_table global.get $fs_web_asm_fast_double_slot i32.const 1 i32.add ref.func $fs_web_asm_call_d_d table.set $fs_external_table end end global.get $fs_web_asm_fast_double_slot i32.const 0 i32.ge_s global.get $fs_web_asm_fast_double_slot i32.const 65535 i32.lt_u i32.and if local.get $function global.get $fs_web_asm_fast_double_slot i32.const 1 i32.add i32.const -8 i32.mul i32.const 1 i32.or struct.set $Function $source end end local.get $signature i32.const 2 i32.eq if global.get $fs_web_asm_fast_v_v_slot i32.const 0 i32.lt_s if ref.null func i32.const 2 table.grow $fs_external_table global.set $fs_web_asm_fast_v_v_slot global.get $fs_web_asm_fast_v_v_slot i32.const 0 i32.ge_s if global.get $fs_web_asm_fast_v_v_slot ref.func $fs_web_asm_poll_v_v table.set $fs_external_table global.get $fs_web_asm_fast_v_v_slot i32.const 1 i32.add ref.func $fs_web_asm_call_v_v table.set $fs_external_table end end global.get $fs_web_asm_fast_v_v_slot i32.const 0 i32.ge_s global.get $fs_web_asm_fast_v_v_slot i32.const 65535 i32.lt_u i32.and if local.get $function global.get $fs_web_asm_fast_v_v_slot i32.const 1 i32.add i32.const -8 i32.mul i32.const 2 i32.or struct.set $Function $source end end local.get $signature i32.const 3 i32.eq if global.get $fs_web_asm_fast_r_r_slot i32.const 0 i32.lt_s if ref.null func i32.const 2 table.grow $fs_external_table global.set $fs_web_asm_fast_r_r_slot global.get $fs_web_asm_fast_r_r_slot i32.const 0 i32.ge_s if global.get $fs_web_asm_fast_r_r_slot ref.func $fs_web_asm_poll_r_r table.set $fs_external_table global.get $fs_web_asm_fast_r_r_slot i32.const 1 i32.add ref.func $fs_web_asm_call_r_r table.set $fs_external_table end end global.get $fs_web_asm_fast_r_r_slot i32.const 0 i32.ge_s global.get $fs_web_asm_fast_r_r_slot i32.const 65535 i32.lt_u i32.and if local.get $function global.get $fs_web_asm_fast_r_r_slot i32.const 1 i32.add i32.const -8 i32.mul i32.const 3 i32.or struct.set $Function $source end end local.get $function local.get $function struct.get $Function $scope struct.get $Scope $entries i32.const 4 array.get $EntriesArray struct.set $Function $home_object local.get $function local.get $function struct.get $Function $strict i32.const 96 i32.or struct.set $Function $strict"))]);
             m.get_function_mut("fs_web_asm_mark_fast").unwrap().set_body(vec![
+                W::Identifier(crate::allocator::flat_body("local.get $function local.get $function struct.get $Function $scope struct.get $Scope $entries i32.const 4 array.get $EntriesArray struct.set $Function $home_object")),
                 W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_fast_slot i32.const 0 i32.lt_s if ref.null func i32.const 2 table.grow $fs_external_table global.set $fs_web_asm_fast_slot global.get $fs_web_asm_fast_slot i32.const 0 i32.ge_s if global.get $fs_web_asm_fast_slot ref.func $fs_web_asm_call_ii_store table.set $fs_external_table global.get $fs_web_asm_fast_slot i32.const 1 i32.add ref.func $fs_web_asm_call_ii_i table.set $fs_external_table end end global.get $fs_web_asm_fast_slot i32.const 0 i32.ge_s global.get $fs_web_asm_fast_slot i32.const 65535 i32.lt_u i32.and if local.get $function global.get $fs_web_asm_fast_slot i32.const 1 i32.add i32.const -8 i32.mul struct.set $Function $source end")),
                 W::local_get("$function"), W::local_get("$function"),
                 W::StructGet("$Function".into(), "$strict".into()),
@@ -865,6 +896,10 @@ struct Runtime {
     js_to_exn: Func,
     make_function: TypedFunc<Js, Js>,
     import_ii_i: std::sync::OnceLock<Module>,
+    raw_modules: [std::sync::OnceLock<Module>;4],
+    typed_number: Global,
+    boundary:Func,
+    exn_to_js:Func,
 }
 impl Runtime {
     fn from_caller<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Self> {
@@ -894,6 +929,10 @@ impl Runtime {
             .param(0)
             .and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
             .ok_or_else(|| wasmtime::format_err!("runtime string byte type"))?;
+        let core=c.data().ferroscript().dynamic.as_ref().map(|d|d.runtime());
+        let typed_number=c.get_export("global/fs_typed_result_number").and_then(Extern::into_global)
+            .or_else(||core.and_then(|core|core.get_global(&mut *c,"global/fs_typed_result_number")));
+        let typed_number=match typed_number {Some(g)=>g,None=>Global::new(&mut *c,wasmtime::GlobalType::new(ValType::F64,wasmtime::Mutability::Var),Val::F64(0))?};
         Ok(Self {
             bits: f(c, "fs_web_asm_bits")?.typed(&*c)?,
             boxed: f(c, "fs_web_asm_box")?.typed(&*c)?,
@@ -933,6 +972,10 @@ impl Runtime {
             js_to_exn: f(c, "fs_web_asm_js_to_exn")?,
             make_function: f(c, "fs_web_asm_function")?.typed(&*c)?,
             import_ii_i: Default::default(),
+            raw_modules: Default::default(),
+            typed_number,
+            boundary:f(c,"fs_web_asm_boundary")?,
+            exn_to_js:f(c,"fs_web_asm_exn_to_js")?,
             memory_views: c
                 .get_export("global/fs_web_asm_memory_views")
                 .and_then(Extern::into_global)
@@ -1185,6 +1228,7 @@ struct Function {
     id: u32,
     js_compatible: bool,
     fast_index: std::sync::OnceLock<u32>,
+    raw_entry: std::sync::OnceLock<u32>,
 }
 struct TableData {
     table: Table,
@@ -1579,6 +1623,7 @@ fn signature<T: Host>(
         id: st.serial,
         js_compatible: ty.params().chain(ty.results()).all(|t| js_compatible(&t)),
         fast_index: Default::default(),
+        raw_entry: Default::default(),
     });
     // Grow the sweep threshold with the live set: scanning at every
     // insertion or fixed-size interval is quadratic for large live sets.
@@ -2382,6 +2427,17 @@ fn operation<T: Host>(
             let tag = js_tag(s)?;
             handle(s, Native::Tag(tag))
         }
+        59 => {
+            let Native::Function(f)=native(s,v)? else {return Err(api(3,"Expected function"))};
+            match raw_export(r,s,&f) {
+                Ok(value)=>Ok(value),
+                Err(Failure::Host(error)) if error.is::<wasmtime::ThrownException>() || matches!(error.downcast_ref::<Trap>(),Some(Trap::OutOfFuel|Trap::Interrupt))=>Err(Failure::Host(error)),
+                // Optional native entries must not turn a valid function into
+                // an API failure when a host caps trusted adapter instances or
+                // table growth, or ships without a run-time compiler.
+                Err(error)=>{if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly scalar adapter fallback: {error:?}");}Ok(None)},
+            }
+        }
         56 => {
             fn value_name(t: &ValType) -> &'static str {
                 match t { ValType::I32=>"i32",ValType::I64=>"i64",ValType::F32=>"f32",ValType::F64=>"f64",ValType::V128=>"v128",ValType::Ref(r) if r.heap_type().is_func()=>"funcref",_=>"externref" }
@@ -2434,6 +2490,78 @@ fn fast_call<T: Host>(
     };
     state(&mut c.as_context_mut()).depth -= 1;
     outcome
+}
+// Small pads are shared by signature; only their imports vary by export.
+// Compilation happens at first exposure, never during a call. Instances and
+// code are bounded by the existing cumulative per-store function quota.
+fn raw_export<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,f:&Function)->Result<Js> {
+    let kind=if matches!(f.params.as_slice(),[ValType::I32,ValType::I32]) && matches!(f.results.as_slice(),[ValType::I32]) {0}
+        else if matches!(f.params.as_slice(),[ValType::F64]) && matches!(f.results.as_slice(),[ValType::F64]) {1}
+        else if f.params.is_empty() && f.results.is_empty() {2} else {3};
+    if s.engine().is_pulley() || std::env::var("FERROSCRIPT_WASM_BOUNDARY").as_deref()==Ok("typed") {
+        return Ok(None);
+    }
+    let index=if let Some(index)=f.raw_entry.get() {*index} else {
+        let (params,results,args,save,answer)=match kind {
+            0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a local.get $b","local.set $answer","local.get $answer"),
+            1=>("(param $a f64)","(result f64)","local.get $a","local.set $answer","local.get $answer"),
+            2=>("","","","",""),
+            _=>("(param $a anyref)","(result anyref)","local.get $a ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $a ref.test (ref i31) if (result i32) local.get $a ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $a extern.convert_any end end","local.set $answer","local.get $answer ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $answer any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end"),
+        };
+        if r.raw_modules[kind].get().is_none() {
+            let author_params=if kind==3 {"(param externref)"} else {params};
+            let author_results=if kind==3 {"(result externref)"} else {results};
+            let locals=match kind {0=>"(local $answer i32)",1=>"(local $answer f64)",2=>"",_=>"(local $answer externref) (local $converted anyref)"};
+            let store=match kind {
+                0=>"(func (export \"store\") (param i32 i32 i64) local.get 1 local.get 2 i32.wrap_i64 call $call f64.convert_i32_s global.set $number)",
+                1=>"(func (export \"store\") (param i32 i32 i64) local.get 2 f64.reinterpret_i64 call $call global.set $number)",
+                _=>"",
+            };
+            let text=format!(r#"(module
+                (import "r" "target" (func $target {author_params} {author_results}))
+                (import "r" "boundary" (func $boundary (param i32)))
+                (import "r" "convert" (func $convert (param (ref exn)) (result anyref)))
+                (import "r" "dirty" (global $dirty (mut i32)))
+                (import "r" "number" (global $number (mut f64)))
+                (import "r" "js" (tag $js (param anyref)))
+                (tag $private (export "private"))
+                (func $call (export "call") {params} {results} {locals}
+                    block $escaped (result (ref exn)) block $trapped
+                      try_table (catch $private $trapped) (catch_all_ref $escaped)
+                        {args} call $target {save}
+                        global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
+                        {answer} return
+                      end unreachable
+                    end i32.const 36 call $boundary unreachable
+                    end call $convert throw $js) {store})"#);
+            let module=Module::new(s.engine(),text).map_err(|e|mapped(e,4))?;
+            // Opt-in local diagnostics: trusted signature adapters only. Never
+            // cache author bytes or publish artifacts on the ordinary path.
+            if let Some(dir)=std::env::var_os("FERROSCRIPT_WASM_ADAPTER_DUMP") {
+                let dir=std::path::PathBuf::from(dir);
+                if let Ok(bytes)=module.serialize() {
+                    if std::fs::create_dir_all(&dir).is_ok() {
+                        let _=std::fs::write(dir.join(format!("adapter-{kind}.cwasm")),bytes);
+                    }
+                }
+            }
+            let _=r.raw_modules[kind].set(module);
+        }
+        let instance=Instance::new(&mut *s,r.raw_modules[kind].get().unwrap(),&[
+            f.func.into(),r.boundary.into(),r.exn_to_js.into(),r.memory_views.into(),r.typed_number.into(),r.js_exception.into()])?;
+        // SAFETY: the trusted pad catches only its empty private tag, without
+        // catch_ref or payload loads, then immediately consumes the TLS trap.
+        unsafe {instance.get_tag(&mut *s,"private").unwrap().ferroscript_trap_boundary(&*s)?;}
+        let base=r.external_table.grow(&mut *s,2,Ref::Func(None))?;
+        if base>=i32::MAX as u64 {return Ok(None);}
+        let base=base as u32;
+        if let Some(store)=instance.get_func(&mut *s,"store") {r.external_table.set(&mut *s,base as u64,Ref::Func(Some(store)))?;}
+        let call=instance.get_func(&mut *s,"call");
+        r.external_table.set(&mut *s,u64::from(base+1),Ref::Func(call))?;
+        let index=base+1;
+        let _=f.raw_entry.set(index);index
+    };
+    Ok(Some(AnyRef::from_i31(s,wasmtime::I31::wrapping_u32(index))))
 }
 fn fast_export<T: Host>(
     r: &Arc<Runtime>,
@@ -2765,6 +2893,7 @@ struct Parsed {
     exports: Vec<Export>,
     export_count: usize,
     address_taken: BTreeSet<u32>,
+    callees: Vec<Vec<u32>>,
     start: Option<u32>,
     functions: u32,
     defined_functions: u32,
@@ -2806,6 +2935,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
         exports: Vec::new(),
         export_count: 0,
         address_taken: BTreeSet::new(),
+        callees: Vec::new(),
         start: None,
         functions: 0,
         defined_functions: 0,
@@ -2918,11 +3048,18 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
                     }
                 }
             }
-            Payload::CodeSectionEntry(body) if collect => collect_refs(
-                body.get_operators_reader()
-                    .map_err(|e| api(0, e.to_string()))?,
-                &mut parsed.address_taken,
-            )?,
+            Payload::CodeSectionEntry(body) if collect => {
+                let mut reader=body.get_operators_reader().map_err(|e|api(0,e.to_string()))?;
+                let mut calls=Vec::new();
+                while !reader.eof() {
+                    match reader.read().map_err(|e|api(0,e.to_string()))? {
+                        wasmparser::Operator::RefFunc {function_index}=>{parsed.address_taken.insert(function_index);},
+                        wasmparser::Operator::Call {function_index}|wasmparser::Operator::ReturnCall {function_index}=>calls.push(function_index),
+                        _=>{}
+                    }
+                }
+                calls.sort_unstable();calls.dedup();parsed.callees.push(calls);
+            }
             Payload::ElementSection(r) if collect => {
                 for element in r {
                     match element.map_err(|e| api(0, e.to_string()))?.items {
@@ -2974,6 +3111,22 @@ fn collect_refs(
     Ok(())
 }
 
+/// Validate every original body first, then omit code generation only for
+/// functions that cannot be called or obtained. All ref.func and element
+/// functions are conservative roots, including references in dead code. Imports,
+/// exports, indices, start, types and reflection remain unchanged.
+fn reachable_functions(parsed:&Parsed)->BTreeSet<u32> {
+    let imports=parsed.functions-parsed.defined_functions;
+    let mut roots=parsed.address_taken.clone();
+    roots.extend(parsed.exports.iter().filter(|e|e.kind==0).map(|e|e.index));
+    let mut pending:Vec<_>=roots.iter().copied().collect();
+    while let Some(function)=pending.pop() {
+        if let Some(calls)=function.checked_sub(imports).and_then(|i|parsed.callees.get(i as usize)) {
+            for target in calls {if roots.insert(*target){pending.push(*target);}}
+        }
+    }
+    roots
+}
 fn compile(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Compiled> {
     use wasm_encoder::{ExportKind, ExportSection, RawSection};
     let started = std::time::Instant::now();
@@ -3017,6 +3170,21 @@ fn compile(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Compiled> {
         callable.insert(*index, name);
     }
     let function_exports: Vec<_> = callable.into_iter().collect();
+    let reachable=reachable_functions(&parsed);
+    let imports=parsed.functions-parsed.defined_functions;
+    let pruned=(0..parsed.defined_functions).filter(|i|!reachable.contains(&(imports+i))).count();
+    let mut code=wasm_encoder::CodeSection::new();
+    if pruned>0 {
+        let mut index=imports;
+        for p in wasmparser::Parser::new(0).parse_all(bytes) {
+            if let wasmparser::Payload::CodeSectionEntry(body)=p.map_err(|e|api(0,e.to_string()))? {
+                if reachable.contains(&index) {code.raw(body.as_bytes());}
+                else {code.raw(&[0,0,11]);} // no locals, unreachable, end
+                index+=1;
+            }
+        }
+    }
+    if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some() {eprintln!("WebAssembly reachability: functions={} retained={} pruned={pruned}",parsed.functions,parsed.defined_functions as usize-pruned);}
     let mut transformed = wasm_encoder::Module::new();
     let mut inserted = false;
     for p in wasmparser::Parser::new(0).parse_all(bytes) {
@@ -3033,10 +3201,12 @@ fn compile(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Compiled> {
                     transformed.section(&exports);
                     inserted = true;
                 }
+                if id==10 && pruned>0 {transformed.section(&code);} else {
                 transformed.section(&RawSection {
                     id,
                     data: &bytes[range.start as usize..range.end as usize],
                 });
+                }
             }
         }
     }

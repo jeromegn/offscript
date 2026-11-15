@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 // native code feedback is tagged near 0x80000000 and never enters this range.
 pub(crate) const WASM_SOURCE_MIN: u32 = 0xfff8_0000;
 pub(crate) fn wasm_source(raw: u32) -> bool {
-    raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 1
+    raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 3
 }
 
 pub(crate) fn enabled() -> bool {

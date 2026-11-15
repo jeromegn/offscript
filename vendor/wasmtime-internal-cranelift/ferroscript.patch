@@ -259,6 +259,47 @@
 +    let observer = OBSERVER.read().unwrap_or_else(|e|e.into_inner()).clone();
 +    if let Some(observer) = observer { observer(bytes); }
 +}
+--- a/src/compiled_function.rs
++++ b/src/compiled_function.rs
+@@ -38,7 +38,7 @@
+ }
+
+ /// The metadata for the compiled function.
+-#[derive(Default)]
++#[derive(Default, Clone)]
+ pub struct CompiledFunctionMetadata {
+     /// The function address map to translate from binary
+     /// back to the original source.
+@@ -73,6 +73,29 @@
+ }
+
+ impl CompiledFunction {
++    // Ferroscript: numeric array-to-Wasm entries differ only in the callee
++    // relocation when inlining and debugging are disabled. Keep each final
++    // entry distinct, but reuse its immutable compilation template.
++    pub(crate) fn numeric_entry_copy(&self, callee: wasmtime_environ::FuncKey) -> Option<Self> {
++        if self.name_map.len() != 1 || self.debug_slot_descriptor.is_some()
++            || !self.breakpoint_patch_points.is_empty() {
++            return None;
++        }
++        let mut name_map = self.name_map.clone();
++        let name = name_map.values_mut().next()?;
++        if !matches!(wasmtime_environ::FuncKey::from_raw_parts(name.namespace, name.index),
++            wasmtime_environ::FuncKey::DefinedWasmFunction(..)) {
++            return None;
++        }
++        let (namespace, index) = callee.into_raw_parts();
++        *name = ir::UserExternalName { namespace, index };
++        Some(Self {
++            buffer: self.buffer.clone(), name_map, alignment: self.alignment,
++            metadata: self.metadata.clone(), debug_slot_descriptor: None,
++            breakpoint_patch_points: Vec::new(),
++        })
++    }
++
+     /// Creates a [CompiledFunction] from a [`cranelift_codegen::MachBufferFinalized<Final>`]
+     /// This function uses the information in the machine buffer to derive the traps and relocations
+     /// fields. The compiled function metadata is loaded with the default values.
 --- a/src/compiler.rs
 +++ b/src/compiler.rs
 @@ -1,4 +1,6 @@
@@ -289,27 +330,36 @@
  struct CompilerContext {
      func_translator: FuncTranslator,
      codegen_context: Context,
-@@ -62,6 +69,9 @@
+@@ -62,6 +69,10 @@
      validator_allocations: FuncValidatorAllocations,
      debug_slot_descriptor: Option<FrameStateSlotBuilder>,
      abi: Option<Abi>,
++    numeric_entry: Option<(Vec<u8>, FuncKey)>,
 +    pretranslation: Option<([u8; 32], bool)>,
 +    pretranslation_reloc_funcs: Vec<ir::UserExternalName>,
 +    verify_pretranslation: Option<Box<(CompiledCode, Vec<ir::UserExternalName>)>>,
  }
 
  impl Default for CompilerContext {
-@@ -73,6 +83,9 @@
+@@ -73,6 +84,10 @@
              validator_allocations: Default::default(),
              debug_slot_descriptor: None,
              abi: None,
++            numeric_entry: None,
 +            pretranslation: None,
 +            pretranslation_reloc_funcs: Vec::new(),
 +            verify_pretranslation: None,
          }
      }
  }
-@@ -90,6 +103,10 @@
+@@ -84,12 +99,17 @@
+     // Note that `CompilerContext` is quite large so the `Box` here is intended
+     // to ensure that this can be efficiently removed/added from this list.
+     contexts: Mutex<Vec<Box<CompilerContext>>>,
++    numeric_entries: Mutex<Vec<(Vec<u8>, CompiledFunction)>>,
+     isa: OwnedTargetIsa,
+     emit_debug_checks: bool,
+     linkopts: LinkOptions,
      cache_store: Option<Arc<dyn CacheStore>>,
      clif_dir: Option<path::PathBuf>,
      pub(crate) wmemcheck: bool,
@@ -320,7 +370,15 @@
  }
 
  impl Drop for Compiler {
-@@ -140,352 +157,14 @@
+@@ -133,6 +153,7 @@
+         let _ = wmemcheck;
+         Compiler {
+             contexts: Default::default(),
++            numeric_entries: Default::default(),
+             tunables,
+             isa,
+             emit_debug_checks,
+@@ -140,352 +161,14 @@
              cache_store,
              clif_dir,
              wmemcheck,
@@ -681,7 +739,7 @@
          &self,
          translation: &ModuleTranslation<'_>,
          key: FuncKey,
-@@ -493,6 +172,7 @@
+@@ -493,6 +176,7 @@
          types: &ModuleTypesBuilder,
          symbol: &str,
      ) -> Result<CompiledFunctionBody, CompileError> {
@@ -689,7 +747,7 @@
          log::trace!("compiling Wasm function: {key:?} = {symbol:?}");
 
          let isa = &*self.isa;
-@@ -593,20 +273,500 @@
+@@ -593,20 +277,500 @@
              &mut func_env,
          )?;
 
@@ -1193,7 +1251,7 @@
      }
 
      fn compile_trampoline(
-@@ -616,6 +776,7 @@
+@@ -616,6 +780,7 @@
          types: &ModuleTypesBuilder,
          symbol: &str,
      ) -> Result<CompiledFunctionBody, CompileError> {
@@ -1201,7 +1259,7 @@
          match key {
              FuncKey::ArrayToWasmTrampoline(module_index, def_func_index) => {
                  let translation = translation.unwrap();
-@@ -695,6 +856,7 @@
+@@ -695,6 +860,7 @@
          funcs: &[(String, FuncKey, Box<dyn Any + Send + Sync>)],
          resolve_reloc: &dyn Fn(usize, FuncKey) -> usize,
      ) -> Result<Vec<(Option<SymbolId>, FunctionLoc)>> {
@@ -1209,7 +1267,12 @@
          log::trace!(
              "appending functions to object file: {:#?}",
              funcs.iter().map(|(sym, _, _)| sym).collect::<Vec<_>>()
-@@ -966,6 +1128,10 @@
+@@ -962,10 +1128,15 @@
+
+     fn release_caches(&self) {
+         *self.contexts.lock().unwrap() = Vec::new();
++        self.numeric_entries.lock().unwrap().clear();
+     }
  }
 
  impl InliningCompiler for Compiler {
@@ -1220,7 +1283,7 @@
      fn calls(&self, func_body: &CompiledFunctionBody, calls: &mut IndexSet<FuncKey>) -> Result<()> {
          debug_assert!(!func_body.code.is::<CompiledFunction>());
          debug_assert!(func_body.code.is::<Option<Box<CompilerContext>>>());
-@@ -1009,6 +1175,7 @@
+@@ -1009,6 +1180,7 @@
          func_body: &mut CompiledFunctionBody,
          get_callee: &'a mut dyn FnMut(FuncKey) -> Option<&'a CompiledFunctionBody>,
      ) -> Result<()> {
@@ -1228,7 +1291,7 @@
          debug_assert!(!func_body.code.is::<CompiledFunction>());
          debug_assert!(func_body.code.is::<Option<Box<CompilerContext>>>());
          let code = func_body
-@@ -1074,6 +1241,19 @@
+@@ -1074,6 +1246,19 @@
          symbol: &str,
      ) -> Result<()> {
          log::trace!("finish compiling {symbol:?}");
@@ -1248,7 +1311,28 @@
          debug_assert!(!func_body.code.is::<CompiledFunction>());
          debug_assert!(func_body.code.is::<Option<Box<CompilerContext>>>());
          let cx = func_body
-@@ -1091,29 +1271,60 @@
+@@ -1082,6 +1267,20 @@
+             .unwrap()
+             .take()
+             .unwrap();
++        let numeric_entry = cx.numeric_entry.clone();
++        // Compilation orchestration can translate all entries before any is
++        // finished. Look up again here to share codegen within that batch.
++        if let Some((key, callee)) = &numeric_entry {
++            let entries = self.numeric_entries.lock().unwrap();
++            if let Some((_, template)) = entries.iter().find(|(k, _)| k == key) {
++                if let Some(compiled) = template.numeric_entry_copy(*callee) {
++                    drop(entries);
++                    self.contexts.lock().unwrap().push(cx);
++                    func_body.code = box_dyn_any_compiled_function(compiled);
++                    return Ok(());
++                }
++            }
++        }
+         let compiler = FunctionCompiler { compiler: self, cx };
+
+         let symbol = match compiler.cx.abi {
+@@ -1091,29 +1290,74 @@
              Some(Abi::Patchable) => Cow::Owned(format!("{symbol}_patchable_call")),
          };
 
@@ -1262,13 +1346,28 @@
 -        let timing = cranelift_codegen::timing::take_current();
 -        log::debug!("`{symbol}` compiled in {:?}", timing.total());
 -        log::trace!("`{symbol}` timing info\n{timing}");
+-
 +        #[cfg(feature = "timing")]
 +        {
 +            let timing = cranelift_codegen::timing::take_current();
 +            log::debug!("`{symbol}` compiled in {:?}", timing.total());
 +            log::trace!("`{symbol}` timing info\n{timing}");
 +        }
-
++
++        if let Some((key, callee)) = numeric_entry {
++            // At most sixteen signatures, with at most 16 KiB of code each.
++            // Do not hold the lock during compilation; duplicate cold builds
++            // in parallel are harmless. This cache owns no store/GC values.
++            if compiled_func.buffer.data().len() <= 16384 {
++                if let Some(template) = compiled_func.numeric_entry_copy(callee) {
++                    let mut entries = self.numeric_entries.lock().unwrap();
++                    if !entries.iter().any(|(k, _)| *k == key) {
++                        if entries.len() == 16 { entries.remove(0); }
++                        entries.push((key, template));
++                    }
++                }
++            }
++        }
          func_body.code = box_dyn_any_compiled_function(compiled_func);
 +        if let Some(bytes) = progress_bytes { crate::compilation_progress::finished(bytes); }
          Ok(())
@@ -1315,7 +1414,7 @@
      }
  }
 
-@@ -1121,18 +1332,26 @@
+@@ -1121,18 +1365,26 @@
      context: &'a mut Context,
      isa: &dyn TargetIsa,
      cache_ctx: Option<&mut IncrementalCacheContext>,
@@ -1343,10 +1442,11 @@
          cache_ctx.num_hits += 1;
      } else {
          cache_ctx.num_cached += 1;
-@@ -1305,6 +1524,13 @@
+@@ -1305,6 +1557,14 @@
              cx: saved_context
                  .map(|mut ctx| {
                      ctx.codegen_context.clear();
++                    ctx.numeric_entry = None;
 +                    // Ferroscript: `DataFlowGraph::clear` (Cranelift 0.137)
 +                    // keeps the exception tables of earlier functions. They
 +                    // are hashed into the incremental cache key, so without
@@ -1357,7 +1457,52 @@
                      ctx
                  })
                  .unwrap_or_else(|| {
-@@ -1679,8 +1905,29 @@
+@@ -1470,6 +1730,36 @@
+     ) -> Result<CompiledFunctionBody, CompileError> {
+         log::trace!("compiling array-to-wasm trampoline: {trampoline_key:?} = {symbol:?}");
+
++        // Only ordinary core-function entries have this invariant. Component
++        // and startup entries can use different store-context accessors. Ref
++        // signatures require type/collector metadata and are not templates.
++        let numeric_entry = if matches!(trampoline_key, FuncKey::ArrayToWasmTrampoline(..))
++            && matches!(self.tunables.inlining, wasmtime_environ::Inlining::No)
++            && !self.tunables.debug_guest && !self.tunables.debug_native
++            && callee_sig.params().len() <= 128 && callee_sig.results().len() <= 16 {
++            let numeric = |ty: &WasmValType| Some(match ty {
++                WasmValType::I32 => 1, WasmValType::I64 => 2,
++                WasmValType::F32 => 3, WasmValType::F64 => 4,
++                WasmValType::V128 => 5, _ => return None,
++            });
++            (|| {
++                let mut key=Vec::with_capacity(callee_sig.params().len()+1+callee_sig.results().len());
++                for ty in callee_sig.params() { key.push(numeric(ty)?); }
++                key.push(0);
++                for ty in callee_sig.results() { key.push(numeric(ty)?); }
++                Some(key)
++            })()
++        } else { None };
++        if let Some(key) = &numeric_entry {
++            let entries = self.numeric_entries.lock().unwrap();
++            if let Some((_, template)) = entries.iter().find(|(k, _)| k == key) {
++                if let Some(compiled) = template.numeric_entry_copy(callee_key) {
++                    return Ok(CompiledFunctionBody {
++                        code: box_dyn_any_compiled_function(compiled), needs_gc_heap: false,
++                    });
++                }
++            }
++        }
+         let isa = &*self.isa;
+         let pointer_type = isa.pointer_type();
+         let mut alias_regions = AliasRegions::new(isa.pointer_bytes());
+@@ -1477,6 +1767,7 @@
+         let array_call_sig = array_call_signature(isa);
+
+         let mut compiler = self.function_compiler();
++        compiler.cx.numeric_entry = numeric_entry.map(|key| (key, callee_key));
+         let func = ir::Function::with_name_signature(key_to_name(trampoline_key), array_call_sig);
+         let (mut builder, block0) = compiler.builder(func);
+
+@@ -1679,8 +1970,29 @@
          // fail if the backend has a bug in it. Use `context` after this
          // finishes to optionally emit CLIF and then after that's done actually
          // propagate the error if one happened.
@@ -1388,7 +1533,7 @@
 
          if let Some(path) = &self.compiler.clif_dir {
              use std::io::Write;
-@@ -1698,7 +1945,22 @@
+@@ -1698,7 +2010,22 @@
          }
 
          let compiled_code = compilation_result?;
@@ -1412,7 +1557,7 @@
          // Give wasm functions, user defined code, a "preferred" alignment
          // instead of the minimum alignment as this can help perf in niche
          // situations.
-@@ -1709,8 +1971,27 @@
+@@ -1709,8 +2036,27 @@
          };
 
          let alignment = compiled_code.buffer.min_alignment.max(preferred_alignment);
@@ -1441,7 +1586,7 @@
              context.func.params.user_named_funcs().clone(),
              alignment,
          );
-@@ -1726,41 +2007,23 @@
+@@ -1726,41 +2072,23 @@
              );
          }
 
