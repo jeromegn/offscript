@@ -41,6 +41,8 @@ pulley = [
     "dep:pulley-interpreter",
 ]
 trace-log = ["cranelift-codegen/trace-log"]
+# Ferroscript: pass clocks/boxed timing tokens are diagnostic, not production work.
+timing = ["cranelift-codegen/timing"]
 
 [lib]
 name = "wasmtime_internal_cranelift"
@@ -51,7 +53,6 @@ version = "0.137.0"
 features = [
     "unwind",
     "host-arch",
-    "timing",
     "incremental-cache",
 ]
 default-features = false

@@ -27,6 +27,14 @@ const ACCESSORS: &str = r#"(module
   (type $bytes (array (mut i8)))
   (import "ferroscript" "memory" (memory $runtime 0))
   (import "external" "memory" (memory $external 0))
+  (func (export "resize") (param $length i32) (result i32)
+    (local $pages i32)
+    (if (i32.or (i32.lt_s (local.get $length) (i32.const 0))
+               (i32.ne (i32.and (local.get $length) (i32.const 65535)) (i32.const 0)))
+      (then (return (i32.const -1))))
+    (local.set $pages (i32.shr_u (local.get $length) (i32.const 16)))
+    (if (i32.lt_u (local.get $pages) (memory.size $external)) (then (return (i32.const -1))))
+    (memory.grow $external (i32.sub (local.get $pages) (memory.size $external))))
   (func (export "load") (param $offset i32) (param $size i32) (result i64)
     (if (i32.eq (local.get $size) (i32.const 8)) (then (return (i64.load $external align=1 (local.get $offset)))))
     (if (i32.eq (local.get $size) (i32.const 4)) (then (return (i64.load32_u $external align=1 (local.get $offset)))))
@@ -110,9 +118,13 @@ pub struct ExternalMemory {
     memory: Memory,
     /// The first of the accessors' eight slots in `fs_external_table`.
     base: i32,
+    resize: wasmtime::Func,
 }
 
 impl ExternalMemory {
+    pub(crate) fn base(&self)->i32 {self.base}
+    pub(crate) fn resize(&self)->wasmtime::Func {self.resize}
+
     /// The accessors of `memory`, which belongs to `runtime`'s store.
     pub fn new<T: 'static>(
         mut store: impl AsContextMut<Data = T>,
@@ -142,7 +154,7 @@ impl ExternalMemory {
             table.set(&mut store, slot, Ref::Func(Some(function))).map_err(convert)?;
         }
         let base = i32::try_from(base).ok().context("external accessor table overflow")?;
-        Ok(Self { memory, base })
+        Ok(Self { memory, base, resize:instance.get_func(&mut store,"resize").context("external resize accessor")? })
     }
 
     /// A new fixed-length `ArrayBuffer` in `runtime`'s realm whose bytes are

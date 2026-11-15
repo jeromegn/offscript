@@ -4,6 +4,14 @@
 //! Workers receive only namespace-relative function ids and source offsets.
 use std::collections::BTreeMap;
 
+// Private native function source encodes -(external-slot + 1) * 8.
+// Three low bits are reserved for typed Wasm signature kinds. Ordinary
+// native code feedback is tagged near 0x80000000 and never enters this range.
+pub(crate) const WASM_SOURCE_MIN: u32 = 0xfff8_0000;
+pub(crate) fn wasm_source(raw: u32) -> bool {
+    raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 1
+}
+
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALLS").is_none_or(|v| v != "0"))
@@ -124,6 +132,10 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
                     "target": selected.map(|(target, _, _, _)| target), "observed_target": observed.map(|(target, _, _, _)| target),
                     "kind": observed.map(|(_, _, kind, _)| format!("{kind:?}")),
                     "arity": observed.map(|(_, _, _, arity)| arity), "suspended": observed.is_some_and(|(_, flags, _, _)| flags & 0x300 != 0)}));
+            }
+            if let Some(offset)=offset.filter(|_|wasm_source(raw)) {
+                let opcode=data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i|crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);
+                if !matches!(opcode,63|89) {out.entry(id).or_insert_with(Vec::new).push(Site {offset,target:raw,construct:false});}
             }
             if let (Some(offset), Some((target, _, _, _))) = (offset, selected) {
                 let opcode = data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);

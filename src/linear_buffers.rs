@@ -274,7 +274,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         end
         local.get $bytes local.get $base array.get_u $ArrayBufferBytes f64.convert_i32_u return
         end
-        local.get $view local.get $index call $fs_typedarray_get_f64_other"
+        local.get $view local.get $index return_call $fs_typedarray_get_f64_other"
     );
     // The storage branches already establish the element width. Keep the
     // integer conversion independent of flags so its uncommon fallback cannot
@@ -325,7 +325,7 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $bytes local.get $offset local.get $i i32.add
         {byte_bits} array.set $ArrayBufferBytes return
         end
-        local.get $view local.get $index local.get $value call $fs_typedarray_set_f64_other"
+        local.get $view local.get $index local.get $value return_call $fs_typedarray_set_f64_other"
     );
     for (name, store, body) in [("fs_typedarray_get_f64_fast", false, get), ("fs_typedarray_set_f64_fast", true, set)] {
         let mut function = tarnik_ast::WatFunction::new(name);

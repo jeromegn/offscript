@@ -1925,3 +1925,37 @@ an external-memory accessor or generated adapter also needs its trusted helper
 module precompiled or the compiler available. Compiler-disabled deployments
 should disable the group until they supply those trusted modules. Compiler
 presence is distinct from `allow_web_assembly` policy.
+
+#### Resource reflection and resizable views
+
+The current internal class-service ABI adds operation 56 for independent
+resource type records (Memory/Table/Global/Tag; return JSON text), and operation
+57 for an explicit Memory buffer-mode switch. Operation 10 returns the current
+mode's buffer; operation 57 with an absent third argument requests fixed mode,
+and with the native true value requests resizable mode. The resource handle is
+the second argument. The same-mode result preserves buffer identity. A switch
+allocates and roots the new buffer before detaching the old one.
+
+The facade exports `func/fs_web_asm_resizable_buffer`
+`(i32 length, i32 accessor_base, i32 maximum, i32 resize_slot) -> anyref` and
+`func/fs_web_asm_buffer_refresh (anyref buffer, i32 length) -> i32`. The first
+constructs an aliased, non-transferable ArrayBuffer with immutable resizability
+and logical maximum; the second refreshes its ExternalBytes length in place.
+The resize slot has signature `(i32 new_byte_length) -> i32`: trusted code grows
+the memory in whole pages and returns -1 on ordinary refusal. Epoch/fuel/host
+termination must propagate as termination, not be returned as -1.
+
+The canonical Memory wrapper now caches its buffer as a traced GC edge. On a
+hit the getter checks detachment instead of calling the service. Synchronizing
+successful growth **before every author-to-JS callback and return, including
+exception paths**, is therefore part of the contract. Fixed grow(0) also
+detaches. Resizable growth refreshes length without replacing the wrapper.
+Explicit mode switches update the facade cache and detach the former buffer.
+Shared-memory constructors remain outside this implementation's allocation
+profile; do not advertise shared/resizable support with fixed-buffer behavior.
+
+Optimized export metadata may opt into the engine's private scalar table
+protocol. A custom host can instead report no fast slot and supply the ordinary
+argument-vector entry; it must not forge a scalar marker unless its signature,
+realm, result-cell and trap contract agree with this runtime. The marker ABI is
+internal and versioned with the generated facade, not a stable embedding ABI.

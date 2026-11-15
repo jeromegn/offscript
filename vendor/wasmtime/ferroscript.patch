@@ -1,6 +1,15 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -189,6 +189,7 @@
+@@ -32,6 +32,8 @@
+ all-features = true
+
+ [features]
++# Ferroscript: opt in to compiler pass timing when diagnosing compilation.
++cranelift-timing = ["cranelift", "wasmtime-cranelift/timing"]
+ addr2line = [
+     "dep:addr2line",
+     "dep:gimli",
+@@ -189,6 +191,7 @@
      "wasmtime-environ/stack-switching",
  ]
  std = [
@@ -8,7 +17,7 @@
      "postcard/use-std",
      "wasmtime-environ/std",
      "wasmtime-core/std",
-@@ -285,6 +286,10 @@
+@@ -285,6 +288,10 @@
  optional = true
  default-features = false
 
@@ -19,7 +28,7 @@
  [dependencies.fxprof-processed-profile]
  version = "0.8.1"
  optional = true
-@@ -301,6 +306,10 @@
+@@ -301,6 +308,10 @@
 
  [dependencies.log]
  version = "0.4.28"

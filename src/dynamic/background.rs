@@ -585,6 +585,7 @@ fn take_requests<T: crate::embedding::Host>(
         ids.sort_unstable();
         let call_feedback = crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids);
         let installed = |target: &u32| {
+            if crate::call_feedback::wasm_source(*target) {return false;}
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
             header != 0 && read_u32(data, header as usize + 12).ok() == Some(0)
         };

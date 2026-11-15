@@ -165,19 +165,43 @@ fn scalar_call_entry(arity: i32, split: bool, wasm: bool) -> WatFunction {
     function.add_result(WasmType::Anyref);
     if arity==2 && split && wasm {
         function.add_local_exact("$native",WasmType::ref_null("$Function"));
+        function.add_local_exact("$wasm_frame",WasmType::I32);
         body.insert(0,W::Identifier(crate::allocator::flat_body(
             "local.get $func ref.test (ref $Function) if
-               local.get $func ref.cast (ref $Function) local.tee $native struct.get $Function $source i32.const 0 i32.lt_s
+               local.get $func ref.cast (ref $Function) local.tee $native struct.get $Function $source i32.const -524288 i32.ge_u if
+               local.get $native ref.as_non_null struct.get $Function $source i32.const 7 i32.and i32.eqz
                local.get $native ref.as_non_null struct.get $Function $strict i32.const 16 i32.and i32.eqz i32.and
                local.get $native ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and i32.eqz i32.and
                local.get $a0 call $fs_is_small_integer i32.and local.get $a1 call $fs_is_small_integer i32.and
                if
+                 call $fs_call_enter local.set $wasm_frame
                  local.get $native ref.as_non_null struct.get $Function $scope struct.get $Scope $size
-                 local.get $a0 call $fs_small_integer_value local.get $a1 call $fs_small_integer_value
-                 i32.const -1 local.get $native ref.as_non_null struct.get $Function $source i32.sub
-                 call $fs_web_wasm_fast_number ref.null any return
+                 local.get $a0 call $fs_small_integer_value local.get $a1 call $fs_small_integer_value i64.extend_i32_s
+                 i32.const 0 local.get $native ref.as_non_null struct.get $Function $source i32.sub i32.const 3 i32.shr_u i32.const 1 i32.sub
+                 call_indirect $fs_external_table (type $ExternalStore) global.get $fs_typed_result_number
+                 local.get $wasm_frame call $fs_call_leave ref.null any return
                end
-             end")));
+             end end")));
+    }
+    if arity==1 && split && wasm {
+        function.add_local_exact("$native",WasmType::ref_null("$Function"));
+        function.add_local_exact("$wasm_frame",WasmType::I32);
+        function.add_local_exact("$wasm_small",WasmType::I32);
+        body.insert(0,W::Identifier(crate::allocator::flat_body(
+            "local.get $func ref.test (ref $Function) if
+               local.get $func ref.cast (ref $Function) local.tee $native struct.get $Function $source i32.const -524288 i32.ge_u if
+               local.get $native ref.as_non_null struct.get $Function $source i32.const 7 i32.and i32.const 1 i32.eq
+               local.get $native ref.as_non_null struct.get $Function $strict i32.const 16 i32.and i32.eqz i32.and
+               local.get $native ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and i32.eqz i32.and
+               local.get $a0 call $fs_is_small_integer local.tee $wasm_small local.get $a0 ref.test (ref $Number) i32.or i32.and
+               if
+                 call $fs_call_enter local.set $wasm_frame
+                 local.get $native ref.as_non_null struct.get $Function $scope struct.get $Scope $size i32.const 0
+                 local.get $wasm_small if (result f64) local.get $a0 call $fs_small_integer_value f64.convert_i32_s else local.get $a0 ref.cast (ref $Number) struct.get $Number $value end i64.reinterpret_f64
+                 i32.const 0 local.get $native ref.as_non_null struct.get $Function $source i32.const -8 i32.and i32.sub i32.const 3 i32.shr_u i32.const 1 i32.sub
+                 call_indirect $fs_external_table (type $ExternalStore) global.get $fs_typed_result_number
+                 local.get $wasm_frame call $fs_call_leave ref.null any return
+               end end end")));
     }
     function.set_body(body);
     function
@@ -210,7 +234,7 @@ fn install_scalar_call_entries(module: &mut WatModule) -> (bool, bool) {
         if split_entry && !split { continue; }
         for arity in SCALAR_ARITIES {
             if module.get_function(&scalar_call_name(arity, split_entry)).is_none() {
-                module.add_function(scalar_call_entry(arity, split_entry, module.get_function("fs_web_wasm_fast_number").is_some()));
+                module.add_function(scalar_call_entry(arity, split_entry, module.globals.contains_key("$fs_web_lazy_configured")));
             }
         }
     }

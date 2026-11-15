@@ -9,9 +9,9 @@ and [Web API](https://webassembly.github.io/spec/web-api/). Local implementation
 findings below take precedence over older design notes.
 
 The study and validation through “Final validation” record `352603e2`.
-The final “Landing pass” section and its implementation/limits table describe
-current status; earlier coverage lists and measurements are historical. The
-stable surface is implemented with the explicit feature/profile limits below.
+The final “Conformance and scalar-boundary follow-up” section is the current
+support and measurement record; the Landing pass and earlier results are
+historical. The stable surface has the explicit feature/profile limits below.
 
 ## Existing machinery and embedding
 
@@ -1618,7 +1618,7 @@ origin/main are performed before handoff; the baseline remains current main
 3f7dae8b unless the final synchronization says otherwise.
 
 
-## Landing pass (November 2026; current implementation)
+## Landing pass (November 2026; historical integration record)
 
 Rebased the WebAssembly commits onto the single-registry integration commit
 `e022067c`, after fetching main (`3f7dae8b` at the start of this pass). The
@@ -1953,3 +1953,511 @@ receipt. Presence and the repository gate use the fresh `e022067c` reference.
 ---
 
 Raw evidence files over 30 KiB that this note links to are not on `main`. They are on branch `agent/web-wasm` at commit `db727bd5`.
+
+## Conformance and scalar-boundary follow-up (2026-11-15)
+
+This is the current support record. The branch starts at the squashed
+`e8060e55`, not at the stacked study branch, and was rebased onto main
+`396428fd` (WebCrypto) during the round. The performance reference remains the
+requested `e8060e55`; comparisons against it also include that main change.
+No Test262 was run. Original benchmark generators and regressions are in the
+repository; fetched WPT remains only under `target/` at revision
+`daaca7cbc962aa68b2d23528ffc353ea19de7833`. Raw local receipts are in
+`target/web-assembly-round2/`.
+
+### Conformance and exact causes
+
+Resource reflection now implements Memory/Table/Global/Tag `type`, independent
+result records, current minima, logical maxima, mutable flags and key ordering.
+The `minimum` descriptor alias rejects simultaneous `initial` and `minimum`;
+`funcref` is accepted alongside `anyfunc`. Exception has a branded stack getter
+in addition to its captured own stack. Original tests cover these changes.
+
+The shim now loads the real WebIDL2 parser, IDL harness, IDL and binary resources
+from the fetched checkout using its offline fetch router. It supplies the
+missing `assert_in_array`, `assert_implements` and worker GLOBAL predicates.
+One previously excluded IDL file now runs 91 assertions. It does not pretend
+that browser realms or Wasm ESM/source-phase module records exist.
+
+The current core Module prototype chain is retained: Function.prototype and
+Object.prototype. The tentative source-phase Module tests require a different
+AbstractModuleSource chain; implementing that chain made two current core IDL
+assertions fail. They cannot both pass on the same intrinsic. The temporary
+source-phase inheritance was therefore removed; the three tentative failures
+are reported as proposal work, rather than leaving core IDL failures.
+
+| Original failing file/group | Cause and disposition |
+| --- | --- |
+| global/type, 13 | Missing type reflection and funcref spelling; implemented, including independent records and mutable/value key order. |
+| table/type and constructor-types, 7 | Missing reflection, minimum alias and simultaneous-alias rejection; implemented. |
+| tag/type, 3 | Missing parameter reflection; implemented. |
+| module/moduleSource, 3 | Tentative source-phase inheritance conflicts with current core IDL. Deferred with the ESM/source-phase proposal; current core Module/IDL pass. |
+| exception/basic, 2 | Binaries use legacy try/catch/rethrow encoding. Modern try_table works; author profile deliberately rejects legacy EH with CompileError. |
+| memory, 23 | Implemented type/minimum aliases and fixed/resizable buffer APIs. Remaining eight assertions require shared author memory. |
+| Four setup failures | Three GC fixtures require the deliberately disabled author-GC profile; one js-string fixture requires proposal compilation options. No remaining setup failure is attributed to a missing shim resource. |
+| Twenty previously excluded files | Real offline IDL execution recovers one. Fifteen need Wasm ESM/source-phase module records; four need actual DOM/entry/incumbent realms. These are engine integration gaps, not passing assertions. |
+
+The resource-group run reached 948 passed / 90 failed; loading the real IDL
+harness expanded this to 1,033 / 96. Fixed-buffer/type policy reached
+1,036 / 93; resizable buffers reached 1,044 / 85. Restoring the core Module
+prototype contract moves the incompatible tentative assertions into their own
+proposal group. The final full rerun and directory counts are recorded below.
+
+### What is supported, rejected, and bounded
+
+| Area | Supported now | Limits / reason for rejection |
+| --- | --- | --- |
+| Namespace and embedding | Lazy namespace; Script and Browser on, Test262 off; single standalone name registry; Rust host supplies the service lazily | A custom host must implement the loader/bootstrap and job contract in [host-contract.md](host-contract.md), or explicitly disable the group. Reflective unnamed whole programs need the registry's conservative policy. |
+| Module and Instance | Constructors; validate; imports/exports/customSections; same-Store Module clone; both instantiate overloads; numeric, BigInt and multivalue boundaries; stable function identities | 8 MiB bytes, 10,000 functions/globals/tags, 4,096 custom sections, 256 instances; compiler-private names `fs_` / `func/fs_` remain reserved until rewrites are trust-gated. No cross-Store serialization, Wasm ESM or source-phase records. |
+| Table and Global | Constructors, getters/setters/grow, mutable and immutable globals, i64/BigInt, externref/funcref/anyfunc, reflection | v128 JS conversion is TypeError. Table64/memory64 are explicitly rejected. |
+| Memory | Aliased external bytes, fixed buffer detachment including grow(0), logical maxima matching, type/minimum, toFixedLengthBuffer/toResizableBuffer | Unshared 32-bit memory only. Resizable view requires a declared maximum (TypeError otherwise); a declared maximum >= 2 GiB is RangeError because ArrayBuffer byte lengths are signed i32. Actual per-memory quota remains 256 MiB. |
+| Resizable memory semantics | Stable RAB identity across grow; in-place length refresh; fixed/resizable mode switches allocate before detaching; nonshrinking page-aligned resize | Trusted Wasm accessor performs memory.grow, including delta zero. Limiter refusal is RangeError; termination remains a host error. One bounded table slot/accessor set is reused per exposed RAB memory, with no host callback closure. |
+| Shared memory | Missing maximum is TypeError; otherwise a zero shared-allocation budget rejects construction with RangeError; shared author modules fail compilation | Existing SharedArrayBuffer backing is an allocator block inside the runtime SharedMemory, with allocator headers and stable waiter addresses. Aliasing a separate author SharedMemory as that block would break Atomics/wait/clone assumptions. Requires a second backing representation throughout those operations, not a buffer wrapper alone. |
+| Exceptions | Modern EH, Tag/Exception/JSTag, is/getArg/traceStack, canonical traced identity across moving GC, JS values and Wasm exceptions in both directions | Legacy encoding is disabled with CompileError. Ordinary traps become RuntimeError outside author handlers; epoch/fuel are never translated into catchable exceptions. |
+| Author proposals | Multi-memory, modern EH, tail calls, SIMD and ordinary references | Memory64 needs 64-bit offsets/BigInt/address metadata. GC/typed references remain off: raw JS AnyRef externalization plus structural type canonicalization is not an isolation boundary; an author must not cast or forge runtime structs. Private name rejection alone is insufficient. |
+| Async/streaming | Background compile and instantiate; Response or promised Response streaming; MIME and server/Browser Fetch policy; Streams body bridge | Two workers, 16 pending requests/Store and 32/process; sync Module blocks. No hard compiler cancellation/time/RSS sandbox. |
+| Quotas and retention | Original logical maxima; independent embedder limiter; actual successful resource allocations charged once, aliases not double-charged, failed grow refunded | 512 MiB aggregate linear bytes, 128 memories, 100,000 aggregate/per-table elements, 128 tables. VM instances/trampolines and canonical wrappers remain Store-lived. Reservation/guard space, compiler/code/GC memory are additional to linear-byte quotas. |
+| Code size/cache | Input/function/count bounds and measured text bounds; author disk cache off | Per-function native text <=16 MiB; total <=min(64 MiB, 64 KiB + 16 × original bytes); violation is CompileError. Limits bound published text, not every compiler intermediate allocation. |
+| Deployment | Existing Rust Engine/Store service and precompiled-runtime deployments with a runtime compiler | A compiler-disabled cold deployment still needs bundled precompiled facade/accessor/adapter modules. That distribution packaging is unfinished; the existing precompiled-whole check proves author CompileError behavior, not the entire resource API in such a deployment. |
+| Not built this round | JSPI, js-string builtins, WebAssembly.Function, source-phase/ESM and genuine browser realms | These are proposal/integration work, listed with estimates below. |
+
+Resizable behavior follows the current [JS interface draft](https://webassembly.github.io/spec/js-api/#dom-memory-toresizablebuffer).
+No supported stable interface requirement is known to be impossible in this
+architecture; the explicit limits above are implementation and deployment
+constraints. Browser should remain enabled: an engine-owned, traced, quota-aware
+service avoids each embedder maintaining a parallel adapter. Embedders with a
+custom host still need the documented host service contract.
+
+### Boundary changes and remaining costs
+
+The 357-instruction baseline includes the JS loop and export-property read.
+The final profiles use the **exact call-matrix body**, pinned CPU 3, a fixed
+5,000,009-instruction period, perf maps, a 1,000 ms delay and warmed caches.
+Each native profile has 17–18 thousand samples and no lost samples. Their
+leaf-IP distribution is below. The parenthesized baseline column scales the
+sample share by 357 only to show its approximate weight; it is **not an exact
+retired-instruction ledger**. Skid and inlining make that distinction material:
+the earlier, throttled short-period run gave substantially different shares.
+
+| Leaf / annotated component | Baseline share (rough share of 357) | Final native share |
+| --- | ---: | ---: |
+| `fs_read_method_at` | 41.65% (~149) | Fast read is inlined in caller |
+| Caller loop / arithmetic / inlined guards | 37.57% (~134) | 42.58% |
+| Trap adapter | 10.20% (~36) | 17.30% |
+| Core scalar frontend | 5.41% (~19) | 21.80% |
+| Author add | 4.89% (~17) | 0.67% |
+| Number encoding | 0.28% (~1) | 17.65% |
+
+The accompanying objdump paths show the real work: stack-limit checks, a
+144-byte baseline scalar frame and five saved registers, GC/type/realm/SMI
+checks, budget decrement/restore and the checked table entry. The reused-store
+ABI's frontend frame is 176 bytes; the cold exception paths still influence
+register allocation. Large changes in leaf sampling shares do not prove that
+Number allocations or trap work grew by those factors. Counter deltas in the
+next table establish the total gain. Physical paths remain in
+`profile-exact-{base,candidate}/*.asm`; the original floor probes remain
+20 instructions direct / 48 with the private trap pad, excluding the JS
+protocol and lookup. These floors were established in the earlier round.
+
+A unit-local own-method fast read reuses the existing shape/slot proof and
+correct generic fallback, removing about 40 instructions. Bounded native
+signature markers let tier-up emit guarded unboxed i32/f64 calls, removing
+another approximately 18–45 instructions. Markers encode table slots, not GC
+pointers or host addresses; the live closure slot and realm are checked, so
+rebinding/proxies/coercion take the full frontend. Native Core scalar entries
+use existing signatures and the existing numeric-result cell, with no added
+Core type/global. Native f64 arguments still materialize at the caller; its
+result no longer needs a Number box. Void and externref gain typed adapters;
+externref retains traced identity. Other signatures retain the general path.
+The interpreter reaches scalar frontends, but still pays bytecode and
+registration-independent call dispatch; it does not acquire tiered feedback at
+threshold infinity. Full monomorphic unboxed native call-site specialization
+and guarded void/reference call-site specialization remain opportunities, not
+completed claims. The four optimized facade entries can use the existing scalar
+argument slots; the unusual-arity/coercion frontend remains general.
+
+For Wasm→JS imports, the existing scalar frontend already reaches compiled
+scalar entries without an argument array. A proposed same-realm compiled-source
+PLAIN|AGNOSTIC table shortcut increased the measured native/tiered cost from
+289 to 334 instructions (about 12.8→13.8 ns), and interpreter cost from 1,127
+to 1,172. Its guards and dispatch duplicated work the existing specialized
+frontend handles cheaply, so it was removed. The final path retains the lower
+baseline cost and full receiver/realm/context semantics. Small-integer Number
+construction already lowers to an immediate; a helper would add a crossing,
+not remove a heap allocation. Tests cover receivers, proxies/binding, result
+coercion and exception identity. No-growth calls with exposed buffers still
+take the existing single dirty-flag check.
+
+Typed-array fast paths now tail-call their external-storage fallbacks, removing
+a needless retained GC frame. External elements still execute bounds checks and
+an accessor-table call; they are not raw accesses to the runtime's own memory.
+Memory.buffer now caches its traced wrapper edge and checks detachment before
+returning it. Every author→JS boundary synchronizes generations before JS can
+run; fixed growth and view-mode switches detach the old record, while RAB
+growth refreshes the same record. A detached cache misses into the service.
+The cache adds no permanent host root and retains at most one wrapper edge per
+canonical Memory object. A new regression checks growth before a JS callback,
+grow(0), RAB.resize, and both fixed/resizable switches.
+
+### Compilation investigation
+
+The quick configuration uses Cranelift OptLevel::None with the bounded
+backtracking allocator and no author inlining. Twenty repeated memory-heavy
+compiles profiled at a fixed 5,000,009-instruction period put approximately
+31% in register allocation, 29% in IR work, 14% in lowering, 6% in allocation/
+copying, 5% in validation/parser code, 4% in emission, and <1% in identified
+translation/publication symbols; the rest is miscellaneous. These are
+whole-process leaf-symbol buckets, with generic translation work also counted
+under parser/IR symbols, not exact phase timers. Separate coarse author timers
+show validation around 10–13 ms and code generation around 130–262 ms on these
+shapes. Publishing/relocation is not the dominant cost.
+
+Cranelift previously enabled per-pass clocks/timing tokens unconditionally.
+The diagnostic is now opt-in via Cargo `compiler-timing`, default off. This
+removes recurring Box/token/clock work without changing generated author code.
+The measured gain is small: 136.26→134.17 ms/MiB for dynamic integer-many,
+241.99→241.28 for memory-few (the latter is noise-sized). Two cores give
+79.93 / 135.20 ms/MiB. Node eager TurboFan gives 70.88 / 98.52; these figures
+exclude module-byte decoding and initial namespace setup. Loads were about
+0.2–1.3 on the otherwise quiet 32-logical-CPU host.
+
+| Shape | Wasm bytes | Quick text bytes/MiB | Full text bytes/MiB | Quick image bytes/MiB | Full image bytes/MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4,096 dynamic integer functions | 1,003,562 | 825,987 | 825,987 | 1,553,865 | 1,553,865 |
+| 16 dynamic memory-heavy functions | 1,048,519 | 1,400,908 | 684,069 | 1,956,402 | 928,250 |
+
+A final repeat on the rebuilt CLI gives 133.32 / 240.59 ms/MiB (five runs,
+load about 0.8–1.0); the earlier after-values above remain alongside it to show
+variation. Text and image sizes are identical. This supports a modest gain,
+not a new compiler-tier result. Both generated shapes export only `run`; most
+synthetic bodies are not reachable from it. Eager compilation is requested of
+Node too. These are compilation-shape probes, not evidence that applications
+normally execute every body. A future conservative reachability pass could
+retain validation and function indices while replacing provably inaccessible
+bodies; it must include start functions, all exported/address-taken functions
+and their call graph. It is not implemented here and should be assessed on
+fully reachable modules before claiming an application gain.
+
+Full optimization costs 174.19 / 513.56 ms/MiB on one core. The earlier 11.7×
+constant-chain expansion was not representative: these shapes show 1× and
+2.05× text. The enforced ceiling remains necessary for adversarial inputs.
+Original encoding loops in `code-size.py` reproduce both modules; no downloaded
+module or external assembler is required.
+
+Winch is not vendored, resolved in Cargo.lock, or built in this configuration;
+selecting it reports compiler-not-built. Its declared feature exclusions include
+GC, function references, relaxed SIMD, legacy EH and stack switching (and
+AArch64 threads). More importantly, a second author compiler must remain
+compatible with this Engine's runtime ABI/tunables, GC and epoch policy. A
+per-module compiler/fallback is not available as an existing switch. Therefore
+there is no valid Winch measurement in this round and Cranelift remains the
+measured production choice. Wasmtime exposes no lazy per-function compilation
+API here. Implementing it needs eager validation, executable indirection,
+fallible first-call publication and equivalent trap/limit semantics; pretending
+host stubs provide it would change costs and error behavior. Async compilation
+already runs off the event loop; large synchronous Module remains a documented
+blocking operation at the per-MiB costs above.
+
+### Remaining work estimates
+
+| Work | Estimate | Needed change |
+| --- | --- | --- |
+| Shared author memories | 3–5 days | Distinct SAB backing, Atomics/wait/clone integration, host-thread synchronization and growth tests. |
+| Legacy EH encoding | 3–5 days | Complete validated lowering or compiler support for legacy catch/rethrow/delegate, preserving termination. |
+| Memory64/table64 | 2–4 days | BigInt addresses, 64-bit accessor offsets and metadata; no signed-i32 truncation. |
+| Safe author GC | 1–2 weeks | Opaque externalization with traced JS edges, opaque JS wrappers for author GC objects and a proven type/representation isolation boundary. |
+| js-string builtins/options | 3–5 days | Compilation-option validation and engine intrinsics with string/GC conversion rules. |
+| WebAssembly.Function | 2–4 days for numeric/externref | Typed JS wrapper/identity/type reflection and table conversion; typed GC references add the GC work above. |
+| JSPI | 1–2 weeks | Continuations/stacks, rooted suspended calls, jobs and budgets; not a Promise wrapper around blocking code. |
+| Wasm ESM/source-phase records | About 1 week | Module-loader records, linkage/live exports and source-phase intrinsic adoption together. |
+| Genuine cross-realm integration | 5–10 days | Realm-keyed service/canonical wrappers and entry/incumbent rules, then real browser harness runs. |
+| Further native call-site specialization | 2–4 days | Native provenance/feedback and unboxed caller arguments; guarded void/ref call sites. |
+| Winch author compiler/fallback | 1–2 weeks | Vendor/build integration and per-module ABI-compatible compiler selection; measure before adoption. |
+| Lazy per-function compilation | Separate engine project | Eager validation plus deferred executable publication and call/error/limit design; no reliable estimate without a prototype. |
+| Compiler-disabled distribution | 1–3 days | Bundle the generated facade/accessor/adapter artifacts and validate the complete resource API without a runtime compiler. |
+| Remove the remaining unused-namespace tax | 2–3 days | Shared encoded global descriptors/lazy VM metadata; remove the initial getter allocation and extra eager function/global metadata without moving cost to programs with the option off. |
+| Typed-array loop specialization | 4–7 days for a prototype | Guard kind/backing/detachment once, retain a correct fallback; pure external loops could import the guarded author memory in a compiled unit rather than call accessors per element. The ordinary-buffer path also needs this specialization. |
+| Private-name trust gating | 1–3 days | Restrict runtime intrinsics by trusted module metadata, then accept ordinary author debug/export names without a reserved-prefix restriction. |
+
+### Final measured results
+
+Release CLI (`rustc --release --locked --offline --features test262-cache
+--bin ferroscript` through the wrapper), no debug assertions; CPU 3. Each call
+cell is **instructions / ns per call**, including the JS loop and export read.
+Five final repeats and three base repeats, zero-work subtraction, one million
+Ferro warmup calls (2,000 in the infinity control), 10 million Node warmups.
+Ferro windows are two million calls (200,000 interpreted), Node 50 million.
+Node is always its normal optimizing engine, not an interpreter control.
+Call-window one-minute loads were approximately 0.8–1.6; no own build or check
+overlapped. Raw rows contain each load, input, counter and binary hash.
+
+| JS mode | Signature | e8060e55 | Final | Node 24.16 |
+| --- | --- | ---: | ---: | ---: |
+| Native | (i32,i32)→i32 | 357.0 / 14.02 | 327.0 / 14.03 | 49.2 / 2.40 |
+| Native | f64→f64 | 5357.2 / 395.69 | 371.1 / 15.71 | 45.1 / 2.41 |
+| Native | ()→void | 2578.0 / 196.14 | 239.0 / 15.52 | 36.2 / 2.43 |
+| Native | externref→externref | 5335.1 / 404.45 | 455.0 / 17.64 | 14.0 / 0.37 |
+| Tiered, threshold 2 | (i32,i32)→i32 | 356.5 / 14.19 | 305.0 / 12.72 | 49.9 / 2.41 |
+| Tiered, threshold 2 | f64→f64 | 5357.3 / 399.85 | 261.0 / 11.14 | 45.8 / 2.42 |
+| Tiered, threshold 2 | ()→void | 2585.0 / 197.32 | 241.0 / 16.11 | 36.1 / 2.44 |
+| Tiered, threshold 2 | externref→externref | 5335.1 / 398.85 | 454.0 / 17.77 | 14.2 / 0.37 |
+| Interpreter, infinity | (i32,i32)→i32 | 1366.1 / 60.70 | 1366.2 / 61.72 | 49.2 / 2.41 |
+| Interpreter, infinity | f64→f64 | 6477.6 / 477.03 | 1720.6 / 81.88 | 45.2 / 2.41 |
+| Interpreter, infinity | ()→void | 3179.0 / 217.92 | 883.0 / 44.73 | 36.1 / 2.43 |
+| Interpreter, infinity | externref→externref | 6344.8 / 460.02 | 1506.1 / 69.48 | 14.3 / 0.37 |
+
+Node can optimize the identity-only externref loop especially aggressively;
+its sub-nanosecond figure is not an opaque-call floor. Native i32 improved
+through the method read; tiered numeric guards reduce further dispatch. Native
+f64 still materializes its argument, while tiered f64 carries it unboxed.
+A next target around 200 instructions for a numeric whole-JS call appears
+plausible with guarded native unboxed call sites and a smaller cold-exception
+frame. Reaching Node would also need stronger lookup/loop optimization and
+possibly JS-to-author-body inlining; the 20-instruction probe is not that target.
+
+| Wasm→JS i32 import mode | Base instructions / ns | Final instructions / ns | Node instructions / ns |
+| --- | ---: | ---: | ---: |
+| Native | 289.0 / 12.75 | 289.0 / 12.69 | 100.2 / 4.16 |
+| Tiered 2 | 289.0 / 12.78 | 289.0 / 12.66 | 100.2 / 4.17 |
+| Interpreter infinity | 1127.3 / 54.36 | 1127.3 / 54.60 | 100.2 / 4.18 |
+
+The rejected shortcut measured 334 native/tiered instructions; it is absent
+from the final binary. Import windows use 20 million calls and three repeats.
+
+| Compute-bound export loop | Quick instructions / ns per iteration | Full instructions / ns | Node default instructions / ns |
+| --- | ---: | ---: | ---: |
+| Integer recurrence | 6.00 / 0.737 | 6.00 / 0.738 | 16.14 / 0.801 |
+| Load/store recurrence | 12.00 / 0.429 | 10.00 / 0.423 | 20.70 / 1.012 |
+
+Three repetitions, 20 million iterations, loads around 2.0–2.3. Node uses
+its default baseline/tiering policy here, unlike the eager TurboFan compile
+comparison above. Quick/full integer-loop execution is equal; the optimized
+memory loop saves two instructions, with a small noisy wall-time difference.
+
+| Cached memory.buffer read / identity check | Base instructions / ns | Final instructions / ns | Node instructions / ns |
+| --- | ---: | ---: | ---: |
+| ordinary | 243.0 / 8.32 | 243.0 / 8.37 | 12.4 / 0.49 |
+| wasm | 2417.0 / 126.95 | 1193.0 / 49.49 | 230.4 / 10.66 |
+
+The getter cache saves 1,224 instructions. The remaining 1,193 include
+generic property/getter/class protocol and private branding; only the service
+work is removed on cache hits. Three repeats, loads around 1.4–1.7.
+
+| One typed-array write + read + sum | Base instructions / ns | Final instructions / ns | Node instructions / ns |
+| --- | ---: | ---: | ---: |
+| Uint8Array / ordinary | 285.0 / 13.93 | 285.0 / 14.32 | 27.0 / 1.14 |
+| Uint8Array / wasm | 616.0 / 27.92 | 614.0 / 28.28 | 27.6 / 1.14 |
+| Float64Array / ordinary | 279.0 / 13.41 | 279.0 / 14.15 | 28.5 / 0.86 |
+| Float64Array / wasm | 591.0 / 26.57 | 589.0 / 26.90 | 28.1 / 0.86 |
+
+These are per **write/read pair**, not per isolated load. Identical loops use
+8 MiB buffers, one million elements, 10 Ferro passes / 50 Node passes, and
+zero-work subtraction. Five final / three reference repeats, loads about
+1.7–2.3. The two-instruction saving is the tail-call cleanup; the remaining
+external penalty is real. A fixed-period memory profile puts about 19% in
+get-other, 17% in index dispatch, 12% in the accessor load, 11% in set-other,
+10% in numeric set dispatch and 10% in the accessor store. Bounds and backing
+dispatch recur for every element. No Rust callback or copied bytes occur per
+element.
+
+### Presence, standalone output, and the unmet startup target
+
+41 alternating pinned pairs against the requested e8060e55 reference,
+private warmed tiered caches, no concurrent own checks/builds, loads about
+1.1–1.4. This comparison includes main's WebCrypto change; it does not isolate
+the WebAssembly group.
+
+| CLI case | Reference instructions | Candidate instructions | Paired change, bootstrap 95% interval |
+| --- | ---: | ---: | ---: |
+| Empty | 22,016,982 | 22,141,494 | +0.56514% [+0.55986, +0.57234] |
+| Warm shared page | 122,867,185 | 123,074,823 | +0.17055% [+0.16833, +0.17162] |
+
+The same-binary public-option probe (61 alternating pairs of precompiled empty
+Script runtime/unit instances) measures **+0.01560%**
+[+0.01224, +0.01967], medians 25,903,316 off and
+25,908,027 on. It omits dynamic-service preparation for an empty
+unit, and includes normal Store/module destruction, unlike process-final CLI
+exit. The strict nothing-measurable target is **not met**.
+
+The on/off runtime has the same 1,024 recursion groups, imports and exports.
+The unused group adds three non-exported helpers, two globals and its initial
+lazy global-property/getter allocation; the facade and host service remain
+unregistered until use. Reusing ExternalStore eliminated the extra numeric
+signature. Moving the remaining tax into a shared encoded global-descriptor
+mechanism would be broader startup work; adding equally eager work to the off
+case would conceal the cost rather than fix it.
+
+| Standalone probe | Reference bytes | Candidate bytes | Change |
+| --- | ---: | ---: | ---: |
+| print(1), no WebAssembly name | 1,040,024 | 1,039,997 | -27 (-0.0026%) |
+| WebAssembly.validate(empty module) | 1,688,770 | 1,691,763 | +2,993 (+0.1772%) |
+
+An initial +284-byte unnamed difference was traced to RAB handling in
+ArrayBuffer.resize (+295 body bytes) and byteLength (+20). The registry now
+removes these memory-view cases when WebAssembly is absent. Build-time markers
+are erased and never become emitted functions or types. The final unnamed
+program is 27 bytes smaller, so it carries no net size tax from the group.
+
+### Final WPT directory counts
+
+Each cell is passed / failed assertions. Setup failures and skipped files are
+separate and unchanged except for recovering the real IDL harness.
+
+| Directory | Base | Core resources | Real harness | RAB | Final | Remaining reason |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| . | 77 / 0 | 77 / 0 | 162 / 6 | 166 / 2 | 168 / 0 | Current core IDL passes; one realm file excluded. |
+| constructor | 347 / 0 | 347 / 0 | 347 / 0 | 347 / 0 | 347 / 0 | None. |
+| esm-integration | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 15 Wasm ESM/source-phase files excluded. |
+| exception | 20 / 2 | 20 / 2 | 20 / 2 | 20 / 2 | 20 / 2 | Legacy EH encoding. |
+| function | 0 / 16 | 0 / 16 | 0 / 16 | 0 / 16 | 0 / 16 | WebAssembly.Function proposal. |
+| functions | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | Three HTML/realm files excluded. |
+| gc | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | Three disabled-author-GC setup failures. |
+| global | 132 / 13 | 145 / 0 | 145 / 0 | 145 / 0 | 145 / 0 | None. |
+| instance | 142 / 0 | 142 / 0 | 142 / 0 | 142 / 0 | 142 / 0 | None. |
+| js-string | 4 / 37 | 4 / 37 | 4 / 37 | 4 / 37 | 4 / 37 | String builtins/options; one setup failure. |
+| jspi | 1 / 20 | 1 / 20 | 1 / 20 | 1 / 20 | 1 / 20 | JSPI proposal. |
+| memory | 49 / 23 | 57 / 15 | 57 / 15 | 64 / 8 | 64 / 8 | Shared memories. |
+| module | 46 / 3 | 49 / 0 | 49 / 0 | 49 / 0 | 46 / 3 | Tentative source-phase chain; current core IDL passes. |
+| table | 88 / 7 | 95 / 0 | 95 / 0 | 95 / 0 | 95 / 0 | None. |
+| tag | 8 / 3 | 11 / 0 | 11 / 0 | 11 / 0 | 11 / 0 | None. |
+
+Total **914 / 124 → 1,043 / 86**; zero pending, four feature-dependent
+setup failures, nineteen unexecuted ESM/realm files (previously twenty). All
+remaining assertion failures belong to the explicit feature/proposal limits
+above; no current core IDL or supported unshared-resource assertion remains
+failing in this receipt. This is browser-free coverage, not a browser/worker
+conformance claim.
+
+### Allocation and lifetime review
+
+The optimized scalar slots avoid argument vectors on the four specialized
+facade paths; unusual arity/coercion retains the general frontend. Primitive
+Numbers can still need a GC box in a generic caller, especially native f64
+arguments and interpreted values. There is no per-call signature registration
+or permanent host root on the direct adapter path. Feedback reuses bounded
+integer cells; it does not retain Function/Scope GC pointers.
+
+The Memory getter cache reuses an existing record slot, adding one traced edge
+and no object-layout field or host root. RAB growth mutates length without a
+copy; an explicit representation switch allocates a replacement before
+unrooting/detaching the old one. One accessor block and optional resize slot
+are retained per memory, bounded by the store memory count. Externally backed
+elements call trusted Wasm rather than copy bytes or call Rust per element.
+Reflection creates fresh records, using a transient JSON/string conversion;
+that cold path remains an allocation cost. Code/metadata/GC and virtual guard
+reservations are additional to the linear-memory quota. Compiler input/text
+bounds do not establish a whole-process RSS or wall-time sandbox.
+
+### Final verification and repository gate
+
+All final checks ran sequentially in the foreground, each with its own timeout
+and log under `target/web-assembly-round2/`, inside a user scope capped at
+24 GiB with swap disabled. The wrapper's 4 GiB test262-profile build cap was
+unchanged. Final builds used one Cargo job. Correctness checks are not timing
+measurements; their load reached about 20.4. No timing probe ran alongside an
+own build/test. No Test262 suite was run and no protected gate/runner was changed.
+
+| Check | Final result | Timeout / receipt |
+| --- | --- | --- |
+| Release CLI, requested rustc command | Passed, no debug assertions | 1,200 s; release-verified.log |
+| Optimized debug-assertion CLI | Passed | 1,200 s; cli-build-verified.log |
+| All WebAssembly fixtures plus own-method regression, native / threshold 2 / infinity | 96 passed, zero failed | 2,400 s outer / 180 s each; fixtures-verified.log, final-fixtures/results.json |
+| Full wasm/jsapi through the offline shim | 1,043 passed / 86 feature/proposal failures / 0 pending; 4 setup, 19 excluded | 2,400 s outer / 90 s each; wpt-verified.log; summary equals the prior full rerun |
+| js_regressions, default and unoptimized | 1,714 passed, zero failed | 3,000 s; js-regressions-verified.log |
+| --lib | 577 passed, zero failed, 28 ignored | 1,800 s; lib-verified.log |
+| --test cli | 27 passed, zero failed | 1,800 s; cli-verified.log |
+| Exact interpreter corpus, threshold 2 | 1,714 cases, 131,071 interpreter entries, 9,040 compilations, zero failures; 448.70 s | 3,000 s; corpus-2-verified.log |
+| Exact interpreter corpus, infinity | 1,714 cases, 26,381,019 interpreter entries, zero compilations/failures; 82.81 s | 3,000 s; corpus-inf-verified.log |
+| RAB and cache-invalidation fixtures compiled/run as standalone whole modules | Both outputs match Node | 300 s per compile/run; web-assembly-{resizable-memory,memory-cache}-*-verified.log |
+| Optional compiler-timing diagnostic feature | Cargo check passed | 1,200 s; compiler-timing-check.log |
+| Unmodified repository gate, release candidate vs e8060e55 | All 54 metrics passed | 2,400 s; gate-verified.log/json |
+| agents.py check --path . | Passed | 300 s; agents-verified.log |
+
+The first library run found an omitted numeric-result cell in a partial
+compiler configuration without scalar/numeric-return helpers. The private
+store adapter now supplies that cell independently of the optional numeric GC
+tag, only when needed; the existing tagged-template test reproduces the case.
+Its exact targeted rerun passed, followed by all final checks above. Normal
+shared runtimes already have the cell; unused namespaces gain no new global.
+
+The initial corpus command put its filter before Cargo's `--`, which this
+wrapper does not forward to the test binary. That accidentally selected all
+ignored diagnostics; both actual corpora passed, while thirteen unrelated
+missing-input diagnostics failed. The source-audit diagnostic stopped on its
+missing inventory variable before reading any Test262 case. The final commands
+put `tier0::tests::tier0_js_corpus --exact --ignored --nocapture` **after** `--`;
+each selected exactly one test. Both final commands passed. No process/unit was
+stopped to replace those runs; they completed normally.
+
+The final gate used default five score repetitions, two fixed-instruction
+repetitions, three compiles and CPUs 2/3, with the reference/candidate interleaved.
+One-minute load was 3.81 before the gate and 1.58 afterwards. All comparisons
+below are from the final rebuilt candidate; there are no waived metrics or
+changed budgets. RSS is KiB, compile time seconds, output bytes. The string
+scaling row compares against the theoretical 4× baseline rather than a measured
+reference value, as the repository gate specifies.
+
+Candidate SHA-256: `283a6a92ad3c891aaab26ac604a5185c327f89687a680ffdce893e4f40412829`.
+
+| Metric | Reference | Candidate | Change | Result |
+| --- | ---: | ---: | ---: | --- |
+| string-append.scaling | 4 | 4.001619 | +0.04047% | pass |
+| minimal.compile_seconds | 0.225327 | 0.227688 | +1.04781% | pass |
+| minimal.compile_instructions | 2,162,662,108 | 2,182,188,873 | +0.90290% | pass |
+| minimal.wasm_bytes | 1,040,024 | 1,039,997 | -0.00260% | pass |
+| minimal.compile_page_faults | 21,162 | 21,010 | -0.71827% | pass |
+| minimal.compile_peak_rss_kib | 115,372 | 114,404 | -0.83903% | pass |
+| raytrace.instructions | 859,648,146.5 | 859,659,614 | +0.00133% | pass |
+| raytrace.score | 6,901 | 6,914 | +0.18838% | pass |
+| raytrace.compile_seconds | 0.281116 | 0.284701 | +1.27527% | pass |
+| raytrace.compile_instructions | 2,790,840,133 | 2,822,316,318 | +1.12784% | pass |
+| raytrace.wasm_bytes | 1,586,082 | 1,586,156 | +0.00467% | pass |
+| raytrace.compile_page_faults | 19,668 | 19,657 | -0.05593% | pass |
+| raytrace.compile_peak_rss_kib | 108,764 | 108,288 | -0.43764% | pass |
+| raytrace.run_peak_rss_kib | 27,048 | 26,716 | -1.22745% | pass |
+| richards.instructions | 657,457,714.5 | 657,455,987.5 | -0.00026% | pass |
+| richards.score | 3,491 | 3,597 | +3.03638% | pass |
+| richards.compile_seconds | 0.269801 | 0.271588 | +0.66234% | pass |
+| richards.compile_instructions | 2,664,022,206 | 2,693,678,052 | +1.11320% | pass |
+| richards.wasm_bytes | 1,549,859 | 1,549,944 | +0.00548% | pass |
+| richards.compile_page_faults | 18,841 | 18,592 | -1.32159% | pass |
+| richards.compile_peak_rss_kib | 105,104 | 104,656 | -0.42624% | pass |
+| richards.run_peak_rss_kib | 24,560 | 24,296 | -1.07492% | pass |
+| navier-stokes.instructions | 1,603,157,181.5 | 1,603,148,780.5 | -0.00052% | pass |
+| navier-stokes.score | 7,420 | 7,546 | +1.69811% | pass |
+| navier-stokes.compile_seconds | 0.271435 | 0.274607 | +1.16860% | pass |
+| navier-stokes.compile_instructions | 2,691,858,941 | 2,721,399,172 | +1.09739% | pass |
+| navier-stokes.wasm_bytes | 1,550,533 | 1,550,603 | +0.00451% | pass |
+| navier-stokes.compile_page_faults | 18,795 | 18,871 | +0.40436% | pass |
+| navier-stokes.compile_peak_rss_kib | 104,952 | 105,528 | +0.54882% | pass |
+| navier-stokes.run_peak_rss_kib | 25,512 | 25,184 | -1.28567% | pass |
+| deltablue.instructions | 840,292,180.5 | 840,459,251.5 | +0.01988% | pass |
+| deltablue.score | 3,425 | 3,465 | +1.16788% | pass |
+| deltablue.compile_seconds | 0.281011 | 0.28339 | +0.84659% | pass |
+| deltablue.compile_instructions | 2,744,606,103 | 2,775,388,220 | +1.12155% | pass |
+| deltablue.wasm_bytes | 1,572,306 | 1,572,467 | +0.01024% | pass |
+| deltablue.compile_page_faults | 19,501 | 19,496 | -0.02564% | pass |
+| deltablue.compile_peak_rss_kib | 108,084 | 107,388 | -0.64394% | pass |
+| deltablue.run_peak_rss_kib | 28,860 | 28,688 | -0.59598% | pass |
+| splay.instructions | 643,475,971 | 643,484,088.5 | +0.00126% | pass |
+| splay.score | 8,108 | 8,084 | -0.29600% | pass |
+| splay.compile_seconds | 0.261034 | 0.263498 | +0.94394% | pass |
+| splay.compile_instructions | 2,558,736,103 | 2,588,918,470 | +1.17958% | pass |
+| splay.wasm_bytes | 1,111,770 | 1,111,842 | +0.00648% | pass |
+| splay.compile_page_faults | 18,175 | 18,379 | +1.12242% | pass |
+| splay.compile_peak_rss_kib | 104,372 | 103,524 | -0.81248% | pass |
+| splay.run_peak_rss_kib | 263,996 | 264,000 | +0.00152% | pass |
+| crypto.instructions | 772,479,197 | 772,744,205 | +0.03431% | pass |
+| crypto.score | 3,987 | 4,021 | +0.85277% | pass |
+| crypto.compile_seconds | 0.30978 | 0.313545 | +1.21538% | pass |
+| crypto.compile_instructions | 3,086,610,582 | 3,139,975,561 | +1.72892% | pass |
+| crypto.wasm_bytes | 1,671,074 | 1,683,946 | +0.77028% | pass |
+| crypto.compile_page_faults | 21,236 | 21,356 | +0.56508% | pass |
+| crypto.compile_peak_rss_kib | 114,888 | 115,020 | +0.11489% | pass |
+| crypto.run_peak_rss_kib | 26,016 | 25,624 | -1.50677% | pass |
+
+The code checked and benchmarked includes the partial-configuration fix at
+`9f62e41b` (clarified at `5ee8c979`). Subsequent commits update measurement metadata and documentation only. A final
+fetch and ordinary rebase found the branch already based on origin/main
+`396428fd6684fa0680e0798a25d6691b17f243ba`; no conflicts or content changes.
+The performance reference remains the requested squashed `e8060e55`.

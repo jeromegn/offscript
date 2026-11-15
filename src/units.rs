@@ -5030,6 +5030,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         let body = bodies.get(id)?.clone();
         let sites = sites.iter().filter_map(|site| {
             let (at, target) = (&site.offset, &site.target);
+            if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false}));}
+
             // The scalar frontend supplies an arrow's lexical receiver.
             // The method guard deliberately rejects it; do not emit a known
             // failed guard for these common callback sites.

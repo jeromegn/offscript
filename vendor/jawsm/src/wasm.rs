@@ -659,10 +659,12 @@ pub fn generate_module() -> WatModule {
         type ExternalStore = fn(i32, i32, i64);
         type ExternalRange = fn(i32, i32, i32);
         type ExternalArray = fn(ArrayBufferBytes, i32, i32, i32);
+        type ExternalResize = fn(i32) -> i32;
         struct ExternalBytes {
-            length: i32,
+            length: mut i32,
             base: i32,
-            // The block's length (8). Three i32 fields also keep this type
+            // Fixed buffers: block length (8). Resizable buffers: their
+            // private growth callback slot. Three i32 fields keep this type
             // structurally distinct from the two-i32 structs (StaticString,
             // BindingMetadata): ref.test cannot tell identical structs apart
             // (external_buffers' tests check this).
@@ -11047,6 +11049,7 @@ pub fn generate_module() -> WatModule {
         // The accessor calls. These bodies are placeholders: generate_module
         // replaces each with a call_indirect through $fs_external_table at
         // `base` plus the accessor's position (add_external_accessors).
+        fn fs_external_call_resize(length:i32,slot:i32)->i32 {return -1;}
         fn fs_external_call_load(base: i32, offset: i32, size: i32) -> i64 { return 0 as i64; }
         fn fs_external_call_store(base: i32, offset: i32, size: i32, bits: i64) { }
         fn fs_external_call_copy_out(base: i32, address: i32, offset: i32, count: i32) { }
@@ -11316,6 +11319,10 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_arraybuffer_copy_and_detach(this, first_argument_or_null(arguments), 0);
         }
+        // Build-time boundaries: the WebAssembly registry removes these calls,
+        // and removes the enclosed memory-view cases when the group is absent.
+        fn fs_web_asm_view_begin() {}
+        fn fs_web_asm_view_end() {}
         fn ArrayBuffer_resize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: ArrayBufferRecord = fs_arraybuffer_this(this);
@@ -11325,6 +11332,14 @@ pub fn generate_module() -> WatModule {
             let new_length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
             if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             if new_length > record.max_byte_length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum byte length exceeded"))); }
+            fs_web_asm_view_begin();
+            if ref_test!(record.storage,ExternalBytes) {
+                let external:ExternalBytes=record.storage as ExternalBytes;
+                if new_length<external.length||(new_length&65535)!=0 {throw!(JSException,create_error(data!("RangeError"),create_string_from_array("Memory buffers can only grow by whole pages")));}
+                if fs_external_call_resize(new_length,external.accessors)<0 {throw!(JSException,create_error(data!("RangeError"),create_string_from_array("Memory growth failed")));}
+                external.length=new_length;return null;
+            }
+            fs_web_asm_view_end();
             // Allocation occurs only for an actual resize; views retain the
             // record and thus observe the new buffer without copying aliases.
             let old: ArrayBufferBytes = fs_buffer_bytes(record);
@@ -12957,6 +12972,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(storage, ArrayBufferBytes) { let bytes: ArrayBufferBytes = storage as ArrayBufferBytes; return len!(bytes); }
             if ref_test!(storage, I64Array) { let words: I64Array = storage as I64Array; return len!(words) * 8; }
             if ref_test!(storage, LinearBytes) { return (storage as LinearBytes).length; }
+            fs_web_asm_view_begin();
+            if ref_test!(storage, ExternalBytes) { return (storage as ExternalBytes).length; }
+            fs_web_asm_view_end();
             let quads: I32Array = storage as I32Array;
             return len!(quads) * 4;
         }
@@ -53511,7 +53529,20 @@ pub fn generate_module() -> WatModule {
                 if (kind>=2&&kind<=4)||kind==8 { return r[2]; }
             } return value;
         }
+        fn fs_web_asm_resizable_buffer(length:i32,base:i32,maximum:i32,slot:i32)->anyref {
+            let buffer:Object=create_object();buffer.own_prototype=global_arraybuffer_prototype;
+            buffer.value=ArrayBufferRecord {storage:ExternalBytes {length:length,base:base,accessors:slot},max_byte_length:maximum,resizable:1,detached:0};
+            return buffer;
+        }
+        fn fs_web_asm_buffer_refresh(buffer:anyref,length:i32)->i32 {
+            let record:ArrayBufferRecord=fs_arraybuffer_this(buffer);
+            if record.resizable!=0 {
+                let external:ExternalBytes=record.storage as ExternalBytes;external.length=length;return 1;
+            }
+            return 0;
+        }
         fn fs_web_asm_mark_fast(function:Function) {}
+        fn fs_web_asm_mark_scalar(function:Function,signature:i32) {}
         fn fs_web_asm_function(handle: anyref) -> anyref {
             let info:Array=fs_json_parse(ToString(fs_web_asm_host(6,handle,null)),0) as Array;
             let id:i32=ToInt32(get_array_element(info,0));
@@ -53526,9 +53557,14 @@ pub fn generate_module() -> WatModule {
                 // Private native scopes never allocate lexical bindings. Reuse
                 // their existing size word for the immutable scalar-call slot.
                 let fast_child:Scope=Scope {parent:global_scope,entries:entries,size:ToInt32(get_array_element(info,3)),index:null};
+                let signature:i32=ToInt32(get_array_element(info,4));
+                if signature==1 {entries[3]=fs_named_builtin(new_function(child,fs_web_asm_exported,null),data!(""),1);candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_d_d,null),data!(""),1);fs_web_asm_mark_scalar(candidate as Function,signature);}
+                else {if signature==2 {candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_v_v,null),data!(""),0);fs_web_asm_mark_scalar(candidate as Function,signature);}
+                else {if signature==3 {candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_r_r,null),data!(""),1);fs_web_asm_mark_scalar(candidate as Function,signature);}
+                else {
                 let twin:Function=fs_named_builtin(new_function(child,fs_web_asm_exported_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));
                 twin.properties=ToString(get_array_element(info,1));entries[3]=twin;
-                candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_fast_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));fs_web_asm_mark_fast(candidate as Function);
+                candidate=fs_named_builtin(new_function(fast_child,fs_web_asm_exported_fast_ii_i,null),data!(""),ToInt32(get_array_element(info,2)));fs_web_asm_mark_fast(candidate as Function);}}}
             }
             else { candidate=fs_named_builtin(new_function(child,fs_web_asm_exported,null),data!(""),ToInt32(get_array_element(info,2))); }
             let function:Function=candidate as Function;function.properties=ToString(get_array_element(info,1));
@@ -53541,20 +53577,28 @@ pub fn generate_module() -> WatModule {
             if n!=n || n<=-1.0 || n>=4294967296.0 { fs_web_asm_fail(3); }
             return new_number((n as i64) as f64);
         }
+        fn fs_web_asm_initial(descriptor:anyref)->anyref {
+            let initial:anyref=fs_web_asm_field(descriptor,43);
+            let minimum:anyref=fs_web_asm_field(descriptor,73);
+            if !ref_test!(initial,null)&&!ref_test!(minimum,null) {fs_web_asm_fail(3);}
+            if ref_test!(initial,null) {return minimum;}return initial;
+        }
         fn fs_web_asm_memory(descriptor:anyref,meta:anyref)->anyref {
             if !is_object(descriptor) { fs_web_asm_fail(3); }
             let address:anyref=fs_web_asm_field(descriptor,46);
             if !ref_test!(address,null) {
                 if !fs_string_equals(ToString(address),ToString(offset_to_string(fs_web_asm_text(47)))) { fs_web_asm_fail(3); }
             }
-            let initial:anyref=fs_web_asm_field(descriptor,43);
+            let initial:anyref=fs_web_asm_initial(descriptor);
             if ref_test!(initial,null) { fs_web_asm_fail(3); }
             initial=fs_web_asm_u32(initial);
             let maximum:anyref=fs_web_asm_field(descriptor,44);
             if !ref_test!(maximum,null) { maximum=fs_web_asm_u32(maximum); }
             let shared:anyref=fs_web_asm_field(descriptor,45);
-            // This profile supports unshared memory32 only.
-            if (ToBoolean(shared) as i32)!=0 { fs_web_asm_fail(3); }
+            // Shared allocation budget is zero until ExternalBytes and Atomics
+            // share the same backing and length protocol. Missing maximum is
+            // still a descriptor error, before the allocation limit.
+            if (ToBoolean(shared) as i32)!=0 {if ref_test!(maximum,null) {fs_web_asm_fail(3);}fs_web_asm_fail(4);}
             let pair:JSArgs=[initial,maximum];let handle:anyref=fs_web_asm_host(11,null,pair);
             let result:Object=fs_web_asm_wrap(2,handle,null) as Object;
             result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,2));return result;
@@ -53564,9 +53608,9 @@ pub fn generate_module() -> WatModule {
             let address:anyref=fs_web_asm_field(descriptor,46);
             if !ref_test!(address,null) { if !fs_string_equals(ToString(address),ToString(offset_to_string(fs_web_asm_text(47)))) { fs_web_asm_fail(3); } }
             let element:String=ToString(fs_web_asm_field(descriptor,48));let function:i32=0;
-            if fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(49)))) { function=1; }
+            if fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(49))))||fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(74)))) { function=1; }
             else { if !fs_string_equals(element,ToString(offset_to_string(fs_web_asm_text(50)))) { fs_web_asm_fail(3); } }
-            let initial:anyref=fs_web_asm_field(descriptor,43);if ref_test!(initial,null) { fs_web_asm_fail(3); }initial=fs_web_asm_u32(initial);
+            let initial:anyref=fs_web_asm_initial(descriptor);if ref_test!(initial,null) { fs_web_asm_fail(3); }initial=fs_web_asm_u32(initial);
             let maximum:anyref=fs_web_asm_field(descriptor,44);if !ref_test!(maximum,null) { maximum=fs_web_asm_u32(maximum); }
             if function!=0 { if ref_test!(initial_value,null) { let null_value:i31ref=2 as i31ref;initial_value=null_value; }initial_value=fs_web_asm_import(initial_value); }
             let args:JSArgs=[initial,maximum,new_number(function as f64),initial_value];
@@ -53582,7 +53626,7 @@ pub fn generate_module() -> WatModule {
             if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(53)))) { kind=2; }
             if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(54)))) { kind=3; }
             if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(50)))) { kind=4; }
-            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(49)))) { kind=5; }
+            if fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(49))))||fs_string_equals(value_type,ToString(offset_to_string(fs_web_asm_text(74)))) { kind=5; }
             if kind<0 { fs_web_asm_fail(3); }
             if kind==5&&!ref_test!(value,null) { value=fs_web_asm_import(value); }
             let args:JSArgs=[new_number(kind as f64),new_number(mutable as f64),value];
@@ -53617,7 +53661,7 @@ pub fn generate_module() -> WatModule {
             let trace:i32=0;if !is_null_or_undefined(options) {trace=ToBoolean(fs_web_asm_field(options,64)) as i32;}
             let result:Object=fs_web_asm_exception_wrap(data) as Object;
             result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,9));
-            if trace!=0 {let error:anyref=create_error(data!("Error"),create_string_from_array(""));set_property(result,data!("stack"),Property {value:fs_error_stack_string(error),flags:5,key:0});}
+            if trace!=0 {let error:anyref=create_error(data!("Error"),create_string_from_array(""));let stack:anyref=fs_error_stack_string(error);let trace_record:AnyrefArray=result.value as AnyrefArray;trace_record[3]=stack;set_property(result,data!("stack"),Property {value:stack,flags:5,key:0});}
             fs_web_asm_host(54,data,result);return result;
         }
         fn fs_web_asm_exception_wrap(data:anyref)->anyref {return fs_web_asm_wrap(9,data,null);}
@@ -53819,12 +53863,19 @@ pub fn generate_module() -> WatModule {
                 set_property(namespace,fs_web_asm_text(name),Property {value:ctor,flags:5,key:0});i+=1;
             }
             let module:Function=get_array_element(classes,0) as Function;
+            let reflected:i32=2;while reflected<9 {
+                if reflected<5||reflected==8 {set_property(get_array_element(prototypes,reflected),fs_web_asm_text(76),Property {value:fs_web_asm_method(36+reflected-2,76,0),flags:7,key:0});}
+                reflected+=1;
+            }
+
             set_property(module,fs_web_asm_text(21),Property {value:fs_web_asm_method(16,21,1),flags:7,key:0});
             set_property(module,fs_web_asm_text(26),Property {value:fs_web_asm_method(17,26,1),flags:7,key:0});
             set_property(module,fs_web_asm_text(55),Property {value:fs_web_asm_method(29,55,2),flags:7,key:0});
             let proto:Object=get_array_element(prototypes,1) as Object;
             set_property(proto,fs_web_asm_text(26),Property {value:AccessorMethod {get:fs_web_asm_method(18,30,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
             proto=get_array_element(prototypes,2) as Object;
+            set_property(proto,fs_web_asm_text(78),Property {value:fs_web_asm_method(44,78,0),flags:7,key:0});
+            set_property(proto,fs_web_asm_text(79),Property {value:fs_web_asm_method(45,79,0),flags:7,key:0});
             set_property(proto,fs_web_asm_text(31),Property {value:AccessorMethod {get:fs_web_asm_method(19,32,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
             set_property(proto,fs_web_asm_text(33),Property {value:fs_web_asm_method(20,33,1),flags:7,key:0});
             proto=get_array_element(prototypes,3) as Object;
@@ -53841,6 +53892,7 @@ pub fn generate_module() -> WatModule {
             set_property(namespace,fs_web_asm_text(69),Property {value:fs_web_asm_method(34,69,1),flags:7,key:0});
             set_property(namespace,fs_web_asm_text(70),Property {value:fs_web_asm_method(35,70,1),flags:7,key:0});
             proto=get_array_element(prototypes,9) as Object;
+            set_property(proto,data!("stack"),Property {value:AccessorMethod {get:fs_web_asm_method(43,77,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
             set_property(proto,fs_web_asm_text(62),Property {value:fs_web_asm_method(32,62,1),flags:7,key:0});
             set_property(proto,fs_web_asm_text(63),Property {value:fs_web_asm_method(33,63,2),flags:7,key:0});
             set_property(namespace,fs_web_asm_text(65),Property {value:fs_web_asm_wrap(8,fs_web_asm_host(55,null,null),null),flags:4,key:0});
@@ -53869,6 +53921,13 @@ pub fn generate_module() -> WatModule {
                 fs_web_asm_fail(3);
             }
             fs_require_call(meta);
+            if kind==44||kind==45 {let record:AnyrefArray=fs_web_asm_record(this,2) as AnyrefArray;let mode:anyref=null;if kind==45 {mode=new_boolean(1);}let mode_buffer:anyref=fs_web_asm_host(57,record[2],mode);record[3]=mode_buffer;return mode_buffer;}
+            if kind==43 {let record:AnyrefArray=fs_web_asm_record(this,9) as AnyrefArray;return record[3];}
+            if (kind>=36&&kind<=38)||kind==42 {
+                let brand:i32=kind-34;if kind==42 {brand=8;}
+                let record:AnyrefArray=fs_web_asm_record(this,brand) as AnyrefArray;
+                return fs_json_parse(ToString(fs_web_asm_host(56,record[2],null)),0);
+            }
             if kind==27 { return fs_web_asm_host(1,a,null); }
             if kind==30||kind==31 { return fs_web_asm_async(kind,a,b); }
             if kind==34||kind==35 {return fs_web_asm_streaming(kind,a,b);}
@@ -53905,7 +53964,15 @@ pub fn generate_module() -> WatModule {
             let expected:i32=1;if kind>=19&&kind<=20 { expected=2; }if kind>=21&&kind<=23 { expected=4; }if kind>=24 { expected=3; }
             let r:AnyrefArray=fs_web_asm_record(this,expected) as AnyrefArray;
             if kind==18 { return r[3]; }
-            if kind==19 { return fs_web_asm_host(10,r[2],null); }
+            if kind==19 {
+                // All author->JS boundaries synchronize memory generations.
+                // Reuse the traced wrapper edge until grow/mode switch detaches
+                // it. RAB growth refreshes the same record in place.
+                if ref_test!(r[3],Object) {let cached_buffer:Object=r[3] as Object;
+                    if ref_test!(cached_buffer.value,ArrayBufferRecord) {if (cached_buffer.value as ArrayBufferRecord).detached==0 {return cached_buffer;}}
+                }
+                let refreshed_memory_buffer:anyref=fs_web_asm_host(10,r[2],null);r[3]=refreshed_memory_buffer;return refreshed_memory_buffer;
+            }
             if kind==20 { return fs_web_asm_host(12,r[2],fs_web_asm_u32(a)); }
             if kind==21||kind==23 { let value:anyref=fs_web_asm_host(20,r[2],null);if ToInt32(r[3])==1&&!is_null_or_undefined(value) { return fs_web_asm_function(value); }return value; }
             if kind==22 { if ToInt32(r[3])==1 { a=fs_web_asm_import(a); }fs_web_asm_host(21,r[2],a);return null; }
@@ -53933,6 +54000,24 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta); let entries: EntriesArray = scope.entries;
             return fs_web_asm_host(5, entries[0], arguments);
         }
+        fn fs_web_asm_call_d_d(slot:i32,a:f64)->f64 {return 0.0;}
+        fn fs_web_asm_call_v_v(slot:i32) {}
+        fn fs_web_asm_call_r_r(slot:i32,a:anyref)->anyref {return null;}
+        fn fs_web_asm_exported_d_d(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            let value:anyref=first_argument_or_null(arguments);
+            if fs_is_small_integer(value) {return Number {value:fs_web_asm_call_d_d(scope.size,fs_small_integer_value(value) as f64)};}
+            if ref_test!(value,Number) {return Number {value:fs_web_asm_call_d_d(scope.size,(value as Number).value)};}
+            // Coercions re-enter the original function through the complete protocol.
+            let entries:EntriesArray=scope.entries;return call_function(entries[3],this,arguments,meta);
+        }
+        fn fs_web_asm_exported_v_v(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            fs_web_asm_call_v_v(scope.size);return null;
+        }
+        fn fs_web_asm_exported_r_r(scope:Scope,this:anyref,arguments:JSArgs,meta:anyref)->anyref {
+            return fs_web_asm_call_r_r(scope.size,first_argument_or_null(arguments));
+        }
+        fn fs_web_asm_call_ii_store(slot:i32,a:i32,b:i64) {}
+        fn fs_web_asm_call_d_store(slot:i32,a:i32,b:i64) {}
         fn fs_web_asm_call_ii_i(slot: i32, a: i32, b: i32) -> i32 { return 0; }
         fn fs_web_asm_exported_ii_i(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // Created only by fs_named_builtin with the non-constructor bit.
@@ -55187,6 +55272,15 @@ fn add_external_accessors(module: &mut WatModule) {
         function.locals = Default::default();
         function.locals_counters.clear();
     }
+    // Inline this rare callback into the existing resize body. A separate
+    // runtime export would charge every process for a service it never uses.
+    let body=module.get_function("ArrayBuffer_resize").unwrap().body.clone();
+    tarnik_ast::rewrite::rewrite(module,&body,&mut |_,instruction| {
+        if matches!(&instruction,W::Call(name) if name=="$fs_external_call_resize") {
+            Some(W::CallIndirect {table:EXTERNAL_TABLE.into(),signature:"$ExternalResize".into()})
+        }else{Some(instruction)}
+    });
+    module.retain_functions(|f|f.name!="fs_external_call_resize");
 }
 
 // The decimal conversion's table of powers of ten (scripts/generate_pow10_table.py)

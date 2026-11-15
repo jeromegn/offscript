@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--binary',required=True)
@@ -19,6 +20,8 @@ p.add_argument('--out',required=True)
 p.add_argument('--cpu',default='3')
 p.add_argument('--compiler',choices=['quick','full'],default='quick')
 p.add_argument('--runs',type=int,default=3)
+p.add_argument('--max-load',type=float)
+p.add_argument('--node-eager',action='store_true',help='Use the supplied Node binary with eager TurboFan compilation')
 a=p.parse_args()
 root=Path(a.out).resolve();root.mkdir(parents=True,exist_ok=True)
 binary=str(Path(a.binary).resolve())
@@ -50,30 +53,31 @@ def module(shape):
     return b'\0asm\1\0\0\0'+section(1,bytes([1,96,1,127,1,127]))+section(3,u(count)+bytes(count))+section(5,bytes([1,1,32,32]))+section(7,exports)+section(10,code),count,repeats
 
 record={'binary':binary,'sha256':hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),
-        'compiler':a.compiler,'cpu':a.cpu,'rows':[]}
+        'compiler':'node-eager'if a.node_eager else a.compiler,'cpu':a.cpu,'rows':[]}
 for shape in ['integer-many','memory-few']:
     wasm,count,repeats=module(shape)
     (root/(shape+'.wasm')).write_bytes(wasm)
     # Hex source is compact relative to a decimal array; the engine's decoder
     # runs before the timed compile region and preserves byte reproducibility.
     script=root/(shape+'.js')
-    script.write_text("const hex='"+wasm.hex()+"';const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));const start=performance.now();const module=new WebAssembly.Module(bytes);console.log('COMPILE',bytes.length,performance.now()-start);const run=new WebAssembly.Instance(module).exports.run;console.log('RESULT',run(17));\n")
+    script.write_text("const hex='"+wasm.hex()+"';const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));const start=performance.now();const compiled=new WebAssembly.Module(bytes);console.log('COMPILE',bytes.length,performance.now()-start);const run=new WebAssembly.Instance(compiled).exports.run;console.log('RESULT',run(17));\n")
     env=dict(os.environ,FERROSCRIPT_WASM_TRACE='1',FERROSCRIPT_WASM_COMPILER=a.compiler,
              FERROSCRIPT_CACHE_DIR=str(root/'cache'))
     for name in ['FERROSCRIPT_TIER_THRESHOLD','FERROSCRIPT_LAZY']:
         env.pop(name,None)
     for repeat in range(-1,a.runs):
+        while a.max_load is not None and os.getloadavg()[0]>a.max_load:time.sleep(5)
         result=subprocess.run(['systemd-run','--user','--scope','-q','-p','MemoryMax=24G',
-            '-p','MemorySwapMax=0','--','timeout','300','taskset','-c',a.cpu,binary,'run',str(script)],
+            '-p','MemorySwapMax=0','--','timeout','300','taskset','-c',a.cpu,binary,*(['--no-liftoff','--no-wasm-lazy-compilation']if a.node_eager else['run']),str(script)],
             env=env,capture_output=True,text=True,timeout=330)
         (root/f'{shape}-{repeat}.log').write_text(result.stdout+result.stderr)
         if result.returncode:raise RuntimeError(result.stderr)
         if repeat<0:continue
-        text=int(re.findall(r'WebAssembly compiled:.*text_bytes=(\d+)',result.stderr)[-1])
-        image=int(re.findall(r'WebAssembly layout:.*native_image=(\d+)',result.stderr)[-1])
+        text=None if a.node_eager else int(re.findall(r'WebAssembly compiled:.*text_bytes=(\d+)',result.stderr)[-1])
+        image=None if a.node_eager else int(re.findall(r'WebAssembly layout:.*native_image=(\d+)',result.stderr)[-1])
         elapsed=float(re.search(r'COMPILE\s+\d+\s+(\S+)',result.stdout)[1])
         row=dict(shape=shape,functions=count,repeats=repeats,wasm_bytes=len(wasm),
-                 text_bytes=text,native_image_bytes=image,text_per_mib=text*1048576/len(wasm),
-                 native_image_per_mib=image*1048576/len(wasm),compile_ms=elapsed,load=list(os.getloadavg()))
+                 text_bytes=text,native_image_bytes=image,text_per_mib=None if text is None else text*1048576/len(wasm),
+                 native_image_per_mib=None if image is None else image*1048576/len(wasm),compile_ms=elapsed,load=list(os.getloadavg()))
         record['rows'].append(row);print(json.dumps(row),flush=True)
         (root/'results.json').write_text(json.dumps(record,indent=2)+'\n')

@@ -4,19 +4,22 @@
 No suite source is copied outside target/. Counts distinguish assertion failures,
 setup/engine failures, pending cases and unavailable browser harness resources.
 """
-import argparse, ast, collections, concurrent.futures, json, os
+import argparse, ast, base64, collections, concurrent.futures, json, os
 from pathlib import Path
-import re, subprocess
+import re, subprocess, fnmatch
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--checkout',default='target/web-assembly-wpt')
 p.add_argument('--binary',default='target/test262/ferroscript')
 p.add_argument('--out',default='target/web-assembly-perf/wpt')
 p.add_argument('--jobs',type=int,default=2)
 p.add_argument('--node',action='store_true')
+p.add_argument('--match',default='*',help='Only matching relative paths (the full run is the default)')
 a=p.parse_args();checkout=Path(a.checkout).resolve();root=checkout/'wasm/jsapi';out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
 # Share our existing shim without importing its command-line runner.
 shim=next(ast.literal_eval(n.value) for n in ast.parse(Path('benchmarks/web-fetch/wpt.py').read_text()).body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='shim' for t in n.targets))
+shim+='\nfunction assert_in_array(value,array,message){assert_true(array.includes(value),message)}\nfunction assert_implements(value,message){assert_true(!!value,message)}\n'
 files=sorted([*root.rglob('*.any.js'),*(f for f in root.rglob('*.html') if 'resources' not in f.relative_to(root).parts)])
+files=[f for f in files if fnmatch.fnmatch(str(f.relative_to(root)),a.match)]
 def run(item):
  index,file=item;relative=file.relative_to(root);group=relative.parts[0] if len(relative.parts)>1 else '.'
  row={'file':str(relative),'directory':group,'passed':0,'failed':0,'pending':0}
@@ -25,11 +28,19 @@ def run(item):
  try:
   for name in re.findall(r'^// META: script=(.*)$',source,re.M):
    dependency=checkout/name.lstrip('/') if name.startswith('/') else file.parent/name
+   # WPT serves this legacy URL from its current WebIDL2 bundle.
+   if name=='/resources/WebIDLParser.js':dependency=checkout/'resources/webidl2/lib/webidl2.js'
    resources.append(dependency.read_text())
  except FileNotFoundError as e:
   row.update(unsupported_harness=str(e.filename));return row
- # ESM integration needs a browser module loader and a served WPT URL space.
- if group=='esm-integration':row['unsupported_harness']='served ESM fixtures';return row
+ if relative.name=='idlharness.any.js':
+  routes={}
+  for url in ['/interfaces/wasm-js-api.idl','/wasm/incrementer.wasm']:
+   data=(checkout/url.lstrip('/')).read_bytes();routes[url]='data:application/octet-stream;base64,'+base64.b64encode(data).decode()
+  resources.insert(0,'var GLOBAL={isWindow:()=>false,isWorker:()=>true,isShadowRealm:()=>false};const __wptNativeFetch=fetch;const __wptRoutes='+json.dumps(routes)+';globalThis.fetch=function(url){return __wptNativeFetch(__wptRoutes[url]||url)};')
+ # The current JS module loader has no Wasm binary/source-phase module records.
+ # Rewriting these imports to instantiate() would conceal the behavior tested.
+ if group=='esm-integration':row['unsupported_harness']='Wasm ESM/source-phase module records are not implemented';return row
  script=out/f'{index:03}.js';script.write_text(shim+'\n'+'\n'.join(resources)+'\n'+source+'\n__wptRegistrationDone=true;__wptFinish();console.log("HARNESS_REGISTERED");\n')
  binary=str(Path(a.binary).resolve());cmd=[binary,str(script)] if a.node else [binary,'run',str(script)]
  env=dict(os.environ,FERROSCRIPT_CACHE_DIR=str(out/'cache'),RAYON_NUM_THREADS='2')

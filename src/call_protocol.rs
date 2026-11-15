@@ -931,6 +931,80 @@ const DIRECT_CALLEE: &str = "$fs_direct_callee";
 const DIRECT_RESULT: &str = "$fs_direct_result";
 const DIRECT_NUMBER: &str = "$fs_direct_number";
 
+// Feedback retains only an integer marker, never a JS/GC root or a worker-side
+// function pointer. Its three low bits identify the typed adapter; the remaining
+// bits encode its Store-local table slot. A persisted unit guards that exact
+// marker and the realm, and reads the *live* closure's author-function slot.
+// A different signature, rebound function, proxy, coercion or metadata uses the
+// original scalar frontend. No source text or JS property can forge the marker.
+fn wasm_direct_call(
+    arguments: &[&[W]],
+    original: &[&[W]],
+    target: &crate::call_feedback::Target,
+    call: &str,
+    instruction: &W,
+) -> Option<Vec<W>> {
+    let raw = target.body.strip_prefix("fs_wasm_source_")?.parse::<u32>().ok()?;
+    if call != crate::numeric_returns::CALL || !crate::call_feedback::wasm_source(raw) {
+        return None;
+    }
+    let kind = raw & 7;
+    let arity = if kind == 0 { 2 } else { 1 };
+    if arguments.len() != 8 || arguments[6] != [W::i32_const(arity)]
+        || arguments[7] != [W::ref_null_any()]
+        || !matches!(arguments[0], [W::LocalGet(_)])
+        || !arguments[1..].iter().all(|a| duplicable(a)) {
+        return None;
+    }
+    // Reuse a scalar numeric local or an immutable, compiler-owned number pool
+    // constant. Taking the fast arm must not repeat coercions or allocate boxes.
+    let number = |arg: &[W]| match arg {
+        [W::LocalGet(n), W::Call(f)] if f == "$fs_box_number" => Some(format!("local.get {n}")),
+        [W::GlobalGet(n)] => n.strip_prefix("$fs_constant_number_")
+            .and_then(|n| u64::from_str_radix(n, 16).ok()).map(|bits| {
+                let v = f64::from_bits(bits);
+                let text = if v.is_nan() { "nan".to_owned() }
+                    else if v == f64::INFINITY { "inf".to_owned() }
+                    else if v == f64::NEG_INFINITY { "-inf".to_owned() }
+                    else { v.to_string() };
+                format!("f64.const {text}")
+            }),
+        _ => None,
+    };
+    let a = number(arguments[2])?;
+    // Each numeric marker names an ExternalStore-compatible Core entry; its
+    // adjacent scalar-return entry is for this unit's unboxed direct call.
+    let bridge = 0u32.wrapping_sub(raw & !7) >> 3;
+    let invoke = if kind == 0 {
+        let b = number(arguments[3])?;
+        format!("{a} call $fs_number_int32 {b} call $fs_number_int32 i32.const {bridge}
+            call_indirect $fs_external_table (type $fs_web_wasm_iii_i_type) f64.convert_i32_s")
+    } else {
+        format!("{a} i32.const {bridge} call_indirect $fs_external_table (type $fs_web_wasm_id_d_type)")
+    };
+    let mut fallback: Vec<W> = original.iter().flat_map(|v| v.iter().cloned()).collect();
+    fallback.extend([instruction.clone(), W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER)]);
+    let mut path = arguments[0].to_vec();
+    path.push(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.tee $fs_direct_wasm_value ref.test (ref $Function) if (result i32)
+          local.get $fs_direct_wasm_value ref.cast (ref $Function) local.tee {DIRECT_CALLEE}
+          struct.get $Function $source i32.const {} i32.eq
+          local.get {DIRECT_CALLEE} ref.as_non_null struct.get $Function $strict
+          global.get $fs_realm_tag i32.xor i32.const -256 i32.and i32.eqz i32.and
+          local.get {DIRECT_CALLEE} ref.as_non_null struct.get $Function $strict
+          i32.const 16 i32.and i32.eqz i32.and
+        else i32.const 0 end", raw as i32))));
+    let fast = vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "call $fs_call_enter local.set $fs_direct_wasm_frame
+         local.get {DIRECT_CALLEE} ref.as_non_null struct.get $Function $scope struct.get $Scope $size
+         {invoke} local.set {DIRECT_NUMBER}
+         local.get $fs_direct_wasm_frame call $fs_call_leave
+         ref.null any local.set {DIRECT_RESULT}")))];
+    path.push(W::r#if(fast, Some(fallback)));
+    path.extend([W::local_get(DIRECT_NUMBER), W::local_get(DIRECT_RESULT)]);
+    Some(path)
+}
+
 /// Call a marked function directly where the callee is read through a name
 /// that only one marked function has (a function declaration, mostly): the
 /// call checks the value it read (`fs_direct_target`: the code index of that
@@ -959,6 +1033,12 @@ fn direct_calls(
         || !(unit_helpers || module.get_function("fs_direct_target").is_some())
     {
         return 0;
+    }
+    if feedback.is_some_and(|f|f.values().flat_map(|s|s.values()).any(|t|t.body.starts_with("fs_wasm_source_"))) && module.get_type_by_name("$fs_web_wasm_iii_i_type").is_none() {
+        module.add_type("$fs_web_wasm_iii_i_type",tarnik_ast::WasmType::Func {name:None,signature:Box::new(tarnik_ast::Signature {params:vec![(None,tarnik_ast::WasmType::I32);3],result:Some(tarnik_ast::WasmType::I32)})});
+    }
+    if feedback.is_some_and(|f|f.values().flat_map(|s|s.values()).any(|t|t.body.starts_with("fs_wasm_source_"))) && module.get_type_by_name("$fs_web_wasm_id_d_type").is_none() {
+        module.add_type("$fs_web_wasm_id_d_type",tarnik_ast::WasmType::Func {name:None,signature:Box::new(tarnik_ast::Signature {params:vec![(None,tarnik_ast::WasmType::I32),(None,tarnik_ast::WasmType::F64)],result:Some(tarnik_ast::WasmType::F64)})});
     }
     let targets = direct_targets(module, entries, base, marks);
     let construct_targets: BTreeSet<&str> = feedback.into_iter().flat_map(|table| table.values()).flat_map(|sites| sites.values())
@@ -1025,7 +1105,7 @@ fn direct_calls(
     let mut observed_sites = 0;
     let mut static_sites = 0;
     let supplied = feedback.map_or(0, |table| table.values().map(BTreeMap::len).sum::<usize>());
-    let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(&name.body)).count());
+    let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_")).count());
     let mut plain_split = false;
     let mut local_guards = BTreeSet::new();
     for name in names {
@@ -1078,7 +1158,7 @@ fn direct_calls(
                     let observed = observed_target.and_then(|target| feedback_targets.get(&target.body))
                         .filter(|(code, _)| *code < 0 || marks.contains_key(code) || construct && crate::call_feedback::constructs());
                     if observed.is_some() { observed_sites += 1; }
-                    if observed.is_none() && callees.is_empty() { return Some(instruction); }
+                    if observed.is_none() && callees.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) { return Some(instruction); }
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
@@ -1096,6 +1176,16 @@ fn direct_calls(
                     };
                     let arguments: Vec<&[W]> = original.iter().copied().chain(padding.iter().map(Vec::as_slice)).collect();
                     if construct && arguments.last().is_none_or(|meta| *meta == [W::ref_null_any()]) { return Some(instruction); }
+                    if let Some(path) = observed_target.and_then(|target| {
+                        wasm_direct_call(&arguments, &original, target, call, &instruction)
+                    }) {
+                        rewriter.replace_tail(original.iter().map(|v| v.len()).sum(), path);
+                        sites += 1;
+                        observed_sites += 1;
+                        speculative += 1;
+                        return None;
+                    }
+
                     let hinted = match arguments.as_slice() {
                         [func, this, rest @ ..]
                             if duplicable(this)
@@ -1274,6 +1364,8 @@ fn direct_calls(
             function.add_local_exact(DIRECT_CALLEE, tarnik_ast::WasmType::ref_null("$Function"));
             function.add_local_exact(DIRECT_RESULT, tarnik_ast::WasmType::Anyref);
             function.add_local_exact(DIRECT_NUMBER, tarnik_ast::WasmType::F64);
+            function.add_local_exact("$fs_direct_wasm_frame",tarnik_ast::WasmType::I32);
+            function.add_local_exact("$fs_direct_wasm_value",tarnik_ast::WasmType::Anyref);
             if construct_state {
                 use tarnik_ast::WasmType as T;
                 for (local, ty) in [("$fs_construct_budget",T::I32),("$fs_construct_function",T::ref_null("$Function")),

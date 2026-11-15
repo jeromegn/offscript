@@ -361,3 +361,35 @@ optimizer's work (performance lane), not element access.
 - Each check of a GC reference type in Wasmtime costs about ten instructions
   (null, i31 and header tests); the DSL's `ref_test!` followed by `as` checks
   twice.
+
+## Resizable WebAssembly memory views
+
+The original public ExternalMemory embedding constructor above still creates
+fixed buffers. The engine-owned WebAssembly service also creates resizable
+unshared views. ExternalBytes.length is now mutable; `base` remains the first
+of the same eight accessor slots. Its third word is 8 for a fixed buffer, and
+the separate resize callback's table slot for a resizable buffer. The latter is
+interpreted only when ArrayBufferRecord.resizable is true. The load/store/copy
+ABI and existing embedder buffers are unchanged.
+
+The service reuses one accessor instance/block per memory and lazily adds at
+most one `(i32 new_byte_length) -> i32` resize slot. Trusted Wasm performs
+memory.grow; -1 means ordinary refusal, while interruption stays a host error.
+Resize accepts only nonshrinking whole pages within the declared maximum and
+normal store quotas. A RAB requires a declared maximum below 2 GiB, matching the
+current signed-i32 ArrayBuffer representation. It is non-transferable.
+
+Memory.grow updates an exposed RAB's length in place, including tracking
+views. Fixed views detach and are replaced, including on grow(0). Explicit
+fixed/resizable switches create and root a replacement before detaching the
+old view. A Memory wrapper's traced buffer cache checks detachment; every
+Wasm-to-JS boundary synchronizes growth before a callback can read it. The
+ordinary no-growth export path still checks only the dirty flag. Neither
+cached getters nor element access add host-owned JS roots per operation.
+
+These memory-specific ArrayBuffer resize/length cases are retained only when
+the WebAssembly registry row is selected. Build-time markers are removed from
+the generated bodies before emission; they add no runtime function or type.
+The original fixed-storage element fast paths remain fixed-only; RAB tracking
+uses the general bounds/length path. See the final measurement table in
+[web-assembly.md](web-assembly.md) for equivalent ordinary/external loops.

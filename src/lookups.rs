@@ -586,7 +586,7 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
     let mut local_string_methods = false;
     let native_lengths = crate::native_ops::enabled("LENGTH");
     let native_strings = crate::native_ops::enabled("STRING");
-    let (mut local_entry, mut local_store, mut local_split) = (false, false, false);
+    let (mut local_entry, mut local_store, mut local_split, mut local_method) = (false, false, false, false);
     for function in module.functions_mut() {
         let function_lengths = local_loop_lengths(&mut function.body.borrow_mut(), false);
         lengths |= function_lengths;
@@ -612,13 +612,15 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
             total += reads + stores;
         }
         if small && local_reads {
-            let (reads, stores, split) = local_site_calls(&mut function.body.borrow_mut(), local_splits);
+            let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits);
             local_entry |= reads;
             local_store |= stores;
             local_split |= split;
+            local_method |= methods;
         }
     }
-    if local_entry { module.add_function(local_read_entry()); }
+    if local_entry { module.add_function(local_read_entry(false)); }
+    if local_method { module.add_function(local_read_entry(true)); }
     if local_split { module.add_function(local_split_entry()); }
     if local_store { module.add_function(local_store_entry()); }
     if lengths { local_length_helpers(module); }
@@ -756,18 +758,23 @@ fn length_typed_entry(name: &str, split: bool) -> tarnik_ast::WatFunction {
 
 
 const LOCAL_READ: &str = "$fs_unit_read_at";
+const LOCAL_METHOD: &str = "$fs_unit_method_at";
 
 /// Calls of the runtime's read and store entries in `list` call the unit's
 /// own (`local_read_entry`, `local_store_entry`) instead, and with
 /// `splits`, its split reads (`local_split_entry`; `o.length` sites call
 /// their own entry, LENGTH_SPLIT_AT). Whether any did, per entry.
-fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (bool, bool, bool) {
-    let (mut reads, mut stores, mut split) = (false, false, false);
+fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (bool, bool, bool, bool) {
+    let (mut reads, mut stores, mut split, mut methods) = (false, false, false, false);
     for instruction in list.iter_mut() {
         match instruction {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
                 *instruction = W::call(LOCAL_READ);
                 reads = true;
+            }
+            W::Call(callee) if callee == "$fs_read_method_at" => {
+                *instruction = W::call(LOCAL_METHOD);
+                methods = true;
             }
             W::Call(callee) if callee == "$set_property_value_at" => {
                 *instruction = W::call(LOCAL_STORE);
@@ -781,14 +788,15 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (b
             // already failed the local entry's test.
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             _ => crate::late_cleanup::for_each_list(instruction, |nested| {
-                let (r, s, p) = local_site_calls(nested, splits);
+                let (r, s, p, m) = local_site_calls(nested, splits);
                 reads |= r;
                 stores |= s;
                 split |= p;
+                methods |= m;
             }),
         }
     }
-    (reads, stores, split)
+    (reads, stores, split, methods)
 }
 
 const LOCAL_STORE: &str = "$fs_unit_store_at";
@@ -844,8 +852,9 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
 /// raw text: `flat_body` joins its lines. Small enough (under Wasmtime's 250-byte callee
 /// ceiling) to be inlined into the unit's small functions, where a call of
 /// the imported entry costs about 45 instructions per hit.
-fn local_read_entry() -> tarnik_ast::WatFunction {
-    let mut f = tarnik_ast::WatFunction::new(LOCAL_READ.trim_start_matches('$'));
+fn local_read_entry(method: bool) -> tarnik_ast::WatFunction {
+    let name = if method {LOCAL_METHOD}else{LOCAL_READ};
+    let mut f = tarnik_ast::WatFunction::new(name.trim_start_matches('$'));
     f.add_param("$target", &WasmType::Anyref);
     f.add_param("$name", &WasmType::I32);
     f.add_param("$site", &WasmType::I32);
@@ -876,7 +885,7 @@ fn local_read_entry() -> tarnik_ast::WatFunction {
            local.get $site i32.load offset=28 array.get $PropertyValuesArray return)",
     )));
     // As tree instructions: import selection sees the call.
-    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call("$fs_read_named_property_at")] {
+    for instruction in [W::local_get("$target"), W::local_get("$name"), W::local_get("$site"), W::return_call(if method {"$fs_read_method_at"}else{"$fs_read_named_property_at"})] {
         f.add_instruction(instruction);
     }
     f
