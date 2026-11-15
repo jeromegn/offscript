@@ -308,7 +308,8 @@
     "Copy-on-write file ranges in linear memories: Memory::ferroscript_map_file_private maps a page-aligned file range MAP_PRIVATE|MAP_FIXED over an accessible, page-aligned range of a non-shared, non-pooled mmap linear memory (Ok(Err(reason)) to fall back); ranges live in a lock-free registry (vm/sys/unix/ferroscript_file_map.rs) dropped before the memory unmaps; Linux registers SIGBUS, and a fault inside a registered range (the file was truncated) maps a zero page over the faulting page, retries the access and marks the range damaged (Memory::ferroscript_file_map_damaged, ferroscript_file_map_faults); discard_unused_pages skips memories with mapped ranges and ferroscript_file_mapped lets embedders avoid MADV_DONTNEED there. docs/startup-faults.md",
     "GC-heap transparent huge pages are opt-in (FERROSCRIPT_GC_HUGEPAGES=1): with no free 2 MiB blocks, defrag=madvise made every advised fault stall in direct compaction, usually falling back to 4 KiB pages. docs/startup-faults.md",
     "WebAssembly landing: actual author memory/table quotas, retained-instance accounting, growth dirty signal, and traced exception-wrapper identity; serialized ABI version 4/5. See docs/web-assembly.md.",
-    "Quick compiler declares its existing no-inlining policy to the compiler, preserving every ABI tunable."
+    "Quick compiler declares its existing no-inlining policy to the compiler, preserving every ABI tunable.",
+    "Expose the defining core Instance of a Store-owned Func for a cold private callback-entry lookup; verify Store identity and VMContext magic, return None for host/component contexts. No per-call rooting or new registry."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -362,7 +363,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "78655933e3ecae01faa2ba32c9af46e949a02283abc113049ee37d32383afc1d",
+  "patch_sha256": "22763e32f047aa1c99a19e71a2fef6e9cd130e04467b73a5e3fefd2de12db869",
   "patched_sha256": {
     "Cargo.toml": "be64dec9a4f9ca7bbe1089d6fda146f862b6168747ee087bf47ddf65165ad864",
     "src/compile/code_builder.rs": "560fb9cb8192466d5f9446b5dceab6379c2216ba650812daeff627d4b3cb4990",
@@ -379,7 +380,7 @@
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
     "src/runtime/ferroscript.rs": "156987a760e215867fd8479c09ecfafb11a264859616a95629c8c606b9e6a871",
     "src/runtime/ferroscript_quota.rs": "63f72a89ac6869af7a41996b7a9d2c934e897fd0a93b5935dc0ff46c5be6b72c",
-    "src/runtime/func.rs": "4afb929a44837ac3285bbc8f1df2c3c8187e3dfa2b0a9aea49602584c0d73f0a",
+    "src/runtime/func.rs": "a2144e57ac234578f8a7808dd0f34ab4bd884d77acff2486ec3ebcc143a80cac",
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
     "src/runtime/instance.rs": "0b32ba7a568b8a721c20c57c0be9901efb76a79a7c1cda175a120135ad1098b7",

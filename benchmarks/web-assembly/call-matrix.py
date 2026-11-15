@@ -4,8 +4,8 @@ Inputs, logs and perf counters remain in target/. Builds are separate.
 """
 import argparse,json,os,statistics,struct,subprocess,time,hashlib
 from pathlib import Path
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--binary',required=True);p.add_argument('--out',required=True);p.add_argument('--modes',default='native,2,inf');p.add_argument('--kinds',default='i32,f64,void,externref');p.add_argument('--runs',type=int,default=3);p.add_argument('--cpu',default='3');p.add_argument('--max-load',type=float,default=5);p.add_argument('--node-no-inline',action='store_true',help='Disable Node JS-to-Wasm wrapper/body inlining for a boundary control');p.add_argument('--identity-control',action='store_true',help='Use an ordinary JS identity function; select only externref');a=p.parse_args();out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True);binary=str(Path(a.binary).resolve());node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
-(out/'conditions.json').write_text(json.dumps(dict(binary=binary,binary_sha256=hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),node=node,node_sha256=hashlib.file_digest(open(node,'rb'),'sha256').hexdigest(),cpu=a.cpu,modes=a.modes,kinds=a.kinds,runs=a.runs,max_load=a.max_load,node_no_inline=a.node_no_inline,identity_control=a.identity_control),indent=2)+'\n')
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--tiered-iterations',type=int,default=100000000,help='Amortize JIT warm-up subtraction noise');p.add_argument('--instructions-only',action='store_true',help='Discard timing on a busy host');p.add_argument('--binary',required=True);p.add_argument('--out',required=True);p.add_argument('--modes',default='native,2,inf');p.add_argument('--kinds',default='i32,f64,void,externref');p.add_argument('--runs',type=int,default=3);p.add_argument('--cpu',default='3');p.add_argument('--max-load',type=float,default=5);p.add_argument('--node-no-inline',action='store_true',help='Disable Node JS-to-Wasm wrapper/body inlining for a boundary control');p.add_argument('--identity-control',action='store_true',help='Use an ordinary JS identity function; select only externref');a=p.parse_args();out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True);binary=str(Path(a.binary).resolve());node='/nix/store/zvj0hl7rhh0ccr5vkcg3ijs3xm3sgyac-nodejs-24.16.0/bin/node'
+(out/'conditions.json').write_text(json.dumps(dict(binary=binary,binary_sha256=hashlib.file_digest(open(binary,'rb'),'sha256').hexdigest(),node=node,node_sha256=hashlib.file_digest(open(node,'rb'),'sha256').hexdigest(),cpu=a.cpu,modes=a.modes,kinds=a.kinds,runs=a.runs,max_load=a.max_load,tiered_iterations=a.tiered_iterations,node_no_inline=a.node_no_inline,identity_control=a.identity_control,instructions_only=a.instructions_only),indent=2)+'\n')
 def u(n):
  r=[]
  while True:
@@ -31,7 +31,7 @@ for mode in a.modes.split(','):
   for engine,exe in [('ferro',binary),('node',node)]:
    # Node's long window makes optimizing-worker/GC/startup subtraction noise
    # negligible, including beside the deliberately slower interpreter control.
-   count=50000000 if engine=='node'else(200000 if mode=='inf'else 2000000)
+   count=50000000 if engine=='node'else(200000 if mode=='inf'else a.tiered_iterations if mode=='2'else 2000000)
    warm=10000 if engine=='node'else(2 if mode=='inf'else 1000)
    files={}
    for n in [0,count]:
@@ -52,10 +52,10 @@ for mode in a.modes.split(','):
      if r.returncode or not r.stdout.startswith('RESULT '):raise RuntimeError((stem,r.returncode,r.stdout,r.stderr))
      counter=next(int(line.split(',')[0])for line in perf.read_text().splitlines()if ',instructions:u,'in line)
      values[n]=(counter,float(r.stdout.strip().split()[-1]))
-    row=dict(mode=mode,kind=kind,engine=engine,repeat=repeat,iterations=count,warmup_calls=warm*1000,instructions=(values[count][0]-values[0][0])/count,ns=values[count][1]*1e6/count,load=loads);rows.append(row);print(json.dumps(row),flush=True);(out/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
+    row=dict(mode=mode,kind=kind,engine=engine,repeat=repeat,iterations=count,warmup_calls=warm*1000,instructions=(values[count][0]-values[0][0])/count,ns=None if a.instructions_only else values[count][1]*1e6/count,load=loads);rows.append(row);print(json.dumps(row),flush=True);(out/'results.json').write_text(json.dumps(rows,indent=2)+'\n')
 summary=[]
 for mode in a.modes.split(','):
  for kind in a.kinds.split(','):
   for engine in ['ferro','node']:
-   r=[x for x in rows if (x['mode'],x['kind'],x['engine'])==(mode,kind,engine)];summary.append(dict(mode=mode,kind=kind,engine=engine,instructions=statistics.median(x['instructions']for x in r),ns=statistics.median(x['ns']for x in r)))
+   r=[x for x in rows if (x['mode'],x['kind'],x['engine'])==(mode,kind,engine)];summary.append(dict(mode=mode,kind=kind,engine=engine,instructions=statistics.median(x['instructions']for x in r),ns=None if a.instructions_only else statistics.median(x['ns']for x in r)))
 (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n');print(json.dumps(summary,indent=2))

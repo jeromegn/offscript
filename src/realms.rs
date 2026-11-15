@@ -39,6 +39,10 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_web_form_brand",
     "$fs_web_fetch_brand",
     "$fs_web_asm_function_brand",
+    "$fs_web_asm_brand",
+    "$fs_web_asm_function_cache",
+    "$fs_web_asm_object_cache",
+    "$fs_web_asm_clone_brand",
     "$fs_web_fetch_watch_brand",
     "$fs_web_fetch_watch_map",
     "$fs_web_fetch_watch_serial",
@@ -384,10 +388,10 @@ fn single_realm(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Per-realm globals that unit code writes: the Test262 hook's capture of
-/// `Test262Error.prototype` (src/conformance.rs). A test keeps units' writes
-/// to per-realm globals within this list.
-const UNIT_WRITTEN: &[&str] = &["$fs_test_test262_error_prototype"];
+/// Per-realm globals that unit code writes: the conformance hook and the
+/// native WebAssembly facade's lazily allocated intrinsic bank. A test keeps
+/// units' writes to per-realm globals within this list.
+const UNIT_WRITTEN: &[&str] = &["$fs_test_test262_error_prototype", "$fs_web_asm_realm_state"];
 
 /// The per-realm globals that code other than realm creation writes. A
 /// global written only by functions that run only while a realm is created

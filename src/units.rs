@@ -1132,7 +1132,7 @@ fn describe(
                 .filter(|name| !name.starts_with("$fs_constant_number_")
                     && !name.starts_with("$fs_constant_string_")
                     && !name.starts_with("$fs_new_site_module_")
-                    && (cfg!(test) || !name.starts_with("$fs_web_") && !name.starts_with("$fs_codec_")))
+                    && (cfg!(test) || name.as_str()=="$fs_web_asm_realm_state" || !name.starts_with("$fs_web_") && !name.starts_with("$fs_codec_")))
                 .map(|name| (format!("global/{}", &name[1..]), "global", name.clone())),
         )
         .chain(
@@ -1583,6 +1583,10 @@ fn unit_passes(
     if options.optimize_bindings && crate::binding_report::enabled() {
         crate::binding_report::report(&mut module, &translator.translated_functions, true);
     }
+    if options.optimize_numbers && options.optimize_call_arguments && options.optimize_function_tables
+        && translator.web_features!=u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0 {
+        crate::wasm_import_entries::prepare(&mut module,&translator.translated_functions,options.optimize_additions,Some(arities))?;
+    }
     let mut site_functions = translator.translated_functions.clone();
     if options.optimize_numbers {
         let (stats, typed) = time("numeric locals", || {
@@ -1605,6 +1609,7 @@ fn unit_passes(
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
         time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
     }
+
     time("function local pipeline", || crate::function_pipeline::run(
         &mut module, options.optimize_empty_arguments, options.optimize_bindings))?;
     if options.optimize_constants {
@@ -1653,6 +1658,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         let context = runtime.call_context();
         time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors, native_wasm))?;
     }
+    crate::wasm_import_entries::scalar_bridges(module);
     Ok(())
 }
 
@@ -3106,7 +3112,7 @@ fn print_unit<'m>(
     };
     let namespace = manifest.namespace();
     let native_extension=module.get_function("fs_web_asm_bits").is_some_and(|f| !f.body.borrow().is_empty());
-    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| native_extension && (
+    let native_exports:Vec<_>=module.exports.iter().filter(|(name,_,_)| name.starts_with(crate::wasm_import_entries::PREFIX) || native_extension && (
         name.starts_with("func/fs_web_asm_") || name.starts_with("global/fs_web_asm_") || name.starts_with("tag/fs_web_asm_") || name=="tag/JSException"
         || matches!(name.as_str(),"func/fs_external_buffer"|"func/fs_external_detach"|"table/fs_external_table"))).collect();
     let runtime_types: HashMap<&str, &str> = manifest
@@ -3368,9 +3374,9 @@ fn print_unit<'m>(
     let mut exports = String::new();
     if native_extension {
         exports.push_str("(export \"memory\" (memory $memory))\n");
-        for (name,kind,target) in &native_exports {
-            let _=writeln!(exports,"(export \"{name}\" ({kind} {target}))");
-        }
+    }
+    for (name,kind,target) in &native_exports {
+        let _=writeln!(exports,"(export \"{name}\" ({kind} {target}))");
     }
     match variant {
         Some(variant) => {
@@ -4479,7 +4485,7 @@ fn compile_dynamic_unit(
         time("lower", || {
             if web_assembly_extension {
                 let init=translator.function_stack.last_mut().context("extension entry")?;
-                init.add_instructions(vec![W::call("$fs_web_asm_ensure"),W::global_get("$fs_web_asm_namespace"),W::global_set(COMPLETION)]);
+                init.add_instructions(vec![W::call("$fs_web_asm_ensure"),W::i32_const(0),W::call("$fs_web_asm_realm_get"),W::global_set(COMPLETION)]);
                 Ok(())
             }
             else if let Some(emit) = native_module { emit(&mut translator) }
@@ -4889,6 +4895,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
         module.data_offset = start;
     }
+    // A hint only: use the original program's source, not the isolated body.
+    // There are no new entries for ordinary programs that never name Wasm.
+    translator.web_features=if program.scripts.iter().any(|s|s.text.contains("WebAssembly")) {crate::web_platform::bit(crate::web_platform::Group::Wasm)} else {0};
     translator.direct_eval = true;
     translator.oxc_eager_metadata = Some(crate::oxc_native::eager_metadata);
     let mut installs = Vec::with_capacity(ids.len());

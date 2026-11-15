@@ -797,6 +797,7 @@ mod web_platform;
 mod web_fetch;
 mod web_compression;
 mod web_assembly;
+mod wasm_import_entries;
 mod web_global;
 mod web_crypto;
 

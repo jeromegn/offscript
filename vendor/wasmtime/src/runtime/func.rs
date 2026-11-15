@@ -1214,6 +1214,23 @@ impl Func {
         self.unsafe_func_ref.as_non_null()
     }
 
+    /// Ferroscript: find the defining core instance for a store-owned function.
+    /// Host/component contexts have no core exports and return None. This cold
+    /// lookup does not execute code, enter a second store or retain a new root.
+    pub fn ferroscript_defining_instance(&self, mut store: impl AsContextMut) -> Option<Instance> {
+        let store=store.as_context_mut().0;
+        // vm_func_ref verifies store ownership before any pointer is read.
+        let reference=unsafe {self.vm_func_ref(store).as_ref()};
+        let context=reference.vmctx.as_non_null();
+        // SAFETY: a live VMFuncRef owns its opaque context. Only a checked core
+        // VMCONTEXT_MAGIC permits the Instance back-pointer conversion.
+        let id=unsafe {
+            if context.as_ref().magic!=wasmtime_environ::VMCONTEXT_MAGIC {return None;}
+            vm::Instance::from_vmctx(context.cast()).as_ref().id()
+        };
+        Some(Instance::from_wasmtime(id,store))
+    }
+
     pub(crate) fn vmimport(&self, store: &StoreOpaque) -> VMFunctionImport {
         // Safety: it should be fine to dereference the funcref pointer while we
         // borrow the store.

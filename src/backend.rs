@@ -780,6 +780,11 @@ fn finish_partition(
         let probe = matches!(partition, Partition::Whole);
         crate::binding_report::report(&mut module, &translator.translated_functions, probe);
     }
+    if options.optimize_numbers && options.optimize_call_arguments && options.optimize_function_tables
+        && translator.web_features!=u64::MAX && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Wasm)!=0 {
+        let names=translator.program_functions.map(|start|translator.translated_functions[start..].to_vec()).unwrap_or_default();
+        crate::wasm_import_entries::prepare(&mut module,&names,options.optimize_additions,None)?;
+    }
     let numbering = crate::timings::phase("numeric locals");
     let (number_stats, typed_entries) = options
         .optimize_numbers
@@ -796,6 +801,7 @@ fn finish_partition(
         .transpose()?
         .unzip();
     drop(numbering);
+
     let numeric_stats = time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
     let late = crate::timings::phase("late passes");
     let constant_stats = options
@@ -924,6 +930,7 @@ fn finish_partition(
             })
         })
         .transpose()?;
+    crate::wasm_import_entries::scalar_bridges(&mut module);
     let typed_call_stats = (call_argument_stats.is_some()
         && matches!(partition, Partition::Whole))
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))

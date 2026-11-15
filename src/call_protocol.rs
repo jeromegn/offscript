@@ -2002,7 +2002,10 @@ pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStat
 /// Exports the host calls to run guest code; the engines' exports, memory
 /// management and settings are not.
 fn host_entry(name: &str) -> bool {
-    !(name.starts_with("fs-") || name.contains(':') && !name.starts_with("wasi:") && !name.starts_with("repl:")
+    // These private callback entries have their own call-budget landing pad
+    // and may return an unboxed number/reference pair. They are reached only
+    // through the trusted author-Wasm adapter, never a host JS entry point.
+    !(name.starts_with(crate::wasm_import_entries::PREFIX) || name.starts_with("fs-") || name.contains(':') && !name.starts_with("wasi:") && !name.starts_with("repl:")
         || matches!(name, "cabi_realloc" | "canonical_abi_free" | "ferroscript.max_call_depth" | "ferroscript.microtask_budget" | "code_constructor"))
 }
 
@@ -2036,9 +2039,10 @@ fn restore_in_handlers(list: &[W]) {
 /// An entry point's body inside a handler for the guest's exception tags,
 /// which `restore_in_handlers` completes; the exception goes on to the host.
 fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
-    let result = function.results.first().cloned();
+    let results = function.results.clone();
     let mut body = function.body.borrow().clone();
-    if let Some(ty) = &result {
+    let slot = |i| if i == 0 {"$fs_entry_result".to_owned()} else {format!("$fs_entry_result{i}")};
+    for (i, ty) in results.iter().enumerate().rev() {
         // Native facade entries return non-null GC arrays/exceptions. An EH
         // join does not preserve definite initialization of a non-defaultable
         // local, even when each handler rethrows. Default the private spill
@@ -2046,8 +2050,8 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
         let ty=if function.name.starts_with("fs_web_asm_") {
             match ty {tarnik_ast::WasmType::Ref(name,tarnik_ast::Nullable::False)=>tarnik_ast::WasmType::Ref(name.clone(),tarnik_ast::Nullable::True),ty=>ty.clone()}
         } else {ty.clone()};
-        function.add_local_exact("$fs_entry_result", ty);
-        body.push(W::local_set("$fs_entry_result"));
+        function.add_local_exact(slot(i), ty);
+        body.push(W::local_set(slot(i)));
     }
     function.add_local_exact("$fs_entry_exception", tarnik_ast::WasmType::Anyref);
     let rethrow = |tag: &str| {
@@ -2065,9 +2069,9 @@ fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
         ],
         None,
     )];
-    if result.is_some() {
-        wrapped.push(W::local_get("$fs_entry_result"));
-        if function.name.starts_with("fs_web_asm_")&&matches!(result,Some(tarnik_ast::WasmType::Ref(_,tarnik_ast::Nullable::False))) {wrapped.push(W::RefAsNonNull);}
+    for (i, ty) in results.iter().enumerate() {
+        wrapped.push(W::local_get(slot(i)));
+        if function.name.starts_with("fs_web_asm_")&&matches!(ty,tarnik_ast::WasmType::Ref(_,tarnik_ast::Nullable::False)) {wrapped.push(W::RefAsNonNull);}
     }
     function.set_body(wrapped);
 }

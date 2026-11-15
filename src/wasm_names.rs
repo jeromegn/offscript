@@ -83,6 +83,9 @@ fn prune_selected_names(mut module: Vec<u8>, runtime: bool) -> Result<Vec<u8>> {
 /// the continuations of an await (`fc-f-1-2`).
 pub(crate) fn derived_base(name: &str) -> Option<&str> {
     let name = name.strip_prefix("fs_scalar_body_").unwrap_or(name);
+    // Only the copied source body is a JS frame. Its budget/strictness
+    // wrapper remains internal, avoiding a duplicate frame if not inlined.
+    let name = name.strip_suffix("_wasm_numbers_body").unwrap_or(name);
     if let Some(rest) = name.strip_prefix("fs_async_") {
         // `f-1` then `_b<digits>` or `_settle`.
         let cut = rest.rfind("_settle").filter(|&at| at + 7 == rest.len()).or_else(|| {

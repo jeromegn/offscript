@@ -46,6 +46,7 @@ fn configure_inner(
     extension: bool,
 ) -> anyhow::Result<()> {
     use tarnik_ast::{Signature, WasmType as T, WatInstruction as W};
+    let mut namespace_loader = None;
     // Shared runtimes keep one private, generic lazy-property entry. Class
     // kernels and their types live in the native unit, linked on first use.
     if !extension && v.is_none() && m.globals.contains_key("$fs_web_lazy_configured") {
@@ -158,7 +159,7 @@ fn configure_inner(
                     0
                 };
             let mut configuration = bits.to_le_bytes().to_vec();
-            configuration.extend_from_slice(&0u32.to_le_bytes());
+            configuration.extend_from_slice(&u32::MAX.to_le_bytes());
             let (at, _) = m.add_data(configuration);
             crate::engines::request_loader(m);
             let (type_error, _) = m.add_data(
@@ -184,7 +185,7 @@ fn configure_inner(
             };
             vec![
                 W::Identifier(crate::allocator::flat_body(&format!(
-                    "i32.const {} ref.func $fs_web_asm_fetch_core i32.const 1 table.grow $fs_external_table i32.store",
+                    "i32.const {0} i32.load i32.const -1 i32.eq if i32.const {0} ref.func $fs_web_asm_fetch_core i32.const 1 table.grow $fs_external_table i32.store end",
                     at + 8
                 ))),
                 W::I32Const(-(at as i32)),
@@ -216,6 +217,7 @@ fn configure_inner(
                 W::global_get("$fs_web_asm_namespace"),
             ]
         };
+        namespace_loader = Some(value.clone());
         let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
         if !f.body.borrow().is_empty() {
             f.add_local_exact("$slot", T::I32);
@@ -325,6 +327,15 @@ fn configure_inner(
         ],
         false,
     );
+    if allowed {
+        const STATE: &str = "$fs_web_asm_realm_state";
+        if !m.globals.contains_key(STATE) {
+            m.globals.insert(STATE.into(), tarnik_ast::Global {
+                name: STATE.into(), ty: T::Anyref, mutable: true,
+                init: vec![W::ref_null_any()],
+            });
+        }
+    }
     if allowed && !extension {
         let mut f = tarnik_ast::WatFunction::new("fs_web_asm_fetch_core");
         f.add_param("$op", &T::I32);
@@ -352,8 +363,8 @@ fn configure_inner(
             ]);
         }
         // One private GC root is enough to recognize native Module records.
-        // Its brand also owns the intrinsic Module prototype; no reflection or
-        // replaceable global lookup is needed while cloning.
+        // The receiving realm bank supplies its intrinsic Module prototype;
+        // cloning never consults a replaceable global property.
         m.globals.insert(
             "$fs_web_asm_clone_brand".into(),
             tarnik_ast::Global {
@@ -381,8 +392,10 @@ fn configure_inner(
             f.add_result(T::Anyref);
             f.add_local_exact("$stored", T::Anyref);
             f.add_local_exact("$record", T::Anyref);
-            f.set_body(vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_clone_brand ref.is_null if ref.null any return end local.get $value ref.test (ref $Object) i32.eqz if ref.null any return end local.get $value ref.cast (ref $Object) struct.get $Object $value local.tee $stored ref.test (ref $AnyrefArray) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) array.len i32.const 4 i32.ne if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.test (ref $Object) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.cast (ref $Object) global.get $fs_web_asm_clone_brand ref.cast (ref $Object) ref.eq i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray ref.cast (ref i31) i31.get_s i32.eqz if global.get $fs_web_asm_clone_brand i32.const 0 ref.i31 local.get $stored ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray ref.null any array.new_fixed $AnyrefArray 4 local.set $record global.get $fs_web_asm_clone_brand ref.cast (ref $Object) struct.get $Object $value local.get $record call $fs_new_object return end ref.null any"))]);
+            f.set_body(vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_clone_brand ref.is_null if ref.null any return end local.get $value ref.test (ref $Object) i32.eqz if ref.null any return end local.get $value ref.cast (ref $Object) struct.get $Object $value local.tee $stored ref.test (ref $AnyrefArray) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) array.len i32.const 4 i32.ne if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.test (ref $Object) i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.cast (ref $Object) global.get $fs_web_asm_clone_brand ref.cast (ref $Object) ref.eq i32.eqz if ref.null any return end local.get $stored ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray ref.cast (ref i31) i31.get_s i32.eqz if global.get $fs_web_asm_clone_brand i32.const 0 ref.i31 local.get $stored ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray ref.null any array.new_fixed $AnyrefArray 4 local.set $record global.get $fs_web_asm_realm_state ref.is_null if call $fs_web_asm_clone_realm end global.get $fs_web_asm_realm_state ref.cast (ref $AnyrefArray) i32.const 0 array.get $AnyrefArray ref.is_null if call $fs_web_asm_clone_realm end global.get $fs_web_asm_realm_state ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray ref.cast (ref $Array) i32.const 0 call $get_array_element local.get $record call $fs_new_object return end ref.null any"))]);
             m.add_function(f);
+            let mut loader=tarnik_ast::WatFunction::new("fs_web_asm_clone_realm");loader.add_local_exact("$slot",T::I32);
+            let mut body=namespace_loader.clone().expect("native namespace loader");body.push(W::Drop);loader.set_body(body);m.add_function(loader);
         }
     }
     if active
@@ -413,6 +426,7 @@ fn configure_inner(
             "fs_web_asm_throw_value",
             "fs_web_asm_resizable_buffer",
             "fs_web_asm_buffer_refresh",
+            "fs_web_asm_buffer_prototype",
         ] {
             m.add_export(format!("func/{name}"), "func", format!("${name}"));
         }
@@ -609,6 +623,24 @@ fn configure_inner(
                 "global.get $fs_web_asm_memory_views i32.const 2 i32.and if i32.const 37 global.get $fs_web_asm_cold_boundary call_ref $fs_web_asm_cold_boundary_type end local.get $function ref.null any local.get $a f64.convert_i32_s struct.new $Number local.get $b f64.convert_i32_s struct.new $Number ref.null any ref.null any i32.const 2 ref.null any call $fs_call_scalar local.tee $converted call $fs_is_small_integer if (result i32) local.get $converted call $fs_small_integer_value else local.get $converted call $ToInt32 end"
             ))]);
         }
+        if o.optimize_call_arguments && o.optimize_function_tables && m.get_function("fs_call_scalar_split").is_some() {
+            for (name,params,results,body) in [
+                ("callback_code",vec![("$value",T::Anyref)],vec![T::I32],
+                 "block $no block $fn (result (ref $Function)) local.get $value br_on_cast $fn anyref (ref $Function) drop br $no end local.tee $function struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -80 i32.and i32.const 48 i32.eq if local.get $function ref.as_non_null struct.get $Function $func return end end i32.const -1"),
+                ("import_number",vec![("$function",T::Anyref),("$a",T::F64),("$b",T::F64),("$count",T::I32)],vec![T::F64,T::Anyref],
+                 "local.get $function ref.null any local.get $count i32.const 0 i32.gt_u if (result anyref) local.get $a struct.new $Number else ref.null any end local.get $count i32.const 1 i32.gt_u if (result anyref) local.get $b struct.new $Number else ref.null any end ref.null any ref.null any local.get $count ref.null any call $fs_call_scalar_split"),
+                ("import_value",vec![("$function",T::Anyref),("$value",T::Anyref),("$count",T::I32)],vec![T::Anyref],
+                 "local.get $function ref.null any local.get $value ref.null any ref.null any ref.null any local.get $count ref.null any call $fs_call_scalar"),
+                ("import_int32",vec![("$number",T::F64)],vec![T::I32],"local.get $number call $fs_number_int32"),
+                ("import_to_number",vec![("$number",T::F64),("$other",T::Anyref)],vec![T::F64],
+                 "local.get $other ref.is_null if (result f64) local.get $number else local.get $other call $fs_element_value call $ToNumber struct.get $Number $value end"),
+            ] {
+                let name=format!("fs_web_asm_{name}");let mut f=tarnik_ast::WatFunction::new(&name);
+                for(n,t)in params{f.add_param(n,&t);}f.results=results;
+                if name.ends_with("callback_code"){f.add_local_exact("$function",T::ref_null("$Function"));}
+                f.set_body(vec![W::Identifier(crate::allocator::flat_body(body))]);m.add_function(f);m.add_export(format!("func/{name}"),"func",format!("${name}"));
+            }
+        }
         m.add_type(
             "$fs_web_asm_service_type",
             T::Func {
@@ -723,6 +755,141 @@ fn configure_inner(
             }
         }
     }
+    if active {
+        realm_intrinsics(m)?;
+    }
+
+    Ok(())
+}
+
+// Keep facade code and resource brands agent-wide; only the observable
+// intrinsic bank belongs to a realm. The bank is traced by the existing realm
+// globals machinery, so collecting a realm does not retain another instance.
+fn realm_intrinsics(m: &mut tarnik_ast::WatModule) -> anyhow::Result<()> {
+    use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+    const FIELDS: [&str; 3] = [
+        "$fs_web_asm_namespace",
+        "$fs_web_asm_classes",
+        "$fs_web_asm_prototypes",
+    ];
+    fn rewrite(list: &mut Vec<W>) {
+        let mut output = Vec::with_capacity(list.len());
+        for mut op in std::mem::take(list) {
+            for child in tarnik_ast::rewrite::nested_lists(&op) {
+                rewrite(&mut child.borrow_mut());
+            }
+            let field = match &op {
+                W::GlobalGet(n) => FIELDS
+                    .iter()
+                    .position(|v| n.as_str() == *v)
+                    .map(|i| (i, false)),
+                W::GlobalSet(n) => FIELDS
+                    .iter()
+                    .position(|v| n.as_str() == *v)
+                    .map(|i| (i, true)),
+                _ => None,
+            };
+            if let Some((index, set)) = field {
+                output.push(W::I32Const(index as i32));
+                output.push(W::call(if set {
+                    "$fs_web_asm_realm_set"
+                } else {
+                    "$fs_web_asm_realm_get"
+                }));
+                continue;
+            }
+            if let W::Call(n) = &mut op {
+                if n == "$fs_binary_prototype" {
+                    *n = "$fs_web_asm_binary_prototype".into();
+                }
+            }
+            if let W::Identifier(text) = &mut op {
+                for (i, field) in FIELDS.iter().enumerate() {
+                    *text = text
+                        .replace(
+                            &format!("global.get {field}"),
+                            &format!("i32.const {i} call $fs_web_asm_realm_get"),
+                        )
+                        .replace(
+                            &format!("global.set {field}"),
+                            &format!("i32.const {i} call $fs_web_asm_realm_set"),
+                        );
+                }
+            }
+            output.push(op);
+        }
+        *list = output;
+    }
+    for f in m.functions_mut() {
+        if f.name.starts_with("fs_web_asm_") || f.name == "fs_web_lazy_materialize" {
+            let mut body = crate::call_arguments::detach(&f.body.borrow());
+            rewrite(&mut body);
+            f.set_body(body);
+        }
+    }
+    for name in FIELDS {
+        m.globals.retain(|n, _| n != name);
+        m.exports.retain(|(_, _, n)| n != name);
+    }
+    for (name, set) in [
+        ("fs_web_asm_realm_get", false),
+        ("fs_web_asm_realm_set", true),
+    ] {
+        let mut f = WatFunction::new(name);
+        if set {
+            f.add_param("$value", &T::Anyref);
+        }
+        f.add_param("$slot", &T::I32);
+        if !set {
+            f.add_result(T::Anyref);
+        }
+        f.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!("global.get $fs_web_asm_realm_state ref.is_null if ref.null any i32.const 3 array.new $AnyrefArray global.set $fs_web_asm_realm_state end global.get $fs_web_asm_realm_state ref.cast (ref $AnyrefArray) local.get $slot {}",if set {"local.get $value array.set $AnyrefArray"}else{"array.get $AnyrefArray"})))]);
+        m.add_function(f);
+    }
+    if let Some(f) = m.get_function_mut("fs_web_asm_namespace_get") {
+        f.body.borrow_mut().insert(0, W::call("$fs_web_asm_ensure"));
+    }
+    if let Some(f) = m.get_function_mut("fs_web_asm_ensure") {
+        let mut body = f.body.borrow_mut();
+        let mut i = 0;
+        while i + 1 < body.len() {
+            if matches!(&body[i],W::Call(n)if n=="$create_object")
+                && matches!(&body[i+1],W::GlobalSet(n)if n=="$fs_web_asm_brand")
+            {
+                body.splice(i..i+2,[W::Identifier(crate::allocator::flat_body("global.get $fs_web_asm_brand ref.is_null if i32.const 2 ref.i31 ref.null any call $fs_new_object global.set $fs_web_asm_brand end"))]);
+                break;
+            }
+            i += 1;
+        }
+        // The brand is identity-only. Do not retain a realm's Module prototype.
+        for op in body.iter_mut() {
+            if matches!(op,W::StructSet(ty,field)if ty=="$Object"&&field=="$value") {
+                *op = W::Identifier("drop ref.null any struct.set $Object $value\n".into());
+            }
+        }
+    }
+    // Retain the existing single observable prototype lookup; only substitute
+    // the fallback intrinsic lookup when newTarget belongs to another realm.
+    let (prototype_key,_) = m.add_data("prototype".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let mut binary = WatFunction::new("fs_web_asm_binary_prototype");
+    binary.add_param("$meta", &T::Anyref);binary.add_param("$fallback", &T::Anyref);binary.add_result(T::Anyref);
+    for name in ["$target","$prototype","$cursor"] {binary.add_local_exact(name,T::Anyref);}
+    binary.add_local_exact("$proxy",T::ref_null("$ProxyRecord"));
+    binary.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!("local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target local.tee $target i32.const {prototype_key} call $get_property_value local.tee $prototype call $is_object if local.get $prototype return end global.get $fs_realm_count if local.get $fallback local.get $target call $fs_web_asm_realm_prototype return end local.get $target local.set $cursor loop $unwrap local.get $cursor call $fs_proxy_record local.tee $proxy ref.is_null i32.eqz if local.get $proxy ref.as_non_null struct.get $ProxyRecord $handler ref.is_null if i32.const 3 call $fs_web_asm_fail drop unreachable end local.get $proxy ref.as_non_null struct.get $ProxyRecord $target local.set $cursor br $unwrap end local.get $cursor ref.test (ref $Function) if local.get $cursor ref.cast (ref $Function) struct.get $Function $builtin i32.const 16 i32.and if local.get $cursor ref.cast (ref $Function) struct.get $Function $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray ref.cast (ref $BoundFunctionRecord) struct.get $BoundFunctionRecord $target local.set $cursor br $unwrap end end end local.get $fallback")))]);
+    m.add_function(binary);
+    let mut f = WatFunction::new("fs_web_asm_realm_prototype");
+    f.add_param("$fallback", &T::Anyref);
+    f.add_param("$target", &T::Anyref);
+    f.add_result(T::Anyref);
+    f.add_local_exact("$running", T::ref_null("$Realm"));
+    f.add_local_exact("$other", T::ref_null("$Realm"));
+    f.add_local_exact("$index", T::I32);
+    f.add_local_exact("$result", T::Anyref);
+    f.set_body(vec![W::Identifier(crate::allocator::flat_body("global.get $fs_realm local.set $running local.get $target call $fs_get_function_realm local.set $other local.get $running local.get $other ref.eq if local.get $fallback return end block $found loop $scan i32.const 2 call $fs_web_asm_realm_get ref.cast (ref $Array) local.get $index call $get_array_element ref.cast (ref $Object) local.get $fallback ref.cast (ref $Object) ref.eq br_if $found local.get $index i32.const 1 i32.add local.tee $index i32.const 10 i32.lt_u br_if $scan local.get $fallback return end end block $escaped (result (ref exn)) try_table (catch_all_ref $escaped) local.get $other ref.as_non_null call $fs_realm_enter call $fs_web_asm_ensure i32.const 2 call $fs_web_asm_realm_get ref.cast (ref $Array) local.get $index call $get_array_element local.set $result local.get $running ref.as_non_null call $fs_realm_enter local.get $result return end unreachable end local.get $running ref.as_non_null call $fs_realm_enter throw_ref"))]);
+    m.add_function(f);
+    let mut f = WatFunction::new("fs_web_asm_buffer_prototype");
+    f.add_param("$buffer", &T::Anyref);f.add_param("$prototype", &T::Anyref);f.add_result(T::Anyref);
+    f.set_body(vec![W::Identifier(crate::allocator::flat_body("local.get $buffer ref.is_null if global.get $global_arraybuffer_prototype return end local.get $buffer ref.cast (ref $Object) local.get $prototype struct.set $Object $own_prototype local.get $buffer"))]);m.add_function(f);
     Ok(())
 }
 
@@ -830,9 +997,11 @@ pub(crate) struct State {
     // instance. No JS roots; bounded by the cumulative function-slot budget.
     function_indices: HashMap<usize, u32>,
     // Wasmtime definitions live until the store dies. Keep their canonical
-    // native data (not JS roots) alongside bounded wrapper identifiers.
+    // native data, including bounded memory-buffer provenance roots, alongside
+    // bounded wrapper identifiers.
     objects: HashMap<(u8, usize), (u32, Native)>,
-    // Only memories whose buffers have been exposed need growth checks.
+    // JS-visible memories track the logical buffer realm, even before the
+    // lazy ArrayBuffer wrapper is exposed. Growth checks run only when dirty.
     memories: Vec<Arc<MemoryData>>,
 }
 fn state<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut State {
@@ -882,6 +1051,7 @@ struct Runtime {
     detach: TypedFunc<Js, i32>,
     resizable_buffer: TypedFunc<(i32,i32,i32,i32),Js>,
     buffer_refresh: TypedFunc<(Js,i32),i32>,
+    buffer_prototype: TypedFunc<(Js,Js),Js>,
     invoke_ii_i: Func,
     primitive: TypedFunc<Js, i32>,
     list: TypedFunc<Rooted<ArrayRef>, Js>,
@@ -896,6 +1066,13 @@ struct Runtime {
     js_to_exn: Func,
     make_function: TypedFunc<Js, Js>,
     import_ii_i: std::sync::OnceLock<Module>,
+    import_modules: [std::sync::OnceLock<Module>;4],
+    callback_code: Option<Func>,
+    import_number: Option<Func>,
+    import_value: Option<Func>,
+    import_to_number: Option<Func>,
+    import_int32: Option<Func>,
+    code_table: Option<Table>,
     raw_modules: [std::sync::OnceLock<Module>;4],
     typed_number: Global,
     boundary:Func,
@@ -956,6 +1133,7 @@ impl Runtime {
             detach: f(c, "fs_external_detach")?.typed(&*c)?,
             resizable_buffer:f(c,"fs_web_asm_resizable_buffer")?.typed(&*c)?,
             buffer_refresh:f(c,"fs_web_asm_buffer_refresh")?.typed(&*c)?,
+            buffer_prototype:f(c,"fs_web_asm_buffer_prototype")?.typed(&*c)?,
             invoke_ii_i: f(c, "fs_web_asm_invoke_ii_i")?,
             primitive: f(c, "fs_web_asm_primitive")?.typed(&*c)?,
             list: f(c, "fs_web_asm_list")?.typed(&*c)?,
@@ -972,6 +1150,14 @@ impl Runtime {
             js_to_exn: f(c, "fs_web_asm_js_to_exn")?,
             make_function: f(c, "fs_web_asm_function")?.typed(&*c)?,
             import_ii_i: Default::default(),
+            import_modules: Default::default(),
+            callback_code: f(c,"fs_web_asm_callback_code").ok(),
+            import_number: f(c,"fs_web_asm_import_number").ok(),
+            import_value: f(c,"fs_web_asm_import_value").ok(),
+            import_to_number: f(c,"fs_web_asm_import_to_number").ok(),
+            import_int32: f(c,"fs_web_asm_import_int32").ok(),
+            code_table: core.and_then(|core|core.get_table(&mut *c,"table/fs_scalar_code_table"))
+                .or_else(||c.get_export("table/fs_scalar_code_table").and_then(Extern::into_table)),
             raw_modules: Default::default(),
             typed_number,
             boundary:f(c,"fs_web_asm_boundary")?,
@@ -1243,6 +1429,7 @@ struct MemoryView {
     grow_slot: Option<i32>,
     accessors: Option<crate::external_buffers::ExternalMemory>,
     buffer: Option<OwnedRooted<AnyRef>>,
+    prototype: Option<OwnedRooted<AnyRef>>,
     generation: u64,
 }
 fn native<T: Host>(s: &mut impl AsContextMut<Data = T>, v: Js) -> Result<Native> {
@@ -1714,13 +1901,20 @@ fn operation<T: Host>(
                                 return Err(api(1, "Wasm function quota exceeded"));
                             }
                             state(s).reserved_functions += 1;
-                            if ii_i(
-                                &ty.params().collect::<Vec<_>>(),
-                                &ty.results().collect::<Vec<_>>(),
-                            ) {
-                                supplied.push(Extern::Func(fast_import(r, s, value)?));
-                                continue;
-                            }
+                            let parameters=ty.params().collect::<Vec<_>>();let returns=ty.results().collect::<Vec<_>>();
+                            let kind=if ii_i(&parameters,&returns){Some(0)}
+                                else if matches!(parameters.as_slice(),[ValType::F64]) && matches!(returns.as_slice(),[ValType::F64]){Some(1)}
+                                else if parameters.is_empty()&&returns.is_empty(){Some(2)}
+                                else if matches!(parameters.as_slice(),[ValType::Ref(t)] if t.heap_type().is_extern()) && matches!(returns.as_slice(),[ValType::Ref(t)] if t.heap_type().is_extern()){Some(3)} else {None};
+                            if let Some(kind)=kind.filter(|_|r.callback_code.is_some()) {
+                                match scalar_import(r,s,value,kind) {
+                                    Ok(f)=>{supplied.push(Extern::Func(f));continue;}
+                                    Err(Failure::Host(e)) if e.is::<wasmtime::ThrownException>() || matches!(e.downcast_ref::<Trap>(),Some(Trap::OutOfFuel|Trap::Interrupt))=>return Err(Failure::Host(e)),
+                                    // A host may cap trusted adapter resources. The
+                                    // optional shortcut must not reject a valid import.
+                                    Err(e)=>if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly import adapter fallback: {e:?}");},
+                                }
+                            } else if ii_i(&parameters,&returns){supplied.push(Extern::Func(fast_import(r,s,value)?));continue;}
                             let function = value.to_owned_rooted(&mut *s)?;
                             let compatible =
                                 ty.params().chain(ty.results()).all(|t| js_compatible(&t));
@@ -1911,6 +2105,7 @@ fn operation<T: Host>(
                 _ => return Err(api(3, "Unsupported shared memory export")),
             };
             let n = canonical(s, n);
+            if let Native::Memory(m) = &n { track_memory(r,s,m.clone())?; }
             handle(s, n)
         }
         5 => {
@@ -2054,13 +2249,9 @@ fn operation<T: Host>(
                 )
                 .map_err(|e| mapped(e, 4))?
             };
-            handle(
-                s,
-                Native::Memory(Arc::new(MemoryData {
-                    memory,
-                    view: Mutex::new(MemoryView::default()),
-                })),
-            )
+            let m=Arc::new(MemoryData {memory,view:Mutex::new(MemoryView::default())});
+            track_memory(r,s,m.clone())?;
+            handle(s,Native::Memory(m))
         }
         12 => {
             let Native::Memory(m) = native(s, v)? else {
@@ -2587,6 +2778,82 @@ fn fast_export<T: Host>(
     let _ = f.fast_index.set(index);
     Ok(index)
 }
+// All four hot import signatures use a Wasm adapter. The code identity is read
+// from the bound live Function; a changed identity resolves once, not per call.
+fn scalar_import<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<'_,T>,value:Rooted<AnyRef>,kind:usize)->Result<Func>{
+    if r.import_modules[kind].get().is_none(){
+        let (params,result,args,answer,entry)=match kind{
+            0=>("(param $a i32) (param $b i32)","(result i32)","local.get $a f64.convert_i32_s local.get $b f64.convert_i32_s","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end local.tee $result_number i64.reinterpret_f64 i64.const 1 i64.shl i64.const -8664925683060834304 i64.lt_u if (result i32) local.get $result_number i64.trunc_f64_s i32.wrap_i64 else local.get $result_number call $int32 end", "numeric"),
+            1=>("(param $a f64)","(result f64)","local.get $a f64.const 0","local.set $converted local.set $result_number local.get $converted ref.is_null if (result f64) local.get $result_number else local.get $result_number local.get $converted call $number end","numeric"),
+            2=>("","","ref.null any","drop","scalar"),
+            _=>("(param $a externref)","(result externref)","local.get $a ref.is_null if (result anyref) i32.const 2 ref.i31 else local.get $a any.convert_extern local.tee $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 3 i32.eq else i32.const 0 end if (result anyref) ref.null any else local.get $converted end end","local.tee $converted ref.is_null if (result externref) i32.const 3 ref.i31 extern.convert_any else local.get $converted ref.test (ref i31) if (result i32) local.get $converted ref.cast (ref i31) i31.get_s i32.const 2 i32.eq else i32.const 0 end if (result externref) ref.null extern else local.get $converted extern.convert_any end end","scalar"),
+        };
+        let count=match kind{0=>2,2=>0,_=>1};
+        let sig=if kind<2{"(param anyref f64 f64 f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref anyref i32) (result anyref)"};
+        let fallback=if kind==0{"(param anyref i32 i32) (result i32)"}else if kind==1{"(param anyref f64 f64 i32) (result f64 anyref)"}else{"(param anyref anyref i32) (result anyref)"};
+        let fast_args=if kind<2 {format!("global.get $cb {args} f64.const 0 f64.const 0 i32.const {count}")}else{format!("global.get $cb {args} ref.null any i32.const {count}")};
+        let slow_args=format!("global.get $cb {args} i32.const {count}");
+        let ty=if kind<2{"(result f64 anyref)"}else{"(result anyref)"};
+        let invoke=if kind==0 {
+            format!("global.get $target ref.is_null if global.get $cb local.get $a local.get $b call $fallback return end {fast_args} global.get $target ref.as_non_null call_ref $entry")
+        }else{
+            format!("global.get $target ref.is_null if {ty} {slow_args} call $fallback else {fast_args} global.get $target ref.as_non_null call_ref $entry end")
+        };
+        let wat=format!(r#"(module
+          (type $entry (func {sig}))
+          (import "r" "code" (func $code (param anyref) (result i32)))
+          (import "r" "resolve" (func $resolve (result funcref)))
+          (import "r" "fallback" (func $fallback {fallback}))
+          (import "r" "number" (func $number (param f64 anyref) (result f64)))
+          (import "r" "int32" (func $int32 (param f64) (result i32)))
+          (import "r" "cb" (global $cb anyref))
+          (import "r" "js" (tag $js (param anyref)))
+          (import "r" "exn" (func $exn (param anyref) (result (ref exn))))
+          (import "r" "dirty" (global $dirty (mut i32)))
+          (import "r" "boundary" (func $boundary (param i32)))
+          (global $seen (mut i32) (i32.const -2))
+          (global $target (mut (ref null $entry)) (ref.null $entry))
+          (func (export "call") {params} {result} (local $current i32) (local $converted anyref) (local $result_number f64)
+            block $thrown (result anyref) try_table (catch $js $thrown)
+              global.get $dirty i32.const 2 i32.and if i32.const 37 call $boundary end
+              global.get $cb call $code local.tee $current global.get $seen i32.ne
+              if call $resolve ref.cast (ref null $entry) global.set $target local.get $current global.set $seen end
+              {invoke}
+              {answer} return
+            end unreachable end call $exn throw_ref))"#);
+        let _=entry;
+        let module=Module::new(s.engine(),wat)?;module.ferroscript_translate_language_traps();let _=r.import_modules[kind].set(module);
+    }
+    let cb=Global::new(&mut *s,wasmtime::GlobalType::new(ValType::ANYREF,wasmtime::Mutability::Const),Val::AnyRef(Some(value)))?;
+    let runtime=r.clone();
+    let resolver=Func::wrap(&mut *s,move|mut c:Caller<'_,T>|->wasmtime::Result<Option<Func>>{
+        let value=cb.get(&mut c).unwrap_anyref().copied();
+        let code=runtime.callback_code.unwrap().typed::<Js,i32>(&c)?.call(&mut c,value)?;
+        if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback resolver: kind={kind} code={code}");}
+        if code<0{return Ok(None);}
+        let Some(table)=runtime.code_table else{return Ok(None)};
+        let Some(Ref::Func(Some(original)))=table.get(&mut c,code as u64)else{return Ok(None)};
+        let Some(owner)=original.ferroscript_defining_instance(&mut c)else{return Ok(None)};
+        // At most 64 private source aliases per unit. This cold scan retains
+        // no closure or map. Wasmtime owns both handles for the Store lifetime.
+        let names=owner.module(&c).exports().filter_map(|e|e.name().starts_with(crate::wasm_import_entries::PREFIX).then(||e.name().to_owned())).collect::<Vec<_>>();
+        let raw=original.to_raw(&mut c);
+        for name in names.iter().filter(|n|n.ends_with("/source")){
+            let Some(alias)=owner.get_func(&mut c,name)else{continue};
+            if alias.to_raw(&mut c)!=raw{continue;}
+            let base=name.trim_end_matches("/source");
+            if kind>=2{return Ok(owner.get_func(&mut c,&format!("{base}/scalar")));}
+            let available=if kind==0{3}else{1};
+            for mask in 1..16 {if mask & !available==0 {if let Some(f)=owner.get_func(&mut c,&format!("{base}/numeric/{mask}")){if std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some(){eprintln!("WebAssembly callback entry: {base}/numeric/{mask}");}return Ok(Some(f));}}}
+            return Ok(None);
+        }
+        Ok(None)
+    });
+    let instance=Instance::new(&mut *s,r.import_modules[kind].get().unwrap(),&[
+        r.callback_code.unwrap().into(),resolver.into(),if kind==0{r.invoke_ii_i}else if kind==1{r.import_number.unwrap()}else{r.import_value.unwrap()}.into(),r.import_to_number.unwrap().into(),r.import_int32.unwrap().into(),cb.into(),r.js_exception.into(),r.js_to_exn.into(),r.memory_views.into(),r.boundary.into()])?;
+    Ok(instance.get_func(&mut *s,"call").unwrap())
+}
+
 fn fast_import<T: Host>(
     r: &Arc<Runtime>,
     s: &mut wasmtime::StoreContextMut<'_, T>,
@@ -2698,6 +2965,21 @@ fn finish_call<T: Host, V>(
 // root the replacement before detaching the old buffer; failed allocation must
 // leave the original representation usable. Ordinary reads return the cached GC
 // object. No host callback is involved in element reads/writes.
+// Preserve the realm of the spec's logical buffer without eagerly compiling
+// accessors or allocating an ArrayBuffer. A grow resets that realm even if no
+// physical wrapper has been requested yet. One prototype root per memory is
+// bounded by the Store's existing cumulative memory quota.
+fn current_buffer_prototype<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>)->Result<OwnedRooted<AnyRef>> {
+    Ok(r.buffer_prototype.call(&mut *s,(None,None))?.ok_or_else(||api(4,"Missing buffer prototype"))?.to_owned_rooted(s)?)
+}
+fn track_memory<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:Arc<MemoryData>)->Result<()> {
+    if m.view.lock().unwrap().prototype.is_some(){return Ok(());}
+    let prototype=current_buffer_prototype(r,s)?;
+    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation(&*s);}
+    let flags=r.memory_views.get(&mut *s).unwrap_i32();r.memory_views.set(&mut *s,Val::I32(flags|1))?;
+    state(s).memories.push(m);Ok(())
+}
+
 fn memory_buffer<T: Host>(
     r: &Arc<Runtime>,
     s: &mut wasmtime::StoreContextMut<'_, T>,
@@ -2719,6 +3001,8 @@ fn memory_buffer<T: Host>(
             return Ok(Some(buffer.to_rooted(s)));
         }
     }
+    let switching=mode.is_some_and(|v|v!=m.view.lock().unwrap().resizable);
+    let prototype=if switching {current_buffer_prototype(r,s)?}else{m.view.lock().unwrap().prototype.clone().ok_or_else(||api(4,"Missing logical memory buffer"))?};
     // ArrayBufferRecord uses signed 32-bit lengths. Preserve the declared
     // maximum rather than silently narrowing it to the allocation quota.
     let maximum = if resizable {
@@ -2769,6 +3053,8 @@ fn memory_buffer<T: Host>(
             .buffer_with(&mut *s, r.external_buffer)
             .map_err(|e| api(4, e.to_string()))?
     };
+    let proto=Some(prototype.to_rooted(&mut *s));
+    r.buffer_prototype.call(&mut *s,(Some(buffer),proto))?;
     let owned = buffer.to_owned_rooted(&mut *s)?;
     if old.is_some() {
         detach(r, s, &m)?;
@@ -2776,6 +3062,7 @@ fn memory_buffer<T: Host>(
     let mut view = m.view.lock().unwrap();
     view.accessors = Some(accessors);
     view.buffer = Some(owned);
+    view.prototype = Some(prototype);
     view.resizable = resizable;
     view.generation = m.memory.ferroscript_growth_generation(&*s);
     drop(view);
@@ -2812,7 +3099,7 @@ fn sync_memory<T: Host>(
 ) -> Result<()> {
     let changed = {
         let view = m.view.lock().unwrap();
-        view.buffer.is_some() && view.generation != m.memory.ferroscript_growth_generation(&*s)
+        view.prototype.is_some() && view.generation != m.memory.ferroscript_growth_generation(&*s)
     };
     if changed {
         let (resizable,buffer)={let view=m.view.lock().unwrap();(view.resizable,view.buffer.clone())};
@@ -2823,7 +3110,11 @@ fn sync_memory<T: Host>(
                 r.buffer_refresh.call(&mut *s,(buffer,length))?;
                 m.view.lock().unwrap().generation=m.memory.ferroscript_growth_generation(&*s);
             }
-        }else{detach(r,s,m)?;}
+        }else{
+            let prototype=current_buffer_prototype(r,s)?;
+            detach(r,s,m)?;
+            let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation(&*s);
+        }
     }
     Ok(())
 }
@@ -2843,7 +3134,7 @@ fn sync_memories<T: Host>(r: &Runtime, s: &mut wasmtime::StoreContextMut<'_, T>)
     let result = memories.iter().try_for_each(|m| sync_memory(r, s, m));
     let mut memories = memories;
     if result.is_ok() {
-        memories.retain(|m| m.view.lock().unwrap().buffer.is_some());
+        memories.retain(|m| m.view.lock().unwrap().prototype.is_some());
     }
     let views = !memories.is_empty();
     state(s).memories = memories;
@@ -3304,6 +3595,15 @@ mod tests {
     };
 
     #[test]
+    fn web_assembly_realm_intrinsics() {
+        use wasmtime::{Val,ArrayRef,ArrayRefPre};
+        let options=JavascriptOptions::default();let unit=testing::units(Variant::Script,options,&[""]).remove(0);let(mut store,runtime,result)=testing::start(options,&unit,true);assert_eq!(result.unwrap(),0);
+        let mut foreign=[Val::AnyRef(None)];runtime.get_func(&mut store,"func/fs_realm_create").unwrap().call(&mut store,&[],&mut foreign).unwrap();
+        let make=runtime.get_func(&mut store,"func/fs_string_from_ascii_bytes").unwrap();let ty=make.ty(&store).param(0).unwrap().unwrap_ref().heap_type().unwrap_concrete_array().clone();let pre=ArrayRefPre::new(&mut store,ty);let name="__wasmForeignRealm";let bytes:Vec<_>=name.bytes().map(|b|Val::I32(b as i32)).collect();let bytes=ArrayRef::new_fixed(&mut store,&pre,&bytes).unwrap();let mut key=[Val::AnyRef(None)];make.call(&mut store,&[Val::AnyRef(Some(bytes.to_anyref())),Val::I32(name.len() as i32)],&mut key).unwrap();let global=runtime.get_global(&mut store,"global/global_this").unwrap().get(&mut store);runtime.get_func(&mut store,"func/set_property_value_str").unwrap().call(&mut store,&[global,key[0].clone(),foreign[0].clone()],&mut []).unwrap();
+        let unit=crate::embedding::compile_script_unit(&mut store,include_str!("../tests/js/web-assembly-realms.js")).unwrap();let module=Module::new(testing::engine(),&unit.wasm).unwrap();let entry=crate::embedding::link_script_unit(&mut store,&unit,&module).unwrap();entry.call(&mut store,&[],&mut[Val::AnyRef(None)]).unwrap();
+    }
+
+    #[test]
     fn serialized_function_names_keep_indices_offsets_and_lengths() {
         let engine = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
         let original = Module::new(&engine, "(module (func $ignored) (func $named_boundary_metadata (export \"trap\") unreachable))").unwrap();
@@ -3715,12 +4015,9 @@ mod tests {
         let (mut store, runtime, result) = testing::start(Default::default(), &unit, false);
         assert_eq!(result.unwrap(), 0);
         assert!(store.data().embedded.web_assembly().is_none());
-        assert!(
-            runtime
-                .get_global(&mut store, "global/fs_web_asm_namespace")
-                .is_none(),
-            "native facade must be absent before first use"
-        );
+        let bank = runtime.get_global(&mut store, "global/fs_web_asm_realm_state")
+            .expect("realm bank root").get(&mut store);
+        assert!(bank.unwrap_anyref().is_none(), "native facade must be absent before first use");
         for active in [false, true] {
             let options = JavascriptOptions {
                 web_assembly: Some(active),

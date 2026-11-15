@@ -521,55 +521,64 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             let name=crate::numeric_locals::TYPED_RESULT_NUMBER;
             module.globals.insert(name.into(),Global {name:name.into(),ty:T::F64,mutable:true,init:vec![W::F64Const(0.0)]});
         }
-        crate::ecmascript::raw(module,"fs_web_wasm_tier0_call",
-            &[("$func",T::Anyref),("$this",T::Anyref),("$a",T::Anyref),("$b",T::Anyref),("$unused0",T::Anyref),("$unused1",T::Anyref),("$count",T::I32),("$meta",T::Anyref)],
-            Some(T::Anyref),&[("$function",T::r#ref("$Function")),("$source",T::I32),("$kind",T::I32),("$slot",T::I32),("$budget",T::I32),("$answer",T::Anyref),("$a_small",T::I32),("$b_small",T::I32)],
-            "local.get $func ref.cast (ref $Function) local.set $function
-             local.get $function struct.get $Function $source local.tee $source i32.const 7 i32.and local.set $kind
-             local.get $kind i32.const 2 i32.lt_u
-             if
-               local.get $a call $fs_is_small_integer local.tee $a_small local.get $a ref.test (ref $Number) i32.or
-               local.get $kind i32.const 1 i32.eq
-               if (result i32) i32.const 1 else local.get $b call $fs_is_small_integer local.tee $b_small local.get $b ref.test (ref $Number) i32.or end
-               i32.and i32.eqz
-               if local.get $function ref.null any local.get $a local.get $b ref.null any ref.null any local.get $count ref.null any return_call $fs_call_scalar end
-             end
-             global.get $fs_call_budget local.tee $budget i32.const 0 i32.le_s
-             if global.get $fs_call_depth_exceeded_ref call_ref $fs_call_depth_type drop unreachable end
-             local.get $budget i32.const 1 i32.sub global.set $fs_call_budget
-             i32.const 0 local.get $source i32.const -8 i32.and i32.sub i32.const 3 i32.shr_u i32.const 1 i32.sub local.set $slot
-             local.get $kind i32.const 2 i32.lt_u if
-               local.get $function struct.get $Function $home_object ref.test (ref i31)
-               if local.get $function struct.get $Function $home_object ref.cast (ref i31) i31.get_u i32.const 1 i32.sub local.set $slot end
-             end
-             block $escaped (result (ref exn)) try_table (catch_all_ref $escaped)
-               local.get $kind i32.const 2 i32.ge_u
-               if
-                 local.get $function struct.get $Function $scope local.get $a local.get $slot
-                 call_indirect $fs_external_table (type $PollableFunction) local.set $answer
-               else
-                 local.get $function struct.get $Function $scope struct.get $Scope $size
-                 local.get $kind i32.eqz if (result i32) local.get $a_small if (result i32) local.get $a call $fs_small_integer_value else local.get $a ref.cast (ref $Number) struct.get $Number $value call $fs_number_int32 end else i32.const 0 end
-                 local.get $kind i32.eqz if (result i64) local.get $b_small if (result i32) local.get $b call $fs_small_integer_value else local.get $b ref.cast (ref $Number) struct.get $Number $value call $fs_number_int32 end i64.extend_i32_s
-                 else local.get $a_small if (result f64) local.get $a call $fs_small_integer_value f64.convert_i32_s else local.get $a ref.cast (ref $Number) struct.get $Number $value end i64.reinterpret_f64 end
-                 local.get $slot call_indirect $fs_external_table (type $ExternalStore)
-                 global.get $fs_typed_result_number call $new_number local.set $answer
-               end
-               local.get $budget global.set $fs_call_budget local.get $answer return
-             end unreachable end
-             local.get $budget global.set $fs_call_budget throw_ref");
-        format!("local.get $callee ref.as_non_null struct.get $Function $source i32.const -524288 i32.ge_u
-            local.get $callee ref.as_non_null struct.get $Function $source i32.const 7 i32.and i32.const 3 i32.le_u i32.and
+        // Reuse call-handler scratch locals. There is no helper signature,
+        // argument marshalling, or second Function cast on this path. The
+        // register table and Wasm stack keep reference arguments traced.
+        // A numeric slot writes its signature's exact result to the private
+        // mailbox: i32 therefore has a signed-integer boxing proof; f64 keeps
+        // its bits (including negative zero). Construct locally so the large
+        // dispatch function does not need an out-of-line number constructor.
+        let finish="local.get $saved_budget global.set $fs_call_budget ref.null any local.set $lhs ref.null any local.set $call_this ref.null $Function local.set $callee local.get $pc i32.const 12 i32.add local.set $pc br $dispatch";
+        format!(r#"local.get $callee ref.as_non_null struct.get $Function $source local.tee $csource i32.const -524288 i32.ge_u
+            if
+            local.get $csource i32.const 7 i32.and i32.const 3 i32.le_u
             local.get $callee ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -240 i32.and i32.eqz i32.and
             local.get $pc i32.load8_u offset=7 i32.const 4 i32.le_u i32.and
             if
-              local.get $callee ref.as_non_null ref.null any
-              local.get $pc i32.load8_u offset=7 i32.const 0 i32.gt_u if (result anyref) {} else ref.null any end
-              local.get $pc i32.load8_u offset=7 i32.const 1 i32.gt_u if (result anyref) {} else ref.null any end
-              ref.null any ref.null any local.get $pc i32.load8_u offset=7 ref.null any call $fs_web_wasm_tier0_call local.set $acc
-              ref.null $Function local.set $callee
-              local.get $pc i32.const 12 i32.add local.set $pc br $dispatch
-            end",get(5),format!("{} i32.const 1 i32.add table.get $fs_tier0_registers",rd(5)))
+              global.get $fs_call_budget local.set $saved_budget
+              local.get $csource i32.const 7 i32.and local.set $cid
+              local.get $pc i32.load8_u offset=7 i32.const 0 i32.gt_u if (result anyref) {a} else ref.null any end local.set $lhs
+              local.get $pc i32.load8_u offset=7 i32.const 1 i32.gt_u if (result anyref) {b} else ref.null any end local.set $call_this
+              block $wasm_escaped (result (ref exn)) try_table (catch_all_ref $wasm_escaped)
+                local.get $cid i32.const 2 i32.lt_u
+                if
+                  local.get $lhs call $fs_is_small_integer local.tee $cbase local.get $lhs ref.test (ref $Number) i32.or
+                  local.get $cid i32.const 1 i32.eq
+                  if (result i32) i32.const 1 else local.get $call_this call $fs_is_small_integer local.tee $csize local.get $call_this ref.test (ref $Number) i32.or end
+                  i32.and i32.eqz
+                  if {scalar_call} {finish} end
+                end
+                local.get $saved_budget i32.const 0 i32.le_s
+                if global.get $fs_call_depth_exceeded_ref call_ref $fs_call_depth_type drop unreachable end
+                local.get $saved_budget i32.const 1 i32.sub global.set $fs_call_budget
+                local.get $cid i32.const 2 i32.ge_u
+                if
+                  i32.const 0 local.get $csource i32.const -8 i32.and i32.sub i32.const 3 i32.shr_u i32.const 1 i32.sub local.set $crecord
+                  local.get $callee ref.as_non_null struct.get $Function $scope local.get $lhs local.get $crecord call_indirect $fs_external_table (type $PollableFunction) local.set $acc
+                else
+                  local.get $callee ref.as_non_null struct.get $Function $home_object ref.test (ref i31)
+                  if
+                    local.get $callee ref.as_non_null struct.get $Function $home_object ref.cast (ref i31) i31.get_u i32.const 1 i32.sub local.set $crecord
+                    i32.const 0 local.set $creator
+                  else
+                    i32.const 0 local.get $csource i32.const -8 i32.and i32.sub i32.const 3 i32.shr_u i32.const 1 i32.sub local.set $crecord
+                    local.get $callee ref.as_non_null struct.get $Function $scope struct.get $Scope $size local.set $creator
+                  end
+                  local.get $creator
+                  local.get $cid i32.eqz if (result i32) local.get $cbase if (result i32) local.get $lhs call $fs_small_integer_value else local.get $lhs ref.cast (ref $Number) struct.get $Number $value call $fs_number_int32 end else i32.const 0 end
+                  local.get $cid i32.eqz if (result i64) local.get $csize if (result i32) local.get $call_this call $fs_small_integer_value else local.get $call_this ref.cast (ref $Number) struct.get $Number $value call $fs_number_int32 end i64.extend_i32_s
+                  else local.get $cbase if (result f64) local.get $lhs call $fs_small_integer_value f64.convert_i32_s else local.get $lhs ref.cast (ref $Number) struct.get $Number $value end i64.reinterpret_f64 end
+                  local.get $crecord call_indirect $fs_external_table (type $ExternalStore)
+                  global.get $fs_typed_result_number local.set $f
+                  local.get $cid i32.eqz
+                  if (result anyref) local.get $f i32.trunc_sat_f64_s f64.convert_i32_s struct.new $Number
+                  else local.get $f struct.new $Number end local.set $acc
+                end
+                {finish}
+              end unreachable end
+              local.get $saved_budget global.set $fs_call_budget
+              ref.null any local.set $lhs ref.null any local.set $call_this ref.null $Function local.set $callee throw_ref
+            end end"#, a=get(5), b=format!("{} i32.const 1 i32.add table.get $fs_tier0_registers",rd(5)))
     } else {String::new()};
     let direct_call = if function_tables {
         format!(
