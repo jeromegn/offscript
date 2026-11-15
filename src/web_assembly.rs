@@ -3240,6 +3240,8 @@ mod tests {
                     for mut options in
                         [JavascriptOptions::default(), JavascriptOptions::UNOPTIMIZED]
                     {
+                        for crypto in [false, true] {
+                        options.web_crypto = crypto;
                         options.web_assembly = web_assembly;
                         options.web_compression = web_compression;
                         options.web_fetch_browser_rules = web_fetch_browser_rules;
@@ -3247,8 +3249,10 @@ mod tests {
                         let restored = crate::units::options_from_bits(bits);
                         assert_eq!(crate::units::option_bits(restored), bits);
                         assert_eq!(restored.web_assembly, web_assembly);
+                        assert_eq!(restored.web_crypto, crypto && cfg!(feature = "web-crypto"));
                         assert_eq!(restored.web_compression, web_compression);
                         assert_eq!(restored.web_fetch_browser_rules, web_fetch_browser_rules);
+                        }
                     }
                 }
             }

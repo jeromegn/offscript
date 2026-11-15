@@ -1,0 +1,98 @@
+[
+  {
+    "file": "encrypt_decrypt/aes_gcm.https.any.js",
+    "exit": 0,
+    "passes": 577,
+    "failures": 0
+  },
+  {
+    "file": "encrypt_decrypt/aes_gcm_256_iv.https.any.js",
+    "exit": 0,
+    "passes": 577,
+    "failures": 0
+  },
+  {
+    "file": "encrypt_decrypt/aes_cbc.https.any.js",
+    "exit": 0,
+    "passes": 61,
+    "failures": 0
+  },
+  {
+    "file": "encrypt_decrypt/aes_cbc_invalid_length.https.any.js",
+    "exit": 0,
+    "passes": 21,
+    "failures": 0
+  },
+  {
+    "file": "encrypt_decrypt/aes_ctr.https.any.js",
+    "exit": 0,
+    "passes": 52,
+    "failures": 0
+  },
+  {
+    "file": "wrapKey_unwrapKey/aes_kw_unwrapKey_failures.https.any.js",
+    "exit": 0,
+    "passes": 3,
+    "failures": 0
+  },
+  {
+    "file": "wrapKey_unwrapKey/wrapKey_unwrapKey.https.any.js",
+    "exit": 0,
+    "passes": 86,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_AES-GCM.https.any.js",
+    "exit": 0,
+    "passes": 288,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_AES-CBC.https.any.js",
+    "exit": 0,
+    "passes": 288,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_AES-CTR.https.any.js",
+    "exit": 0,
+    "passes": 288,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_AES-KW.https.any.js",
+    "exit": 0,
+    "passes": 72,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/failures_AES-GCM.https.any.js",
+    "exit": 0,
+    "passes": 482,
+    "failures": 204
+  },
+  {
+    "file": "generateKey/failures_AES-CBC.https.any.js",
+    "exit": 0,
+    "passes": 482,
+    "failures": 204
+  },
+  {
+    "file": "generateKey/failures_AES-CTR.https.any.js",
+    "exit": 0,
+    "passes": 482,
+    "failures": 204
+  },
+  {
+    "file": "generateKey/failures_AES-KW.https.any.js",
+    "exit": 0,
+    "passes": 176,
+    "failures": 60
+  },
+  {
+    "file": "import_export/symmetric_importKey.https.any.js",
+    "exit": 0,
+    "passes": 576,
+    "failures": 0
+  }
+]

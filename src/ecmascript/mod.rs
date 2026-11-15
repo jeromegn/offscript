@@ -388,6 +388,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ),
         // The native promise core (vendor/jawsm/src/wasm.rs). Callers pass
         // intrinsic promises created by promise_new or the Promise constructor.
+        ("crypto_register", vec![T::Anyref], "local.get $a0 call $fs_web_crypto_algorithm_register"),
 
         ("fetch_register", vec![T::Anyref], "local.get $a0 call $fs_web_fetch_register"),
         ("compression_register", vec![T::Anyref], "local.get $a0 call $fs_web_compression_register ref.null any"),
@@ -729,6 +730,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         .filter(|_| async_iteration),
     ) {
         if name.starts_with("compression") && m.get_function("fs_web_compression_op").is_none() { continue; }
+        if name.starts_with("crypto_") && m.get_function("fs_web_crypto_algorithm_register").is_none() { continue; }
         if name == "wasm_register" && m.get_function("fs_web_asm_register").is_none() { continue; }
         if name.starts_with("fetch_") && m.get_function("fs_web_fetch_op").is_none() { continue; }
         if name == "streams_codec" && m.get_function("fs_web_streams_codec_op").is_none() { continue; }

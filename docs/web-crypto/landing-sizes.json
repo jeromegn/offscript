@@ -1,0 +1,38 @@
+[
+  {
+    "program": "unused",
+    "build": "base",
+    "wasm_bytes": 1040024,
+    "sha256": "739d9fe90d1a516fe9146d919e4a56f88a1ae870d5cd4d6b48fdb56c023ef3a0"
+  },
+  {
+    "program": "unused",
+    "build": "crypto",
+    "wasm_bytes": 1040024,
+    "sha256": "739d9fe90d1a516fe9146d919e4a56f88a1ae870d5cd4d6b48fdb56c023ef3a0"
+  },
+  {
+    "program": "uuid",
+    "build": "base",
+    "wasm_bytes": 1040131,
+    "sha256": "07f12ffad3869b8453c8ae06e511b9937d9569e1625ca982216a50c506cf61ed"
+  },
+  {
+    "program": "uuid",
+    "build": "crypto",
+    "wasm_bytes": 1122811,
+    "sha256": "4ffd729aa6712b893284a170f1882d163319d457909964be54aea28c43f9426a"
+  },
+  {
+    "program": "digest",
+    "build": "base",
+    "wasm_bytes": 1041003,
+    "sha256": "90b4fa01cd8275d7365dfd70ea7c7c5857b40f191703959fcf012162289a3399"
+  },
+  {
+    "program": "digest",
+    "build": "crypto",
+    "wasm_bytes": 1123609,
+    "sha256": "8d348f9c5f7db25c7c8b9e6d6e07137bcbe3ba5f2c7c7f7a2ba9d42fc9c965e4"
+  }
+]

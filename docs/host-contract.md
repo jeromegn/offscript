@@ -1687,6 +1687,185 @@ while processing. Backpressure and expanded output live in the ordinary
 TransformStream queues; see [web-compress.md](web-compress.md) for limits and
 measured memory. Hosts must check all gzip checksums, reject additional gzip
 members and trailing bytes in every format, and restrict Brotli to RFC7932.
+## Optional Web Crypto host capability
+
+`web_crypto` uses an optional nullable function slot, like shared memory and
+dynamic compilation, because a missing mandatory Wasm import cannot be tested
+by guest code. There are **no new mandatory imports**. The exported mutable
+funcref global is `ferroscript.crypto.host`, initially null. Set it before the
+runtime start/run entry. A null slot omits Crypto, SubtleCrypto, CryptoKey and
+crypto entirely. The Rust unit-instantiation/dynamic paths install it; for a
+standalone artifact use `embedding::enable_crypto(store, instance)`.
+
+The callback signature is `(i32 op, anyref handle, i64 a, i64 b, f64 c) -> anyref`.
+It executes synchronously and must not reenter guest JavaScript or retain any
+linear-memory pointer. Memory is the calling runtime's exported `memory`.
+For op=1, handle is null, a is a byte address, b a byte length (0..65536), c=0.
+Fill exactly that range from an OS CSPRNG. Return null on success, i31 3 on
+failure (OperationError). Check arithmetic and memory bounds before writing.
+The guest checks Web IDL types and the 65,536-byte quota before invoking it;
+the Rust host independently checks all ranges. Buffers remain guest-owned and
+are borrowed for the duration of the call. No random bytes are retained by the
+host. The guest chunks the operation to fit its existing scratch reservation.
+Custom hosts can install their own callback with this signature or leave it
+null and install their own replaceable JavaScript globals. Constructor/method
+replacement uses ordinary global assignment/defineProperty.
+
+The algorithm operations use the same callback. A packed input range is
+`(u64(byte_length) << 32) | u32(byte_address)`, carried in i64. All addresses
+refer to the calling runtime memory; no pointer/range survives a call. The
+return is null for a successful byte/boolean operation, an opaque anyref key
+for successful key creation, or a **non-null** i31 error code: 0 TypeError,
+3 OperationError, 28 NotSupportedError, 29 InvalidAccessError, 30 DataError,
+31 SyntaxError. The existing runtime DSL's nullable i31 type includes null;
+implementations must test null first when interpreting status.
+
+| op | handle | a | b | c | Result written / returned |
+|---|---|---|---|---|---|
+| 2 digest | null | packed message | output byte address | hash id | 20/32/48/64 bytes; null |
+| 3 import HMAC | null | packed raw key | bit length | flags | opaque key reference |
+| 4 generate HMAC | null | 0 | bit length | flags | opaque key reference; OS CSPRNG |
+| 5 export raw key | key | output address | exact byte length | 0 | raw bytes; null |
+| 6 HMAC sign | key | packed message | output address | 0 | u32 LE length followed by MAC; null |
+| 7 HMAC verify | key | packed message | signature address | signature length | u32 LE boolean at b; null |
+
+Hash ids: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512. Key flags are hash id plus
+256 when extractable. Op 5 independently enforces extractability, and operations
+6/7 use the handle's bound hash. Comparison is the HMAC crate's constant-time
+verify_slice. Inputs are already snapshots, after synchronous normalization.
+Verify's signature storage is overwritten by its result only after comparison.
+For digest/sign, the output must be disjoint from the packed message range.
+
+The Rust implementation represents a key by a GC-traced Wasmtime externref
+containing an Arc of a private Key. The key's Zeroizing<Vec<u8>> never enters
+guest memory on generation, signing or verification. Import makes one
+host-owned secret copy; export makes a guest copy only for an extractable key.
+Within-realm structured cloning shares the opaque host reference and creates
+independent public metadata caches. There is no handle integer, registry,
+per-operation root list or pending work queue. Collection of the final key
+wrapper releases the reference and zeroizes its material, including store
+teardown. Failed operations release temporary state; they do not invalidate an
+otherwise live CryptoKey. Handles from another callback/store are rejected.
+
+The callback's budget is initialized only on the first key: at most 16,384
+live host key records, 64 MiB per key, and 256 MiB combined secret bytes per
+runtime capability. Resource exhaustion returns OperationError. Garbage
+collection releases the charges; cloning adds no charge for shared material.
+Custom hosts must implement equivalent store isolation, unforgeability,
+collection-driven release and bounded resource accounting. No extra mandatory
+host imports are required by adding algorithms.
+
+AES extends key flags with `algorithm_id << 16`: 5 HMAC, 6 AES-GCM,
+7 AES-CBC, 8 AES-CTR, 9 AES-KW. A zero algorithm field retains the original
+HMAC interpretation. AES has hash id zero and bit length 128, 192 or 256.
+Operations 3/4 import/generate these keys with the same ownership and quotas.
+
+Operations **8 encrypt/wrap** and **9 decrypt/unwrap** take the key handle,
+`a=descriptor_address`, `b=48`, `c=0`. The descriptor has little-endian fields:
+
+| Offset | Field |
+|---:|---|
+| 0 | packed message span (u32 address, u32 byte length) |
+| 8 | packed IV/counter span; empty for AES-KW |
+| 16 | packed additional-data span; empty except AES-GCM |
+| 24 | packed output span (address, capacity) |
+| 32 | u32 actual output length, written on success |
+| 36 | u32 GCM tag length in bits, or CTR counter length in bits |
+| 40 | u32 algorithm id, required to match the key |
+| 44 | reserved |
+
+All inputs and the descriptor must be disjoint from output; ranges are checked
+independently. The runtime reserves message length + 32 output bytes, sufficient
+for CBC padding and GCM/KW tags. GCM ciphertext appends its authentication tag;
+decryption consumes it. The built-in Rust host accepts GCM IVs of 1–32 bytes
+and tag lengths 32/64/96/104/112/120/128 bits; empty or longer IVs return i31 3
+(OperationError). This IV bound is documented in web-crypto.md. CBC includes/removes PKCS#7 padding. CTR increments only
+the specified low counter bits and rejects a message that would reuse a counter.
+KW uses RFC 3394's integrity check. Authentication/integrity/padding failures
+return i31 3 and zero the entire output span. A host must not reenter **or run
+guest collection** while borrowing the descriptor or bytes. All buffers remain
+guest-owned; no input/output pointer is retained and no host result Vec is used.
+
+HKDF and PBKDF2 extend algorithm ids to 10 and 11. Import operation 3 accepts
+raw secrets (including zero bytes), with `b` their bit length, no hash flag,
+and extractable=false. Generation and export are unsupported. Operation **8**
+also derives bytes: span 0 is salt, span 8 HKDF info (empty for PBKDF2), span
+16 empty, span 24 the exact requested output capacity; offset 32 initially
+holds that requested byte count and is overwritten with the actual count.
+Offset 36 is PBKDF2's u32 iteration count, offset 40 the algorithm id, and
+44 a hash id (1..4); AES writes zero there. Both KDFs reject non-byte-aligned
+or null bit lengths in the runtime. HKDF rejects expansion beyond 255 digest
+outputs before allocating. PBKDF2 rejects zero iterations, even with zero output.
+No result Vec, pending request registry or per-iteration host crossing is added.
+
+NIST elliptic curves use algorithm ids 12 ECDSA and 13 ECDH. Flags add
+`curve_id << 9` (1 P-256, 2 P-384, 3 P-521); hash low byte is zero for key
+creation. The host retains parsed curve keys; these allocations count toward
+the same key/byte budgets and are released by the final traced owner.
+
+| op | handle | a | b | c | Result |
+|---|---|---|---|---|---|
+| 10 curve import | mutable anyref GC array, length 3 | packed key bytes | format id | key flags | null; array[0] opaque imported key |
+| 11 curve generation | mutable anyref GC array, length 3 | 0 | 0 | key flags | null; array[0] private, array[1] public |
+| 12 curve export | opaque key | output address | capacity | format id | u32 LE length, then encoded bytes |
+| 13 agreement | anyref GC array [private handle, public handle] | output address | 0 | requested bits; -1 for all | u32 LE byte length, then secret |
+
+Format ids are 0 raw SEC1, 1 SPKI DER, 2 PKCS8 DER, 3 UTF-8 JSON containing the
+already-converted JWK dictionary. Public generated keys are always extractable.
+On generation/import, the output array is rooted through the call; its third slot
+is an i31 address for optional public RSA metadata (ignored for other curves); entries are
+traced opaque references, never numeric handles. On failure, discard the array.
+Export independently checks extractability/type. The runtime supplies 32,768
+bytes of capacity for encoded curve export. Host-side JSON export contains
+only curve/key material fields; the runtime adds private-policy ext/key_ops.
+
+Operations 6 and 7 also serve ECDSA. Op 6 c is hash id and the output capacity
+is at least 136 bytes; the result has a u32 length and P1363 signature bytes.
+Op 7 c is `hash_id * 4294967296 + signature_byte_length`, exactly representable
+in f64. Input signatures are at b, and b is overwritten with the u32 boolean
+after verification. Agreement supports omitted length and non-byte lengths;
+unused low bits of the final result byte are zero. Reject another store's key,
+an algorithm/curve/type mismatch, oversized length, and invalid curve points.
+No host allocation, borrowed slice or result root survives the call except
+material explicitly owned by a returned opaque key.
+
+The same curve operations support 14 Ed25519 and 15 X25519, with curve_id=0.
+Raw public keys are exactly 32 bytes; DER follows RFC8410 with absent algorithm
+parameters. Key generation uses 32 OS-random seed bytes. Ed25519 operations 6/7
+use hash_id=0 and a 64-byte signature. X25519 uses operation 13, and an all-zero
+shared result is OperationError (constant-time comparison). JWK host exports
+contain crv/d?/kty/x; the runtime supplies alg=Ed25519 for Ed keys and policy
+ext/key_ops. There are no additional imports or canonical Wasm types.
+
+RSA uses ids 16 RSASSA-PKCS1-v1_5, 17 RSA-PSS, 18 RSA-OAEP, curve_id=0,
+and a bound hash id in the flags' low byte. Op 10 imports SPKI/PKCS8/JWK (raw
+is unsupported). For op 11, a is the packed unsigned-big-endian public exponent
+and b is modulus bits (1024..8192); there are no hidden per-key metadata calls.
+Before invoking op 10/11, output array slot 2 contains an i31 metadata address.
+For RSA the host writes u32 LE modulus bits, u32 LE exponent byte length (1..5),
+then the minimal unsigned exponent bytes at address+8. It still places key
+references in slots 0/1; the third slot remains the caller's address. Public
+metadata is copied into independent private-policy buffers by the runtime.
+
+RSA-OAEP uses the existing 48-byte op 8/9 cipher descriptor: offset 8 is the
+arbitrary binary label, offset 44 is the bound hash id; output capacity is the
+modulus length in bytes. Encryption requires a public key, decryption a private
+key. Decrypt and sign explicitly use OS-random blinding. Multi-prime RSA
+imports are unsupported (DataError), and invalid generation parameters are
+OperationError. Public exponent bounds are odd 3..2^33-1.
+
+| op | handle | a | b | c | Result |
+|---|---|---|---|---|---|
+| 15 RSA sign | private key | packed message | output address | PSS salt bytes; 0 for PKCS | u32 LE signature length then at most 1024 bytes |
+| 16 RSA verify | public key | packed message | verification descriptor | PSS salt bytes; 0 for PKCS | u32 boolean written at descriptor+8 |
+
+The verification descriptor contains u32 LE signature address, u32 LE length,
+u32 result. The host reads the signature before writing the result. All input
+ranges and output capacities are validated. Signature/hash/algorithm policy is
+bound to the opaque key; no secret material or arithmetic state is serialized
+by getters. Public metadata and signatures share the existing scratch storage;
+they do not introduce a buffer registry. Imported key bytes remain private
+snapshots and are erased after the host returns, including error paths.
 
 ### Engine-owned WebAssembly service
 

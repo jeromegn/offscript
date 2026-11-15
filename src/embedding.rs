@@ -689,3 +689,6 @@ mod lazy_promotion_tests {
 pub use crate::dynamic::{enable_background_tier_up, take_tier_up_requests, install_tier_up, cancel_tier_up,
     TierUpRequest, TierUpTicket, CompiledTierUp, TierUpTotals, take_tier_up_totals,
     enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
+
+/// Enable Web Crypto for a standalone artifact before its run entry.
+pub use crate::web_crypto::enable as enable_crypto;

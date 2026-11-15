@@ -234,6 +234,9 @@ pub struct JavascriptOptions {
     /// Request/Response/Body/fetch; requires Headers, FormData and dependencies.
     #[serde(default)]
     pub web_fetch: Option<bool>,
+    /// Web Cryptography (Script and Browser on, Test262 off).
+    #[serde(default = "text_codecs_default")]
+    pub web_crypto: bool,
     /// Browser header guards, opaque manual redirects and keepalive quota; false for server semantics.
     #[serde(default)]
     pub web_fetch_browser_rules: bool,
@@ -241,7 +244,7 @@ pub struct JavascriptOptions {
     /// None selects Script on / Browser off; Test262 always omits the group.
     #[serde(default)]
     pub web_compression: Option<bool>,
-    /// Experimental WebAssembly JS interface. Script on; Browser/Test262 off.
+    /// WebAssembly JS interface. Script and Browser on; Test262 off.
     #[serde(default)]
     pub web_assembly: Option<bool>,
     pub optimize_bindings: bool,
@@ -345,6 +348,7 @@ impl JavascriptOptions {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_crypto: true,
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: WebLinking::Names,
@@ -386,6 +390,7 @@ impl Default for JavascriptOptions {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_crypto: true,
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: WebLinking::Names,
@@ -793,6 +798,7 @@ mod web_fetch;
 mod web_compression;
 mod web_assembly;
 mod web_global;
+mod web_crypto;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.
 pub use host::run_lazy_program_with_source_identity;

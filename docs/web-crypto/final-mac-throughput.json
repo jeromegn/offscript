@@ -1,0 +1,434 @@
+[
+  {
+    "name": "digest64",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 14888.064,
+    "cpu_us_per_call": 1.1440000000000001,
+    "samples": {
+      "0": {
+        "instructions:u": 29740744.0,
+        "task-clock": 7.02
+      },
+      "10000": {
+        "instructions:u": 178621384.0,
+        "task-clock": 18.46
+      }
+    }
+  },
+  {
+    "name": "digest64",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 14888.9814,
+    "cpu_us_per_call": 1.179,
+    "samples": {
+      "0": {
+        "instructions:u": 29744293.0,
+        "task-clock": 6.79
+      },
+      "10000": {
+        "instructions:u": 178634107.0,
+        "task-clock": 18.58
+      }
+    }
+  },
+  {
+    "name": "digest64",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 14886.7708,
+    "cpu_us_per_call": 1.23,
+    "samples": {
+      "0": {
+        "instructions:u": 29750984.0,
+        "task-clock": 6.8
+      },
+      "10000": {
+        "instructions:u": 178618692.0,
+        "task-clock": 19.1
+      }
+    }
+  },
+  {
+    "name": "digest64",
+    "engine": "node",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 53067.6732,
+    "cpu_us_per_call": 18.695,
+    "samples": {
+      "0": {
+        "instructions:u": 125019901.0,
+        "task-clock": 31.5
+      },
+      "10000": {
+        "instructions:u": 655696633.0,
+        "task-clock": 218.45
+      }
+    }
+  },
+  {
+    "name": "digest64",
+    "engine": "node",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 52819.9955,
+    "cpu_us_per_call": 17.695,
+    "samples": {
+      "0": {
+        "instructions:u": 126179258.0,
+        "task-clock": 24.53
+      },
+      "10000": {
+        "instructions:u": 654379213.0,
+        "task-clock": 201.48
+      }
+    }
+  },
+  {
+    "name": "digest64",
+    "engine": "node",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 52722.531,
+    "cpu_us_per_call": 16.874,
+    "samples": {
+      "0": {
+        "instructions:u": 128014299.0,
+        "task-clock": 23.68
+      },
+      "10000": {
+        "instructions:u": 655239609.0,
+        "task-clock": 192.42
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 17919.2673,
+    "cpu_us_per_call": 1.6,
+    "samples": {
+      "0": {
+        "instructions:u": 29742862.0,
+        "task-clock": 7.29
+      },
+      "10000": {
+        "instructions:u": 208935535.0,
+        "task-clock": 23.29
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 17918.0016,
+    "cpu_us_per_call": 1.696,
+    "samples": {
+      "0": {
+        "instructions:u": 29746913.0,
+        "task-clock": 6.56
+      },
+      "10000": {
+        "instructions:u": 208926929.0,
+        "task-clock": 23.52
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 17919.4472,
+    "cpu_us_per_call": 1.614,
+    "samples": {
+      "0": {
+        "instructions:u": 29743273.0,
+        "task-clock": 6.55
+      },
+      "10000": {
+        "instructions:u": 208937745.0,
+        "task-clock": 22.69
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "node",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 56529.4746,
+    "cpu_us_per_call": 23.383,
+    "samples": {
+      "0": {
+        "instructions:u": 125984846.0,
+        "task-clock": 32.35
+      },
+      "10000": {
+        "instructions:u": 691279592.0,
+        "task-clock": 266.18
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "node",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 56123.5386,
+    "cpu_us_per_call": 17.794,
+    "samples": {
+      "0": {
+        "instructions:u": 127342356.0,
+        "task-clock": 22.66
+      },
+      "10000": {
+        "instructions:u": 688577742.0,
+        "task-clock": 200.6
+      }
+    }
+  },
+  {
+    "name": "digest1024",
+    "engine": "node",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 55963.0596,
+    "cpu_us_per_call": 17.868,
+    "samples": {
+      "0": {
+        "instructions:u": 127365818.0,
+        "task-clock": 25.99
+      },
+      "10000": {
+        "instructions:u": 686996414.0,
+        "task-clock": 204.67
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 100,
+    "instructions_per_call": 3203025.73,
+    "cpu_us_per_call": 856.0000000000001,
+    "samples": {
+      "0": {
+        "instructions:u": 29755310.0,
+        "task-clock": 6.88
+      },
+      "100": {
+        "instructions:u": 350057883.0,
+        "task-clock": 92.48
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 100,
+    "instructions_per_call": 3203090.27,
+    "cpu_us_per_call": 911.4,
+    "samples": {
+      "0": {
+        "instructions:u": 29749226.0,
+        "task-clock": 8.03
+      },
+      "100": {
+        "instructions:u": 350058253.0,
+        "task-clock": 99.17
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 100,
+    "instructions_per_call": 3203008.18,
+    "cpu_us_per_call": 1026.8,
+    "samples": {
+      "0": {
+        "instructions:u": 29758788.0,
+        "task-clock": 9.51
+      },
+      "100": {
+        "instructions:u": 350059606.0,
+        "task-clock": 112.19
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "node",
+    "rep": 0,
+    "calls": 100,
+    "instructions_per_call": 3758459.01,
+    "cpu_us_per_call": 560.6,
+    "samples": {
+      "0": {
+        "instructions:u": 129635322.0,
+        "task-clock": 23.91
+      },
+      "100": {
+        "instructions:u": 505481223.0,
+        "task-clock": 79.97
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "node",
+    "rep": 1,
+    "calls": 100,
+    "instructions_per_call": 3840157.42,
+    "cpu_us_per_call": 589.5999999999999,
+    "samples": {
+      "0": {
+        "instructions:u": 130868044.0,
+        "task-clock": 24.01
+      },
+      "100": {
+        "instructions:u": 514883786.0,
+        "task-clock": 82.97
+      }
+    }
+  },
+  {
+    "name": "digest1048576",
+    "engine": "node",
+    "rep": 2,
+    "calls": 100,
+    "instructions_per_call": 3735365.02,
+    "cpu_us_per_call": 564.1,
+    "samples": {
+      "0": {
+        "instructions:u": 129754429.0,
+        "task-clock": 24.13
+      },
+      "100": {
+        "instructions:u": 503290931.0,
+        "task-clock": 80.54
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 22424.8,
+    "cpu_us_per_call": 2.285,
+    "samples": {
+      "0": {
+        "instructions:u": 29917568.0,
+        "task-clock": 6.67
+      },
+      "10000": {
+        "instructions:u": 254165568.0,
+        "task-clock": 29.52
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 22423.397,
+    "cpu_us_per_call": 2.093,
+    "samples": {
+      "0": {
+        "instructions:u": 29925532.0,
+        "task-clock": 7.13
+      },
+      "10000": {
+        "instructions:u": 254159502.0,
+        "task-clock": 28.06
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 22425.6219,
+    "cpu_us_per_call": 2.066,
+    "samples": {
+      "0": {
+        "instructions:u": 29906371.0,
+        "task-clock": 7.09
+      },
+      "10000": {
+        "instructions:u": 254162590.0,
+        "task-clock": 27.75
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "node",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 63952.2268,
+    "cpu_us_per_call": 22.364000000000004,
+    "samples": {
+      "0": {
+        "instructions:u": 144571288.0,
+        "task-clock": 33.58
+      },
+      "10000": {
+        "instructions:u": 784093556.0,
+        "task-clock": 257.22
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "node",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 63897.5867,
+    "cpu_us_per_call": 18.964999999999996,
+    "samples": {
+      "0": {
+        "instructions:u": 142619026.0,
+        "task-clock": 25.89
+      },
+      "10000": {
+        "instructions:u": 781594893.0,
+        "task-clock": 215.54
+      }
+    }
+  },
+  {
+    "name": "hmac1024",
+    "engine": "node",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 64373.6092,
+    "cpu_us_per_call": 19.351,
+    "samples": {
+      "0": {
+        "instructions:u": 142360396.0,
+        "task-clock": 26.42
+      },
+      "10000": {
+        "instructions:u": 786096488.0,
+        "task-clock": 219.93
+      }
+    }
+  }
+]

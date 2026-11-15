@@ -1,0 +1,39 @@
+# Pure-Rust Web Crypto host services, compiled separately from the engine.
+[package]
+name = "ferroscript-crypto-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# Only the runtime API is required; the engine selects compiler features.
+wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "gc"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+getrandom = { version = "0.4.3", default-features = false, features = ["sys_rng"] }
+sha1 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+aes = { version = "0.9", default-features = false, features = ["zeroize"] }
+cbc = { version = "0.2", default-features = false, features = ["block-padding"] }
+ctr = { version = "0.10", default-features = false, features = ["zeroize"] }
+aes-kw = { version = "0.3.1", default-features = false, features = ["zeroize"] }
+hkdf = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+pkcs8 = { version = "0.11", default-features = false, features = ["alloc"] }
+sec1 = { version = "0.8.1", default-features = false, features = ["der"] }
+base64ct = { version = "1", default-features = false, features = ["alloc"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "alloc", "precomputed-tables", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "alloc", "precomputed-tables", "std"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "pkcs8", "alloc", "precomputed-tables", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "precomputed-tables", "zeroize"] }
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
+sha2_crypto = { version = "0.11", package = "sha2", default-features = false, features = ["oid"] }
+sha1_crypto = { version = "0.11", package = "sha1", default-features = false, features = ["oid"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["hazmat", "zeroize"] }

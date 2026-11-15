@@ -109,6 +109,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         options.web_compression.is_some(),
         options.web_compression == Some(true),
         cfg!(feature = "web-compression"),
+        crate::web_crypto::enabled(options, None),
         options.web_assembly.is_some(),
         options.web_assembly == Some(true),
     ]
@@ -129,7 +130,7 @@ pub(crate) fn options_from_bits(bits:u64)->crate::JavascriptOptions {
         text_codecs:yes(11),web_exceptions:yes(12),web_base64:yes(13),web_events:tri(14),web_abort:tri(16),
         web_clone:yes(18),web_url:yes(19),web_url_pattern:yes(20),web_streams:yes(21),web_global_events:tri(22),
         web_timers:tri(24),web_performance:tri(26),web_navigator:tri(28),web_messaging:tri(30),web_headers:tri(32),
-        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_assembly:tri(44),..Default::default()
+        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),..Default::default()
     }
 }
 
@@ -564,6 +565,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
     if crate::web_compression::enabled(options,Some(variant)) { sources.push(crate::web_compression::SOURCE); }
     if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::SOURCE); }
+    if crate::web_crypto::enabled(options,Some(variant)) { sources.push(crate::web_crypto::SOURCE); }
     if crate::web_assembly::enabled(options,Some(variant)) { sources.push(crate::web_assembly::SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
@@ -580,7 +582,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     // The runtime carries the async generator driver and its helpers, so
     // units may use async iteration.
     translator.has_async_iteration = true;
-    crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262)?;
+    crate::text_codec::configure(&mut translator.module, options.text_codecs && variant != Variant::Test262, crate::web_crypto::enabled(options,Some(variant)))?;
     crate::web_builtins::configure(&mut translator.module, options, Some(variant), false)?;
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
     crate::web_compression::configure(&mut translator.module, crate::web_compression::enabled(options, Some(variant)));
@@ -5236,6 +5238,7 @@ pub fn instantiate<T: 'static>(
     unit: &wasmtime::Module,
 ) -> wasmtime::Result<(wasmtime::Instance, wasmtime::Instance)> {
     let instance = linker.instantiate(&mut *store, runtime)?;
+    crate::web_crypto::enable(store, instance).map_err(|e|wasmtime::format_err!("{e:#}"))?;
     let namespace = unit
         .imports()
         .next()

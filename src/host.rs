@@ -715,6 +715,7 @@ fn run_module_preloaded(
                 }
                 None => {
                     let instance = linker.instantiate(&mut store, &module)?;
+                    crate::web_crypto::enable(&mut store, instance).map_err(|e|wasmtime::format_err!("{e:#}"))?;
                     crate::shared_memory::enable(&mut store, &instance)
                         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                     (instance, instance)
@@ -1176,6 +1177,7 @@ pub(crate) fn initialize_with_deadline(
         store.set_fuel(FUEL_LIMIT)?;
     }
     let instance = linker.instantiate(&mut store, module)?;
+    crate::web_crypto::enable(&mut store, instance).map_err(|e|wasmtime::format_err!("{e:#}"))?;
     crate::shared_memory::enable(&mut store, &instance)
         .map_err(|error| wasmtime::format_err!("{error:#}"))?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;

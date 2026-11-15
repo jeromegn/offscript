@@ -105,12 +105,19 @@ fn storage_specializations(module: &mut WatModule) {
         ]);
 }
 
-pub(crate) fn configure(module: &mut WatModule, enabled: bool) -> Result<()> {
+pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> Result<()> {
     if module.get_function("fs_codec_text").is_none() {
         return Ok(());
     }
-    if !enabled {
-        module.retain_functions(|f| !f.name.starts_with("fs_codec_"));
+    if !enabled && !crypto {
+        module.retain_functions(|f| {
+            !f.name.starts_with("fs_codec_")
+                || crypto
+                    && matches!(
+                        f.name.as_str(),
+                        "fs_codec_copy_from_memory" | "fs_codec_copy_to_memory"
+                    )
+        });
         module
             .globals
             .retain(|name, _| !name.starts_with("$fs_codec_"));
@@ -227,10 +234,52 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool) -> Result<()> {
         .set_body(vec![W::Identifier(
             "global.get $fs_codec_lengths local.get $index array.get $I32Array".into(),
         )]);
-    module
-        .get_function_mut("install_globals")
-        .unwrap()
-        .add_instruction(W::call("$fs_codec_install"));
+    if enabled {
+        module
+            .get_function_mut("install_globals")
+            .unwrap()
+            .add_instruction(W::call("$fs_codec_install"));
+    } else {
+        // WebCrypto's private JWK UTF-8 transport needs the kernels, not public codecs.
+        module.retain_functions(|f| {
+            !f.name.starts_with("fs_codec_")
+                || matches!(
+                    f.name.as_str(),
+                    "fs_codec_error"
+                        | "fs_codec_text"
+                        | "fs_codec_text_length"
+                        | "fs_codec_copy_from_memory"
+                        | "fs_codec_copy_to_memory"
+                        | "fs_codec_ascii_gc"
+                        | "fs_codec_write_bytes"
+                        | "fs_codec_write_units"
+                        | "fs_codec_read_bytes"
+                        | "fs_codec_widen_memory"
+                        | "fs_codec_widen_gc"
+                        | "fs_codec_narrow_memory"
+                        | "fs_codec_narrow_gc"
+                        | "fs_codec_ascii_chars"
+                        | "fs_codec_ascii_memory"
+                        | "fs_codec_copy_ascii"
+                        | "fs_codec_encoded_length"
+                        | "fs_codec_encode"
+                        | "fs_codec_decoder_fail"
+                        | "fs_codec_utf8_kernel"
+                        | "fs_codec_utf8_kernel_storage0"
+                        | "fs_codec_utf8_kernel_storage1"
+                        | "fs_codec_decode_utf8_valid"
+                        | "fs_codec_decode_utf8"
+                )
+        });
+        module.globals.retain(|n, _| {
+            !n.starts_with("$fs_codec_")
+                || matches!(
+                    n.as_str(),
+                    "$fs_codec_empty_chars" | "$fs_codec_texts" | "$fs_codec_lengths"
+                )
+        });
+        module.types.retain(|t| !matches!(t,TypeDefinition::Type(n,_) if n.starts_with("$FsCodec") && n!="$FsCodecDecoder"));
+    }
     Ok(())
 }
 
@@ -299,13 +348,11 @@ mod tests {
         };
         crate::units::on_compiler_thread(move || {
             let runtime = crate::units::Runtime::build(crate::units::Variant::Test262, on)?;
-            assert!(
-                !runtime
-                    .manifest
-                    .functions
-                    .iter()
-                    .any(|f| f.name.contains("fs_codec_"))
-            );
+            assert!(!runtime
+                .manifest
+                .functions
+                .iter()
+                .any(|f| f.name.contains("fs_codec_")));
             Ok(())
         })
         .unwrap();

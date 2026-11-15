@@ -1178,7 +1178,7 @@ pub fn generate_module() -> WatModule {
         // The microtask queue: a ring of five-slot entries
         // [tag, a, b, c, owner]. The tag's low three bits are the job kind
         // (0 await resume, 1 promise reaction, 2 call a(b), 3 thenable job,
-        // 4 async generator await, 5 queueMicrotask callback)
+        // 4 async generator await, 5 queueMicrotask callback, 6 intrinsic settlement)
         // and bit 3 marks a rejection. Capacity is a power of two; a drained
         // queue keeps at most 256 entries of storage.
         static mut fs_jobs: AnyrefArray = [];
@@ -52615,6 +52615,396 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_web_form_install() { set_property(global_this,fs_web_form_text(0),Property {value:AccessorMethod {get:fs_web_form_function(100,1,0),set:fs_web_form_function(101,2,1)},flags:PROPERTY_IS_GETTER|PROPERTY_IS_SETTER|PROPERTY_CONFIGURABLE,key:0}); }
+
+        fn fs_web_crypto_algorithm_marker() { }
+        static mut fs_web_crypto_initializer: anyref=null;
+        static mut fs_web_crypto_dispatch: anyref=null;
+        fn fs_web_crypto_algorithm_register(initializer: anyref) -> anyref {
+            fs_web_crypto_initializer=initializer;
+            return null;
+        }
+        fn fs_web_crypto_algorithm_operator(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); return fs_web_crypto_algorithm_op(ToInt32(first_argument_or_null(arguments)),second_argument_or_null(arguments),get_arguments_element(arguments,2));
+        }
+        fn fs_web_crypto_algorithm_methods(proto: anyref) { }
+        fn fs_web_crypto_algorithm_primitives() -> anyref { return null; }
+        // Snapshot a Web IDL BufferSource once, with no script getters. A
+        // private snapshot is always linear above scratch size, so hashing
+        // needs neither a second representation nor a host-side input copy.
+        fn fs_web_crypto_algorithm_snapshot(value: anyref) -> Object { return fs_web_crypto_algorithm_buffer(value,1); }
+        fn fs_web_crypto_algorithm_buffer(value: anyref, copy: i32) -> Object {
+            let offset: i32=0; let count: i32=0; let buffer: anyref=value;
+            if fs_is_uint8array(value) {
+                let view: Uint8ArrayRecord=fs_uint8array_record(value); buffer=view.buffer; offset=view.byte_offset;
+                count=fs_typedarray_live_length(view); if count<0 { count=0; } count=count*fs_uint8array_element_size(view);
+            } else if ref_test!(value,Object) {
+                let data: anyref=(value as Object).value;
+                if ref_test!(data,DataViewRecord) { let view: DataViewRecord=data as DataViewRecord; buffer=view.buffer; offset=view.byte_offset;
+                    // Validate buffer kind before reading the live extent.
+                    if fs_is_shared_buffer(buffer) { fs_web_crypto_error(0); }
+                    let owner: ArrayBufferRecord=fs_arraybuffer_record(buffer);
+                    if owner.detached { count=0; offset=0; }
+                    else { count=view.byte_length; if view.byte_offset>fs_buffer_byte_length(owner)||count>fs_buffer_byte_length(owner)-view.byte_offset { count=0; offset=0; } }
+                } else { let r: ArrayBufferRecord=fs_arraybuffer_this(value); count=fs_buffer_byte_length(r); }
+            } else { fs_web_crypto_error(0); }
+            if fs_is_shared_buffer(buffer) { fs_web_crypto_error(0); }
+            let r: ArrayBufferRecord=fs_arraybuffer_this(buffer); if r.resizable { fs_web_crypto_error(0); }
+            if !copy { return value as Object; }
+            let storage: anyref=fs_empty_binary_bytes;
+            if count>32768 { storage=fs_linear_bytes(count); if ref_test!(storage,null) { fs_web_crypto_error(3); } }
+            else { let bytes: ArrayBufferBytes=[0;count]; storage=bytes; }
+            if ref_test!(storage,LinearBytes)&&ref_test!(r.storage,ArrayBufferBytes) {
+                fs_codec_copy_to_memory(r.storage as StringBytes,offset,(storage as LinearBytes).address,count);
+            } else { fs_storage_copy_bytes(storage,0,r.storage,offset,count); }
+            return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:storage,max_byte_length:count,resizable:0,detached:0});
+        }
+        fn fs_web_crypto_algorithm_input(value: anyref) -> i64 {
+            let r: ArrayBufferRecord=fs_arraybuffer_this(value); let count: i32=fs_buffer_byte_length(r);
+            let address: i32=free_memory_offset;
+            if ref_test!(r.storage,LinearBytes) { address=(r.storage as LinearBytes).address; }
+            else {
+                if count>32768 { fs_web_crypto_error(3); }
+                fs_codec_copy_to_memory(r.storage as StringBytes,0,address,count);
+            }
+            return (address as i64)|((count as i64)<<(32 as i64));
+        }
+        fn fs_web_crypto_algorithm_output(length: i32) -> Object {
+            let bytes: StringBytes=[0;length];
+            fs_codec_copy_from_memory(bytes,0,free_memory_offset+32768,length);
+            return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:bytes,max_byte_length:length,resizable:0,detached:0});
+        }
+        fn fs_web_crypto_algorithm_status(status: anyref) {
+            if !ref_test!(status,null)&&ref_test!(status,i31ref) { fs_web_crypto_error((status as i31ref) as i32); }
+        }
+        fn fs_web_crypto_algorithm_op(op: i32, a: anyref, b: anyref) -> anyref {
+            if op==0 { fs_web_crypto_check(a,1); return null; }
+            if op==1 { return fs_web_crypto_algorithm_snapshot(a); }
+            if op==2 { return new_number(fs_buffer_byte_length(fs_arraybuffer_this(a)) as f64); }
+            if op==3 {
+                let hash: i32=ToInt32(a); let count: i32=32; if hash==1 { count=20; } else if hash==3 { count=48; } else if hash==4 { count=64; }
+                let range: i64=fs_web_crypto_algorithm_input(b);
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(2,null,range,(free_memory_offset+32768) as i64,hash as f64));
+                return fs_web_crypto_algorithm_output(count);
+            }
+            if op==4 {
+                let fields: Array=a as Array; let state: anyref=get_array_element(fields,4);
+                let mode: i32=ToInt32(get_array_element(fields,5)); let size: i32=ToInt32(get_array_element(fields,6));
+                let flags: i32=ToInt32(get_array_element(fields,7)); let range: i64=0 as i64;
+                if mode==0 { range=fs_web_crypto_algorithm_input(b); }
+                let handle: anyref=b; if mode>=0 { handle=fs_web_crypto_host(3+mode,null,range,size as i64,flags as f64); }
+                if mode==0 {
+                    // Imported material is an independent private snapshot. Erase
+                    // both it and its scratch representation after host ownership.
+                    let imported: ArrayBufferRecord=fs_arraybuffer_this(b); let imported_length: i32=fs_buffer_byte_length(imported);
+                    if ref_test!(imported.storage,LinearBytes) { fs_linear_fill((imported.storage as LinearBytes).address,0,imported_length); }
+                    else { array_fill(ArrayBufferBytes,imported.storage as ArrayBufferBytes,0,0,imported_length); fs_linear_fill(free_memory_offset,0,imported_length); }
+                }
+                fs_web_crypto_algorithm_status(handle);
+                let tag: i31ref=2 as i31ref;
+                let r: AnyrefArray=[fs_web_crypto_brand,tag,get_array_element(fields,0),get_array_element(fields,1),get_array_element(fields,2),get_array_element(fields,3),handle,state];
+                let classes: AnyrefArray=fs_web_crypto_classes as AnyrefArray;
+                return fs_new_object(classes[5],r);
+            }
+            if op==5 { let r: AnyrefArray=fs_web_crypto_check(a,2); return r[7]; }
+            if op==6 {
+                let r: AnyrefArray=fs_web_crypto_check(a,2); let length: i32=ToInt32(b);
+                if length<=2048 {
+                    fs_web_crypto_algorithm_status(fs_web_crypto_host(5,r[6],(free_memory_offset+32768) as i64,length as i64,0.0));
+                    return fs_web_crypto_algorithm_output(length);
+                }
+                let storage: LinearBytes=fs_linear_bytes(length) as LinearBytes;
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(5,r[6],storage.address as i64,length as i64,0.0));
+                return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:storage,max_byte_length:length,resizable:0,detached:0});
+            }
+            if op==7 {
+                let r: AnyrefArray=fs_web_crypto_check(a,2); let range: i64=fs_web_crypto_algorithm_input(b);
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(6,r[6],range,(free_memory_offset+32768) as i64,0.0));
+                let length: i32=fs_linear_i32(free_memory_offset+32768);
+                let bytes: StringBytes=[0;length]; fs_codec_copy_from_memory(bytes,0,free_memory_offset+32772,length);
+                return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:bytes,max_byte_length:length,resizable:0,detached:0});
+            }
+            if op==8 {
+                let fields: Array=b as Array; let r: AnyrefArray=fs_web_crypto_check(a,2);
+                let range: i64=fs_web_crypto_algorithm_input(get_array_element(fields,0));
+                let signature: ArrayBufferRecord=fs_arraybuffer_this(get_array_element(fields,1)); let length: i32=fs_buffer_byte_length(signature);
+                if length>64 { return new_boolean(0); }
+                let source: anyref=signature.storage;
+                if ref_test!(source,LinearBytes) { fs_linear_copy(free_memory_offset+32768,(source as LinearBytes).address,length); }
+                else { fs_codec_copy_to_memory(source as StringBytes,0,free_memory_offset+32768,length); }
+                let status: anyref=fs_web_crypto_host(7,r[6],range,(free_memory_offset+32768) as i64,length as f64);
+                fs_web_crypto_algorithm_status(status); return new_boolean(fs_linear_i32(free_memory_offset+32768));
+            }
+            if op==36 { let rsa_copy: Object=fs_web_crypto_algorithm_snapshot(a);return fs_uint8array_wrap(rsa_copy,0,fs_buffer_byte_length(fs_arraybuffer_this(rsa_copy)),0,global_uint8array_prototype); }
+            if op==37 {if !fs_is_uint8array(a)||fs_typedarray_kind(fs_uint8array_record(a))!=0 {fs_web_crypto_error(0);}return fs_web_crypto_algorithm_buffer(a,0);}
+            if op==38 {
+                let rsa_fields: Array=b as Array;let rsa_key: AnyrefArray=fs_web_crypto_check(a,2);let rsa_message: i64=fs_web_crypto_algorithm_input(get_array_element(rsa_fields,0));let rsa_op: i32=15;let rsa_head: i32=free_memory_offset+32768;
+                if ToInt32(get_array_element(rsa_fields,3)) {rsa_op=16;let rsa_sig: ArrayBufferRecord=fs_arraybuffer_this(get_array_element(rsa_fields,1));let rsa_n: i32=fs_buffer_byte_length(rsa_sig);if rsa_n>1024 {return new_boolean(0);}if ref_test!(rsa_sig.storage,LinearBytes){fs_linear_copy(rsa_head+16,(rsa_sig.storage as LinearBytes).address,rsa_n);}else{fs_codec_copy_to_memory(rsa_sig.storage as StringBytes,0,rsa_head+16,rsa_n);}fs_linear_set_i32(rsa_head,rsa_head+16);fs_linear_set_i32(rsa_head+4,rsa_n);}
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(rsa_op,rsa_key[6],rsa_message,rsa_head as i64,ToNumber(get_array_element(rsa_fields,2)).value));if rsa_op==16{return new_boolean(fs_linear_i32(rsa_head+8));}let rsa_n: i32=fs_linear_i32(rsa_head);let rsa_bytes: StringBytes=[0;rsa_n];fs_codec_copy_from_memory(rsa_bytes,0,rsa_head+4,rsa_n);return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:rsa_bytes,max_byte_length:rsa_n,resizable:0,detached:0});
+            }
+            if op==30 {
+                let asym_fields: Array=a as Array; let asym_mode: i32=ToInt32(get_array_element(asym_fields,0));
+                let asym_range: i64=0 as i64; if asym_mode==0||ref_test!(get_array_element(asym_fields,3),Object) { asym_range=fs_web_crypto_algorithm_input(get_array_element(asym_fields,3)); }
+                let asym_meta_address: i31ref=(free_memory_offset+32768) as i31ref; let asym_out: AnyrefArray=[null,null,asym_meta_address];
+                let asym_status: anyref=fs_web_crypto_host(10+asym_mode,asym_out,asym_range,ToInt32(get_array_element(asym_fields,2)) as i64,ToNumber(get_array_element(asym_fields,1)).value);
+                if asym_mode==0 { let asym_import: ArrayBufferRecord=fs_arraybuffer_this(get_array_element(asym_fields,3)); let asym_n: i32=fs_buffer_byte_length(asym_import); if ref_test!(asym_import.storage,LinearBytes) { fs_linear_fill((asym_import.storage as LinearBytes).address,0,asym_n); } else { array_fill(ArrayBufferBytes,asym_import.storage as ArrayBufferBytes,0,0,asym_n); fs_linear_fill(free_memory_offset,0,asym_n); } }
+                fs_web_crypto_algorithm_status(asym_status); let asym_result: Array=create_array(4); set_array_element(asym_result,0,asym_out[0]); set_array_element(asym_result,1,asym_out[1]);
+                if ToInt32(get_array_element(asym_fields,1))>=1048576 {let asym_meta_bits: i32=fs_linear_i32(free_memory_offset+32768);let asym_exp_length: i32=fs_linear_i32(free_memory_offset+32772);if asym_exp_length<1||asym_exp_length>5 {fs_web_crypto_error(3);}let asym_exp_bytes: StringBytes=[0;asym_exp_length];fs_codec_copy_from_memory(asym_exp_bytes,0,free_memory_offset+32776,asym_exp_length);let asym_exp_buffer: Object=fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:asym_exp_bytes,max_byte_length:asym_exp_length,resizable:0,detached:0});set_array_element(asym_result,2,new_number(asym_meta_bits as f64));set_array_element(asym_result,3,asym_exp_buffer);}return asym_result;
+            }
+            if op==31||op==32 {
+                let asym_fields: Array=b as Array; let asym_key: AnyrefArray=fs_web_crypto_check(a,2); let asym_range: i64=fs_web_crypto_algorithm_input(get_array_element(asym_fields,0));
+                let asym_hash: f64=ToNumber(get_array_element(asym_fields,2)).value; let asym_op: i32=6;
+                if op==32 { asym_op=7; let asym_sig: ArrayBufferRecord=fs_arraybuffer_this(get_array_element(asym_fields,1)); let asym_n: i32=fs_buffer_byte_length(asym_sig); if asym_n>132 { return new_boolean(0); } if ref_test!(asym_sig.storage,LinearBytes) { fs_linear_copy(free_memory_offset+32768,(asym_sig.storage as LinearBytes).address,asym_n); } else { fs_codec_copy_to_memory(asym_sig.storage as StringBytes,0,free_memory_offset+32768,asym_n); } asym_hash=asym_hash*4294967296.0+(asym_n as f64); }
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(asym_op,asym_key[6],asym_range,(free_memory_offset+32768) as i64,asym_hash));
+                if op==32 { return new_boolean(fs_linear_i32(free_memory_offset+32768)); }
+                let asym_n: i32=fs_linear_i32(free_memory_offset+32768); let asym_bytes: StringBytes=[0;asym_n]; fs_codec_copy_from_memory(asym_bytes,0,free_memory_offset+32772,asym_n);return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:asym_bytes,max_byte_length:asym_n,resizable:0,detached:0});
+            }
+            if op==33 {
+                let asym_key: AnyrefArray=fs_web_crypto_check(a,2); fs_web_crypto_algorithm_status(fs_web_crypto_host(12,asym_key[6],free_memory_offset as i64,32768 as i64,ToNumber(b).value));
+                let asym_n: i32=fs_linear_i32(free_memory_offset); let asym_bytes: StringBytes=[0;asym_n]; fs_codec_copy_from_memory(asym_bytes,0,free_memory_offset+4,asym_n);fs_linear_fill(free_memory_offset,0,asym_n+4);return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:asym_bytes,max_byte_length:asym_n,resizable:0,detached:0});
+            }
+            if op==34 {
+                let asym_fields: Array=b as Array; let asym_key: AnyrefArray=fs_web_crypto_check(a,2); let asym_peer: AnyrefArray=fs_web_crypto_check(get_array_element(asym_fields,0),2); let asym_handles: AnyrefArray=[asym_key[6],asym_peer[6]];let asym_bits: f64=-1 as f64;let asym_length: anyref=get_array_element(asym_fields,1);if !is_null(asym_length) { asym_bits=ToNumber(asym_length).value; }
+                fs_web_crypto_algorithm_status(fs_web_crypto_host(13,asym_handles,(free_memory_offset+32768) as i64,0 as i64,asym_bits));let asym_n: i32=fs_linear_i32(free_memory_offset+32768);let asym_bytes: StringBytes=[0;asym_n];fs_codec_copy_from_memory(asym_bytes,0,free_memory_offset+32772,asym_n);fs_linear_fill(free_memory_offset+32768,0,asym_n+4);return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:asym_bytes,max_byte_length:asym_n,resizable:0,detached:0});
+            }
+            if op==9 { fs_web_crypto_error(ToInt32(a)); }
+            if op==10 {
+                let s: String=ToString(a); let i: i32=0;
+                while i<18 { let text: i32=32+i; if i>=5 { text=44+i; } let candidate: i32=fs_web_crypto_text(text); let length: i32=7; if i==0 { length=5; } else if i==4 { length=4; } else if i==8||i==10||i==14 { length=6; } else if i==9||i==12 { length=4; } else if i==11 { length=5; } else if i==15 { length=17; } else if i==17 { length=8; } if length==s.length {
+                    let j: i32=0; while j<s.length { let c: i32=fs_string_code(s,j); if c>=97&&c<=122 { c-=32; } let expected: i32=memory::<u16>[candidate+j*2]; if expected>=97&&expected<=122 { expected-=32; } if c!=expected { break; } j+=1; }
+                    if j==s.length { return new_number((i+1) as f64); }
+                } i+=1; } return new_number(0.0);
+            }
+            // Base64url uses the engine's native codec, never JavaScript byte loops.
+            if op==11 { return fs_web_crypto_algorithm_base64(a,0); }
+            if op==12 { return fs_web_crypto_algorithm_base64(a,1); }
+            if op==13 { return fs_web_crypto_algorithm_clone(a); }
+            if op==14 { return fs_web_crypto_algorithm_buffer(a,0); }
+            if op==15 { return fs_web_crypto_algorithm_primitives(); }
+            if op==16 { return fs_web_crypto_algorithm_cipher(a,b); }
+            if op==17 {
+                // The specification serializes in a new global context. These
+                // fresh export records must not consult the program's prototypes.
+                let json_null: i31ref=2 as i31ref; (a as Object).own_prototype=json_null;
+                let json_ops: anyref=get_property_value(a,fs_web_crypto_text(62)); if ref_test!(json_ops,Array) { (json_ops as Array).own_prototype=json_null; }
+                let json_holder: Object=create_object(); set_property(json_holder,data!(""),Property {value:a,flags:7,key:0});
+                let json_text: String=fs_json_stringify_general(json_holder,null,null,create_empty_string()) as String;
+                if ToInt32(b)&&json_text.length%8!=0 { json_text=fs_string_concat(json_text,fs_string_substring(create_string_from_array("        "),0,8-json_text.length%8)); }
+                let json_size: i32=fs_codec_encoded_length(json_text); let json_storage: anyref=fs_fixed_bytes(json_size);
+                if json_size>0 { fs_codec_encode(json_text,json_storage,0,json_size); }
+                return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:json_storage,max_byte_length:json_size,resizable:0,detached:0});
+            }
+            if op==18 {
+                let json_r: ArrayBufferRecord=fs_arraybuffer_this(a);
+                let json_decoder: FsCodecDecoder=FsCodecDecoder {encoding:0,fatal:0,ignore_bom:1,bom_seen:0,streaming:0,needed:0,seen:0,code:0,lower:128,upper:191,pending_byte:-1,pending_high:0,delegate:null,name:null};
+                return fs_json_parse(fs_codec_decode_utf8(json_decoder,json_r.storage,0,fs_buffer_byte_length(json_r),0),0);
+            }
+            if op==24||op==25 { let settle_tag: i32=6; if op==25 { settle_tag=14; } fs_job_enqueue(settle_tag,a,b,null,fs_job_owner_get()); return null; }
+            if op==21 { let private_null: i31ref=2 as i31ref; (a as Object).own_prototype=private_null; return a; }
+            if op==19 { return new_boolean(ref_test!(a,Array)); }
+            if op==20 { let json_property: Nullable<Property>=get_own_property_str(a,b); if ref_test!(json_property,null) { return null; } return (json_property as Property).value; }
+            fs_web_crypto_error(28); return null;
+        }
+        // Three bulk input spans and one output span, with a single coarse host call.
+        // GC spans share scratch; large linear snapshots are borrowed directly.
+        fn fs_web_crypto_algorithm_cipher(value: anyref, raw_fields: anyref) -> anyref {
+            let fields: Array=raw_fields as Array; let key: AnyrefArray=fs_web_crypto_check(value,2); let algorithm: i32=ToInt32(get_array_element(fields,0));
+            let inputs: AnyrefArray=[null;3]; let total: i32=0; let i: i32=0;
+            while i<3 { let v: anyref=get_array_element(fields,i+1);
+                if !ref_test!(v,null) { let r: ArrayBufferRecord=fs_arraybuffer_this(v); inputs[i]=r;
+                    if !ref_test!(r.storage,LinearBytes) { let n: i32=fs_buffer_byte_length(r); if n>2147483647-total { fs_web_crypto_error(3); } total+=n; }
+                } i+=1;
+            }
+            let length: i32=fs_buffer_byte_length(inputs[0] as ArrayBufferRecord); if length>2147483615 { fs_web_crypto_error(3); }
+            let capacity: i32=length+32; if algorithm>=10 {capacity=ToInt32(get_array_element(fields,6)); if capacity<0 {fs_web_crypto_error(3);} }
+            let staging: anyref=null; let staging_address: i32=free_memory_offset;
+            if total>32768 { staging=fs_linear_bytes(total); if ref_test!(staging,null) { fs_web_crypto_error(3); } staging_address=(staging as LinearBytes).address; }
+            let output: anyref=null; let address: i32=free_memory_offset+total;
+            if capacity==0 {address=free_memory_offset;}
+            if capacity>0&&(total>32768||capacity>32768-total) { output=fs_linear_bytes(capacity); if ref_test!(output,null) { fs_web_crypto_error(3); } address=(output as LinearBytes).address; }
+            // All guest allocations precede borrowing the spans and invoking the host.
+            let header: i32=free_memory_offset+32768; let at: i32=staging_address; i=0;
+            while i<3 { let count: i32=0; let source: i32=0;
+                if !ref_test!(inputs[i],null) { let r: ArrayBufferRecord=inputs[i] as ArrayBufferRecord; count=fs_buffer_byte_length(r);
+                    if ref_test!(r.storage,LinearBytes) { source=(r.storage as LinearBytes).address; }
+                    else { source=at; fs_codec_copy_to_memory(r.storage as StringBytes,0,source,count); at+=count; }
+                }
+                fs_linear_store(header+i*8,8,(source as i64)|((count as i64)<<(32 as i64))); i+=1;
+            }
+            fs_linear_store(header+24,8,(address as i64)|((capacity as i64)<<(32 as i64)));
+            fs_linear_set_i32(header+32,capacity); fs_linear_set_i32(header+36,ToInt32(get_array_element(fields,4))); fs_linear_set_i32(header+40,algorithm); fs_linear_set_i32(header+44,ToInt32(get_array_element(fields,7)));
+            let decrypt: i32=ToInt32(get_array_element(fields,5)); fs_web_crypto_algorithm_status(fs_web_crypto_host(8+decrypt,key[6],header as i64,48 as i64,0.0));
+            let count: i32=fs_linear_i32(header+32); if count<0||count>capacity { fs_web_crypto_error(3); }
+            if ref_test!(output,null)||count<=32768 { let bytes: StringBytes=[0;count]; fs_codec_copy_from_memory(bytes,0,address,count); output=bytes; }
+            return fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:output,max_byte_length:count,resizable:0,detached:0});
+        }
+        fn fs_web_crypto_algorithm_base64(value: anyref, decode: i32) -> anyref {
+            if !decode { let s: String=ToString(value); let i: i32=0; while i<s.length { let c: i32=fs_string_code(s,i);
+                if !((c>=65&&c<=90)||(c>=97&&c<=122)||(c>=48&&c<=57)||c==45||c==95) { fs_web_crypto_error(30); } i+=1;
+            }
+                let result: Base64DecodeResult=fs_base64_decode(s,1,0,2147483647,1,0,null,0); if result.error { fs_web_crypto_error(30); }
+                let b: Object=fs_new_object(global_arraybuffer_prototype,ArrayBufferRecord {storage:result.bytes,max_byte_length:result.written,resizable:0,detached:0});
+                if result.written>32768 { return fs_web_crypto_algorithm_snapshot(b); } return b;
+            }
+            let r: ArrayBufferRecord=fs_arraybuffer_this(value); return fs_base64_encode(fs_buffer_bytes(r),0,fs_buffer_byte_length(r),1,1);
+        }
+
+        // Web Crypto. Private records reuse AnyrefArray; host capabilities
+        // are nullable and are installed before install_globals executes.
+        static mut fs_web_crypto_classes: anyref = null;
+        static mut fs_web_crypto_brand: anyref = null;
+        static mut fs_web_crypto_value: anyref = null;
+        static mut fs_web_crypto_subtle: anyref = null;
+        fn fs_web_crypto_text(index: i32) -> i32 { return 0; }
+        fn fs_web_crypto_ready() -> i32 { return 0; }
+        fn fs_web_crypto_host(op: i32, handle: anyref, a: i64, b: i64, c: f64) -> anyref { return null; }
+        fn fs_web_crypto_error(index: i32) {
+            if index==0 { throw!(JSException,create_error(data!("TypeError"),create_string_from_array("Invalid Web Crypto argument or receiver"))); }
+            fs_web_exc_ensure();
+            throw!(JSException,fs_web_exc_new(create_empty_string(),offset_to_string(fs_web_crypto_text(index)),fs_web_exc_prototype,null));
+        }
+        fn fs_web_crypto_scope(kind: i32) -> Scope {
+            let tag: i31ref=kind as i31ref; let entries: EntriesArray=[tag];
+            if kind>=100 { entries=[tag,new_number((kind-100) as f64)]; }
+            return Scope {parent:global_scope,entries:entries,size:0,index:null};
+        }
+        fn fs_web_crypto_function(kind: i32, name: i32, length: i32) -> Function {
+            return fs_named_builtin(new_function(fs_web_crypto_scope(kind),fs_web_crypto_call,null),fs_web_crypto_text(name),length);
+        }
+        fn fs_web_crypto_ensure() {
+            if !ref_test!(fs_web_crypto_classes,null) { return; }
+            let classes: AnyrefArray=[null;6]; fs_web_crypto_classes=classes;
+            fs_web_crypto_brand=create_object();
+            let i: i32=0;
+            while i<3 {
+                let ctor: Function=fs_web_crypto_function(20+i,4+i,0);
+                let proto: Object=create_object(); classes[i]=ctor; classes[3+i]=proto;
+                set_property(ctor,data!("prototype"),Property {value:proto,flags:0,key:0});
+                set_property(proto,data!("constructor"),Property {value:ctor,flags:5,key:0});
+                set_property_sym(proto,symbol_to_string_tag as Symbol,Property {value:offset_to_string(fs_web_crypto_text(4+i)),flags:PROPERTY_CONFIGURABLE,key:0});
+                i+=1;
+            }
+            fs_web_crypto_algorithm_methods(classes[4]);
+            let proto: Object=classes[3] as Object;
+            set_property(proto,fs_web_crypto_text(8),Property {value:fs_web_crypto_function(30,8,1),flags:7,key:0});
+            set_property(proto,fs_web_crypto_text(9),Property {value:fs_web_crypto_function(31,9,0),flags:7,key:0});
+            set_property(proto,fs_web_crypto_text(10),Property {value:AccessorMethod {get:fs_web_crypto_function(32,15,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0});
+            i=0; while i<4 { set_property(classes[5],fs_web_crypto_text(11+i),Property {value:AccessorMethod {get:fs_web_crypto_function(40+i,16+i,0),set:null},flags:PROPERTY_IS_GETTER|PROPERTY_ENUMERABLE|PROPERTY_CONFIGURABLE,key:0}); i+=1; }
+        }
+        fn fs_web_crypto_record(value: anyref, kind: i32) -> anyref {
+            if ref_test!(value,Object)&&!ref_test!(fs_web_crypto_brand,null) {
+                let r: anyref=(value as Object).value;
+                if ref_test!(r,AnyrefArray) { let a: AnyrefArray=r as AnyrefArray;
+                    if len!(a)>=2&&ref_test!(a[0],Object)&&ref_test!(a[1],i31ref) {
+                        if (a[0] as Object)==(fs_web_crypto_brand as Object)&&((a[1] as i31ref) as i32)==kind { return r; }
+                    }
+                }
+            } return null;
+        }
+        fn fs_web_crypto_check(value: anyref, kind: i32) -> AnyrefArray {
+            let r: anyref=fs_web_crypto_record(value,kind); if ref_test!(r,null) { fs_web_crypto_error(0); } return r as AnyrefArray;
+        }
+        fn fs_web_crypto_random(storage: anyref, offset: i32, length: i32) {
+            let at: i32=0;
+            while at<length { let count: i32=length-at; if count>32768 { count=32768; }
+                let status: anyref=fs_web_crypto_host(1,null,free_memory_offset as i64,count as i64,0.0);
+                if !ref_test!(status,null) { fs_web_crypto_error(3); }
+                if ref_test!(storage,ArrayBufferBytes) {
+                    fs_codec_copy_from_memory(storage as StringBytes,offset+at,free_memory_offset,count);
+                } else if ref_test!(storage,I32Array)||ref_test!(storage,I64Array) {
+                    let size: i32=4; if ref_test!(storage,I64Array) { size=8; }
+                    let i: i32=0; while i<count { fs_storage_store(storage,offset+at+i,size,fs_linear_load(free_memory_offset+i,size)); i+=size; }
+                } else if ref_test!(storage,LinearBytes) {
+                    fs_linear_copy((storage as LinearBytes).address+offset+at,free_memory_offset,count);
+                } else {
+                    fs_external_call_copy_in((storage as ExternalBytes).base,offset+at,free_memory_offset,count);
+                }
+                at+=count;
+            }
+        }
+        fn fs_web_crypto_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta); let entries: EntriesArray=scope.entries; let kind: i32=(entries[0] as i31ref) as i32;
+            let value: anyref=first_argument_or_null(arguments);
+            if kind>=100 {
+                if ref_test!(fs_web_crypto_initializer,null) {
+                    let p: Object=fs_promise_new(); fs_web_exc_ensure();
+                    fs_promise_settle(p,2,fs_web_exc_new(create_empty_string(),offset_to_string(fs_web_crypto_text(28)),fs_web_exc_prototype,null)); return p;
+                }
+                if ref_test!(fs_web_crypto_dispatch,null) {
+                    let operator: Function=fs_named_builtin(new_function(global_scope as Scope,fs_web_crypto_algorithm_operator,null),fs_web_crypto_text(63),3);
+                    fs_web_crypto_dispatch=call_function(fs_web_crypto_initializer,null,create_arguments_1(operator),null);
+                }
+                let dispatch: Array=fs_web_crypto_dispatch as Array;
+                let count: i32=len!(arguments); if count>7 { count=7; }
+                let list: JSArgs=[null;count+3]; list[0]=entries[1]; list[1]=this; list[2]=new_number(len!(arguments) as f64);
+                array_copy(JSArgs,JSArgs,list,3,arguments,0,count);
+                return call_function(get_array_element(dispatch,0),null,list,null);
+            }
+            if kind<8 {
+                let index: i32=kind/2; let flags: i32=5; if index==3 { flags=7; }
+                if kind&1 { set_property(this,fs_web_crypto_text(4+index),Property {value:value,flags:flags,key:0}); return null; }
+                fs_web_crypto_ensure(); let classes: AnyrefArray=fs_web_crypto_classes as AnyrefArray; let result: anyref=null;
+                if index<3 { result=classes[index]; }
+                else {
+                    if ref_test!(fs_web_crypto_value,null) { let tag: i31ref=0 as i31ref; let r: AnyrefArray=[fs_web_crypto_brand,tag]; fs_web_crypto_value=fs_new_object(classes[3],r); }
+                    result=fs_web_crypto_value;
+                }
+                set_property(this,fs_web_crypto_text(4+index),Property {value:result,flags:flags,key:0}); return result;
+            }
+            if kind>=20&&kind<23 { fs_web_crypto_error(0); }
+            if kind>=40&&kind<44 { let r: AnyrefArray=fs_web_crypto_check(this,2); return r[kind-38]; }
+            fs_web_crypto_check(this,0);
+            if kind==32 {
+                if ref_test!(fs_web_crypto_subtle,null) { let classes: AnyrefArray=fs_web_crypto_classes as AnyrefArray; let tag: i31ref=1 as i31ref; let r: AnyrefArray=[fs_web_crypto_brand,tag]; fs_web_crypto_subtle=fs_new_object(classes[4],r); }
+                return fs_web_crypto_subtle;
+            }
+            if kind==30 {
+                if len!(arguments)==0 { fs_web_crypto_error(0); }
+                if !fs_is_uint8array(value) {
+                    if ref_test!(value,Object) { if ref_test!((value as Object).value,DataViewRecord) {
+                        let d: DataViewRecord=(value as Object).value as DataViewRecord;
+                        if fs_is_shared_buffer(d.buffer)||fs_arraybuffer_record(d.buffer).resizable { fs_web_crypto_error(0); }
+                        fs_web_crypto_error(2);
+                    } }
+                    fs_web_crypto_error(0);
+                }
+                let view: Uint8ArrayRecord=fs_uint8array_record(value);
+                if fs_is_shared_buffer(view.buffer)||fs_arraybuffer_record(view.buffer).resizable { fs_web_crypto_error(0); }
+                let format: i32=fs_typedarray_kind(view);
+                if format&1216 { fs_web_crypto_error(2); }
+                let count: i32=fs_typedarray_live_length(view);
+                if count<0 { count=0; }
+                count=count*fs_typedarray_element_size(format);
+                if count>65536 { fs_web_crypto_error(1); }
+                if count>0 { fs_web_crypto_random(fs_view_storage(view,fs_arraybuffer_record(view.buffer)),view.byte_offset,count); }
+                return value;
+            }
+            fs_web_crypto_random(LinearBytes {address:free_memory_offset+128,length:16,sentinel:null},0,16);
+            let out: StringBytes=[0;36]; let at: i32=0; let i: i32=0;
+            while i<16 {
+                if i==4||i==6||i==8||i==10 { out[at]=45; at+=1; }
+                let byte: i32=fs_linear_u8(free_memory_offset+128+i);
+                if i==6 { byte=(byte&15)|64; } if i==8 { byte=(byte&63)|128; }
+                let high: i32=byte>>4; let low: i32=byte&15;
+                if high>9 { high+=39; } if low>9 { low+=39; }
+                out[at]=high+48; out[at+1]=low+48;
+                at+=2; i+=1;
+            }
+            return fs_string_wrap(out,36,1);
+        }
+        fn fs_web_crypto_algorithm_clone(value: anyref) -> anyref {
+            let r: anyref=fs_web_crypto_record(value,2); if ref_test!(r,null) { return null; }
+            let classes: AnyrefArray=fs_web_crypto_classes as AnyrefArray;
+            if ref_test!(fs_web_crypto_dispatch,null) { return fs_new_object(classes[5],r); }
+            let old: AnyrefArray=r as AnyrefArray; let dispatcher: Array=fs_web_crypto_dispatch as Array;
+            let fields: Array=call_function(get_array_element(dispatcher,1),null,create_arguments_1(value),null) as Array;
+            let record: AnyrefArray=[old[0],old[1],old[2],old[3],get_array_element(fields,0),get_array_element(fields,1),old[6],get_array_element(fields,2)];
+            return fs_new_object(classes[5],record);
+        }
+        fn fs_web_crypto_global_count() -> i32 { return 4; }
+        fn fs_web_crypto_install() {
+            if !fs_web_crypto_ready() { return; }
+            let i: i32=0; while i<fs_web_crypto_global_count() { let flags: i32=PROPERTY_IS_GETTER|PROPERTY_IS_SETTER|PROPERTY_CONFIGURABLE; if i==3 { flags=flags|PROPERTY_ENUMERABLE; } set_property(global_this,fs_web_crypto_text(4+i),Property {value:AccessorMethod {get:fs_web_crypto_function(i*2,20+i*2,0),set:fs_web_crypto_function(i*2+1,21+i*2,1)},flags:flags,key:0}); i+=1; }
+        }
 
         // Fetch native membrane: no byte conversion or mutable intrinsic lookup
         // occurs in the prelude. All records and hook roots are per realm.

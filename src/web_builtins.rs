@@ -158,17 +158,19 @@ fn abort_metadata(module: &mut WatModule) {
 pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOptions,
     variant: Option<crate::units::Variant>, compact: bool) -> Result<()> {
     let enabled = !compact && variant != Some(crate::units::Variant::Test262);
+    let crypto_algorithms = crate::web_crypto::enabled(options,variant)
+        && module.get_function("fs_web_crypto_algorithm_marker").is_some();
     let messaging = !compact && crate::web_global::messaging(options, variant);
     let performance = !compact && crate::web_global::performance(options, variant);
     let global_events = !compact && crate::web_global::global_events(options, variant);
     let events = options.web_events.unwrap_or(variant != Some(crate::units::Variant::Browser));
     let abort_public = options.web_abort.unwrap_or(variant != Some(crate::units::Variant::Browser));
     let abort = abort_public || options.web_streams;
-    group(module, "fs_web_exc_", enabled && (options.web_exceptions || options.web_base64 || events || abort || options.web_clone || global_events || performance || messaging), EXCEPTION_TEXTS, options.web_exceptions);
+    group(module, "fs_web_exc_", enabled && (options.web_exceptions || options.web_base64 || events || abort || options.web_clone || global_events || performance || messaging || crate::web_crypto::enabled(options,variant)), EXCEPTION_TEXTS, options.web_exceptions);
     group(module, "fs_web_b64_", enabled && options.web_base64, BASE64_TEXTS, true);
     group(module, "fs_web_evt_", enabled && (events || abort || global_events || performance || messaging), EVENT_TEXTS, events);
     group(module, "fs_web_abort_", enabled && abort, ABORT_TEXTS, abort_public);
-    group(module, "fs_web_clone_", enabled && (options.web_clone || messaging || crate::web_fetch::fetch(options,variant)), CLONE_TEXTS, options.web_clone);
+    group(module, "fs_web_clone_", enabled && (options.web_clone || messaging || crate::web_fetch::fetch(options,variant) || crypto_algorithms), CLONE_TEXTS, options.web_clone);
     group(module, "fs_web_url_", enabled && (options.web_url || options.web_url_pattern), URL_TEXTS, options.web_url);
     group(module, "fs_web_pat_", enabled && options.web_url_pattern, PATTERN_TEXTS, true);
     if enabled && (options.web_url || options.web_url_pattern) && tarnik_ast::keep_body("fs_web_url_idna_data") && module.get_function("fs_web_url_idna_data").is_some() && !module.globals.contains_key("$fs_web_url_idna_configured") {
@@ -195,6 +197,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     }
     crate::web_global::configure(module, options, variant, compact)?;
     crate::web_fetch::configure(module, options, variant, compact)?;
+    crate::web_crypto::configure(module, options, variant, compact)?;
     crate::web_assembly::configure(module, options, variant, compact)?;
     crate::web_assembly::finish_clone_hook(module);
     // The low-level whole-module backend can omit javascript::install; it
@@ -311,7 +314,7 @@ mod tests {
     #[test]
     fn clone_inclusion_and_private_exceptions() {
         for clone in [false, true] {
-            let options=crate::JavascriptOptions { web_clone:clone, web_exceptions:false,
+            let options=crate::JavascriptOptions { web_clone:clone, web_exceptions:false, web_crypto:false,
                 web_base64:false, web_events:Some(false), web_abort:Some(false), web_messaging:Some(false), ..Default::default() };
             let source="console.log(typeof structuredClone,typeof DOMException,typeof Event); if(typeof structuredClone==='function'){console.log(structuredClone({x:4}).x);try{structuredClone(Symbol())}catch(e){console.log(e.name,e.code)}}";
             let unit=crate::units::testing::units(crate::units::Variant::Script,options,&[source]).remove(0);

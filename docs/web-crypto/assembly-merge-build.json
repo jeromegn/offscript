@@ -1,0 +1,372 @@
+{
+  "main": "e8060e55",
+  "merge": "99467fd6",
+  "builds": {
+    "merge-first": {
+      "exit": -15,
+      "wall_s": 25.380491613177583,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3602734-i120848142.scope": {
+          "memory_peak_bytes": 4294967296,
+          "memory_max": "4294967296"
+        }
+      },
+      "rustc_sum_peak_bytes": 4598394880,
+      "largest_rustc": [
+        {
+          "crate": "jawsm",
+          "peak_rss_bytes": 1936187392,
+          "start_s": 9.819697414059192,
+          "end_s": 25.324667745037004
+        },
+        {
+          "crate": "cranelift_codegen",
+          "peak_rss_bytes": 1756127232,
+          "start_s": 0.5065678041428328,
+          "end_s": 25.323673060163856
+        },
+        {
+          "crate": "wasmtime_environ",
+          "peak_rss_bytes": 1012232192,
+          "start_s": 0.5070304570253938,
+          "end_s": 9.75497338315472
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 1010442240,
+          "start_s": 8.867416763212532,
+          "end_s": 25.32448715902865
+        },
+        {
+          "crate": "wasmtime_internal_cranelift",
+          "peak_rss_bytes": 710332416,
+          "start_s": 5.828932678094134,
+          "end_s": 13.791787336114794
+        },
+        {
+          "crate": "ferroscript_crypto_host",
+          "peak_rss_bytes": 599502848,
+          "start_s": 13.855694123078138,
+          "end_s": 25.324862539069727
+        },
+        {
+          "crate": "tarnik_ast",
+          "peak_rss_bytes": 288374784,
+          "start_s": 0.5072719980962574,
+          "end_s": 5.316301934188232
+        },
+        {
+          "crate": "tarnik_ast",
+          "peak_rss_bytes": 286494720,
+          "start_s": 0.5714385500177741,
+          "end_s": 5.379985655192286
+        },
+        {
+          "crate": "tarnik",
+          "peak_rss_bytes": 269455360,
+          "start_s": 5.380628845188767,
+          "end_s": 8.802766329143196
+        },
+        {
+          "crate": "cranelift_frontend",
+          "peak_rss_bytes": 196939776,
+          "start_s": 5.572196180000901,
+          "end_s": 5.765088908141479
+        }
+      ]
+    },
+    "merge-retry": {
+      "exit": 101,
+      "wall_s": 69.9613917551469,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3606909-i120926186.scope": {
+          "memory_peak_bytes": 6384386048,
+          "memory_max": "21474836480"
+        }
+      },
+      "rustc_sum_peak_bytes": 5156941824,
+      "largest_rustc": [
+        {
+          "crate": "jawsm",
+          "peak_rss_bytes": 2762715136,
+          "start_s": 0.5093787789810449,
+          "end_s": 26.5171300789807
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 2356301824,
+          "start_s": 20.75351328914985,
+          "end_s": 66.94188065011986
+        },
+        {
+          "crate": "cranelift_codegen",
+          "peak_rss_bytes": 1767522304,
+          "start_s": 0.5090963430702686,
+          "end_s": 25.6366352760233
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 1009668096,
+          "start_s": 6.38491385593079,
+          "end_s": 22.702477526152506
+        },
+        {
+          "crate": "ferroscript_crypto_host",
+          "peak_rss_bytes": 606367744,
+          "start_s": 10.211864473065361,
+          "end_s": 20.62870877305977
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 500731904,
+          "start_s": 67.00520365010016,
+          "end_s": 69.8222454180941
+        },
+        {
+          "crate": "wasmtime_internal_cranelift",
+          "peak_rss_bytes": 392142848,
+          "start_s": 5.688512390945107,
+          "end_s": 6.321269175037742
+        },
+        {
+          "crate": "navier",
+          "peak_rss_bytes": 294559744,
+          "start_s": 67.00497590494342,
+          "end_s": 68.46739919111133
+        },
+        {
+          "crate": "wasm_bench",
+          "peak_rss_bytes": 284934144,
+          "start_s": 67.0047105809208,
+          "end_s": 68.33969449694268
+        },
+        {
+          "crate": "profile",
+          "peak_rss_bytes": 266985472,
+          "start_s": 67.06633923994377,
+          "end_s": 67.95957133313641
+        }
+      ]
+    },
+    "merge-recovered": {
+      "exit": 101,
+      "wall_s": 10.915951571892947,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3611847-i120904019.scope": {
+          "memory_peak_bytes": 2213052416,
+          "memory_max": "4294967296"
+        }
+      },
+      "rustc_sum_peak_bytes": 2159243264,
+      "largest_rustc": [
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 1326272512,
+          "start_s": 4.7197708680760115,
+          "end_s": 7.583700126037002
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 896593920,
+          "start_s": 0.7032768540084362,
+          "end_s": 10.19731446588412
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 311083008,
+          "start_s": 10.25963122304529,
+          "end_s": 10.840337072964758
+        },
+        {
+          "crate": "ferroscript_crypto_host",
+          "peak_rss_bytes": 266498048,
+          "start_s": 4.465496520977467,
+          "end_s": 4.656000335002318
+        },
+        {
+          "crate": "build_script_build",
+          "peak_rss_bytes": 86106112,
+          "start_s": 0.32939867093227804,
+          "end_s": 0.32939867093227804
+        }
+      ]
+    },
+    "merge-clean-codegen": {
+      "exit": 0,
+      "wall_s": 27.18685761303641,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3616081-i120899762.scope": {
+          "memory_peak_bytes": 3946299392,
+          "memory_max": "4294967296"
+        }
+      },
+      "rustc_sum_peak_bytes": 3113766912,
+      "largest_rustc": [
+        {
+          "crate": "cranelift_codegen",
+          "peak_rss_bytes": 1847812096,
+          "start_s": 0.923905115108937,
+          "end_s": 26.31745882402174
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 1465565184,
+          "start_s": 15.086080816108733,
+          "end_s": 19.34391548507847
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 630452224,
+          "start_s": 13.178318279096857,
+          "end_s": 14.371491704136133
+        },
+        {
+          "crate": "wasmtime_internal_cranelift",
+          "peak_rss_bytes": 452345856,
+          "start_s": 12.451459956122562,
+          "end_s": 13.112134665017948
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 354775040,
+          "start_s": 26.44989999011159,
+          "end_s": 27.035756887169555
+        },
+        {
+          "crate": "ferroscript_crypto_host",
+          "peak_rss_bytes": 337764352,
+          "start_s": 14.439503823174164,
+          "end_s": 14.956745661096647
+        },
+        {
+          "crate": "cranelift_frontend",
+          "peak_rss_bytes": 162336768,
+          "start_s": 12.386664391029626,
+          "end_s": 12.386664391029626
+        },
+        {
+          "crate": "wasmtime_internal_unwinder",
+          "peak_rss_bytes": 159522816,
+          "start_s": 12.386354390066117,
+          "end_s": 12.386354390066117
+        },
+        {
+          "crate": "build_script_build",
+          "peak_rss_bytes": 97886208,
+          "start_s": 0.4680844470858574,
+          "end_s": 0.4680844470858574
+        }
+      ]
+    },
+    "reference-retry": {
+      "exit": 101,
+      "wall_s": 72.52272430481389,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3623288-i120943594.scope": {
+          "memory_peak_bytes": 4294967296,
+          "memory_max": "4294967296"
+        }
+      },
+      "rustc_sum_peak_bytes": 4579061760,
+      "largest_rustc": [
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 2322235392,
+          "start_s": 23.291775943012908,
+          "end_s": 69.52456760196947
+        },
+        {
+          "crate": "jawsm",
+          "peak_rss_bytes": 2297344000,
+          "start_s": 0.3349356378894299,
+          "end_s": 23.227054551942274
+        },
+        {
+          "crate": "cranelift_codegen",
+          "peak_rss_bytes": 1744396288,
+          "start_s": 0.3347157668322325,
+          "end_s": 35.946587724843994
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 849842176,
+          "start_s": 16.213900327915326,
+          "end_s": 37.90006648399867
+        },
+        {
+          "crate": "wasmtime_internal_cranelift",
+          "peak_rss_bytes": 709148672,
+          "start_s": 11.32801033789292,
+          "end_s": 16.53889462701045
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 501989376,
+          "start_s": 69.59058824181557,
+          "end_s": 72.38369927485473
+        },
+        {
+          "crate": "wasmtime_internal_unwinder",
+          "peak_rss_bytes": 178511872,
+          "start_s": 11.199720860924572,
+          "end_s": 11.263643954880536
+        },
+        {
+          "crate": "cranelift_native",
+          "peak_rss_bytes": 131207168,
+          "start_s": 11.199909474002197,
+          "end_s": 11.199909474002197
+        },
+        {
+          "crate": "cranelift_frontend",
+          "peak_rss_bytes": 107270144,
+          "start_s": 11.263949155807495,
+          "end_s": 11.263949155807495
+        }
+      ]
+    },
+    "reference-cleaned": {
+      "exit": 0,
+      "wall_s": 8.370370161021128,
+      "scopes": {
+        "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/run-p3627202-i120937200.scope": {
+          "memory_peak_bytes": 2022141952,
+          "memory_max": "4294967296"
+        }
+      },
+      "rustc_sum_peak_bytes": 1795629056,
+      "largest_rustc": [
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 1308925952,
+          "start_s": 3.7123317550867796,
+          "end_s": 6.7015494969673455
+        },
+        {
+          "crate": "wasmtime_internal_cranelift",
+          "peak_rss_bytes": 697847808,
+          "start_s": 0.4079508150462061,
+          "end_s": 7.688535114983097
+        },
+        {
+          "crate": "wasmtime",
+          "peak_rss_bytes": 551874560,
+          "start_s": 2.776765594026074,
+          "end_s": 3.8459858051501215
+        },
+        {
+          "crate": "ferroscript",
+          "peak_rss_bytes": 305233920,
+          "start_s": 7.753933758009225,
+          "end_s": 8.220849849982187
+        },
+        {
+          "crate": "build_script_build",
+          "peak_rss_bytes": 92303360,
+          "start_s": 0.277014825027436,
+          "end_s": 0.277014825027436
+        }
+      ]
+    }
+  }
+}

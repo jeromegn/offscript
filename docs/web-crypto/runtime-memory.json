@@ -1,0 +1,707 @@
+[
+  {
+    "mode": "off",
+    "input_bytes": 64,
+    "rep": 0,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 258306048,
+          "RssFile": 62713856,
+          "VmHWM": 321019904,
+          "VmRSS": 321019904
+        },
+        "rust_live_allocation_bytes": 13528686
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 382752,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 259301376,
+          "RssFile": 62791680,
+          "VmHWM": 322490368,
+          "VmRSS": 322490368
+        },
+        "rust_live_allocation_bytes": 14028692
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 64,
+    "rep": 0,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 286400512,
+          "RssFile": 62476288,
+          "VmHWM": 348876800,
+          "VmRSS": 348876800
+        },
+        "rust_live_allocation_bytes": 13702801
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 287408128,
+          "RssFile": 62590976,
+          "VmHWM": 350343168,
+          "VmRSS": 350343168
+        },
+        "rust_live_allocation_bytes": 14206983
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387320,
+        "linear_capacity_bytes": 1966080,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 287510528,
+          "RssFile": 62722048,
+          "VmHWM": 350576640,
+          "VmRSS": 350576640
+        },
+        "rust_live_allocation_bytes": 14286985
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 287526912,
+          "RssFile": 62918656,
+          "VmHWM": 350785536,
+          "VmRSS": 350785536
+        },
+        "before_bytes": {
+          "RssAnon": 287510528,
+          "RssFile": 62722048,
+          "VmHWM": 350576640,
+          "VmRSS": 350576640
+        },
+        "input_bytes": 64,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403712,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 287526912,
+          "RssFile": 62918656,
+          "VmHWM": 350785536,
+          "VmRSS": 350785536
+        },
+        "rust_live_allocation_bytes": 14288297
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401480,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 287543296,
+          "RssFile": 62918656,
+          "VmHWM": 350801920,
+          "VmRSS": 350801920
+        },
+        "rust_live_allocation_bytes": 14288297
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 2097152,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 287588352,
+          "RssFile": 62918656,
+          "VmHWM": 350842880,
+          "VmRSS": 350842880
+        },
+        "rust_live_allocation_bytes": 14307163
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 1048576,
+    "rep": 0,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6615040,
+          "RssFile": 31457280,
+          "VmHWM": 38072320,
+          "VmRSS": 38072320
+        },
+        "rust_live_allocation_bytes": 3918703
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 8077312,
+          "RssFile": 41611264,
+          "VmHWM": 49688576,
+          "VmRSS": 49688576
+        },
+        "rust_live_allocation_bytes": 4422885
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387288,
+        "linear_capacity_bytes": 3014656,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 16601088,
+          "RssFile": 48627712,
+          "VmHWM": 65228800,
+          "VmRSS": 65228800
+        },
+        "rust_live_allocation_bytes": 9617512
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 17666048,
+          "RssFile": 48869376,
+          "VmHWM": 66535424,
+          "VmRSS": 66535424
+        },
+        "before_bytes": {
+          "RssAnon": 16601088,
+          "RssFile": 48627712,
+          "VmHWM": 65228800,
+          "VmRSS": 65228800
+        },
+        "input_bytes": 1048576,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403648,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 17666048,
+          "RssFile": 48869376,
+          "VmHWM": 66535424,
+          "VmRSS": 66535424
+        },
+        "rust_live_allocation_bytes": 9618888
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401448,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 17682432,
+          "RssFile": 48869376,
+          "VmHWM": 66551808,
+          "VmRSS": 66551808
+        },
+        "rust_live_allocation_bytes": 9619068
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 4194304,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 17842176,
+          "RssFile": 48865280,
+          "VmHWM": 66707456,
+          "VmRSS": 66707456
+        },
+        "rust_live_allocation_bytes": 9637999
+      }
+    ]
+  },
+  {
+    "mode": "off",
+    "input_bytes": 64,
+    "rep": 1,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6520832,
+          "RssFile": 32919552,
+          "VmHWM": 39440384,
+          "VmRSS": 39440384
+        },
+        "rust_live_allocation_bytes": 3836419
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 382752,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 7962624,
+          "RssFile": 42762240,
+          "VmHWM": 50724864,
+          "VmRSS": 50724864
+        },
+        "rust_live_allocation_bytes": 4336425
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 64,
+    "rep": 1,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6610944,
+          "RssFile": 31399936,
+          "VmHWM": 38010880,
+          "VmRSS": 38010880
+        },
+        "rust_live_allocation_bytes": 3918614
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 8073216,
+          "RssFile": 41549824,
+          "VmHWM": 49623040,
+          "VmRSS": 49623040
+        },
+        "rust_live_allocation_bytes": 4422796
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387320,
+        "linear_capacity_bytes": 1966080,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 16596992,
+          "RssFile": 48640000,
+          "VmHWM": 65236992,
+          "VmRSS": 65236992
+        },
+        "rust_live_allocation_bytes": 9620126
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 16613376,
+          "RssFile": 48881664,
+          "VmHWM": 65495040,
+          "VmRSS": 65495040
+        },
+        "before_bytes": {
+          "RssAnon": 16596992,
+          "RssFile": 48640000,
+          "VmHWM": 65236992,
+          "VmRSS": 65236992
+        },
+        "input_bytes": 64,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403712,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 16613376,
+          "RssFile": 48881664,
+          "VmHWM": 65495040,
+          "VmRSS": 65495040
+        },
+        "rust_live_allocation_bytes": 9621438
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401480,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 16629760,
+          "RssFile": 48881664,
+          "VmHWM": 65511424,
+          "VmRSS": 65511424
+        },
+        "rust_live_allocation_bytes": 9621438
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 2097152,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 16793600,
+          "RssFile": 48877568,
+          "VmHWM": 65671168,
+          "VmRSS": 65671168
+        },
+        "rust_live_allocation_bytes": 9640399
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 1048576,
+    "rep": 1,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6582272,
+          "RssFile": 31539200,
+          "VmHWM": 38121472,
+          "VmRSS": 38121472
+        },
+        "rust_live_allocation_bytes": 3918871
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 8048640,
+          "RssFile": 41730048,
+          "VmHWM": 49778688,
+          "VmRSS": 49778688
+        },
+        "rust_live_allocation_bytes": 4423053
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387288,
+        "linear_capacity_bytes": 3014656,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 16564224,
+          "RssFile": 48574464,
+          "VmHWM": 65138688,
+          "VmRSS": 65138688
+        },
+        "rust_live_allocation_bytes": 9621406
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 17629184,
+          "RssFile": 48832512,
+          "VmHWM": 66461696,
+          "VmRSS": 66461696
+        },
+        "before_bytes": {
+          "RssAnon": 16564224,
+          "RssFile": 48574464,
+          "VmHWM": 65138688,
+          "VmRSS": 65138688
+        },
+        "input_bytes": 1048576,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403648,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 17629184,
+          "RssFile": 48832512,
+          "VmHWM": 66461696,
+          "VmRSS": 66461696
+        },
+        "rust_live_allocation_bytes": 9622782
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401448,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 17645568,
+          "RssFile": 48832512,
+          "VmHWM": 66478080,
+          "VmRSS": 66478080
+        },
+        "rust_live_allocation_bytes": 9622962
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 4194304,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 17801216,
+          "RssFile": 48828416,
+          "VmHWM": 66629632,
+          "VmRSS": 66629632
+        },
+        "rust_live_allocation_bytes": 9641903
+      }
+    ]
+  },
+  {
+    "mode": "off",
+    "input_bytes": 64,
+    "rep": 2,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6524928,
+          "RssFile": 32677888,
+          "VmHWM": 39202816,
+          "VmRSS": 39202816
+        },
+        "rust_live_allocation_bytes": 3836335
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 382752,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 7974912,
+          "RssFile": 42708992,
+          "VmHWM": 50683904,
+          "VmRSS": 50683904
+        },
+        "rust_live_allocation_bytes": 4336341
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 64,
+    "rep": 2,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6606848,
+          "RssFile": 31690752,
+          "VmHWM": 38297600,
+          "VmRSS": 38297600
+        },
+        "rust_live_allocation_bytes": 3918698
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 8069120,
+          "RssFile": 41922560,
+          "VmHWM": 49991680,
+          "VmRSS": 49991680
+        },
+        "rust_live_allocation_bytes": 4422880
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387320,
+        "linear_capacity_bytes": 1966080,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 16642048,
+          "RssFile": 48889856,
+          "VmHWM": 65531904,
+          "VmRSS": 65531904
+        },
+        "rust_live_allocation_bytes": 9622623
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 16658432,
+          "RssFile": 49147904,
+          "VmHWM": 65806336,
+          "VmRSS": 65806336
+        },
+        "before_bytes": {
+          "RssAnon": 16642048,
+          "RssFile": 48889856,
+          "VmHWM": 65531904,
+          "VmRSS": 65531904
+        },
+        "input_bytes": 64,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403712,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 16658432,
+          "RssFile": 49147904,
+          "VmHWM": 65806336,
+          "VmRSS": 65806336
+        },
+        "rust_live_allocation_bytes": 9623935
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401480,
+        "linear_capacity_bytes": 1966080,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 16674816,
+          "RssFile": 49147904,
+          "VmHWM": 65822720,
+          "VmRSS": 65822720
+        },
+        "rust_live_allocation_bytes": 9623935
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 2097152,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 16830464,
+          "RssFile": 49143808,
+          "VmHWM": 65974272,
+          "VmRSS": 65974272
+        },
+        "rust_live_allocation_bytes": 9642897
+      }
+    ]
+  },
+  {
+    "mode": "on",
+    "input_bytes": 1048576,
+    "rep": 2,
+    "phases": [
+      {
+        "gc_capacity_bytes": null,
+        "gc_live_bytes": null,
+        "linear_capacity_bytes": null,
+        "phase": "before-store",
+        "process_bytes": {
+          "RssAnon": 6598656,
+          "RssFile": 31690752,
+          "VmHWM": 38289408,
+          "VmRSS": 38289408
+        },
+        "rust_live_allocation_bytes": 3918535
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 386944,
+        "linear_capacity_bytes": 1835008,
+        "phase": "empty-after-gc",
+        "process_bytes": {
+          "RssAnon": 8069120,
+          "RssFile": 41906176,
+          "VmHWM": 49975296,
+          "VmRSS": 49975296
+        },
+        "rust_live_allocation_bytes": 4422717
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 387288,
+        "linear_capacity_bytes": 3014656,
+        "phase": "input-ready-before-first-digest",
+        "process_bytes": {
+          "RssAnon": 16580608,
+          "RssFile": 48955392,
+          "VmHWM": 65536000,
+          "VmRSS": 65536000
+        },
+        "rust_live_allocation_bytes": 9622364
+      },
+      {
+        "after_bytes": {
+          "RssAnon": 17645568,
+          "RssFile": 49172480,
+          "VmHWM": 66818048,
+          "VmRSS": 66818048
+        },
+        "before_bytes": {
+          "RssAnon": 16580608,
+          "RssFile": 48955392,
+          "VmHWM": 65536000,
+          "VmRSS": 65536000
+        },
+        "input_bytes": 1048576,
+        "phase": "first-digest-rss-window"
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 403648,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-before-gc",
+        "process_bytes": {
+          "RssAnon": 17645568,
+          "RssFile": 49172480,
+          "VmHWM": 66818048,
+          "VmRSS": 66818048
+        },
+        "rust_live_allocation_bytes": 9623740
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401448,
+        "linear_capacity_bytes": 4063232,
+        "phase": "first-digest-after-gc",
+        "process_bytes": {
+          "RssAnon": 17661952,
+          "RssFile": 49172480,
+          "VmHWM": 66834432,
+          "VmRSS": 66834432
+        },
+        "rust_live_allocation_bytes": 9623920
+      },
+      {
+        "gc_capacity_bytes": 8388608,
+        "gc_live_bytes": 401112,
+        "linear_capacity_bytes": 4194304,
+        "phase": "input-and-result-released-after-gc",
+        "process_bytes": {
+          "RssAnon": 17780736,
+          "RssFile": 49168384,
+          "VmHWM": 66949120,
+          "VmRSS": 66949120
+        },
+        "rust_live_allocation_bytes": 9642797
+      }
+    ]
+  }
+]

@@ -41,7 +41,8 @@ suite was run for this integration.
 | Blob, File, URL.createObjectURL/revokeObjectURL | web_blob (tri-state) | on / off / off | None | Requires codecs, Streams and URL; immutable native part lists. [Fetch/files/forms](web-fetch.md). |
 | FormData | web_form_data (tri-state) | on / off / off | None | Requires Blob/File; native multipart and URL-encoded codecs. [Fetch/files/forms](web-fetch.md). |
 | Request, Response, Body, fetch | web_fetch (tri-state) | on / off / off | JAWSM.setFetchHandler | data:/blob: local; transport owns network policy. Browser filtering is opt-in through web_fetch_browser_rules. [Fetch/files/forms](web-fetch.md). |
-| WebAssembly (experimental spine) | web_assembly (tri-state) | on / off / off | Engine-owned Rust service; allow_web_assembly policy | Module/Instance/validate; Memory/Table/Global constructors; module reflection; background compile/instantiate; numeric/reference bridge and errors. Restricted author profile; streaming and public EH remain. [Study](web-assembly.md). |
+| Crypto, SubtleCrypto, CryptoKey, crypto | web_crypto + Cargo web-crypto | on / on / off | Engine-owned OS/crypto callback; custom host may omit it | Random/UUID, SHA digests, HMAC, AES, HKDF, PBKDF2, ECDSA, ECDH, Ed25519, X25519 and two-prime RSA (1024–8192 bits). Pure Rust; AES-GCM IVs limited to 1–32 bytes; details are in [Crypto](web-crypto.md). Browser-on is the integrator's assumption. |
+| WebAssembly | web_assembly (tri-state) | on / on / off | Engine-owned Rust service; allow_web_assembly policy | Engine-owned JS API, with documented author profile and resource limits. [API and limits](web-assembly.md). |
 | queueMicrotask | Core runtime (no group option) | on / on / on | Existing job checkpoint/reporter | Global error reporting follows web_global_events when enabled. [Host contract](host-contract.md). |
 | console: log/info/debug/dir/dirxml/table/warn/error/group/groupCollapsed/groupEnd/trace/assert/count/countReset/time/timeLog/timeEnd | Core runtime (no group option) | on / on / on | Existing stdout/stderr and clock imports | Text output; no interactive inspector. [Host contract](host-contract.md). |
 
@@ -299,7 +300,9 @@ GroupName {
 ```
 
 `names` contains public entry names, including supporting static entry names
-such as Blob's `createObjectURL`/`revokeObjectURL`. `deps` closes prerequisite
+such as Blob's `createObjectURL`/`revokeObjectURL`. An entry can add roots with
+`"crypto" => [CryptoAlgorithms]`; these bits use the same sorted lookup and
+eligibility/dependency closure, with no additional scan or selector. `deps` closes prerequisite
 options before translation. `option` gives the existing field's disabled value
 (`Some(false)` for a tri-state); an empty list represents a dependent sub-group
 such as text streams. `enabled` tests eligibility against the original options.
@@ -308,7 +311,7 @@ it runs in table order. Optional `kernel` is an exclusively owned namespace for 
 globals and imports removed before __es aliases are registered. Optional
 `sources` lists every trusted prelude variant, preserving native-code
 stringification without another registration list. Add a row for new groups,
-including Crypto and WebAssembly when their implementation lands;
+including WebAssembly when its implementation lands;
 do not introduce another standalone insertion list. Row bits are compile-local
 and distinct from the existing persistent option/cache bits. Fewer than 64 rows
 are permitted. Native configuration continues to own private dependencies and
@@ -528,11 +531,17 @@ previous capability/escape policy or `all` for the full configured surface.
 `JAWSM` and `__es` are shared interop roots: their registry row keeps their
 eligible web dependencies because those objects expose the groups' hooks.
 
-The Crypto row reserves `crypto`, `Crypto`, `CryptoKey` and `SubtleCrypto`; the
-WebAssembly row reserves `WebAssembly`. Both are disabled placeholders, with no
-implementation roots. When those branches land, fill in the existing row's
-option/disabled value, eligibility predicate, public/private dependencies,
-prelude, kernel namespace and trusted source variants as applicable. Do not add
+The Crypto row selects `crypto`, `Crypto`, `CryptoKey` and `SubtleCrypto`
+through the `web_crypto` option and `web-crypto` Cargo feature. Per-entry roots
+(`"crypto" => [CryptoAlgorithms]`) select its algorithm prelude/kernel for the
+service and key interfaces. A `Crypto` constructor reference retains its complete
+constructor/prototype interface without the algorithm service; it cannot create
+a branded instance. Both roots live in this same registry. Shared runtimes and
+the `all` policy retain the full surface. Its host capability and private clone,
+exception and codec dependencies are described in [Web Crypto](web-crypto.md).
+The WebAssembly row still reserves `WebAssembly` as a disabled placeholder.
+When that branch lands, fill in the existing row's option/disabled value,
+eligibility predicate, dependencies, prelude, kernel and source variants. Do not add
 another selection or insertion list. Root globals count for surfaces reached
 through another object, such as crypto.subtle and navigator.userAgent.
 
@@ -747,3 +756,7 @@ Test262 disables it. See [web-assembly.md](web-assembly.md) for implemented
 surface, feature/size limits, conformance and measurements, and
 [host-contract.md](host-contract.md#engine-owned-webassembly-service) for the
 requirements of a host that does not use the Rust host layer.
+
+The Web Crypto/WebAssembly integration keeps `web_crypto` at option bit 44 and
+`web_assembly` presence/value at bits 45/46. Both decode independently for native
+facades and participate in runtime/cache identity. Rebuild precompiled runtimes.

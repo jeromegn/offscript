@@ -1,0 +1,80 @@
+[
+  {
+    "file": "sign_verify/ecdsa.https.any.js",
+    "exit": 0,
+    "passes": 324,
+    "failures": 0
+  },
+  {
+    "file": "import_export/ec_importKey.https.any.js",
+    "exit": 0,
+    "passes": 264,
+    "failures": 0
+  },
+  {
+    "file": "import_export/ec_importKey_failures_ECDSA.https.any.js",
+    "exit": 0,
+    "passes": 620,
+    "failures": 288
+  },
+  {
+    "file": "import_export/ec_importKey_failures_ECDH.https.any.js",
+    "exit": 0,
+    "passes": 620,
+    "failures": 288
+  },
+  {
+    "file": "derive_bits_keys/ecdh_bits.https.any.js",
+    "exit": 0,
+    "passes": 40,
+    "failures": 0
+  },
+  {
+    "file": "derive_bits_keys/ecdh_keys.https.any.js",
+    "exit": 0,
+    "passes": 31,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_ECDSA.https.any.js",
+    "exit": 0,
+    "passes": 81,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_ECDH.https.any.js",
+    "exit": 0,
+    "passes": 108,
+    "failures": 0
+  },
+  {
+    "file": "derive_bits_keys/hkdf.https.any.js",
+    "exit": 0,
+    "passes": 3661,
+    "failures": 0
+  },
+  {
+    "file": "derive_bits_keys/pbkdf2.https.any.js",
+    "exit": 0,
+    "passes": 8632,
+    "failures": 0
+  },
+  {
+    "file": "sign_verify/hmac.https.any.js",
+    "exit": 0,
+    "passes": 65,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/failures_ECDSA.https.any.js",
+    "exit": 0,
+    "passes": 94,
+    "failures": 48
+  },
+  {
+    "file": "generateKey/failures_ECDH.https.any.js",
+    "exit": 0,
+    "passes": 116,
+    "failures": 60
+  }
+]

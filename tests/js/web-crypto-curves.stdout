@@ -1,0 +1,52 @@
+P-256 private public true P-256
+SHA-1 64 true false
+SHA-256 64 true false
+SHA-384 64 true false
+SHA-512 64 true false
+public raw true
+public spki true
+public jwk true
+private pkcs8 true
+private jwk true
+clone P-256 sign 64
+derive 32 true
+derive key true
+wrapped private false 64
+error InvalidAccessError
+error InvalidAccessError
+P-384 private public true P-384
+SHA-1 96 true false
+SHA-256 96 true false
+SHA-384 96 true false
+SHA-512 96 true false
+public raw true
+public spki true
+public jwk true
+private pkcs8 true
+private jwk true
+clone P-384 sign 96
+derive 48 true
+derive key true
+wrapped private false 96
+error InvalidAccessError
+error InvalidAccessError
+P-521 private public true P-521
+SHA-1 132 true false
+SHA-256 132 true false
+SHA-384 132 true false
+SHA-512 132 true false
+public raw true
+public spki true
+public jwk true
+private pkcs8 true
+private jwk true
+clone P-521 sign 132
+derive 66 true
+derive key true
+wrapped private false 132
+error InvalidAccessError
+error InvalidAccessError
+error NotSupportedError
+error SyntaxError
+error DataError
+native metadata

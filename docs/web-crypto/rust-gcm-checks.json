@@ -1,0 +1,48 @@
+{
+  "source_commit": "fcef951a",
+  "evidence_commit": "1a2ab04c",
+  "date_utc": "2026-11-14",
+  "js_regressions": {
+    "passed": 809,
+    "failed": 0,
+    "variant": "unoptimized"
+  },
+  "lib": {
+    "passed": 549,
+    "failed": 0,
+    "ignored": 26
+  },
+  "cli": {
+    "passed": 24,
+    "failed": 0
+  },
+  "crypto_cli_modes": {
+    "passed": 24,
+    "failed": 0,
+    "modes": [
+      "native",
+      "tiered threshold 2",
+      "interpreter threshold inf"
+    ]
+  },
+  "wpt": {
+    "files": 58,
+    "passed": 23490,
+    "mismatches": 2212,
+    "aes_gcm_passed": 1154,
+    "aes_gcm_mismatches": 0
+  },
+  "no_default_features": {
+    "build_exit": 0,
+    "native_absence": 0,
+    "tiered_absence": 0
+  },
+  "agents_check_exit": 0,
+  "test262": "not run",
+  "scope": {
+    "MemoryMax": "24G",
+    "MemorySwapMax": 0,
+    "full_suite_timeout_seconds": 1200,
+    "policy_timeout_seconds": 120
+  }
+}

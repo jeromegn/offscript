@@ -1,0 +1,17 @@
+Ed25519 64 true false
+public raw true
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone Ed25519 sign true
+X25519 32 true
+X public raw true
+X public spki true
+X public jwk true
+X private pkcs8 true
+X private jwk true
+derive key true
+wrap true
+zero agreement OperationError
+errors SyntaxError SyntaxError DataError InvalidAccessError OperationError

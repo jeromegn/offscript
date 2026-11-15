@@ -35,13 +35,13 @@ const fn name_less(a: &str, b: &str) -> bool {
     a.len() < b.len()
 }
 macro_rules! groups {
-    ($($id:ident { names: [$($name:literal),*], deps: [$($dep:ident),*], option: [$($field:ident = $off:expr)?], enabled: $enabled:expr, prelude: $prelude:expr $(, kernel: $kernel:literal)? $(, sources: [$($source:expr),*])? $(, native: [$($prefix:literal),*])? $(, private: [$($private:ident),*])? $(, host: [$($host:literal),*])? }),* $(,)?) => {
+    ($($id:ident { names: [$($name:literal $(=> [$($entry_dep:ident),*])?),*], deps: [$($dep:ident),*], option: [$($field:ident = $off:expr)?], enabled: $enabled:expr, prelude: $prelude:expr $(, kernel: $kernel:literal)? $(, sources: [$($source:expr),*])? $(, native: [$($prefix:literal),*])? $(, private: [$($private:ident),*])? $(, host: [$($host:literal),*])? }),* $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
         pub(crate) enum Group { $($id),* }
         pub(crate) const GROUPS: &[Row] = &[$(Row { id: Group::$id, names: &[$($name),*], deps: 0 $(| bit(Group::$dep))*, enabled: $enabled, prelude: $prelude, kernels: &[$($kernel)?], sources: &[$($($source),*)?], native: &[$($($prefix),*)?], private: 0 $($(| bit(Group::$private))*)?, host: &[$($($host),*)?] }),*];
         const NAMES: [(&str,Mask); 0 $($(+ {let _=$name;1usize})*)*] =
-            sort_names([$($(($name,bit(Group::$id)),)*)*]);
+            sort_names([$($(($name,bit(Group::$id) $($(| bit(Group::$entry_dep))*)?),)*)*]);
         pub(crate) fn name_mask(name: &str) -> Mask {
             NAMES.binary_search_by(|(candidate,_)|candidate.cmp(&name)).map_or(0,|i|NAMES[i].1)
         }
@@ -91,9 +91,10 @@ groups! {
     Compression { names: ["CompressionStream", "DecompressionStream"], deps: [Streams], option: [web_compression = Some(false)], enabled: |o| crate::web_compression::enabled(o,None), prelude: Some(|_,_|crate::web_compression::SOURCE), kernel: "fs_web_compression_", sources: [crate::web_compression::SOURCE] },
     Fetch { names: ["Request", "Response", "fetch"], deps: [Headers, FormData, Clone, Abort], option: [web_fetch = Some(false)], enabled: |o| crate::web_fetch::fetch(o, None), prelude: Some(|_, _| crate::web_fetch::SOURCE), kernel: "fs_web_fetch_", sources: [crate::web_fetch::SOURCE] },
     Task { names: [], deps: [], option: [], enabled: |_| true, prelude: None, native: ["fs_web_task_"] },
-    Crypto { names: ["crypto", "Crypto", "CryptoKey", "SubtleCrypto"], deps: [], option: [], enabled: |_| false, prelude: None },
+    Crypto { names: ["crypto" => [CryptoAlgorithms], "Crypto", "CryptoKey" => [CryptoAlgorithms], "SubtleCrypto" => [CryptoAlgorithms]], deps: [], option: [web_crypto = false], enabled: |o| crate::web_crypto::enabled(o,None), prelude: None, kernel: "fs_web_crypto_", private: [Exceptions, Codecs], host: ["ferroscript.crypto.host"] },
+    CryptoAlgorithms { names: [], deps: [Crypto], option: [], enabled: |o| crate::web_crypto::enabled(o,None), prelude: Some(|_,_|crate::web_crypto::SOURCE), kernel: "fs_web_crypto_algorithm_", sources: [crate::web_crypto::SOURCE], private: [Clone, Exceptions, Codecs] },
     Wasm { names: ["WebAssembly"], deps: [Fetch], option: [web_assembly = Some(false)], enabled: |o| crate::web_assembly::enabled(o,None), prelude: Some(|_,_|crate::web_assembly::SOURCE), kernel: "fs_web_asm_", sources: [crate::web_assembly::SOURCE], native: ["fs_web_wasm_"], host: ["ferroscript:engines.load", "ferroscript:wasm.bootstrap"] },
-    Interop { names: ["JAWSM", "__es"], deps: [Codecs, Exceptions, Base64, Events, Abort, Clone, Url, Pattern, Streams, TextStreams, Console, GlobalEvents, Timers, Performance, Navigator, Messaging, Headers, Blob, FormData, Compression, Fetch, Crypto, Wasm], option: [], enabled: |_| true, prelude: None },
+    Interop { names: ["JAWSM", "__es"], deps: [Codecs, Exceptions, Base64, Events, Abort, Clone, Url, Pattern, Streams, TextStreams, Console, GlobalEvents, Timers, Performance, Navigator, Messaging, Headers, Blob, FormData, Compression, Fetch, Crypto, CryptoAlgorithms, Wasm], option: [], enabled: |_| true, prelude: None },
 }
 const _: () = assert!(GROUPS.len() < 64);
 pub(crate) const ALL: Mask = (1 << GROUPS.len()) - 1;
@@ -301,6 +302,7 @@ mod tests {
         assert_eq!(
             select(JavascriptOptions::default(), scan("crypto; WebAssembly;")).1,
             select(JavascriptOptions::default(),bit(Group::Wasm)).1
+                | (if cfg!(feature = "web-crypto") { bit(Group::Crypto) | bit(Group::CryptoAlgorithms) } else { 0 })
         );
         let baseline = crate::units::option_bits(JavascriptOptions::default());
         for policy in [
@@ -391,12 +393,23 @@ mod tests {
     }
 
     #[test]
+    fn crypto_and_webassembly_selection_are_independent() {
+        let options = JavascriptOptions::default();
+        let (_, mask) = select(JavascriptOptions { web_assembly: Some(false), ..options }, name_mask("crypto") | name_mask("WebAssembly"));
+        assert_eq!(mask & bit(Group::Wasm), 0);
+        assert_eq!(mask & bit(Group::Crypto) != 0, cfg!(feature = "web-crypto"));
+        let (_, mask) = select(JavascriptOptions { web_crypto: false, ..options }, name_mask("crypto") | name_mask("WebAssembly"));
+        assert_ne!(mask & bit(Group::Wasm), 0);
+        assert_eq!(mask & (bit(Group::Crypto) | bit(Group::CryptoAlgorithms)), 0);
+    }
+
+    #[test]
     fn rows_have_unique_names_and_close_dependencies_without_enabling_disabled_options() {
         let mut names = std::collections::HashSet::new();
         for row in GROUPS {
             for name in row.names {
                 assert!(names.insert(name));
-                assert_eq!(name_mask(name), bit(row.id));
+                assert_ne!(name_mask(name) & bit(row.id), 0);
             }
         }
         let options = JavascriptOptions::default();
@@ -418,6 +431,16 @@ mod tests {
             assert_ne!(mask & bit(g), 0, "{g:?}");
         }
         assert_eq!(mask & bit(Group::TextStreams), 0);
+        if crate::web_crypto::enabled(options, None) {
+            let (restricted, crypto) = select(JavascriptOptions {
+                text_codecs: false, web_clone: false, web_exceptions: false, ..options
+            }, name_mask("crypto"));
+            assert_eq!(crypto, bit(Group::Crypto) | bit(Group::CryptoAlgorithms));
+            assert!(!restricted.web_clone && !restricted.web_exceptions && !restricted.text_codecs);
+            for g in [Group::Clone, Group::Exceptions, Group::Codecs] {
+                assert_ne!(native_mask(crypto) & bit(g), 0, "private {g:?}");
+            }
+        }
         let options = JavascriptOptions {
             text_codecs: false,
             ..options

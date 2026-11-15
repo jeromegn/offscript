@@ -1951,6 +1951,7 @@ pub fn enable<T: crate::embedding::Host>(
     options: crate::JavascriptOptions,
 ) -> Result<()> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    crate::web_crypto::enable(store, runtime)?;
     let lazy = crate::lazy::pinned(store, &runtime).map_err(convert)?;
     let mut state = State::new(runtime, variant, options);
     state.tiered = lazy.as_ref().is_some_and(|program| program.tiered);

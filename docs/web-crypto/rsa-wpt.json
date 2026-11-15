@@ -1,0 +1,68 @@
+[
+  {
+    "file": "generateKey/successes_RSASSA-PKCS1-v1_5.https.any.js",
+    "exit": 0,
+    "passes": 36,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_RSA-PSS.https.any.js",
+    "exit": 0,
+    "passes": 36,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/successes_RSA-OAEP.https.any.js",
+    "exit": 0,
+    "passes": 156,
+    "failures": 0
+  },
+  {
+    "file": "generateKey/failures_RSASSA-PKCS1-v1_5.https.any.js",
+    "exit": 0,
+    "passes": 84,
+    "failures": 32
+  },
+  {
+    "file": "generateKey/failures_RSA-PSS.https.any.js",
+    "exit": 0,
+    "passes": 84,
+    "failures": 32
+  },
+  {
+    "file": "generateKey/failures_RSA-OAEP.https.any.js",
+    "exit": 0,
+    "passes": 228,
+    "failures": 112
+  },
+  {
+    "file": "wrapKey_unwrapKey/wrapKey_unwrapKey.https.any.js",
+    "exit": 0,
+    "passes": 299,
+    "failures": 0
+  },
+  {
+    "file": "sign_verify/rsa_pkcs.https.any.js",
+    "exit": 0,
+    "passes": 68,
+    "failures": 0
+  },
+  {
+    "file": "sign_verify/rsa_pss.https.any.js",
+    "exit": 0,
+    "passes": 144,
+    "failures": 0
+  },
+  {
+    "file": "encrypt_decrypt/rsa_oaep.https.any.js",
+    "exit": 0,
+    "passes": 181,
+    "failures": 0
+  },
+  {
+    "file": "import_export/rsa_importKey.https.any.js",
+    "exit": 0,
+    "passes": 1056,
+    "failures": 0
+  }
+]

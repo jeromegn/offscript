@@ -1,0 +1,69 @@
+{
+  "implementation_head": "8b78e937",
+  "reference": "e022067c",
+  "js_regressions": {
+    "passed": 824,
+    "failed": 0
+  },
+  "lib": {
+    "passed": 564,
+    "failed": 0,
+    "ignored": 28
+  },
+  "cli": {
+    "passed": 27,
+    "failed": 0
+  },
+  "crypto_modes": {
+    "passed": 30,
+    "failed": 0
+  },
+  "wpt": {
+    "files": 58,
+    "passed": 23490,
+    "mismatches": 2212,
+    "gcm_passed": 1154,
+    "gcm_mismatches": 0
+  },
+  "corpus_threshold_2": {
+    "cases": 1648,
+    "interpreter_entries": 130329,
+    "compilations": 8742,
+    "failures": 0,
+    "check_encode": true
+  },
+  "corpus_threshold_inf": {
+    "cases": 1648,
+    "interpreter_entries": 25420993,
+    "compilations": 0,
+    "failures": 0,
+    "check_encode": true
+  },
+  "feature_off": {
+    "build": 0,
+    "native_absence": 0,
+    "tiered_absence": 0,
+    "features_enabled": [
+      "jemalloc",
+      "web-compression",
+      "test262-cache"
+    ]
+  },
+  "policy_exit": 0,
+  "constructor_direct_text_and_stdout": 0,
+  "full_suite_timeout_seconds": 1200,
+  "corpus_timeout_seconds": 3000,
+  "MemoryMax": "24G",
+  "MemorySwapMax": 0,
+  "test262": "not run",
+  "gate": {
+    "passed_metrics": 54,
+    "failed_metrics": 0,
+    "exit": 0,
+    "reference": "e022067c",
+    "candidate_sha256": "6c7938d366fe14a848dc6e6bbc7db95a5e905c209cc4dbc781028464504f7b4d",
+    "budgets": "repository defaults, unchanged"
+  },
+  "delivered_cli_sha256": "6c7938d366fe14a848dc6e6bbc7db95a5e905c209cc4dbc781028464504f7b4d",
+  "validation_note": "Full suites cover the functional constructor/service split and absent-membrane fix. The final private constructor array/brand/local compaction affects only standalone constructor-only output; it was then checked against Node stdout, both encoders, artifact hashes and the exact-binary full gate. Shared-runtime corpus behavior is unchanged."
+}

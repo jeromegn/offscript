@@ -1,0 +1,214 @@
+{
+  "sizes": {
+    "original-a7789ecf": {
+      "file_bytes": 117623200,
+      "elf_text_bytes": 64761344
+    },
+    "main-e022067c": {
+      "file_bytes": 120917840,
+      "elf_text_bytes": 66343200
+    },
+    "prior-b254f2dc": {
+      "file_bytes": 126428520,
+      "elf_text_bytes": 69478368
+    },
+    "after": {
+      "file_bytes": 126783872,
+      "elf_text_bytes": 69514976
+    }
+  },
+  "rows": [
+    {
+      "engine": "original-a7789ecf",
+      "rep": 0,
+      "spawned_pid": 3508586,
+      "descendant_pids": [
+        3508587
+      ],
+      "cli_pid": 3508587,
+      "cli_text_mapped_bytes": 64765952,
+      "cli_text_resident_bytes": 10166272,
+      "wasm_text_mapped_bytes": 10350592,
+      "wasm_text_resident_bytes": 8056832,
+      "VmRSS_bytes": 35233792,
+      "RssAnon_bytes": 4816896,
+      "RssFile_bytes": 30416896
+    },
+    {
+      "engine": "main-e022067c",
+      "rep": 0,
+      "spawned_pid": 3508590,
+      "descendant_pids": [
+        3508591
+      ],
+      "cli_pid": 3508591,
+      "cli_text_mapped_bytes": 66347008,
+      "cli_text_resident_bytes": 11034624,
+      "wasm_text_mapped_bytes": 10498048,
+      "wasm_text_resident_bytes": 9383936,
+      "VmRSS_bytes": 37953536,
+      "RssAnon_bytes": 4927488,
+      "RssFile_bytes": 33026048
+    },
+    {
+      "engine": "prior-b254f2dc",
+      "rep": 0,
+      "spawned_pid": 3508601,
+      "descendant_pids": [
+        3508602
+      ],
+      "cli_pid": 3508602,
+      "cli_text_mapped_bytes": 69480448,
+      "cli_text_resident_bytes": 10924032,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 36597760,
+      "RssAnon_bytes": 4993024,
+      "RssFile_bytes": 31604736
+    },
+    {
+      "engine": "original-a7789ecf",
+      "rep": 1,
+      "spawned_pid": 3508625,
+      "descendant_pids": [
+        3508626
+      ],
+      "cli_pid": 3508626,
+      "cli_text_mapped_bytes": 64765952,
+      "cli_text_resident_bytes": 10387456,
+      "wasm_text_mapped_bytes": 10350592,
+      "wasm_text_resident_bytes": 8056832,
+      "VmRSS_bytes": 35643392,
+      "RssAnon_bytes": 4837376,
+      "RssFile_bytes": 30806016
+    },
+    {
+      "engine": "main-e022067c",
+      "rep": 1,
+      "spawned_pid": 3508637,
+      "descendant_pids": [
+        3508638
+      ],
+      "cli_pid": 3508638,
+      "cli_text_mapped_bytes": 66347008,
+      "cli_text_resident_bytes": 10694656,
+      "wasm_text_mapped_bytes": 10498048,
+      "wasm_text_resident_bytes": 9383936,
+      "VmRSS_bytes": 37527552,
+      "RssAnon_bytes": 4943872,
+      "RssFile_bytes": 32583680
+    },
+    {
+      "engine": "prior-b254f2dc",
+      "rep": 1,
+      "spawned_pid": 3508648,
+      "descendant_pids": [
+        3508649
+      ],
+      "cli_pid": 3508649,
+      "cli_text_mapped_bytes": 69480448,
+      "cli_text_resident_bytes": 11448320,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 36958208,
+      "RssAnon_bytes": 5001216,
+      "RssFile_bytes": 31956992
+    },
+    {
+      "engine": "original-a7789ecf",
+      "rep": 2,
+      "spawned_pid": 3508680,
+      "descendant_pids": [
+        3508681
+      ],
+      "cli_pid": 3508681,
+      "cli_text_mapped_bytes": 64765952,
+      "cli_text_resident_bytes": 10174464,
+      "wasm_text_mapped_bytes": 10350592,
+      "wasm_text_resident_bytes": 8056832,
+      "VmRSS_bytes": 35237888,
+      "RssAnon_bytes": 4849664,
+      "RssFile_bytes": 30388224
+    },
+    {
+      "engine": "main-e022067c",
+      "rep": 2,
+      "spawned_pid": 3508703,
+      "descendant_pids": [
+        3508704
+      ],
+      "cli_pid": 3508704,
+      "cli_text_mapped_bytes": 66347008,
+      "cli_text_resident_bytes": 10756096,
+      "wasm_text_mapped_bytes": 10498048,
+      "wasm_text_resident_bytes": 9383936,
+      "VmRSS_bytes": 37535744,
+      "RssAnon_bytes": 4931584,
+      "RssFile_bytes": 32604160
+    },
+    {
+      "engine": "prior-b254f2dc",
+      "rep": 2,
+      "spawned_pid": 3508716,
+      "descendant_pids": [
+        3508717
+      ],
+      "cli_pid": 3508717,
+      "cli_text_mapped_bytes": 69480448,
+      "cli_text_resident_bytes": 11259904,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 36757504,
+      "RssAnon_bytes": 5001216,
+      "RssFile_bytes": 31756288
+    },
+    {
+      "engine": "after",
+      "rep": 0,
+      "spawned_pid": 3552830,
+      "descendant_pids": [
+        3552831
+      ],
+      "cli_pid": 3552831,
+      "cli_text_mapped_bytes": 69521408,
+      "cli_text_resident_bytes": 11186176,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 37306368,
+      "RssAnon_bytes": 5169152,
+      "RssFile_bytes": 32137216
+    },
+    {
+      "engine": "after",
+      "rep": 1,
+      "spawned_pid": 3552849,
+      "descendant_pids": [
+        3552850
+      ],
+      "cli_pid": 3552850,
+      "cli_text_mapped_bytes": 69521408,
+      "cli_text_resident_bytes": 11116544,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 37138432,
+      "RssAnon_bytes": 5152768,
+      "RssFile_bytes": 31985664
+    },
+    {
+      "engine": "after",
+      "rep": 2,
+      "spawned_pid": 3552853,
+      "descendant_pids": [
+        3552854
+      ],
+      "cli_pid": 3552854,
+      "cli_text_mapped_bytes": 69521408,
+      "cli_text_resident_bytes": 11124736,
+      "wasm_text_mapped_bytes": 10764288,
+      "wasm_text_resident_bytes": 9650176,
+      "VmRSS_bytes": 37093376,
+      "RssAnon_bytes": 5103616,
+      "RssFile_bytes": 31989760
+    }
+  ]
+}

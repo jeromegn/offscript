@@ -424,6 +424,12 @@ fn start_scripts_options(
         if !sources.iter().any(|source|*source==crate::web_compression::SOURCE) {
             crate::web_compression::configure(&mut module,false);
         }
+        // Shared/raw runtimes choose preludes by options rather than standalone
+        // names. Omit the unused bridge before __es publishes native aliases.
+        if !sources.iter().any(|source| *source == crate::web_crypto::SOURCE) {
+            module.retain_functions(|f| !f.name.starts_with("fs_web_crypto_"));
+            module.globals.retain(|name,_| !name.starts_with("$fs_web_crypto_"));
+        }
         if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
             module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
             module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
@@ -520,6 +526,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_blob: None,
         web_form_data: None,
         web_fetch: None,
+        web_crypto: true,
         web_fetch_browser_rules: false,
         web_compression: None,
         web_linking: crate::WebLinking::Names,
@@ -691,7 +698,7 @@ fn finish_partition(
         if translator.web_features & crate::web_platform::bit(crate::web_platform::Group::Console) == 0 {
             crate::web_platform::console_primitive_only(&mut translator.module);
         }
-        crate::text_codec::configure(&mut translator.module, options.text_codecs)?;
+        crate::text_codec::configure(&mut translator.module, options.text_codecs, crate::web_crypto::enabled(options,None))?;
         crate::web_builtins::configure(&mut translator.module, options, None, false)?;
         crate::web_streams::configure(&mut translator.module, options.web_streams, options.text_codecs && translator.web_features & crate::web_platform::bit(crate::web_platform::Group::TextStreams) != 0);
         crate::web_compression::configure(&mut translator.module,crate::web_compression::enabled(options,None));
@@ -703,7 +710,7 @@ fn finish_partition(
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
     if !selected_web {
-        crate::text_codec::configure(&mut module, options.text_codecs && !compact_native)?;
+        crate::text_codec::configure(&mut module, options.text_codecs && !compact_native, !compact_native && crate::web_crypto::enabled(options,None))?;
         crate::web_builtins::configure(&mut module, options, None, compact_native)?;
         crate::web_streams::configure(&mut module, options.web_streams && !compact_native, options.text_codecs);
         crate::web_compression::configure(&mut module,!compact_native && crate::web_compression::enabled(options,None));

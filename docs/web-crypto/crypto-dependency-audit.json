@@ -1,0 +1,1132 @@
+[
+  {
+    "name": "aead",
+    "version": "0.6.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "aes-gcm",
+    "version": "0.11.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2023-0096.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2023-0096",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.10.3"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "aes-kw",
+    "version": "0.3.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "aes",
+    "version": "0.9.4",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "autocfg",
+    "version": "1.5.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "base16ct",
+    "version": "1.0.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "base64ct",
+    "version": "1.8.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "block-buffer",
+    "version": "0.10.4",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "block-buffer",
+    "version": "0.12.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "block-padding",
+    "version": "0.4.2",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cbc",
+    "version": "0.2.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cfg-if",
+    "version": "1.0.5",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cipher",
+    "version": "0.5.2",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cmov",
+    "version": "0.5.4",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2026-0003.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2026-0003",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.4.4"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "const-oid",
+    "version": "0.10.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cpubits",
+    "version": "0.1.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cpufeatures",
+    "version": "0.2.17",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "cpufeatures",
+    "version": "0.3.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "crypto-bigint",
+    "version": "0.7.11",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2026-0387.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2026-0387",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.7.6"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "crypto-common",
+    "version": "0.1.7",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "crypto-common",
+    "version": "0.2.2",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "crypto-primes",
+    "version": "0.7.2",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ctr",
+    "version": "0.10.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ctutils",
+    "version": "0.4.8",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2026-0385.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2026-0385",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.4.4"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "curve25519-dalek-derive",
+    "version": "0.1.1",
+    "license": "MIT/Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "curve25519-dalek",
+    "version": "5.0.0",
+    "license": "BSD-3-Clause",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [
+      "RUSTSEC-2024-0344.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2024-0344",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 4.1.3"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "der",
+    "version": "0.8.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "digest",
+    "version": "0.10.7",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "digest",
+    "version": "0.11.3",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ecdsa",
+    "version": "0.17.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ed25519-dalek",
+    "version": "3.0.0",
+    "license": "BSD-3-Clause",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2022-0093.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2022-0093",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 2"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ed25519",
+    "version": "3.0.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "elliptic-curve",
+    "version": "0.14.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ff",
+    "version": "0.14.0",
+    "license": "MIT/Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "fiat-crypto",
+    "version": "0.3.0",
+    "license": "MIT OR Apache-2.0 OR BSD-1-Clause",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "generic-array",
+    "version": "0.14.7",
+    "license": "MIT",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [
+      "RUSTSEC-2020-0146.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2020-0146",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.8.4, < 0.9.0",
+          ">= 0.9.1, < 0.10.0",
+          ">= 0.10.1, < 0.11.0",
+          ">= 0.11.2, < 0.12.0",
+          ">= 0.12.4, < 0.13.0",
+          ">= 0.13.3"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "getrandom",
+    "version": "0.4.3",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "ghash",
+    "version": "0.6.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "group",
+    "version": "0.14.0",
+    "license": "MIT/Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "hkdf",
+    "version": "0.12.4",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "hkdf",
+    "version": "0.13.0",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "hmac",
+    "version": "0.12.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "hmac",
+    "version": "0.13.0",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "hybrid-array",
+    "version": "0.4.15",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "inout",
+    "version": "0.2.6",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "libc",
+    "version": "0.2.191",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "num-traits",
+    "version": "0.2.19",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "once_cell",
+    "version": "1.21.4",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2019-0017.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2019-0017",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 1.0.1"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "p256",
+    "version": "0.14.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "p384",
+    "version": "0.14.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "p521",
+    "version": "0.14.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "pbkdf2",
+    "version": "0.12.2",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "pem-rfc7468",
+    "version": "1.0.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "pkcs1",
+    "version": "0.8.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "pkcs8",
+    "version": "0.11.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "polyval",
+    "version": "0.7.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "primefield",
+    "version": "0.14.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "primeorder",
+    "version": "0.14.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "proc-macro2",
+    "version": "1.0.107",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "quote",
+    "version": "1.0.47",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "r-efi",
+    "version": "6.0.0",
+    "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "rand_core",
+    "version": "0.10.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2019-0035.md",
+      "RUSTSEC-2021-0023.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2019-0035",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          "^ 0.3.1",
+          ">= 0.4.2"
+        ]
+      },
+      {
+        "id": "RUSTSEC-2021-0023",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.6.2"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "rfc6979",
+    "version": "0.6.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "rsa",
+    "version": "0.10.0",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2023-0071.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2023-0071",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.10.0"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "rustc_version",
+    "version": "0.4.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "sec1",
+    "version": "0.8.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "semver",
+    "version": "1.0.28",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "serde",
+    "version": "1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "serde_core",
+    "version": "1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [
+      "build.rs"
+    ],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "serde_derive",
+    "version": "1.0.229",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "serdect",
+    "version": "0.4.3",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "sha1",
+    "version": "0.10.7",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "sha1",
+    "version": "0.11.0",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "sha2",
+    "version": "0.11.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [
+      "RUSTSEC-2021-0100.md"
+    ],
+    "review": [
+      {
+        "id": "RUSTSEC-2021-0100",
+        "status": "fixed in resolved released version",
+        "fixed_ranges": [
+          ">= 0.9.8"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "signature",
+    "version": "3.0.0",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "spki",
+    "version": "0.8.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "subtle",
+    "version": "2.6.1",
+    "license": "BSD-3-Clause",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "syn",
+    "version": "2.0.119",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "syn",
+    "version": "3.0.9",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "typenum",
+    "version": "1.20.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "unicode-ident",
+    "version": "1.0.27",
+    "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "universal-hash",
+    "version": "0.6.1",
+    "license": "MIT OR Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "version_check",
+    "version": "0.9.5",
+    "license": "MIT/Apache-2.0",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "wnaf",
+    "version": "0.14.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "x25519-dalek",
+    "version": "3.0.0",
+    "license": "BSD-3-Clause",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  },
+  {
+    "name": "zeroize",
+    "version": "1.9.1",
+    "license": "Apache-2.0 OR MIT",
+    "build_scripts": [],
+    "advisories": [],
+    "review": [
+      {
+        "status": "no crate entry in reviewed RustSec revision"
+      }
+    ]
+  }
+]

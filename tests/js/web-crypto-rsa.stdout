@@ -1,0 +1,79 @@
+signature RSASSA-PKCS1-v1_5 SHA-1 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSASSA-PKCS1-v1_5 010001 true
+signature RSASSA-PKCS1-v1_5 SHA-256 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSASSA-PKCS1-v1_5 010001 true
+signature RSASSA-PKCS1-v1_5 SHA-384 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSASSA-PKCS1-v1_5 010001 true
+signature RSASSA-PKCS1-v1_5 SHA-512 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSASSA-PKCS1-v1_5 010001 true
+signature RSA-PSS SHA-1 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSA-PSS 010001 true
+signature RSA-PSS SHA-256 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSA-PSS 010001 true
+signature RSA-PSS SHA-384 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSA-PSS 010001 true
+signature RSA-PSS SHA-512 128 true false
+public spki true
+public jwk true
+private pkcs8 true InvalidAccessError
+private jwk true InvalidAccessError
+clone RSA-PSS 010001 true
+cipher SHA-1 256 true OperationError
+OAEP public spki true
+OAEP public jwk true
+OAEP private pkcs8 true
+OAEP private jwk true
+wrap true
+OAEP errors InvalidAccessError InvalidAccessError OperationError
+cipher SHA-256 256 true OperationError
+OAEP public spki true
+OAEP public jwk true
+OAEP private pkcs8 true
+OAEP private jwk true
+wrap true
+OAEP errors InvalidAccessError InvalidAccessError OperationError
+cipher SHA-384 256 true OperationError
+OAEP public spki true
+OAEP public jwk true
+OAEP private pkcs8 true
+OAEP private jwk true
+wrap true
+OAEP errors InvalidAccessError InvalidAccessError OperationError
+cipher SHA-512 256 true OperationError
+OAEP public spki true
+OAEP public jwk true
+OAEP private pkcs8 true
+OAEP private jwk true
+wrap true
+OAEP errors InvalidAccessError InvalidAccessError OperationError
+invalid exponents OperationError OperationError
+validation order OperationError
+errors TypeError NotSupportedError

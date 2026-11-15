@@ -1,0 +1,20 @@
+true true
+global flags true true
+[object Crypto] [object SubtleCrypto]
+Int8Array true true 0
+Uint8Array true true 0
+Uint8ClampedArray true true 0
+Int16Array true true 0
+Uint16Array true true 0
+Int32Array true true 0
+Uint32Array true true 0
+BigInt64Array true true 0
+BigUint64Array true true 0
+offset 77 77 77 77 true
+limit 65536 QuotaExceededError
+wide limit QuotaExceededError
+floats TypeMismatchError TypeMismatchError
+invalid true true true true true
+receiver TypeError TypeError
+uuid true true
+independent 16 36

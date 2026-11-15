@@ -1,0 +1,218 @@
+[
+  {
+    "name": "aes1024",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 33280.3649,
+    "cpu_us_per_call": 2.5009999999999994,
+    "samples": {
+      "0": {
+        "instructions:u": 29909976.0,
+        "task-clock": 7.17
+      },
+      "10000": {
+        "instructions:u": 362713625.0,
+        "task-clock": 32.18
+      }
+    }
+  },
+  {
+    "name": "aes1024",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 33280.9461,
+    "cpu_us_per_call": 2.528,
+    "samples": {
+      "0": {
+        "instructions:u": 29899413.0,
+        "task-clock": 6.83
+      },
+      "10000": {
+        "instructions:u": 362708874.0,
+        "task-clock": 32.11
+      }
+    }
+  },
+  {
+    "name": "aes1024",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 33281.0475,
+    "cpu_us_per_call": 2.382,
+    "samples": {
+      "0": {
+        "instructions:u": 29903795.0,
+        "task-clock": 6.89
+      },
+      "10000": {
+        "instructions:u": 362714270.0,
+        "task-clock": 30.71
+      }
+    }
+  },
+  {
+    "name": "aes1024",
+    "engine": "node",
+    "rep": 0,
+    "calls": 10000,
+    "instructions_per_call": 80528.9348,
+    "cpu_us_per_call": 29.249,
+    "samples": {
+      "0": {
+        "instructions:u": 143390552.0,
+        "task-clock": 25.64
+      },
+      "10000": {
+        "instructions:u": 948679900.0,
+        "task-clock": 318.13
+      }
+    }
+  },
+  {
+    "name": "aes1024",
+    "engine": "node",
+    "rep": 1,
+    "calls": 10000,
+    "instructions_per_call": 80824.8664,
+    "cpu_us_per_call": 21.162,
+    "samples": {
+      "0": {
+        "instructions:u": 142653307.0,
+        "task-clock": 30.18
+      },
+      "10000": {
+        "instructions:u": 950901971.0,
+        "task-clock": 241.8
+      }
+    }
+  },
+  {
+    "name": "aes1024",
+    "engine": "node",
+    "rep": 2,
+    "calls": 10000,
+    "instructions_per_call": 81358.3436,
+    "cpu_us_per_call": 19.871,
+    "samples": {
+      "0": {
+        "instructions:u": 142339024.0,
+        "task-clock": 31.65
+      },
+      "10000": {
+        "instructions:u": 955922460.0,
+        "task-clock": 230.36
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "ferro",
+    "rep": 0,
+    "calls": 100,
+    "instructions_per_call": 2620705.42,
+    "cpu_us_per_call": 1480.1,
+    "samples": {
+      "0": {
+        "instructions:u": 29905755.0,
+        "task-clock": 6.94
+      },
+      "100": {
+        "instructions:u": 291976297.0,
+        "task-clock": 154.95
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "ferro",
+    "rep": 1,
+    "calls": 100,
+    "instructions_per_call": 2620481.5,
+    "cpu_us_per_call": 1280.8999999999996,
+    "samples": {
+      "0": {
+        "instructions:u": 29915406.0,
+        "task-clock": 9.55
+      },
+      "100": {
+        "instructions:u": 291963556.0,
+        "task-clock": 137.64
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "ferro",
+    "rep": 2,
+    "calls": 100,
+    "instructions_per_call": 2620629.26,
+    "cpu_us_per_call": 1077.8,
+    "samples": {
+      "0": {
+        "instructions:u": 29909513.0,
+        "task-clock": 6.9
+      },
+      "100": {
+        "instructions:u": 291972439.0,
+        "task-clock": 114.68
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "node",
+    "rep": 0,
+    "calls": 100,
+    "instructions_per_call": 2127777.88,
+    "cpu_us_per_call": 614.6,
+    "samples": {
+      "0": {
+        "instructions:u": 143277699.0,
+        "task-clock": 32.69
+      },
+      "100": {
+        "instructions:u": 356055487.0,
+        "task-clock": 94.15
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "node",
+    "rep": 1,
+    "calls": 100,
+    "instructions_per_call": 2103902.44,
+    "cpu_us_per_call": 662.2999999999998,
+    "samples": {
+      "0": {
+        "instructions:u": 142063321.0,
+        "task-clock": 25.71
+      },
+      "100": {
+        "instructions:u": 352453565.0,
+        "task-clock": 91.94
+      }
+    }
+  },
+  {
+    "name": "aes1048576",
+    "engine": "node",
+    "rep": 2,
+    "calls": 100,
+    "instructions_per_call": 2145220.69,
+    "cpu_us_per_call": 724.4,
+    "samples": {
+      "0": {
+        "instructions:u": 141275262.0,
+        "task-clock": 26.02
+      },
+      "100": {
+        "instructions:u": 355797331.0,
+        "task-clock": 98.46
+      }
+    }
+  }
+]

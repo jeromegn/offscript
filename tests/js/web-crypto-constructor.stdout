@@ -1,0 +1,9 @@
+Crypto 0 true
+constructor,getRandomValues,randomUUID,subtle
+get subtle true true
+construct TypeError
+call TypeError
+random TypeError
+values TypeError
+getter TypeError
+true

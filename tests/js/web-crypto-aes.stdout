@@ -1,0 +1,106 @@
+key AES-GCM 128 secret true AES-GCM 128 A128GCM oct 16
+cipher 0389d8cd64b3a595fb21c8b27dbff077e784b8b85d5e4f34efe493e48896dfff002333026a9bd6f1d7678314de58345799375d9784 true
+wrap true
+wrap jwk true
+generate 128 InvalidAccessError
+clone AES-GCM encrypt,decrypt,wrapKey,unwrapKey
+key AES-GCM 192 secret true AES-GCM 192 A192GCM oct 24
+cipher 98e6267f03f5f846142f744888bdf80f3a2581f57620f870c6f5d734272425c7dd8b35e1e92e1b228b4255932f73ae281c1f1fb836 true
+wrap true
+wrap jwk true
+generate 192 InvalidAccessError
+clone AES-GCM encrypt,decrypt,wrapKey,unwrapKey
+key AES-GCM 256 secret true AES-GCM 256 A256GCM oct 32
+cipher cea6423e49656d690f47cfd8b6fe9317627111d923b33c63c9bbef95691b2b91fd6b930b6996cc6a9d5ea09fa4f80fcc5a190013f6 true
+wrap true
+wrap jwk true
+generate 256 InvalidAccessError
+clone AES-GCM encrypt,decrypt,wrapKey,unwrapKey
+key AES-CBC 128 secret true AES-CBC 128 A128CBC oct 16
+cipher 7aca0fd9bcd6ec7c9f97466616e6a282ecc9b00fdb4e6b30e0a7fcf1c08a892cf53b716cb94bee8c96ba2289021f1fcb true
+wrap true
+wrap jwk true
+generate 128 InvalidAccessError
+clone AES-CBC encrypt,decrypt,wrapKey,unwrapKey
+key AES-CBC 192 secret true AES-CBC 192 A192CBC oct 24
+cipher b81a664950008f91323ed53bd3309329706533550ce29cfe87c01db0222a734d4dda00c7d9986fc4543642074bbd2c7f true
+wrap true
+wrap jwk true
+generate 192 InvalidAccessError
+clone AES-CBC encrypt,decrypt,wrapKey,unwrapKey
+key AES-CBC 256 secret true AES-CBC 256 A256CBC oct 32
+cipher b65d30030c88b44c975a343f93fb3c09e7d37fe193c03bf995c81ed070304d89df391391accbad5dde68ab5ea7dac7dd true
+wrap true
+wrap jwk true
+generate 256 InvalidAccessError
+clone AES-CBC encrypt,decrypt,wrapKey,unwrapKey
+key AES-CTR 128 secret true AES-CTR 128 A128CTR oct 16
+cipher 66e849d7eb8f2a3c8045f052c639252148f3eeddee6b26762e66074cb8fa5b4523a9f8ed44 true
+wrap true
+wrap jwk true
+generate 128 InvalidAccessError
+clone AES-CTR encrypt,decrypt,wrapKey,unwrapKey
+key AES-CTR 192 secret true AES-CTR 192 A192CTR oct 24
+cipher aae16b91a8ba54a4e0fda365c53d05d8dd22a099d366e15cb817cbe80e4a3a2ab8c6065f23 true
+wrap true
+wrap jwk true
+generate 192 InvalidAccessError
+clone AES-CTR encrypt,decrypt,wrapKey,unwrapKey
+key AES-CTR 256 secret true AES-CTR 256 A256CTR oct 32
+cipher dc94c27ba6458f8ea541a81f9e892e88431e98e8d35020aeb17aaeead8d66d94ee86621e69 true
+wrap true
+wrap jwk true
+generate 256 InvalidAccessError
+clone AES-CTR encrypt,decrypt,wrapKey,unwrapKey
+key AES-KW 128 secret true AES-KW 128 A128KW oct 16
+kw bf3b77b5e90caa9f5009fe9626e4efe20ded75ee3b1ac0d5 true
+kw jwk true
+generate 128 InvalidAccessError
+clone AES-KW wrapKey,unwrapKey
+key AES-KW 192 secret true AES-KW 192 A192KW oct 24
+kw a0aeab397c0dc4b3df22df8c52cedce111a2ec9cbde5defc true
+kw jwk true
+generate 192 InvalidAccessError
+clone AES-KW wrapKey,unwrapKey
+key AES-KW 256 secret true AES-KW 256 A256KW oct 32
+kw b595a1c0afbe7a89ce43807cb3b2ba5737ff5d71d0a35cd7 true
+kw jwk true
+generate 256 InvalidAccessError
+clone AES-KW wrapKey,unwrapKey
+tag 32 41 true
+bad tag OperationError
+tag 64 45 true
+bad tag OperationError
+tag 96 49 true
+bad tag OperationError
+tag 104 50 true
+bad tag OperationError
+tag 112 51 true
+bad tag OperationError
+tag 120 52 true
+bad tag OperationError
+tag 128 53 true
+bad tag OperationError
+IV 16 a3b329874daaa9bbdec99527f690ecb1839e99ac374d75c7d61b9e3c3ee04e2ba92bf2dad5124bbf22e132b2f32cc15d4d7f358a3e true
+IV 32 ae777109c28411b3d84ba1828f62bf97d5a06d4a7fd0d146b75517009888fdecad0668bec7702a142daa227171ab57cb61c7ef5c92 true
+counter 1 3f5b8cc9ea855a0afa7347d23e8d664e5c005e72c1418c44f569f2ea33ba54f3 true
+counter 2 3f5b8cc9ea855a0afa7347d23e8d664e39bde67d5c8ed8a8b1c37eb8fa9f5ac0de0d145c738769e66d65d3e345cc5469 true
+counter 7 3f5b8cc9ea855a0afa7347d23e8d664ed1788f572d98b2b16ec5d5f3922b99bcbd9f968eb43261629abfced183127cdc true
+counter 8 3f5b8cc9ea855a0afa7347d23e8d664e3bd141ee84a0e6414a26e7a4f281f8a232a9d98f0375f170de15bcab78ee0c8d true
+counter 9 3f5b8cc9ea855a0afa7347d23e8d664e7f692b03945867d16179a8cefc83ea3ff97e743371cd56da9fe71f731b260cde true
+counter 32 3f5b8cc9ea855a0afa7347d23e8d664e123c1f4af313ad8c2ce648b2e71fb6e1b06abf6199006d5a416099f1f31ef25f true
+counter 64 3f5b8cc9ea855a0afa7347d23e8d664ef807c3e7985fe0f5a50e2cdb25c5109edffafbc01de59440e1b410bd993463a0 true
+counter 127 3f5b8cc9ea855a0afa7347d23e8d664e3ad78e726c1ec02b7ebfe92b23d9ec34b805ab42264699898fa433fc0ecf449b true
+counter 128 3f5b8cc9ea855a0afa7347d23e8d664e66e94bd4ef8a2c3b884cfa59ca342b2e58e2fccefa7e3061367f1d57a4e7455a true
+counter overflow OperationError
+padding 0 16 0
+padding 1 16 1
+padding 15 16 15
+padding 16 32 16
+padding 17 32 17
+padding 1024 1040 1024
+large 1048576
+errors OperationError OperationError OperationError OperationError OperationError OperationError NotSupportedError
+key errors OperationError SyntaxError SyntaxError DataError
+jwk errors DataError DataError DataError
+captured wrap true

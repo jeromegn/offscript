@@ -1,0 +1,32 @@
+[
+  {
+    "build": "previous",
+    "program": "unused",
+    "wasm_bytes": 1657994
+  },
+  {
+    "build": "previous",
+    "program": "used",
+    "wasm_bytes": 1658822
+  },
+  {
+    "build": "rust",
+    "program": "unused",
+    "wasm_bytes": 1657994
+  },
+  {
+    "build": "rust",
+    "program": "used",
+    "wasm_bytes": 1658822
+  },
+  {
+    "build": "off",
+    "program": "unused",
+    "wasm_bytes": 1594761
+  },
+  {
+    "build": "off",
+    "program": "used",
+    "wasm_bytes": 1595743
+  }
+]

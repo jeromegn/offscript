@@ -1,0 +1,36 @@
+key HKDF secret false HKDF name deriveKey,deriveBits 0
+bits HKDF SHA-1 8aca26522b41b5863435deb8656a17f3ea165e44da94b7fa207fac6a51c6d27e
+HMAC 256 true
+AES true
+bits HKDF SHA-256 6114bf20527732e810c62875a35d85c2413af4d570c1ba3e6815a74f0b1945ce
+HMAC 256 true
+AES true
+bits HKDF SHA-384 18195fda7938f24153edc56ec1f427dc7fe4be5b8d1c6efdf10e879049f0a312
+HMAC 256 true
+AES true
+bits HKDF SHA-512 095490f3bfa94864f80c3464b1a09dba4161d96b7ba5f408d132a296de535eba
+HMAC 256 true
+AES true
+clone HKDF deriveKey,deriveBits true
+captured 16
+empty key 16
+errors NotSupportedError SyntaxError SyntaxError SyntaxError NotSupportedError OperationError OperationError OperationError OperationError
+key PBKDF2 secret false PBKDF2 name deriveKey,deriveBits 0
+bits PBKDF2 SHA-1 6b4e26125c25cf21ae35ead955f479ea2e71f6ff9e400029f04810eece313555
+HMAC 256 true
+AES true
+bits PBKDF2 SHA-256 ad35240ac683febfaf3cd49d845473fbbbaa2437f5f82d5a415ae00ac76c6bfc
+HMAC 256 true
+AES true
+bits PBKDF2 SHA-384 1bfb451b6087e5d24eeffb57d7284448da95b581d35a1887d9a6e756af559b1f
+HMAC 256 true
+AES true
+bits PBKDF2 SHA-512 b6b07cb2cebf4ad84468391a543824fccffe0e0769dbe6bddf10a65673c4b648
+HMAC 256 true
+AES true
+clone PBKDF2 deriveKey,deriveBits true
+captured 16
+empty key 16
+errors NotSupportedError SyntaxError SyntaxError SyntaxError NotSupportedError OperationError OperationError OperationError OperationError
+PBKDF errors OperationError TypeError TypeError
+HKDF errors OperationError TypeError InvalidAccessError
