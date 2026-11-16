@@ -21,6 +21,19 @@ if (other) {
     check(ctorParent === (name.endsWith('Error') ? other.Error : other.Function.prototype) || (name === 'Module' && Object.getPrototypeOf(ctorParent) === other.Function.prototype), name + ' constructor parent');
   }
   check(Object.getPrototypeOf(foreign) === other.Object.prototype, 'namespace realm');
+  const localSource = Object.getPrototypeOf(WebAssembly.Module);
+  const foreignSource = Object.getPrototypeOf(foreign.Module);
+  if (localSource.name === 'AbstractModuleSource') {
+    check(localSource !== foreignSource && localSource.prototype !== foreignSource.prototype, 'module source realm identity');
+    const getter = Object.getOwnPropertyDescriptor(localSource.prototype, Symbol.toStringTag).get;
+    check(getter.call(new foreign.Module(bytes)) === 'WebAssembly.Module', 'module source cross-realm brand');
+  }
+  if (typeof WebAssembly.Function === 'function') {
+    check(foreign.Function !== WebAssembly.Function && foreign.Function.prototype !== WebAssembly.Function.prototype, 'typed function realm identity');
+    const typed = new foreign.Function({parameters:['i32'],results:['i32']}, value => value);
+    check(Object.getPrototypeOf(typed) === foreign.Function.prototype && typed(42) === 42, 'typed function foreign prototype');
+    check(WebAssembly.Function.prototype.type.call(typed).parameters[0] === 'i32', 'borrowed typed function reflection');
+  }
   const module = new foreign.Module(bytes);
   check(WebAssembly.Module.exports(module).length === 0, 'borrowed static accepts foreign module');
   if (typeof structuredClone === 'function') {
@@ -81,6 +94,18 @@ if (other) {
   if (cloneRealm && typeof cloneRealm.structuredClone === 'function') {
     const copy = cloneRealm.structuredClone(module);
     check(Object.getPrototypeOf(copy) === cloneRealm.WebAssembly.Module.prototype, 'clone first touch initializes target realm');
+  }
+  // Original binary: empty struct and x()->(ref struct). Opaque mutation
+  // errors use the invoking intrinsic's realm, even after another realm was
+  // the first to expose a GC object.
+  const gcBytes=new Uint8Array([0,97,115,109,1,0,0,0,1,15,3,95,0,96,0,1,100,0,96,1,100,0,1,100,0,3,3,2,1,2,7,9,2,1,120,0,0,1,121,0,1,10,12,2,5,0,251,0,0,11,4,0,32,0,11]);
+  const gcModule=new WebAssembly.Module(gcBytes),gcExports=new WebAssembly.Instance(gcModule).exports;
+  const gcObject=gcExports.x(),foreignGcExports=new foreign.Instance(gcModule).exports;
+  const foreignGcObject=foreignGcExports.x();
+  check(foreignGcExports.y(gcObject)===gcObject&&gcExports.y(foreignGcObject)===foreignGcObject,'opaque GC values cross realms');
+  for(const [reflect,C] of [[Reflect,TypeError],[other.Reflect,other.TypeError]]){
+    let error;try{reflect.defineProperty(gcObject,'x',{value:1})}catch(e){error=e}
+    check(error instanceof C,'opaque GC mutation error realm');
   }
   check(new WebAssembly.Memory({initial:0}) instanceof WebAssembly.Memory, 'running realm restored');
   check(WebAssembly.Global.prototype.valueOf.call(global) === 7, 'foreign value after GC');

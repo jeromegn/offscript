@@ -109,6 +109,7 @@ impl InlineTraceInfo {
     /// Arrays can always be represented inline (only one bit of payload is
     /// needed), so this never returns `OutOfLine`.
     pub fn array(layout: &GcArrayLayout) -> Self {
+        if layout.ferroscript_wrapper {return Self::OutOfLine;}
         InlineTraceInfo::Array {
             elems_are_gc_refs: layout.elems_are_gc_refs,
         }

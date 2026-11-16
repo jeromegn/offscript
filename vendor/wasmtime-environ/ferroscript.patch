@@ -297,7 +297,15 @@
 
  /// The layout of Wasm GC objects in the copying collector.
  #[derive(Default)]
-@@ -173,7 +195,7 @@
+@@ -87,6 +109,7 @@
+     /// Arrays can always be represented inline (only one bit of payload is
+     /// needed), so this never returns `OutOfLine`.
+     pub fn array(layout: &GcArrayLayout) -> Self {
++        if layout.ferroscript_wrapper {return Self::OutOfLine;}
+         InlineTraceInfo::Array {
+             elems_are_gc_refs: layout.elems_are_gc_refs,
+         }
+@@ -173,7 +196,7 @@
 
      fn array_layout(&self, ty: &WasmArrayType) -> GcArrayLayout {
          let mut layout = common_array_layout(ty, HEADER_SIZE, ALIGN, ARRAY_LENGTH_OFFSET);
@@ -306,7 +314,7 @@
          layout.align = ALIGN;
          debug_assert!(layout.base_size >= MIN_OBJECT_SIZE);
          layout
-@@ -187,7 +209,6 @@
+@@ -187,7 +210,6 @@
              layout.size = MIN_OBJECT_SIZE;
          }
          layout.size = layout.size.next_multiple_of(ALIGN);
@@ -314,7 +322,7 @@
          layout.align = ALIGN;
          debug_assert!(layout.size >= MIN_OBJECT_SIZE);
          Ok(layout)
-@@ -196,7 +217,6 @@
+@@ -196,7 +218,6 @@
      fn exn_layout(&self, ty: &WasmExnType) -> Result<GcStructLayout, OutOfMemory> {
          let mut layout = common_exn_layout(ty, HEADER_SIZE, ALIGN)?;
          layout.size = layout.size.next_multiple_of(ALIGN);
@@ -324,7 +332,34 @@
          Ok(layout)
 --- a/src/gc.rs
 +++ b/src/gc.rs
-@@ -221,7 +221,14 @@
+@@ -24,6 +24,10 @@
+ };
+ use alloc::sync::Arc;
+ use core::alloc::Layout;
++
++/// Private traced-JS-value host reference: the inline bitmap traces offset 16.
++/// This is never emitted by author instructions and remains outside eqref.
++pub const FERROSCRIPT_JS_BOX_BITS:u32=(1<<1)|((1<<1)<<3);
+
+ /// Poison byte written over unallocated GC heap memory when `cfg(gc_zeal)` is
+ /// enabled.
+@@ -141,6 +145,7 @@
+         align,
+         elem_size,
+         elems_are_gc_refs,
++        ferroscript_wrapper: false,
+     }
+ }
+
+@@ -201,6 +206,7 @@
+         align,
+         fields,
+         is_exception: false,
++        ferroscript_wrapper: false,
+     })
+ }
+
+@@ -221,13 +227,21 @@
      assert!(header_align >= 8);
      let header_size = header_size + 2 * u32::try_from(core::mem::size_of::<u32>()).unwrap();
 
@@ -340,7 +375,49 @@
 
      Ok(GcStructLayout {
          size,
-@@ -410,7 +417,8 @@
+         align,
+         fields,
+         is_exception: true,
++        ferroscript_wrapper: false,
+     })
+ }
+
+@@ -312,6 +326,25 @@
+ }
+
+ impl GcLayout {
++    /// Extend only the isolated author type domain. Public field offsets and
++    /// array length stay unchanged; Wasm cannot address the private edge.
++    pub fn ferroscript_author_wrapper(self) -> Result<Self,OutOfMemory> {
++        match self {
++            Self::Array(mut array)=>{
++                array.ferroscript_wrapper=true;
++                array.base_size=(20+array.elem_size-1)&!(array.elem_size-1);
++                Ok(Self::Array(array))
++            },
++            Self::Struct(layout) if !layout.is_exception=>{
++                let mut layout=layout.as_ref().try_clone()?;
++                let offset=layout.size;layout.fields.push(GcStructLayoutField{offset,is_gc_ref:true})?;
++                layout.size=(offset+4+layout.align-1)&!(layout.align-1);layout.ferroscript_wrapper=true;
++                Ok(Self::Struct(try_new::<Arc<_>>(layout)?))
++            },
++            other=>Ok(other),
++        }
++    }
++
+     /// Get the underlying `GcStructLayout`, or panic.
+     #[track_caller]
+     pub fn unwrap_struct(&self) -> &Arc<GcStructLayout> {
+@@ -360,6 +393,8 @@
+
+     /// Whether or not the elements of this array are GC references or not.
+     pub elems_are_gc_refs: bool,
++    /// Private traced JS-wrapper edge at offset 16, before author array elements.
++    pub ferroscript_wrapper: bool,
+ }
+
+ impl GcArrayLayout {
+@@ -410,11 +445,14 @@
      pub align: u32,
 
      /// The fields of this struct. The `i`th entry contains information about
@@ -350,6 +427,20 @@
      pub fields: TryVec<GcStructLayoutField>,
 
      /// Whether this is an exception object layout.
+     pub is_exception: bool,
++    /// Private final traced field for author GC object identity.
++    pub ferroscript_wrapper: bool,
+ }
+
+ impl TryClone for GcStructLayout {
+@@ -424,6 +462,7 @@
+             align: self.align,
+             fields: self.fields.try_clone()?,
+             is_exception: self.is_exception,
++            ferroscript_wrapper: self.ferroscript_wrapper,
+         })
+     }
+ }
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -31,6 +31,7 @@
@@ -1686,3 +1777,28 @@
              }
 
              /// The null collector's JIT-accessible bump-allocation state.
+--- a/src/compile/module_types.rs
++++ b/src/compile/module_types.rs
+@@ -65,6 +65,11 @@
+ }
+
+ impl ModuleTypesBuilder {
++    /// Select the private author-GC type domain before compilation.
++    pub fn ferroscript_author_gc(&mut self, enabled: bool) { self.types.ferroscript_author_gc = enabled; }
++    /// Query the isolated author GC layout domain.
++    pub fn ferroscript_author_gc_enabled(&self)->bool {self.types.ferroscript_author_gc}
++
+     /// Construct a new `ModuleTypesBuilder` using the given validator.
+     pub fn new(validator: &Validator) -> Self {
+         Self {
+--- a/src/module_types.rs
++++ b/src/module_types.rs
+@@ -15,6 +15,8 @@
+     wasm_types: TryPrimaryMap<ModuleInternedTypeIndex, WasmSubType>,
+     trampoline_types:
+         TrySecondaryMap<ModuleInternedTypeIndex, PackedOption<ModuleInternedTypeIndex>>,
++    /// Isolate author structs/arrays from the embedding runtime and trace their JS wrappers.
++    pub ferroscript_author_gc: bool,
+ }
+
+ impl TypeTrace for ModuleTypes {

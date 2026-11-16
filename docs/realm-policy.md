@@ -77,7 +77,7 @@ need different host answers. The whole `u64` range is preserved as i64 bits.
 The key is a private field of the Wasm GC `$Realm` record, not a JS property,
 name binding or linear-memory address. Before the first record is materialized,
 a private Wasm global holds the first realm's key. JavaScript and author
-WebAssembly modules have no capability to read or write either location. The author-Wasm validation profile explicitly disables GC types and structural casts (`src/web_assembly.rs`), so externalizing a JS reference does not expose private GC fields.
+WebAssembly modules have no capability to read or write either location. Author GC types use a separate canonicalization domain, and JS values internalized by author modules become opaque traced host references outside eqref (`docs/web-assembly.md`). A structurally identical author struct therefore cannot satisfy a runtime Realm cast or expose its private host key.
 There is no ID map retaining dead realms and no extra ID copying on switches.
 
 Trait signature changes (default answers remain `true`):

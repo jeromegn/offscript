@@ -40,6 +40,7 @@ use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, ob
 /// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
 /// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 /// the other layout must not load, so it has its own version byte.
+/// Versions 6/7 add the isolated author GC domain and traced wrapper layout.
 /// Versions 4/5 add the traced exception-wrapper identity slot. Older native
 /// code does not initialize/trace that edge and must be rejected.
 /// Versions 2/3 also require the non-collecting function flags and Store context
@@ -48,9 +49,9 @@ use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, ob
 pub(crate) const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
     && wasmtime_environ::copying::ALIGN == 16
 {
-    4
+    6
 } else {
-    5
+    7
 };
 #[cfg(not(feature = "gc-copying"))]
 pub(crate) const VERSION: u8 = 4;

@@ -64,11 +64,13 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     obj_state: &T::State,
     quick: bool,
     code_limit:Option<(usize,usize)>,
+    author_gc: bool,
 ) -> Result<(
     T,
     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
 )> {
     // Ferroscript: `CodeBuilder::ferroscript_quick`.
+    ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Ferroscript's tracing collectors");
     let quick = quick && engine.ferroscript_has_quick_compiler();
     let compiler = engine.try_compiler_for(quick)?;
     ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
@@ -90,6 +92,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     )
     .translate(parser, wasm)
     .context("failed to parse WebAssembly module")?;
+    types.ferroscript_author_gc(author_gc);
     // Infer effects on the parsed core module; ordinary function validation
     // must still succeed before exposing it. Instrumented code and DRC's reentrant
     // drop barriers do not satisfy the operator-level proof.

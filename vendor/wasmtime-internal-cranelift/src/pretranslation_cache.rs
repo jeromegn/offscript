@@ -304,6 +304,7 @@ pub(crate) fn inlining_key(
         .get_or_init(|| {
             let mut hash = Sha256::new();
             hash.update(Sha256::digest(t.wasm));
+            hash.update([types.ferroscript_author_gc_enabled() as u8]);
             // Module preparation can depend on engine settings outside Tunables,
             // e.g. the guaranteed dense-image size. Hash its *result*, including
             // segment remapping and all canonical types, rather than assuming that
@@ -423,6 +424,7 @@ pub(crate) fn key(
         .as_ref()?;
     let mut h = Sha256::new();
     h.update(engine);
+    h.update([types.ferroscript_author_gc_enabled() as u8]);
     h.update(t.module_index().as_u32().to_le_bytes());
     h.update(meta.functions.get(func.as_u32() as usize)?);
     let mut scan = Scan { meta, h };

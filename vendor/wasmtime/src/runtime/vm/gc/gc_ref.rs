@@ -29,6 +29,18 @@ const _: () = {
 };
 
 impl VMGcHeader {
+    /// A Ferroscript JS host value has a traced payload, not Rust host data.
+    pub(crate) fn ferroscript_js_box(&self)->bool {
+        self.kind()==Some(VMGcKind::AnyRef) && self.reserved_u26()&!1==wasmtime_environ::FERROSCRIPT_JS_BOX_BITS
+    }
+
+    /// A traced host value outside eqref, without Rust externref data.
+    pub(crate) fn ferroscript_js_box_header()->Self {
+        let mut header=Self::from_kind_and_index(VMGcKind::AnyRef,VMSharedTypeIndex::reserved_value());
+        header.set_reserved_u26(wasmtime_environ::FERROSCRIPT_JS_BOX_BITS);
+        header
+    }
+
     /// Create the header for an `externref`.
     pub fn externref() -> Self {
         Self::from_kind_and_index(VMGcKind::ExternRef, VMSharedTypeIndex::reserved_value())

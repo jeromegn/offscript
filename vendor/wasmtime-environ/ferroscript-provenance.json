@@ -94,7 +94,8 @@
     "Wasm pre-translation cache: standalone no-inlining dependency fingerprints; exact-module inlining keys; CacheStore index records sharing Cranelift stencils; validation and verification; optional phase telemetry.",
     "Restore the unchanged upstream .gitignore packaging file, omitted before this lane, so the complete upstream source tree reproduces.",
     "Builtins array_index_of_u8 and array_index_of_u16 (vmctx, ptr, val, len) -> size, which cannot trap; the name-section parser records the functions named fs_units_index_of_u8 and fs_units_index_of_u16 (NameSection::ferroscript_array_search). docs/gc-array-access.md",
-    "WebAssembly landing: actual author memory/table quotas, retained-instance accounting, growth dirty signal, and traced exception-wrapper identity; serialized ABI version 4/5. See docs/web-assembly.md."
+    "WebAssembly landing: actual author memory/table quotas, retained-instance accounting, growth dirty signal, and traced exception-wrapper identity; serialized ABI version 4/5. See docs/web-assembly.md.",
+    "Round 5 author GC: isolated canonical type domain and private traced wrapper edges; traced opaque JS-value boxes, bulk packed-i16 access, scalar signature guard, layout-specific translation cache keys and serialized ABI version 6/7. See docs/web-assembly.md."
   ],
   "modified_files": [
     "src/builtin.rs",
@@ -109,16 +110,18 @@
     "src/obj.rs",
     "src/string_pool.rs",
     "src/tunables.rs",
-    "src/vmtypes.rs"
+    "src/vmtypes.rs",
+    "src/compile/module_types.rs",
+    "src/module_types.rs"
   ],
-  "patch_sha256": "aa5eb23f38357b895d54a15f8e2459d1e4609a4aca7e4919a5e917ded47514f1",
+  "patch_sha256": "1da44609cdd5da8d13b110baa6a36a8cf83fd345c15b6b60a5c6c5da83c60ffa",
   "patched_sha256": {
     "src/builtin.rs": "5540535c7847200e7984c6028c38d25892168940379e76e47bb45d818f1d4044",
     "src/compile/mod.rs": "170b3699d05861e68a6fe743784d4d071f3e9433c4cd16761a375c324d41a695",
     "src/compile/module_artifacts.rs": "64c8531bd0bca965725b4486e6190598bd6d187b6d709d2b4400b49f7ad3f0f5",
     "src/compile/module_environ.rs": "d68d51da7244f6b901cbab74b43e4baeaee22f686938cc9edd0b5a173d1db3cf",
-    "src/gc/copying.rs": "ce888d9c8874864726cffc88b4a7e9aca033c3b6472f0fab7bb962adf953ab53",
-    "src/gc.rs": "ff967610b9037e65abbaa76b584d24ab261c26fee9fec10860733c184ac56905",
+    "src/gc/copying.rs": "5fe0aa3ce810c0c0f75328cc573db88b525d8b6b4198e4761837309b5eec7de1",
+    "src/gc.rs": "4c9515063d85550e3a65708c539be35eed9a3b3480cba124cada00ca3a20ec77",
     "src/lib.rs": "e349509aaa7745ad34ef29255e8a865ccb5090d3c3e155d388371d4d7df59538",
     "src/module.rs": "6e455166beb1f9434e2dbca1252bedbdce660b86f62509a161eccd237e3d11a8",
     "src/module_artifacts.rs": "75f9583ee66db12380f85966ef78861a359169d88e76ac22d2534eb9df95e111",
@@ -127,7 +130,9 @@
     "src/obj.rs": "91d8c1b4ed22015b49db17b644b704e7fd20b3b3260df185994689af3c8c7f0c",
     "src/string_pool.rs": "ab07f7204c09e3b6e0afc9f04c8fa96b3c93b05160278fcd5ce5f3bbea1c59c1",
     "src/tunables.rs": "11bfa4408c996db279f4431dd66c39d3928eeaa83dbfc20eb1262adb977cdbbf",
-    "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a"
+    "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a",
+    "src/compile/module_types.rs": "043386a746eac7a9214b4fb2df2834094d16d93bb75437d10f2662f876d03b96",
+    "src/module_types.rs": "beac9c46ff13f17310fc7421ba1017f86f2a41380d7d167e023fc2c8db11624d"
   },
   "added_files": [
     "src/module_exports.rs",

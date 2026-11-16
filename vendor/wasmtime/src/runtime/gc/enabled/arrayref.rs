@@ -266,6 +266,47 @@ impl ExactSizeIterator for RepeatN<'_> {
 }
 
 impl ArrayRef {
+    /// Copy packed i16 elements directly within the GC heap. No allocation or
+    /// collection occurs while the two object ranges are borrowed.
+    #[doc(hidden)]
+    pub fn ferroscript_copy_i16(&self,mut context:impl AsContextMut,target:&Rooted<ArrayRef>,source_start:u32,target_start:u32,count:u32)->Result<()> {
+        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
+        ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 source");
+        let field=target.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability().is_var(),"expected mutable packed i16 target");
+        let source=self.arrayref(&store)?.unchecked_copy();let destination=target.arrayref(&store)?.unchecked_copy();
+        ensure!(u64::from(source_start)+u64::from(count)<=u64::from(source.len(&store)?)&&u64::from(target_start)+u64::from(count)<=u64::from(destination.len(&store)?),"array range out of bounds");
+        let source_offset=u64::from(source.as_gc_ref().heap_index()?.get())+u64::from(self.layout(&store)?.base_size)+u64::from(source_start)*2;
+        let target_offset=u64::from(destination.as_gc_ref().heap_index()?.get())+u64::from(target.layout(&store)?.base_size)+u64::from(target_start)*2;
+        let length=u64::from(count)*2;let heap=store.require_gc_store_mut()?.gc_heap.heap_slice_mut();
+        let start=usize::try_from(source_offset)?;let end=usize::try_from(source_offset+length)?;let destination=usize::try_from(target_offset)?;
+        ensure!(end<=heap.len()&&target_offset+length<=heap.len() as u64,"array range outside GC heap");
+        heap.copy_within(start..end,destination);Ok(())
+    }
+    /// Bulk little-endian bytes for a bounded range of a packed i16 array.
+    #[doc(hidden)]
+    pub fn ferroscript_i16_bytes(&self,mut context:impl AsContextMut,start:u32,count:u32)->Result<Vec<u8>> {
+        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
+        ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 elements");
+        let layout=self.layout(&store)?;let reference=self.arrayref(&store)?.unchecked_copy();let len=reference.len(&store)?;
+        ensure!(u64::from(start)+u64::from(count)<=u64::from(len),"array range out of bounds");
+        let offset=layout.base_size.checked_add(start.checked_mul(2).context("array range overflow")?).context("array offset overflow")?;
+        let bytes=count.checked_mul(2).context("array byte length overflow")?;
+        let data=store.require_gc_store_mut()?.gc_object_data(reference.as_gc_ref())?;
+        Ok(data.slice(offset,bytes)?.to_vec())
+    }
+    /// Bulk write to a mutable packed i16 array, without element boxing.
+    #[doc(hidden)]
+    pub fn ferroscript_write_i16_bytes(&self,mut context:impl AsContextMut,start:u32,bytes:&[u8])->Result<()> {
+        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
+        let field=self.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability()==crate::Mutability::Var,"expected mutable packed i16 elements");
+        ensure!(bytes.len()%2==0,"invalid i16 byte count");
+        let layout=self.layout(&store)?;let reference=self.arrayref(&store)?.unchecked_copy();let len=reference.len(&store)?;
+        ensure!(u64::from(start)+(bytes.len()/2) as u64<=u64::from(len),"array range out of bounds");
+        let offset=layout.base_size.checked_add(start.checked_mul(2).context("array range overflow")?).context("array offset overflow")?;
+        let data=store.require_gc_store_mut()?.gc_object_data(reference.as_gc_ref())?;
+        data.slice_mut(offset,u32::try_from(bytes.len())?)?.copy_from_slice(bytes);Ok(())
+    }
+
     /// Allocate a new `array` of the given length, with every element
     /// initialized to `elem`.
     ///

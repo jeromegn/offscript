@@ -2447,17 +2447,18 @@
  fn uextend_i32_to_pointer_type(
      builder: &mut FunctionBuilder,
      pointer_type: ir::Type,
-@@ -1579,7 +2224,8 @@
+@@ -1579,7 +2224,9 @@
      let struct_layout = func_env.struct_or_exn_layout(struct_ty);
      let struct_size = struct_layout.size;
      let field_offsets: SmallVec<[_; 8]> = struct_layout.fields.iter().map(|f| f.offset).collect();
 -    assert_eq!(field_offsets.len(), field_values.len());
-+    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception));
-+    let identity_offset=struct_layout.is_exception.then(|| *field_offsets.last().unwrap());
++    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception || struct_layout.ferroscript_wrapper));
++    let private_author=struct_layout.ferroscript_wrapper;
++    let identity_offset=(struct_layout.is_exception||private_author).then(|| *field_offsets.last().unwrap());
 
      assert!(!func_env.types[struct_ty].composite_type.shared);
      // Struct and exception payloads use different alias region keys.
-@@ -1625,6 +2271,13 @@
+@@ -1625,6 +2272,15 @@
          )?;
      }
 
@@ -2465,11 +2466,28 @@
 +        // Fresh objects have no JS wrapper. Use a plain null initialization;
 +        // no prior edge exists and no GC can run during field initialization.
 +        let zero=builder.ins().iconst(ir::types::I32,0);
-+        let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:struct_ty,field:field_values.len() as u32});
++        // Reserved field indices distinguish private traced edges from every public payload.
++        let field=if private_author {u32::MAX}else{field_values.len() as u32};
++        let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:struct_ty,field});
 +        builder.ins().store(flags,zero,raw_ptr_to_struct,i32::try_from(offset).unwrap());
 +    }
      Ok(())
  }
+
+@@ -1648,12 +2304,13 @@
+         // Lazily compute and cache the layout.
+         if !self.ty_to_gc_layout.contains_key(&type_index) {
+             let ty = &self.types[type_index].composite_type;
+-            let layout = gc_compiler(self)
++            let mut layout = gc_compiler(self)
+                 .unwrap()
+                 .layouts()
+                 .gc_layout(ty)
+                 .expect("gc_layout should not OOM at compile time")
+                 .expect("should only call `FuncEnvironment::gc_layout` for GC types");
++            if self.types.ferroscript_author_gc_enabled() {layout=layout.ferroscript_author_wrapper().expect("author wrapper layout");}
+             self.ty_to_gc_layout.insert(type_index, layout);
+         }
 
 --- /dev/null
 +++ b/src/func_environ/text_codec.rs
@@ -3786,7 +3804,7 @@
 +pub mod function_cache_stats;
 --- /dev/null
 +++ b/src/pretranslation_cache.rs
-@@ -0,0 +1,658 @@
+@@ -0,0 +1,660 @@
 +//! Wasm-level index into Cranelift's existing compiled-stencil cache.
 +//!
 +//! Audit boundary: standalone modules without debug instrumentation. Inlining
@@ -4093,6 +4111,7 @@
 +        .get_or_init(|| {
 +            let mut hash = Sha256::new();
 +            hash.update(Sha256::digest(t.wasm));
++            hash.update([types.ferroscript_author_gc_enabled() as u8]);
 +            // Module preparation can depend on engine settings outside Tunables,
 +            // e.g. the guaranteed dense-image size. Hash its *result*, including
 +            // segment remapping and all canonical types, rather than assuming that
@@ -4212,6 +4231,7 @@
 +        .as_ref()?;
 +    let mut h = Sha256::new();
 +    h.update(engine);
++    h.update([types.ferroscript_author_gc_enabled() as u8]);
 +    h.update(t.module_index().as_u32().to_le_bytes());
 +    h.update(meta.functions.get(func.as_u32() as usize)?);
 +    let mut scan = Scan { meta, h };
@@ -5375,3 +5395,17 @@
          self.control_stack.push(ControlStackFrame::If {
              destination,
              else_data,
+--- a/src/func_environ/gc/copying.rs
++++ b/src/func_environ/gc/copying.rs
+@@ -256,6 +256,11 @@
+         let len_addr = builder.ins().iadd_imm_s(object_addr, i64::from(len_offset));
+         let flags = func_env.gc_memflags(&mut builder.func, GcAccess::ArrayLength);
+         builder.ins().store(flags, len, len_addr, 0);
++        if array_layout.ferroscript_wrapper {
++            let zero=builder.ins().iconst(ir::types::I32,0);
++            let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:interned_type_index,field:u32::MAX});
++            builder.ins().store(flags,zero,object_addr,16);
++        }
+
+         Ok(array_ref)
+     }

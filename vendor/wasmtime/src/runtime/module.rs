@@ -684,6 +684,14 @@ impl Module {
         self.compiled_module().module()
     }
 
+    /// Original module-local index for cold JavaScript type reflection.
+    #[doc(hidden)]
+    pub fn ferroscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
+        if !heap.comes_from_same_engine(self.engine()){return None;}
+        let target=heap.as_registered_type()?.index();
+        self.env_module().types.iter().find_map(|(index,ty)|(ty.as_engine_type_index()==Some(target)).then_some(index.as_u32()))
+    }
+
     pub(crate) fn types(&self) -> &ModuleTypes {
         self.inner.code.module_types()
     }

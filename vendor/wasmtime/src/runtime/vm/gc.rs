@@ -156,6 +156,12 @@ impl GcStore {
         gc_host_alloc_types: &StoreGcHostAllocTypes,
         yield_fn: impl AsyncFn(),
     ) -> Result<()> {
+        // A metadata allocation failure must happen before any heap objects or
+        // roots have moved. Once initialized, these module-owned tables are
+        // immutable and shared by every Store using the module.
+        for (_, module) in modules.all_modules() {
+            module.signatures().prepare_trace_metadata()?;
+        }
         let mut trace_state = GcStoreTraceState {
             host_data_table: &mut self.host_data_table,
             modules,
@@ -456,6 +462,10 @@ pub enum TraceInfo {
             allow(dead_code, reason = "easier not to cfg on/off")
         )]
         gc_ref_elems: bool,
+        /// Start of array elements, accounting for private author fields.
+        base_size: u32,
+        /// Trace the private author wrapper at offset 16.
+        ferroscript_wrapper: bool,
     },
 
     /// How to trace a struct.
@@ -471,6 +481,8 @@ impl TraceInfo {
         match gc_layout {
             GcLayout::Array(l) => TraceInfo::Array {
                 gc_ref_elems: l.elems_are_gc_refs,
+                base_size:l.base_size,
+                ferroscript_wrapper:l.ferroscript_wrapper,
             },
             GcLayout::Struct(l) => TraceInfo::Struct {
                 gc_ref_offsets: l

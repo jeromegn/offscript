@@ -41,22 +41,24 @@
  [dependencies.object]
 --- a/src/compile/code_builder.rs
 +++ b/src/compile/code_builder.rs
-@@ -48,6 +48,10 @@
+@@ -48,6 +48,11 @@
      dwarf_package_path: Option<Cow<'a, Path>>,
      unsafe_intrinsics_import: Option<String>,
 
 +    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
 +    pub(super) quick: bool,
++    pub(super) author_gc: bool,
 +    pub(super) code_limit: Option<(usize,usize)>,
 +
      /// A map from import name to the Wasm bytes of the associated compile-time
      /// builtin and its file path, if any.
      //
-@@ -79,9 +83,28 @@
+@@ -79,9 +84,33 @@
              dwarf_package: None,
              dwarf_package_path: None,
              unsafe_intrinsics_import: None,
 +            quick: false,
++            author_gc: false,
 +            code_limit:None,
              #[cfg(feature = "compile-time-builtins")]
              compile_time_builtins: HashMap::default(),
@@ -72,6 +74,10 @@
 +        self
 +    }
 +
++    /// Select the isolated author GC type domain. Requires bounded compilation.
++    #[doc(hidden)]
++    pub fn ferroscript_author_gc(&mut self, enabled: bool) -> &mut Self {self.author_gc=enabled;self}
++
 +    /// Bound native text produced by `compile_module`, including trampolines.
 +    /// Bounded compilation bypasses disk caches and module-wide inlining.
 +    /// Unsupported compiler backends fail closed. The per-function ceiling is
@@ -81,7 +87,7 @@
      }
 
      /// Configures the WebAssembly binary that is being compiled.
-@@ -811,8 +834,14 @@
+@@ -811,8 +840,15 @@
 
          let wasm = self.get_wasm()?;
          let dwarf_package = self.get_dwarf_package();
@@ -94,11 +100,12 @@
 +            &(),
 +            self.quick,
 +            self.code_limit,
++            self.author_gc,
 +        )?;
          Ok(v)
      }
 
-@@ -848,17 +877,22 @@
+@@ -848,17 +884,22 @@
  impl std::hash::Hash for HashedEngineCompileEnv<'_> {
      fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
          // Hash the compiler's state based on its target and configuration.
@@ -155,7 +162,7 @@
                              let kind = if wasmparser::Parser::is_component(&wasm) {
                                  wasmtime_environ::ObjectKind::Component
                              } else {
-@@ -121,13 +124,27 @@
+@@ -121,13 +124,28 @@
          );
 
          let custom_alignment = self.custom_alignment();
@@ -163,10 +170,11 @@
 +        if let Some(limit)=self.code_limit {
 +            let wasm=self.get_wasm()?;
 +            let dwarf=self.get_dwarf_package();
-+            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit))?;
++            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit),self.author_gc)?;
 +            let code=publish_mmap(self.engine,mmap.0)?;
 +            return Module::from_parts(self.engine,code,info);
 +        }
++        ensure!(!self.author_gc,"author GC requires bounded compilation");
 +        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
 +        // function, which cannot capture it.
 +        let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
@@ -176,12 +184,12 @@
 -            },
 -            &custom_alignment,
 -        )?;
-+                super::build_module_artifacts(engine, wasm, dwarf, state, true, None)
++                super::build_module_artifacts(engine, wasm, dwarf, state, true, None, false)
 +            }
 +        } else {
 +            |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
 +                assert!(unsafe_intrinsics_import.is_none());
-+                super::build_module_artifacts(engine, wasm, dwarf, state, false, None)
++                super::build_module_artifacts(engine, wasm, dwarf, state, false, None, false)
 +            }
 +        };
 +        let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;
@@ -201,28 +209,31 @@
      ModuleTypes, ModuleTypesBuilder, ObjectKind, PrimaryMap, StaticModuleIndex, Tunables,
      graphs::{EntityGraph, Graph as _},
  };
-@@ -62,11 +62,16 @@
+@@ -62,11 +62,18 @@
      wasm: &[u8],
      dwarf_package: Option<&[u8]>,
      obj_state: &T::State,
 +    quick: bool,
 +    code_limit:Option<(usize,usize)>,
++    author_gc: bool,
  ) -> Result<(
      T,
      Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
  )> {
 -    let compiler = engine.try_compiler()?;
 +    // Ferroscript: `CodeBuilder::ferroscript_quick`.
++    ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Ferroscript's tracing collectors");
 +    let quick = quick && engine.ferroscript_has_quick_compiler();
 +    let compiler = engine.try_compiler_for(quick)?;
 +    ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
      let tunables = engine.tunables();
 
      // First a `ModuleEnvironment` is created which records type information
-@@ -85,11 +90,42 @@
+@@ -85,11 +92,43 @@
      )
      .translate(parser, wasm)
      .context("failed to parse WebAssembly module")?;
++    types.ferroscript_author_gc(author_gc);
 +    // Infer effects on the parsed core module; ordinary function validation
 +    // must still succeed before exposing it. Instrumented code and DRC's reentrant
 +    // drop barriers do not satisfy the operator-level proof.
@@ -264,7 +275,7 @@
      let PreLinkOutput {
          needs_gc_heap,
          compiled_funcs,
-@@ -115,18 +151,25 @@
+@@ -115,18 +154,25 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -292,7 +303,7 @@
      let result = T::finish_object(object, obj_state)?;
 
      compiler.release_caches();
-@@ -186,7 +229,8 @@
+@@ -186,7 +232,8 @@
              (i, &*translation, functions)
          }),
      );
@@ -302,7 +313,7 @@
 
      let PreLinkOutput {
          needs_gc_heap,
-@@ -214,9 +258,11 @@
+@@ -214,9 +261,11 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -314,7 +325,7 @@
      )?;
 
      if tunables.debug_guest {
-@@ -277,6 +323,10 @@
+@@ -277,6 +326,10 @@
 
      // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
      func_body: Option<wasmparser::FunctionBody<'a>>,
@@ -325,7 +336,7 @@
  }
 
  /// Inputs to our inlining heuristics.
-@@ -309,11 +359,18 @@
+@@ -309,11 +362,18 @@
          types: &'a ModuleTypesBuilder,
          translation: &'a ModuleTranslation<'a>,
          functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
@@ -345,7 +356,7 @@
 
          ret
      }
-@@ -337,7 +394,7 @@
+@@ -337,7 +397,7 @@
 
          let mut ret = CompileInputs { inputs: vec![] };
 
@@ -354,7 +365,7 @@
          let tunables = engine.tunables();
 
          for i in component
-@@ -370,6 +427,7 @@
+@@ -370,6 +430,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -362,7 +373,7 @@
                      })
                  });
              }
-@@ -400,6 +458,7 @@
+@@ -400,6 +461,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -370,7 +381,7 @@
                      })
                  });
              }
-@@ -430,6 +489,7 @@
+@@ -430,6 +492,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -378,7 +389,7 @@
                      })
                  });
              }
-@@ -478,8 +538,22 @@
+@@ -478,8 +541,22 @@
                  PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
              ),
          >,
@@ -401,7 +412,7 @@
              for (def_func_index, func_body_data) in functions {
                  self.push_input(move |compiler| {
                      let key = FuncKey::DefinedWasmFunction(module, def_func_index);
-@@ -506,8 +580,12 @@
+@@ -506,8 +583,12 @@
                      let data = func_body.get_binary_reader();
                      let offset = data.original_position();
                      let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
@@ -416,7 +427,7 @@
                          .with_context(|| format!("failed to compile: {symbol}"))?;
 
                      Ok(CompileOutput {
-@@ -517,11 +595,14 @@
+@@ -517,11 +598,14 @@
                          start_srcloc,
                          translation: Some(translation),
                          func_body: Some(func_body),
@@ -432,7 +443,7 @@
                      self.push_input(move |compiler| {
                          let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
                          let func_index = translation.module.func_index(def_func_index);
-@@ -540,6 +621,7 @@
+@@ -540,6 +624,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -440,7 +451,7 @@
                          })
                      });
                  }
-@@ -560,6 +642,7 @@
+@@ -560,6 +645,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -448,7 +459,7 @@
                          })
                      });
                  }
-@@ -588,6 +671,7 @@
+@@ -588,6 +674,7 @@
                      start_srcloc: FilePos::default(),
                      translation: None,
                      func_body: None,
@@ -456,7 +467,7 @@
                  })
              });
          }
-@@ -598,9 +682,11 @@
+@@ -598,9 +685,11 @@
      fn compile(
          self,
          engine: &Engine,
@@ -469,7 +480,7 @@
 
          if self.inputs.len() > 0 && cfg!(miri) {
              bail!(
-@@ -620,26 +706,49 @@
+@@ -620,26 +709,49 @@
              );
          }
 
@@ -531,7 +542,7 @@
          };
 
          if cfg!(debug_assertions) {
-@@ -657,7 +766,9 @@
+@@ -657,7 +769,9 @@
          // wasmtime-builtin functions are necessary. If so those need to be
          // collected and then those trampolines additionally need to be
          // compiled.
@@ -542,7 +553,7 @@
 
          // Sort the outputs by their `FuncKey` which enables deterministically
          // linking this output by function kind.
-@@ -665,6 +776,37 @@
+@@ -665,6 +779,37 @@
          outputs.sort_unstable_by_key(|output| output.key);
 
          Ok(UnlinkedCompileOutputs { outputs })
@@ -580,7 +591,7 @@
      }
 
      fn compile_with_inlining(
-@@ -672,11 +814,87 @@
+@@ -672,11 +817,87 @@
          engine: &Engine,
          compiler: &dyn Compiler,
          inlining_compiler: &dyn InliningCompiler,
@@ -671,7 +682,7 @@
 
          // A map from a `FuncKey` to its index in our unlinked outputs.
          //
-@@ -707,7 +925,10 @@
+@@ -707,7 +928,10 @@
 
                  // Get this function's call graph edges as `FuncKey`s.
                  func_keys.clear();
@@ -683,7 +694,7 @@
 
                  // Translate each of those to keys to output indices, which is
                  // what we actually need.
-@@ -738,6 +959,7 @@
+@@ -738,6 +962,7 @@
              is_inlining_function(key)
          }));
          let mut layer_outputs = vec![];
@@ -691,7 +702,7 @@
          for layer in strata.layers() {
              // Temporarily take this layer's outputs out of our unlinked outputs
              // list so that we can mutate these outputs (by inlining callee
-@@ -745,14 +967,28 @@
+@@ -745,14 +970,28 @@
              // unlinked outputs list (finding the callee functions we will
              // inline).
              debug_assert!(layer_outputs.is_empty());
@@ -722,7 +733,7 @@
 
                      let caller_key = output.key;
                      let caller_needs_gc_heap =
-@@ -764,6 +1000,12 @@
+@@ -764,6 +1003,12 @@
                      inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                          log::trace!("  --> considering call to {callee_key:?}");
                          let callee_output_index: OutputIndex = key_to_output[&callee_key];
@@ -735,7 +746,7 @@
 
                          // NB: If the callee is not inside `outputs`, then it is
                          // in the same `Strata` layer as the caller (and
-@@ -796,24 +1038,44 @@
+@@ -796,24 +1041,44 @@
                          } else {
                              None
                          }
@@ -790,7 +801,7 @@
              Ok(output)
          })
      }
-@@ -938,8 +1200,36 @@
+@@ -938,8 +1203,36 @@
              return true;
          }
 
@@ -829,7 +840,7 @@
      }
  }
 
-@@ -994,10 +1284,10 @@
+@@ -994,10 +1287,10 @@
 
  fn compile_required_builtins<'a>(
      engine: &Engine,
@@ -841,7 +852,7 @@
      let mut builtins = HashSet::new();
      let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
 
-@@ -1025,6 +1315,7 @@
+@@ -1025,6 +1318,7 @@
                  start_srcloc: FilePos::default(),
                  translation: None,
                  func_body: None,
@@ -849,7 +860,7 @@
              })
          })
      };
-@@ -1129,16 +1420,17 @@
+@@ -1129,16 +1423,17 @@
          self,
          mut obj: object::write::Object<'static>,
          engine: &'a Engine,
@@ -868,7 +879,7 @@
          let tunables = engine.tunables();
          let symbol_ids_and_locs = compiler.append_code(
              &mut obj,
-@@ -1150,6 +1442,10 @@
+@@ -1150,6 +1445,10 @@
              },
          )?;
 
@@ -1160,7 +1171,7 @@
          None
 --- a/src/engine/serialization.rs
 +++ b/src/engine/serialization.rs
-@@ -36,7 +36,24 @@
+@@ -36,7 +36,25 @@
  use serde_derive::{Deserialize, Serialize};
  use wasmtime_environ::{FlagValue, ObjectKind, OperatorCostStrategy, Tunables, obj};
 
@@ -1169,6 +1180,7 @@
 +/// (`wasmtime_environ::copying::HEADER_SIZE` and `ALIGN`), which Ferroscript's
 +/// vendored `wasmtime-environ` changes from upstream's 16 and 16. Artifacts of
 +/// the other layout must not load, so it has its own version byte.
++/// Versions 6/7 add the isolated author GC domain and traced wrapper layout.
 +/// Versions 4/5 add the traced exception-wrapper identity slot. Older native
 +/// code does not initialize/trace that edge and must be rejected.
 +/// Versions 2/3 also require the non-collecting function flags and Store context
@@ -1177,16 +1189,16 @@
 +pub(crate) const VERSION: u8 = if wasmtime_environ::copying::HEADER_SIZE == 16
 +    && wasmtime_environ::copying::ALIGN == 16
 +{
-+    4
++    6
 +} else {
-+    5
++    7
 +};
 +#[cfg(not(feature = "gc-copying"))]
 +pub(crate) const VERSION: u8 = 4;
 
  /// Verifies that the serialized engine in `mmap` is compatible with the
  /// `engine` provided.
-@@ -191,11 +208,11 @@
+@@ -191,11 +209,11 @@
  impl Metadata<'_> {
      #[cfg(any(feature = "cranelift", feature = "winch"))]
      pub fn new(engine: &Engine) -> Result<Metadata<'static>> {
@@ -1201,7 +1213,7 @@
              tunables: engine.tunables().clone(),
              features: engine.features().bits(),
          })
-@@ -349,6 +366,11 @@
+@@ -349,6 +367,11 @@
              // Only affects cold-block layout; a compiled artifact loads into an
              // engine configured either way.
              branch_hinting: _,
@@ -2045,7 +2057,55 @@
              store: self.store.as_context_mut(),
 --- a/src/runtime/gc/enabled/arrayref.rs
 +++ b/src/runtime/gc/enabled/arrayref.rs
-@@ -595,6 +595,34 @@
+@@ -266,6 +266,47 @@
+ }
+
+ impl ArrayRef {
++    /// Copy packed i16 elements directly within the GC heap. No allocation or
++    /// collection occurs while the two object ranges are borrowed.
++    #[doc(hidden)]
++    pub fn ferroscript_copy_i16(&self,mut context:impl AsContextMut,target:&Rooted<ArrayRef>,source_start:u32,target_start:u32,count:u32)->Result<()> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 source");
++        let field=target.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability().is_var(),"expected mutable packed i16 target");
++        let source=self.arrayref(&store)?.unchecked_copy();let destination=target.arrayref(&store)?.unchecked_copy();
++        ensure!(u64::from(source_start)+u64::from(count)<=u64::from(source.len(&store)?)&&u64::from(target_start)+u64::from(count)<=u64::from(destination.len(&store)?),"array range out of bounds");
++        let source_offset=u64::from(source.as_gc_ref().heap_index()?.get())+u64::from(self.layout(&store)?.base_size)+u64::from(source_start)*2;
++        let target_offset=u64::from(destination.as_gc_ref().heap_index()?.get())+u64::from(target.layout(&store)?.base_size)+u64::from(target_start)*2;
++        let length=u64::from(count)*2;let heap=store.require_gc_store_mut()?.gc_heap.heap_slice_mut();
++        let start=usize::try_from(source_offset)?;let end=usize::try_from(source_offset+length)?;let destination=usize::try_from(target_offset)?;
++        ensure!(end<=heap.len()&&target_offset+length<=heap.len() as u64,"array range outside GC heap");
++        heap.copy_within(start..end,destination);Ok(())
++    }
++    /// Bulk little-endian bytes for a bounded range of a packed i16 array.
++    #[doc(hidden)]
++    pub fn ferroscript_i16_bytes(&self,mut context:impl AsContextMut,start:u32,count:u32)->Result<Vec<u8>> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 elements");
++        let layout=self.layout(&store)?;let reference=self.arrayref(&store)?.unchecked_copy();let len=reference.len(&store)?;
++        ensure!(u64::from(start)+u64::from(count)<=u64::from(len),"array range out of bounds");
++        let offset=layout.base_size.checked_add(start.checked_mul(2).context("array range overflow")?).context("array offset overflow")?;
++        let bytes=count.checked_mul(2).context("array byte length overflow")?;
++        let data=store.require_gc_store_mut()?.gc_object_data(reference.as_gc_ref())?;
++        Ok(data.slice(offset,bytes)?.to_vec())
++    }
++    /// Bulk write to a mutable packed i16 array, without element boxing.
++    #[doc(hidden)]
++    pub fn ferroscript_write_i16_bytes(&self,mut context:impl AsContextMut,start:u32,bytes:&[u8])->Result<()> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        let field=self.field_ty(&store)?;ensure!(field.element_type().is_i16()&&field.mutability()==crate::Mutability::Var,"expected mutable packed i16 elements");
++        ensure!(bytes.len()%2==0,"invalid i16 byte count");
++        let layout=self.layout(&store)?;let reference=self.arrayref(&store)?.unchecked_copy();let len=reference.len(&store)?;
++        ensure!(u64::from(start)+(bytes.len()/2) as u64<=u64::from(len),"array range out of bounds");
++        let offset=layout.base_size.checked_add(start.checked_mul(2).context("array range overflow")?).context("array offset overflow")?;
++        let data=store.require_gc_store_mut()?.gc_object_data(reference.as_gc_ref())?;
++        data.slice_mut(offset,u32::try_from(bytes.len())?)?.copy_from_slice(bytes);Ok(())
++    }
++
+     /// Allocate a new `array` of the given length, with every element
+     /// initialized to `elem`.
+     ///
+@@ -595,6 +636,34 @@
          ))
      }
 
@@ -2080,7 +2140,7 @@
      /// Asynchronously allocate a new `i8` array initialized from the given
      /// bytes.
      ///
-@@ -658,6 +686,17 @@
+@@ -658,6 +727,17 @@
          allocator: &ArrayRefPre,
          elems: &[u8],
      ) -> Result<Rooted<ArrayRef>> {
@@ -2098,7 +2158,7 @@
          assert_eq!(
              store.id(),
              allocator.store_id,
-@@ -670,7 +709,6 @@
+@@ -670,7 +750,6 @@
              "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
          );
 
@@ -2106,7 +2166,7 @@
          let layout = allocator.layout();
 
          let arrayref = store
-@@ -683,7 +721,16 @@
+@@ -683,7 +762,16 @@
          let data = store
              .require_gc_store_mut()?
              .gc_object_data(arrayref.as_gc_ref())?;
@@ -2124,7 +2184,7 @@
 
          // If the copy failed then the array is not fully initialized, so we
          // must eagerly deallocate it before the next GC.
-@@ -746,6 +793,45 @@
+@@ -746,6 +834,45 @@
          let bytes = data.slice(layout.base_size, len)?;
          dst.copy_from_slice(bytes);
          Ok(())
@@ -2579,7 +2639,22 @@
 
          // Register function type signatures into the engine for the lifetime
          // of the `Module` that will be returned. This notably also builds up
-@@ -1098,6 +1116,15 @@
+@@ -666,6 +684,14 @@
+         self.compiled_module().module()
+     }
+
++    /// Original module-local index for cold JavaScript type reflection.
++    #[doc(hidden)]
++    pub fn ferroscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
++        if !heap.comes_from_same_engine(self.engine()){return None;}
++        let target=heap.as_registered_type()?.index();
++        self.env_module().types.iter().find_map(|(index,ty)|(ty.as_engine_type_index()==Some(target)).then_some(index.as_u32()))
++    }
++
+     pub(crate) fn types(&self) -> &ModuleTypes {
+         self.inner.code.module_types()
+     }
+@@ -1098,6 +1124,15 @@
 
      /// Get this module's code object's `.text` section, containing its compiled
      /// executable code.
@@ -5216,6 +5291,15 @@
      /// When a wasm program is compiled with DWARF debug information then this
 --- a/src/runtime/type_registry.rs
 +++ b/src/runtime/type_registry.rs
+@@ -7,7 +7,7 @@
+ use crate::error::OutOfMemory;
+ use crate::hash_map::HashMap;
+ use crate::prelude::*;
+-use crate::sync::RwLock;
++use crate::sync::{OnceLock, RwLock};
+ use crate::vm::{GcRuntime, TraceInfo};
+ use alloc::sync::Arc;
+ use core::cell::Cell;
 @@ -22,6 +22,7 @@
          Ordering::{AcqRel, Acquire, Release},
      },
@@ -5224,25 +5308,147 @@
  use wasmtime_core::slab::{Id as SlabId, Slab};
  use wasmtime_environ::{
      EngineOrModuleTypeIndex, EntityRef, GcLayout, ModuleInternedTypeIndex, ModuleTypes, TypeTrace,
-@@ -93,7 +94,7 @@
+@@ -92,8 +93,12 @@
+     rec_groups: TryVec<RecGroupEntry>,
      types: TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
      trampolines: TrySecondaryMap<VMSharedTypeIndex, PackedOption<ModuleInternedTypeIndex>>,
++    trace_metadata: OnceLock<TraceMetadata>,
++}
++
++struct TraceMetadata {
      trace_info: TryPrimaryMap<ModuleInternedTypeIndex, Option<TraceInfo>>,
 -    types_with_trace_info: HashMap<VMSharedTypeIndex, ModuleInternedTypeIndex>,
 +    types_with_trace_info: HashMap<VMSharedTypeIndex, ModuleInternedTypeIndex, TypeHashState>,
  }
 
  impl Debug for TypeCollection {
-@@ -163,7 +164,7 @@
+@@ -103,14 +108,12 @@
+             rec_groups,
+             types,
+             trampolines,
+-            trace_info,
+-            types_with_trace_info: _,
++            trace_metadata: _,
+         } = self;
+         f.debug_struct("TypeCollection")
+             .field("rec_groups", rec_groups)
+             .field("types", types)
+             .field("trampolines", trampolines)
+-            .field("trace_info", trace_info)
+             .finish_non_exhaustive()
+     }
+ }
+@@ -144,10 +147,10 @@
+         let gc_runtime = engine.gc_runtime().map(|rt| &**rt);
 
-         // Build up the map of vm indices to module indices for when types have
-         // trace info associated with them.
+         // First, register these types in this engine's registry.
+-        let (rec_groups, types, trace_info) = registry
++        let (rec_groups, types) = registry
+             .0
+             .write()
+-            .register_module_types(gc_runtime, module_types)?;
++            .register_module_types(gc_runtime, module_types, module_types.ferroscript_author_gc)?;
+
+         // Wrap rec_groups in an Undo guard so that if any of the
+         // following fallible operations fail before we construct the
+@@ -160,15 +163,6 @@
+                 }
+             }
+         });
+-
+-        // Build up the map of vm indices to module indices for when types have
+-        // trace info associated with them.
 -        let mut types_with_trace_info = TryHashMap::new();
-+        let mut types_with_trace_info = TryHashMap::with_hasher(TypeHashState::default());
-         for (module_ty, info) in trace_info.iter() {
-             if info.is_some() {
-                 types_with_trace_info.insert(types[module_ty], module_ty)?;
-@@ -589,6 +590,15 @@
+-        for (module_ty, info) in trace_info.iter() {
+-            if info.is_some() {
+-                types_with_trace_info.insert(types[module_ty], module_ty)?;
+-            }
+-        }
+
+         // Then build our map from each function type's engine index to the
+         // module-index of its trampoline. Trampoline functions are queried by
+@@ -202,8 +196,7 @@
+             rec_groups,
+             types,
+             trampolines,
+-            trace_info,
+-            types_with_trace_info: types_with_trace_info.into(),
++            trace_metadata: OnceLock::new(),
+         })
+     }
+ }
+@@ -244,8 +237,8 @@
+     /// Returns the `TraceInfo`, if any, for the `index` provided.
+     #[inline]
+     #[cfg(feature = "gc")]
+-    pub fn trace_info(&self, index: ModuleInternedTypeIndex) -> Option<&TraceInfo> {
+-        self.trace_info.get(index).and_then(|s| s.as_ref())
++    pub fn trace_info(&self, index: ModuleInternedTypeIndex) -> Result<Option<&TraceInfo>, OutOfMemory> {
++        Ok(self.trace_metadata()?.trace_info.get(index).and_then(|s| s.as_ref()))
+     }
+
+     /// If `index` has `TraceInfo` associated with it then the corresponding
+@@ -254,8 +247,37 @@
+     pub fn shared_type_with_trace_info(
+         &self,
+         index: VMSharedTypeIndex,
+-    ) -> Option<ModuleInternedTypeIndex> {
+-        self.types_with_trace_info.get(&index).copied()
++    ) -> Result<Option<ModuleInternedTypeIndex>, OutOfMemory> {
++        Ok(self.trace_metadata()?.types_with_trace_info.get(&index).copied())
++    }
++
++    // A loaded module need not collect. Keep this immutable, module-owned
++    // tracing index absent until a collector actually needs it. Registration
++    // owns all referenced layouts for the TypeCollection's lifetime.
++    fn trace_metadata(&self) -> Result<&TraceMetadata, OutOfMemory> {
++        self.trace_metadata.get_or_try_init(|| self.build_trace_metadata())
++    }
++
++    /// Complete fallible native allocations before a moving collection starts.
++    pub(crate) fn prepare_trace_metadata(&self) -> Result<(), OutOfMemory> {
++        self.trace_metadata().map(|_| ())
++    }
++
++    #[cold]
++    #[inline(never)]
++    fn build_trace_metadata(&self) -> Result<TraceMetadata, OutOfMemory> {
++        let registry = self.engine.signatures().0.read();
++        let mut trace_info = TryPrimaryMap::new();
++        trace_info.reserve(self.types.len())?;
++        let mut reverse = TryHashMap::with_hasher(TypeHashState::default());
++        for (module_ty, shared_ty) in self.types.iter() {
++            let info = registry.type_to_gc_layout.get(*shared_ty)
++                .and_then(|layout| layout.as_ref()).map(TraceInfo::new);
++            if info.is_some() { reverse.insert(*shared_ty, module_ty)?; }
++            let index = trace_info.push(info).expect("reserved capacity");
++            debug_assert_eq!(index, module_ty);
++        }
++        Ok(TraceMetadata {trace_info, types_with_trace_info: reverse.into()})
+     }
+ }
+
+@@ -395,6 +417,11 @@
+ }
+
+ impl RegisteredType {
++    /// Scalar adapters declare a standalone final function signature.
++    pub(crate) fn ferroscript_plain_signature(&self)->bool {
++        self.entry.0.hash_consing_key.types.len()==1 && self.ty.is_final && self.ty.supertype.is_none()
++    }
++
+     /// Constructs a new `RegisteredType`, registering the given type with the
+     /// engine's `TypeRegistry`.
+     pub fn new(engine: &Engine, ty: WasmSubType) -> Result<RegisteredType, OutOfMemory> {
+@@ -547,6 +574,7 @@
+ struct RecGroupEntryInner {
+     /// The Wasm rec group, canonicalized for hash consing.
+     hash_consing_key: WasmRecGroup,
++    author_gc: bool,
+
+     /// The shared type indices for each type in this rec group.
+     shared_type_indices: Box<[VMSharedTypeIndex]>,
+@@ -589,6 +617,15 @@
      }
  }
 
@@ -5258,7 +5464,37 @@
  impl RecGroupEntry {
      /// Allocate a new, default `RecGroupEntryInner`.
      ///
-@@ -653,7 +663,11 @@
+@@ -596,6 +633,7 @@
+     fn new_inner() -> Result<Arc<RecGroupEntryInner>, OutOfMemory> {
+         try_new(RecGroupEntryInner {
+             hash_consing_key: Default::default(),
++            author_gc: false,
+             shared_type_indices: Default::default(),
+             registrations: AtomicUsize::new(0),
+             unregistered: AtomicBool::new(false),
+@@ -608,11 +646,13 @@
+         mut inner: Arc<RecGroupEntryInner>,
+         key: WasmRecGroup,
+         shared_types: Box<[VMSharedTypeIndex]>,
++        author_domain: bool,
+     ) -> Self {
+         debug_assert!(key.is_canonicalized_for_hash_consing());
+
+         let RecGroupEntryInner {
+             hash_consing_key,
++            author_gc,
+             shared_type_indices,
+             registrations: _,
+             unregistered: _,
+@@ -623,6 +663,7 @@
+
+         debug_assert!(hash_consing_key.types.is_empty());
+         *hash_consing_key = key;
++        *author_gc = author_domain;
+
+         RecGroupEntry(inner)
+     }
+@@ -653,7 +694,13 @@
      // registered. Before registering new rec groups, we first check this map to
      // see if we've already registered an identical rec group that we should
      // reuse instead.
@@ -5268,17 +5504,89 @@
 +    // structural keys. Full structural equality still determines identity;
 +    // the table and its seed live only as long as this engine's registry.
 +    hash_consing_map: TryHashSet<RecGroupEntry, TypeHashState>,
++    // Author GC types share structurally with each other, never with the JS runtime.
++    author_gc_map: Option<TryHashSet<RecGroupEntry, TypeHashState>>,
 
      // A map from `VMSharedTypeIndex::bits()` to the type index's associated
      // Wasm type.
-@@ -796,11 +810,19 @@
-         trace_info.reserve(types.wasm_types().len())?;
+@@ -710,6 +757,14 @@
+ }
+
+ impl TypeRegistryInner {
++    #[inline(always)]
++    fn rec_group_map(&self,author:bool)->&TryHashSet<RecGroupEntry,TypeHashState> {
++        if author {self.author_gc_map.as_ref().expect("author map prepared before registration")}else{&self.hash_consing_map}
++    }
++    #[inline(always)]
++    fn rec_group_map_mut(&mut self,author:bool)->&mut TryHashSet<RecGroupEntry,TypeHashState> {
++        if author {self.author_gc_map.as_mut().expect("registered author group map")}else{&mut self.hash_consing_map}
++    }
+     #[inline]
+     #[track_caller]
+     fn debug_assert_registered(&self, index: VMSharedTypeIndex) {
+@@ -745,15 +800,18 @@
+         &mut self,
+         gc_runtime: Option<&dyn GcRuntime>,
+         types: &ModuleTypes,
++        author_gc: bool,
+     ) -> Result<
+         (
+             TryVec<RecGroupEntry>,
+             TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
+-            TryPrimaryMap<ModuleInternedTypeIndex, Option<TraceInfo>>,
+         ),
+         OutOfMemory,
+     > {
+         log::trace!("Start registering module types");
++        // Prepare once, only for a module that opted into the author GC domain.
++        // Ordinary groups then use the original hash-cons lookup directly.
++        if author_gc {self.author_gc_map.get_or_insert_with(Default::default);}
+
+         // The engine's type registry entries for these module types.
+         let mut entries = TryVec::new();
+@@ -761,14 +819,12 @@
+         // The map from a module type index to an engine type index for these
+         // module types.
+         let mut map = TryPrimaryMap::<ModuleInternedTypeIndex, VMSharedTypeIndex>::new();
+-        let mut trace_info = TryPrimaryMap::new();
+-
+         if let Err(e) = self.register_module_types_impl(
+             gc_runtime,
+             types,
++            author_gc,
+             &mut entries,
+             &mut map,
+-            &mut trace_info,
+         ) {
+             for entry in entries {
+                 if entry.decref("register_module_types cleanup") {
+@@ -780,27 +836,35 @@
+
+         log::trace!("End registering module types");
+
+-        Ok((entries, map, trace_info))
++        Ok((entries, map))
+     }
+
+     fn register_module_types_impl(
+         &mut self,
+         gc_runtime: Option<&dyn GcRuntime>,
+         types: &ModuleTypes,
++        author_gc: bool,
+         entries: &mut TryVec<RecGroupEntry>,
+         map: &mut TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
+-        trace_info: &mut TryPrimaryMap<ModuleInternedTypeIndex, Option<TraceInfo>>,
+     ) -> Result<(), OutOfMemory> {
+         entries.reserve(types.rec_groups().len())?;
+         map.reserve(types.wasm_types().len())?;
+-        trace_info.reserve(types.wasm_types().len())?;
 
          for (_rec_group_index, module_group) in types.rec_groups() {
 +            let original_singleton = (iter_entity_range(module_group.clone()).len() == 1)
 +                .then(|| &types[module_group.start]);
              let entry = self.register_rec_group(
                  gc_runtime,
++                author_gc && iter_entity_range(module_group.clone()).any(|i| matches!(types[i].composite_type.inner, wasmtime_environ::WasmCompositeInnerType::Struct(_) | wasmtime_environ::WasmCompositeInnerType::Array(_))),
                  map,
                  module_group.clone(),
 +                original_singleton,
@@ -5291,7 +5599,22 @@
              )?;
 
              // Update the module-to-engine map with this rec group's
-@@ -847,8 +869,14 @@
+@@ -810,14 +874,6 @@
+             {
+                 let module_ty2 = map.push(*engine_ty).expect("reserved capacity");
+                 assert_eq!(module_ty, module_ty2);
+-
+-                let info = self
+-                    .type_to_gc_layout
+-                    .get(*engine_ty)
+-                    .and_then(|l| l.as_ref())
+-                    .map(TraceInfo::new);
+-                let module_ty3 = trace_info.push(info).expect("reserved capacity");
+-                assert_eq!(module_ty, module_ty3);
+             }
+
+             entries.push(entry).expect("reserved capacity");
+@@ -847,57 +903,88 @@
      ///   group. This is used to determine which type references inside this rec
      ///   group are inter- vs intra-group.
      ///
@@ -5306,8 +5629,10 @@
      ///
      /// The returned entry will have already had its reference count incremented
      /// on behalf of callers.
-@@ -857,47 +885,71 @@
+     fn register_rec_group(
+         &mut self,
          gc_runtime: Option<&dyn GcRuntime>,
++        author_gc: bool,
          map: &TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
          range: Range<ModuleInternedTypeIndex>,
 +        original_singleton: Option<&WasmSubType>,
@@ -5399,14 +5724,15 @@
 
          // If we've already registered this rec group before, reuse it.
 -        if let Some(entry) = self.hash_consing_map.get(&hash_consing_key) {
-+        if let Some(entry) = self.hash_consing_map.get(key_types) {
++        if let Some(entry) = self.rec_group_map(author_gc).get(key_types) {
              log::trace!("hash-consing map hit: reusing {entry:?}");
              assert_eq!(entry.0.unregistered.load(Acquire), false);
              self.debug_assert_all_registered(entry);
-@@ -905,6 +957,18 @@
+@@ -905,7 +992,19 @@
              Ok(entry.clone())
          } else {
              log::trace!("hash-consing map miss: making new registration");
+-            self.register_new_rec_group(gc_runtime, map, range, hash_consing_key, non_canon_types)
 +            let hash_consing_key = WasmRecGroup {
 +                types: match key {
 +                    Key::Borrowed(ty) => try_new::<Box<_>>([ty.try_clone()?])?,
@@ -5419,20 +5745,133 @@
 +            // mutates the registry, just as on the previous eager-copy path.
 +            let non_canon_types = non_canon_types()?;
 +            debug_assert_eq!(non_canon_types.len(), iter_entity_range(range.clone()).len());
-             self.register_new_rec_group(gc_runtime, map, range, hash_consing_key, non_canon_types)
++            self.register_new_rec_group(gc_runtime, author_gc, map, range, hash_consing_key, non_canon_types)
          }
      }
-@@ -1465,7 +1529,9 @@
+
+@@ -913,13 +1012,14 @@
+     fn register_new_rec_group(
+         &mut self,
+         gc_runtime: Option<&(dyn GcRuntime + 'static)>,
++        author_gc: bool,
+         map: &TryPrimaryMap<ModuleInternedTypeIndex, VMSharedTypeIndex>,
+         range: Range<ModuleInternedTypeIndex>,
+         hash_consing_key: WasmRecGroup,
+         mut non_canon_types: TryVec<(ModuleInternedTypeIndex, WasmSubType)>,
+     ) -> Result<RecGroupEntry, OutOfMemory> {
+         debug_assert!(hash_consing_key.is_canonicalized_for_hash_consing());
+-        debug_assert_eq!(self.hash_consing_map.contains(&hash_consing_key), false);
++        debug_assert_eq!(self.rec_group_map(author_gc).contains(&hash_consing_key), false);
+
+         // XXX: Do not write new entries to `self` or its arenas in this block
+         // of code, as we will not rollback those changes on OOM.
+@@ -927,7 +1027,7 @@
+             // First, pre-allocate capacity in our arenas for this rec group, as
+             // much as possible.
+             let num_types = non_canon_types.len();
+-            self.reserve_capacity_for_rec_group(num_types)?;
++            self.reserve_capacity_for_rec_group(num_types, author_gc)?;
+             let mut shared_type_indices = TryVec::new();
+             shared_type_indices.reserve_exact(num_types)?;
+             let entry_inner = RecGroupEntry::new_inner()?;
+@@ -937,7 +1037,7 @@
+                 self.assign_shared_type_indices(&non_canon_types, shared_type_indices);
+
+             // Initialize the rec group entry, now that we have all its parts.
+-            RecGroupEntry::init(entry_inner, hash_consing_key, shared_type_indices)
++            RecGroupEntry::init(entry_inner, hash_consing_key, shared_type_indices, author_gc)
+         };
+
+         // XXX: From the creation of the `Undo` and afterwards, we can write to
+@@ -970,7 +1070,7 @@
+         registry.insert_entry_trampolines(gc_runtime, &entry)?;
+         registry.insert_entry_gc_layouts(gc_runtime, &entry)?;
+
+-        let is_new_entry = registry.hash_consing_map.insert(entry.clone())?;
++        let is_new_entry = registry.rec_group_map_mut(author_gc).insert(entry.clone())?;
+         debug_assert!(is_new_entry);
+
+         // We successfully registered the rec group! Commit our changes,
+@@ -1001,7 +1101,7 @@
+
+         // Perform the removals in the opposite order as the insertions in
+         // `register_new_rec_group`.
+-        self.hash_consing_map.remove(&entry.0.hash_consing_key);
++        self.rec_group_map_mut(entry.0.author_gc).remove(&entry.0.hash_consing_key);
+         self.remove_entry_gc_layouts(&entry);
+         self.remove_entry_trampolines(&entry);
+         self.remove_entry_supertypes(&entry);
+@@ -1219,7 +1319,7 @@
+             let sub_ty = self.types[id].as_ref().unwrap();
+             assert!(!sub_ty.composite_type.shared);
+
+-            let gc_layout = match &sub_ty.composite_type.inner {
++            let mut gc_layout: GcLayout = match &sub_ty.composite_type.inner {
+                 wasmtime_environ::WasmCompositeInnerType::Func(_) => continue,
+                 wasmtime_environ::WasmCompositeInnerType::Array(a) => {
+                     gc_runtime.layouts().array_layout(a).into()
+@@ -1232,6 +1332,8 @@
+                 }
+                 wasmtime_environ::WasmCompositeInnerType::Cont(_) => continue, // FIXME: #10248 stack switching support.
+             };
++
++            if entry.0.author_gc {gc_layout=gc_layout.ferroscript_author_wrapper()?;}
+
+             debug_assert!(self.type_to_gc_layout.capacity() <= self.types.capacity());
+             if self.type_to_gc_layout.capacity() < self.types.capacity() {
+@@ -1325,13 +1427,14 @@
+
+     /// Pre-allocate capacity for a rec group of size `num_types` in our various
+     /// arenas.
+-    fn reserve_capacity_for_rec_group(&mut self, num_types: usize) -> Result<(), OutOfMemory> {
++    fn reserve_capacity_for_rec_group(&mut self, num_types: usize, author_gc: bool) -> Result<(), OutOfMemory> {
+         log::trace!("Reserving capacity for rec group of {num_types} types");
+
+         // NB: Destructure to make sure we are considering every field in
+         // `self`.
+         let TypeRegistryInner {
+             hash_consing_map,
++            author_gc_map,
+             types,
+             type_to_rec_group,
+             drop_stack,
+@@ -1349,7 +1452,7 @@
+         // This map contains rec groups, not types, so only reserve space for
+         // one additional entry.
+         log::trace!("    hash_consing_map.reserve(1)");
+-        hash_consing_map.reserve(1)?;
++        (if author_gc {author_gc_map.as_mut().expect("author map prepared before reservation")} else {hash_consing_map}).reserve(1)?;
+
+         log::trace!("    types.reserve({num_types})");
+         types.reserve(num_types)?;
+@@ -1465,7 +1568,9 @@
          let range = ModuleInternedTypeIndex::from_bits(u32::MAX - 1)
              ..ModuleInternedTypeIndex::from_bits(u32::MAX);
 
 -        self.register_rec_group(gc_runtime, &map, range, iter::once(Ok(ty)))
-+        self.register_rec_group(gc_runtime, &map, range.clone(), None, iter::once(ty.try_clone()), || {
++        self.register_rec_group(gc_runtime, false, &map, range.clone(), None, iter::once(ty.try_clone()), || {
 +            iter::once(Ok((range.start, ty))).try_collect()
 +        })
      }
 
      /// Unregister all of a type collection's rec groups.
+@@ -1658,6 +1763,7 @@
+     fn drop(&mut self) {
+         let TypeRegistryInner {
+             hash_consing_map,
++            author_gc_map,
+             types,
+             type_to_rec_group,
+             type_to_supertypes,
+@@ -1667,7 +1773,7 @@
+             draining_drop_stack: _,
+         } = self;
+         assert!(
+-            hash_consing_map.is_empty(),
++            hash_consing_map.is_empty() && author_gc_map.as_ref().is_none_or(|map|map.is_empty()),
+             "type registry not empty: hash consing map is not empty: {hash_consing_map:#?}"
+         );
+         assert!(
 --- a/src/runtime/vm/component.rs
 +++ b/src/runtime/vm/component.rs
 @@ -621,6 +621,7 @@
@@ -5672,7 +6111,63 @@
      let gc_ref = externref.as_gc_ref();
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
-@@ -412,11 +382,6 @@
+@@ -288,6 +258,55 @@
+ }
+
+ impl CopyingHeap {
++    #[cold]
++    fn alloc_author_struct_or_exn(
++        &mut self,
++        ty: VMSharedTypeIndex,
++        layout: &GcStructLayout,
++    ) -> Result<Result<VMGcRef, u64>> {
++        let kind = if layout.is_exception {
++            VMGcKind::ExnRef
++        } else {
++            VMGcKind::StructRef
++        };
++        let mut header = VMGcHeader::from_kind_and_index(kind, ty);
++        header.set_reserved_u26(InlineTraceInfo::r#struct(layout).encode());
++        let gc_ref = match self.alloc_raw(header, layout.layout())? {
++            Err(n) => return Ok(Err(n)),
++            Ok(gc_ref) => gc_ref,
++        };
++
++        if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+offset,0)?;}
++        Ok(Ok(gc_ref))
++    }
++
++    #[cold]
++    fn alloc_author_array(
++        &mut self,
++        ty: VMSharedTypeIndex,
++        length: u32,
++        layout: &GcArrayLayout,
++    ) -> Result<Result<VMArrayRef, u64>> {
++        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
++        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
++        let private_wrapper=layout.ferroscript_wrapper;
++        let layout = layout
++            .layout(length)
++            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
++
++        let gc_ref = match self.alloc_raw(header, layout)? {
++            Err(n) => return Ok(Err(n)),
++            Ok(gc_ref) => gc_ref,
++        };
++
++        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
++        self.raw_spaces().write_u32(at, length)?;
++        if private_wrapper {self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+16,0)?;}
++
++        Ok(Ok(gc_ref.into_arrayref_unchecked()))
++    }
++
++
+     fn new() -> Result<Self> {
+         log::trace!("allocating new copying heap");
+         Ok(Self {
+@@ -412,11 +431,6 @@
          Some(result)
      }
 
@@ -5684,7 +6179,7 @@
      /// Check whether an index is within the idle semi-space.
      fn is_in_idle_space(&self, index: u32) -> bool {
          index >= self.idle_space_start && index < self.idle_space_end
-@@ -446,189 +411,219 @@
+@@ -446,229 +460,281 @@
          self.worklist_ptr = self.bump_ptr();
      }
 
@@ -5985,6 +6480,20 @@
 +        result
 +    }
 +
++    // Only author arrays have out-of-line trace metadata. Keep their loop
++    // out of the always-inlined ordinary object scanner.
++    #[cold]
++    fn scan_author_array(&mut self,spaces:&RawSpaces,bump:&mut u32,at:u32,size:u32,gc_ref_elems:bool,base_size:u32,wrapper:bool)->Result<()> {
++        if wrapper {self.scan_slot(spaces,bump,at+16)?;}
++        if gc_ref_elems {
++            let len=spaces.read_u32(at+ARRAY_LENGTH_OFFSET)?;
++            let bytes=u64::from(base_size)+u64::from(len)*4;
++            if bytes>u64::from(size){bail_bug!("array elements outside object");}
++            for offset in (base_size..bytes as u32).step_by(4){self.scan_slot(spaces,bump,at+offset)?;}
++        }
++        Ok(())
++    }
++
 +    /// Scan the grey object at `at`; returns its size.
 +    #[inline(always)]
 +    fn scan_object(
@@ -6060,8 +6569,11 @@
 +                            self.scan_slot(spaces, bump, at + offset)?;
                          }
                      }
-                     TraceInfo::Array { .. } => {
-@@ -637,38 +632,46 @@
+-                    TraceInfo::Array { .. } => {
+-                        bail_bug!("arrays should always have inline trace info");
++                    TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
++                        self.scan_author_array(spaces,bump,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper)?;
+                     }
                  }
              }
          }
@@ -6140,7 +6652,7 @@
          Ok(())
      }
  }
-@@ -779,6 +782,7 @@
+@@ -779,6 +845,7 @@
          // Take the old list head before borrowing self mutably through index_mut.
          let old_head = self.active_extern_ref_set_head.take();
          let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
@@ -6148,7 +6660,7 @@
          externref_obj.host_data = host_data.into_raw();
          externref_obj.next_extern_ref = old_head;
          let externref = gc_ref.into_externref_unchecked();
-@@ -869,11 +873,11 @@
+@@ -869,11 +936,11 @@
              );
          }
 
@@ -6165,7 +6677,23 @@
          Ok(Ok(gc_ref))
      }
 
-@@ -920,8 +924,8 @@
+@@ -882,6 +949,7 @@
+         ty: VMSharedTypeIndex,
+         layout: &GcStructLayout,
+     ) -> Result<Result<VMGcRef, u64>> {
++        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
+         let kind = if layout.is_exception {
+             VMGcKind::ExnRef
+         } else {
+@@ -909,6 +977,7 @@
+         length: u32,
+         layout: &GcArrayLayout,
+     ) -> Result<Result<VMArrayRef, u64>> {
++        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
+         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
+         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
+         let layout = layout
+@@ -920,8 +989,8 @@
              Ok(gc_ref) => gc_ref,
          };
 
@@ -6176,7 +6704,7 @@
 
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,13 +938,115 @@
+@@ -934,13 +1003,115 @@
 
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
@@ -6295,7 +6823,7 @@
      }
 
      fn gc<'a, 'b>(
-@@ -1003,9 +1109,11 @@
+@@ -1003,9 +1174,11 @@
      }
 
      #[inline]
@@ -6308,7 +6836,7 @@
          let vmmemory = self.vmmemory.as_ref().unwrap();
          VMMemoryDefinition {
              base: vmmemory.base,
-@@ -1040,9 +1148,7 @@
+@@ -1040,9 +1213,7 @@
              if gc_ref.is_i31() {
                  continue;
              }
@@ -6319,7 +6847,7 @@
              root.set(new_ref);
          }
          log::trace!("End processing GC roots");
-@@ -1083,28 +1189,16 @@
+@@ -1083,28 +1254,16 @@
          // error would permanently empty the heap's table and leave the GC in
          // an inconsistent state.
          let mut trace_infos = mem::take(&mut self.heap.trace_infos);
@@ -6357,7 +6885,7 @@
          self.heap.trace_infos = trace_infos;
          result
      }
-@@ -1218,9 +1312,13 @@
+@@ -1218,9 +1377,13 @@
 
      #[test]
      fn vm_copying_header_size_align() {
@@ -6374,7 +6902,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1331,7 @@
+@@ -1233,7 +1396,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -6383,7 +6911,7 @@
          );
      }
 
-@@ -1249,8 +1347,12 @@
+@@ -1249,8 +1412,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -7707,7 +8235,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,4115 @@
+@@ -0,0 +1,4172 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -8556,6 +9084,48 @@
 +}
 +
 +impl MarkCompactHeap {
++    #[cold]
++    fn alloc_author_struct_or_exn(
++        &mut self,
++        ty: VMSharedTypeIndex,
++        layout: &GcStructLayout,
++    ) -> Result<Result<VMGcRef, u64>> {
++        let kind = if layout.is_exception {
++            VMGcKind::ExnRef
++        } else {
++            VMGcKind::StructRef
++        };
++        let mut header = VMGcHeader::from_kind_and_index(kind, ty);
++        header.set_reserved_u26(InlineTraceInfo::r#struct(layout).encode());
++        let result=self.alloc_raw(header, layout.layout())?;
++        if let Ok(reference)=&result {if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_heap(self.objects_end()).write_u32(reference.heap_index()?.get()+offset,0)?;}}
++        Ok(result)
++    }
++
++    #[cold]
++    fn alloc_author_array(
++        &mut self,
++        ty: VMSharedTypeIndex,
++        length: u32,
++        layout: &GcArrayLayout,
++    ) -> Result<Result<VMArrayRef, u64>> {
++        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
++        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
++        let private_wrapper=layout.ferroscript_wrapper;
++        let layout = layout
++            .layout(length)
++            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
++        let gc_ref = match self.alloc_raw(header, layout)? {
++            Err(n) => return Ok(Err(n)),
++            Ok(gc_ref) => gc_ref,
++        };
++        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
++        self.raw_heap(self.objects_end()).write_u32(at, length)?;
++        if private_wrapper {self.raw_heap(self.objects_end()).write_u32(gc_ref.heap_index()?.get()+16,0)?;}
++        Ok(Ok(gc_ref.into_arrayref_unchecked()))
++    }
++
++
 +    fn new(generational: bool) -> Result<Self> {
 +        log::trace!("allocating new mark-compact heap (generational: {generational})");
 +        let vmctx_data = VMCopyingHeapDataCell::default();
@@ -9808,6 +10378,19 @@
 +    }
 +}
 +
++// Author arrays are the only arrays requiring out-of-line tracing.
++#[cold]
++fn for_each_author_array_slot(heap:&RawHeap,at:u32,size:u32,gc_ref_elems:bool,base_size:u32,wrapper:bool,f:&mut impl FnMut(u32)->Result<()>)->Result<()> {
++    if wrapper {f(at+16)?;}
++    if gc_ref_elems {
++        let len=unsafe{heap.read_in_object(at+ARRAY_LENGTH_OFFSET)};
++        let bytes=u64::from(base_size)+u64::from(len)*4;
++        if bytes>u64::from(size){bail_bug!("array elements outside object");}
++        for offset in (base_size..bytes as u32).step_by(4){f(at+offset)?;}
++    }
++    Ok(())
++}
++
 +/// Visit the heap offset of each reference field of the object at `at`,
 +/// whose header word and validated size are `word` and `size`.
 +#[inline(always)]
@@ -9864,8 +10447,8 @@
 +                        f(at + offset)?;
 +                    }
 +                }
-+                TraceInfo::Array { .. } => {
-+                    bail_bug!("arrays should always have inline trace info");
++                TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
++                    for_each_author_array_slot(heap,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper,&mut f)?;
 +                }
 +            }
 +        }
@@ -10475,6 +11058,7 @@
 +        ty: VMSharedTypeIndex,
 +        layout: &GcStructLayout,
 +    ) -> Result<Result<VMGcRef, u64>> {
++        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
 +        let kind = if layout.is_exception {
 +            VMGcKind::ExnRef
 +        } else {
@@ -10495,6 +11079,7 @@
 +        length: u32,
 +        layout: &GcArrayLayout,
 +    ) -> Result<Result<VMArrayRef, u64>> {
++        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
 +        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
 +        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
 +        let layout = layout
@@ -11859,7 +12444,26 @@
      /// Checks that the `VMFuncRef` is a subtype of the expected type.
 --- a/src/runtime/vm/gc/gc_ref.rs
 +++ b/src/runtime/vm/gc/gc_ref.rs
-@@ -44,6 +44,7 @@
+@@ -29,6 +29,18 @@
+ };
+
+ impl VMGcHeader {
++    /// A Ferroscript JS host value has a traced payload, not Rust host data.
++    pub(crate) fn ferroscript_js_box(&self)->bool {
++        self.kind()==Some(VMGcKind::AnyRef) && self.reserved_u26()&!1==wasmtime_environ::FERROSCRIPT_JS_BOX_BITS
++    }
++
++    /// A traced host value outside eqref, without Rust externref data.
++    pub(crate) fn ferroscript_js_box_header()->Self {
++        let mut header=Self::from_kind_and_index(VMGcKind::AnyRef,VMSharedTypeIndex::reserved_value());
++        header.set_reserved_u26(wasmtime_environ::FERROSCRIPT_JS_BOX_BITS);
++        header
++    }
++
+     /// Create the header for an `externref`.
+     pub fn externref() -> Self {
+         Self::from_kind_and_index(VMGcKind::ExternRef, VMSharedTypeIndex::reserved_value())
+@@ -44,6 +56,7 @@
      ///
      /// Returns `None` if this header does not name a valid kind, since headers
      /// come out of the untrusted GC heap.
@@ -11867,7 +12471,7 @@
      pub fn kind(&self) -> Option<VMGcKind> {
          VMGcKind::from_high_bits_of_u32(self.kind)
      }
-@@ -52,6 +53,7 @@
+@@ -52,6 +65,7 @@
      ///
      /// False for a header whose kind bits do not name a valid kind, since
      /// headers come out of the untrusted GC heap.
@@ -11875,7 +12479,7 @@
      pub fn matches_kind(&self, kind: VMGcKind) -> bool {
          self.kind().is_some_and(|k| k.matches(kind))
      }
-@@ -368,13 +370,23 @@
+@@ -368,13 +382,23 @@
      #[inline]
      pub fn is_i31(&self) -> bool {
          let val = self.0.get();
@@ -11902,7 +12506,7 @@
              let val = self.0.get();
              Some(I31::wrapping_u32(val >> 1))
          } else {
-@@ -563,7 +575,10 @@
+@@ -563,7 +587,10 @@
                  let store = store.require_gc_store_mut()?;
                  store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                  let data = store.gc_object_data(self)?;
@@ -11914,7 +12518,7 @@
              }
              Val::AnyRef(a) => {
                  let raw = data.read_u32(offset)?;
-@@ -575,7 +590,10 @@
+@@ -575,7 +602,10 @@
                  let store = store.require_gc_store_mut()?;
                  store.write_gc_ref(&mut gc_ref, a.as_ref())?;
                  let data = store.gc_object_data(self)?;
@@ -11926,7 +12530,7 @@
              }
              Val::ExnRef(e) => {
                  let raw = data.read_u32(offset)?;
-@@ -587,7 +605,10 @@
+@@ -587,7 +617,10 @@
                  let store = store.require_gc_store_mut()?;
                  store.write_gc_ref(&mut gc_ref, e.as_ref())?;
                  let data = store.gc_object_data(self)?;
@@ -12910,12 +13514,10 @@
 +}
 --- a/src/runtime/vm/gc.rs
 +++ b/src/runtime/vm/gc.rs
-@@ -133,6 +133,18 @@
-     /// Get the current capacity (in bytes) of this GC heap.
-     pub fn gc_heap_capacity(&self) -> usize {
+@@ -135,6 +135,18 @@
          self.gc_heap.heap_slice().len()
-+    }
-+
+     }
+
 +    /// Capacity needed by the last live set, including collector reserves.
 +    pub fn last_post_gc_capacity_required(&self) -> usize {
 +        self.gc_heap
@@ -12926,10 +13528,25 @@
 +    /// with the collector's reserve (both semi-spaces for a copying heap).
 +    pub fn capacity_required_for_bytes(&self, bytes: usize) -> usize {
 +        self.gc_heap.capacity_required_for_live_bytes(bytes)
-     }
-
++    }
++
      /// Asynchronously perform garbage collection within this heap.
-@@ -152,7 +164,7 @@
+     pub async fn gc(
+         &mut self,
+@@ -144,6 +156,12 @@
+         gc_host_alloc_types: &StoreGcHostAllocTypes,
+         yield_fn: impl AsyncFn(),
+     ) -> Result<()> {
++        // A metadata allocation failure must happen before any heap objects or
++        // roots have moved. Once initialized, these module-owned tables are
++        // immutable and shared by every Store using the module.
++        for (_, module) in modules.all_modules() {
++            module.signatures().prepare_trace_metadata()?;
++        }
+         let mut trace_state = GcStoreTraceState {
+             host_data_table: &mut self.host_data_table,
+             modules,
+@@ -152,7 +170,7 @@
          let collection = self.gc_heap.gc(roots, &mut trace_state);
          collect_async(collection, asyncness, yield_fn).await?;
          self.last_post_gc_allocated_bytes = Some({
@@ -12938,6 +13555,26 @@
              log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
              size
          });
+@@ -444,6 +462,10 @@
+             allow(dead_code, reason = "easier not to cfg on/off")
+         )]
+         gc_ref_elems: bool,
++        /// Start of array elements, accounting for private author fields.
++        base_size: u32,
++        /// Trace the private author wrapper at offset 16.
++        ferroscript_wrapper: bool,
+     },
+
+     /// How to trace a struct.
+@@ -459,6 +481,8 @@
+         match gc_layout {
+             GcLayout::Array(l) => TraceInfo::Array {
+                 gc_ref_elems: l.elems_are_gc_refs,
++                base_size:l.base_size,
++                ferroscript_wrapper:l.ferroscript_wrapper,
+             },
+             GcLayout::Struct(l) => TraceInfo::Struct {
+                 gc_ref_offsets: l
 --- /dev/null
 +++ b/src/runtime/vm/gc.rs.orig
 @@ -0,0 +1,472 @@
@@ -14667,3 +15304,214 @@
      }
 
      #[inline]
+--- a/src/runtime/gc/enabled/anyref.rs
++++ b/src/runtime/gc/enabled/anyref.rs
+@@ -335,6 +335,63 @@
+         self.inner.expose_gc_ref_to_wasm(store).map(|r| r.get())
+     }
+
++    /// Allocate an opaque host value with a collector-traced JS-value edge.
++    /// It is outside the eqref hierarchy and has no Rust-owned GC root/cycle.
++    #[doc(hidden)]
++    pub fn ferroscript_box_js(mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<Rooted<AnyRef>> {
++        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
++        let result=crate::vm::assert_ready(store.retry_after_gc_async(limiter.as_mut(),(),crate::store::Asyncness::No,|store,()| {
++            ensure!(matches!(store.engine().get_collector(),Some(crate::Collector::Copying|crate::Collector::MarkCompact|crate::Collector::Generational)),"JS value boxes require the tracing collector");
++            let header=crate::vm::VMGcHeader::ferroscript_js_box_header();
++            let gc_ref=store.require_gc_store_mut()?.alloc_raw(header,core::alloc::Layout::from_size_align(24,8)?)?.map_err(|n|crate::GcHeapOutOfMemory::new((),n))?;
++            let mut store=AutoAssertNoGc::new(store);
++            let ty=crate::StorageType::ValType(ValType::ANYREF);
++            gc_ref.initialize_val(&mut store,&ty,16,crate::Val::AnyRef(None))?;
++            gc_ref.initialize_val(&mut store,&ty,16,crate::Val::AnyRef(value))?;
++            Ok(Self::from_cloned_gc_ref(&mut store,gc_ref))
++        }));
++        result
++    }
++    /// Some(payload), including Some(None) for JS undefined; None is not a box.
++    #[doc(hidden)]
++    pub fn ferroscript_js_value(&self,mut context:impl AsContextMut)->Result<Option<Option<Rooted<AnyRef>>>> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
++        if reference.is_i31()||!store.require_gc_store()?.header(&reference)?.ferroscript_js_box(){return Ok(None);}
++        let value=reference.read_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),16)?;
++        Ok(Some(value.unwrap_anyref().copied()))
++    }
++    fn ferroscript_wrapper_offset(&self,store:&StoreOpaque)->Result<Option<u32>> {
++        let reference=self.inner.try_gc_ref(store)?;if reference.is_i31(){return Ok(None);}
++        let header=store.require_gc_store()?.header(reference)?;
++        if !matches!(header.kind(),Some(VMGcKind::StructRef|VMGcKind::ArrayRef)){return Ok(None);}
++        let Some(ty)=header.ty() else{return Ok(None)};
++        Ok(match store.engine().signatures().layout(ty) {
++            Some(wasmtime_environ::GcLayout::Array(a)) if a.ferroscript_wrapper=>Some(16),
++            Some(wasmtime_environ::GcLayout::Struct(s)) if s.ferroscript_wrapper=>Some(s.fields.last().unwrap().offset),
++            _=>None,
++        })
++    }
++    /// Whether this object belongs to the structurally isolated author domain.
++    #[doc(hidden)]
++    pub fn ferroscript_author_gc(&self,context:impl AsContext)->Result<bool>{Ok(self.ferroscript_wrapper_offset(context.as_context().0)?.is_some())}
++    /// Read the private, traced author-object/JS-wrapper identity edge.
++    #[doc(hidden)]
++    pub fn ferroscript_wrapper(&self,mut context:impl AsContextMut)->Result<Option<Rooted<AnyRef>>> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        let Some(offset)=self.ferroscript_wrapper_offset(&store)? else{return Ok(None)};
++        let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
++        Ok(reference.read_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset)?.unwrap_anyref().copied())
++    }
++    /// Set the private identity edge with the collector's full write barrier.
++    #[doc(hidden)]
++    pub fn ferroscript_set_wrapper(&self,mut context:impl AsContextMut,value:Option<Rooted<AnyRef>>)->Result<()> {
++        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
++        let offset=self.ferroscript_wrapper_offset(&store)?.context("not an author GC object")?;
++        let reference=self.inner.try_gc_ref(&store)?.unchecked_copy();
++        reference.write_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset,crate::Val::AnyRef(value))
++    }
++
+     /// Get the type of this reference.
+     ///
+     /// # Errors
+@@ -360,31 +417,21 @@
+             None => bail_bug!("invalid `VMGcKind`"),
+         };
+
+-        if kind.matches(VMGcKind::ExternRef) {
+-            return Ok(HeapType::Any);
+-        }
+-
+-        debug_assert!(kind.matches(VMGcKind::AnyRef));
+-        debug_assert!(kind.matches(VMGcKind::EqRef));
+-        let ty = match header.ty() {
+-            Some(ty) => ty,
+-            None => bail_bug!("ty should be present"),
+-        };
+-
+         if kind.matches(VMGcKind::StructRef) {
+-            return match StructType::from_shared_type_index(store.engine(), ty) {
+-                Some(ty) => Ok(HeapType::ConcreteStruct(ty)),
+-                None => bail_bug!("invalid struct type index"),
++            let ty=header.ty().ok_or_else(|| crate::format_err!("struct has no type index"))?;
++            return match StructType::from_shared_type_index(store.engine(),ty) {
++                Some(ty)=>Ok(HeapType::ConcreteStruct(ty)),
++                None=>bail_bug!("invalid struct type index"),
+             };
+         }
+-
+         if kind.matches(VMGcKind::ArrayRef) {
+-            return match ArrayType::from_shared_type_index(store.engine(), ty) {
+-                Some(ty) => Ok(HeapType::ConcreteArray(ty)),
+-                None => bail_bug!("invalid array type index"),
++            let ty=header.ty().ok_or_else(|| crate::format_err!("array has no type index"))?;
++            return match ArrayType::from_shared_type_index(store.engine(),ty) {
++                Some(ty)=>Ok(HeapType::ConcreteArray(ty)),
++                None=>bail_bug!("invalid array type index"),
+             };
+         }
+-
++        if matches!(kind,VMGcKind::ExternRef|VMGcKind::AnyRef) {return Ok(HeapType::Any);}
+         bail_bug!("no other kinds of `anyref`s")
+     }
+
+--- a/src/runtime/types.rs
++++ b/src/runtime/types.rs
+@@ -2445,6 +2445,10 @@
+ }
+
+ impl FuncType {
++    /// Whether a scalar adapter with the same parameters/results has this exact ABI.
++    #[doc(hidden)]
++    pub fn ferroscript_plain_signature(&self)->bool {self.registered_type.ferroscript_plain_signature()}
++
+     /// Creates a new function type from the given parameters and results.
+     ///
+     /// The function type returned will represent a function which takes
+--- a/src/runtime/vm/gc/enabled/drc.rs
++++ b/src/runtime/vm/gc/enabled/drc.rs
+@@ -355,7 +355,7 @@
+                                 Self::trace_offset(stack, data, *offset)?;
+                             }
+                         }
+-                        TraceInfo::Array { gc_ref_elems: true } => {
++                        TraceInfo::Array { gc_ref_elems: true, .. } => {
+                             let len = this.array_len(gc_ref.as_arrayref_unchecked())?;
+                             let len_usize = usize::try_from(len)?;
+
+@@ -385,7 +385,7 @@
+                             }
+                         }
+                         TraceInfo::Array {
+-                            gc_ref_elems: false,
++                            gc_ref_elems: false, ..
+                         } => {}
+                     }
+                 } else {
+--- a/src/runtime/vm/gc/enabled/trace_infos.rs
++++ b/src/runtime/vm/gc/enabled/trace_infos.rs
+@@ -42,7 +42,7 @@
+         ty: &VMSharedTypeIndex,
+         state: &'a GcStoreTraceState<'_>,
+     ) -> Result<&'a TraceInfo> {
+-        match self.trace_info_(ty, state) {
++        match self.trace_info_(ty, state)? {
+             Some(info) => Ok(info),
+             None => bail_bug!("failed to find trace information for {ty:?}"),
+         }
+@@ -52,24 +52,26 @@
+         &mut self,
+         ty: &VMSharedTypeIndex,
+         state: &'a GcStoreTraceState<'_>,
+-    ) -> Option<&'a TraceInfo> {
++    ) -> Result<Option<&'a TraceInfo>> {
+         // Determine where the trace information for `ty` is stored. This lookup
+         // is cached within `self.map` to avoid hitting `find_trace_info` too
+         // often.
+         let loc = match self.map.entry(*ty) {
+             Entry::Occupied(e) => e.into_mut(),
+-            Entry::Vacant(e) => e.insert(find_trace_info(ty, state)?),
++            Entry::Vacant(e) => {
++                let Some(loc) = find_trace_info(ty, state)? else {return Ok(None)};
++                e.insert(loc)
++            },
+         };
+
+         // Use `loc` to, relatively quickly, go to the trace information as
+         // stored within `state`.
+-        Some(match loc {
+-            TraceInfoLoc::HostType(ty) => state.gc_host_alloc_types[ty].1.as_ref()?,
+-            TraceInfoLoc::Module(module_id, ty) => state
+-                .modules
+-                .module_by_id(*module_id)?
+-                .signatures()
+-                .trace_info(*ty)?,
++        Ok(match loc {
++            TraceInfoLoc::HostType(ty) => state.gc_host_alloc_types[ty].1.as_ref(),
++            TraceInfoLoc::Module(module_id, ty) => {
++                let Some(module) = state.modules.module_by_id(*module_id) else {return Ok(None)};
++                module.signatures().trace_info(*ty)?
++            },
+         })
+     }
+ }
+@@ -80,18 +82,18 @@
+ /// exactly trace information can be found. This is structured to notably be
+ /// relatively cheap to compute but additionally require zero up-front compute
+ /// in terms of instantiation or when a store is created.
+-fn find_trace_info(ty: &VMSharedTypeIndex, state: &GcStoreTraceState<'_>) -> Option<TraceInfoLoc> {
++fn find_trace_info(ty: &VMSharedTypeIndex, state: &GcStoreTraceState<'_>) -> Result<Option<TraceInfoLoc>> {
+     if state.gc_host_alloc_types.contains_key(ty) {
+-        return Some(TraceInfoLoc::HostType(*ty));
++        return Ok(Some(TraceInfoLoc::HostType(*ty)));
+     }
+
+     // It's expected that most stores have a small number of modules, hence the
+     // linear iteration here.
+     for (id, module) in state.modules.all_modules() {
+-        if let Some(module_ty) = module.signatures().shared_type_with_trace_info(*ty) {
+-            return Some(TraceInfoLoc::Module(id, module_ty));
++        if let Some(module_ty) = module.signatures().shared_type_with_trace_info(*ty)? {
++            return Ok(Some(TraceInfoLoc::Module(id, module_ty)));
+         }
+     }
+
+-    None
++    Ok(None)
+ }

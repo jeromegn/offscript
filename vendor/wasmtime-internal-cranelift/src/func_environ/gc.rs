@@ -2224,8 +2224,9 @@ fn initialize_struct_fields(
     let struct_layout = func_env.struct_or_exn_layout(struct_ty);
     let struct_size = struct_layout.size;
     let field_offsets: SmallVec<[_; 8]> = struct_layout.fields.iter().map(|f| f.offset).collect();
-    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception));
-    let identity_offset=struct_layout.is_exception.then(|| *field_offsets.last().unwrap());
+    assert_eq!(field_offsets.len(), field_values.len() + usize::from(struct_layout.is_exception || struct_layout.ferroscript_wrapper));
+    let private_author=struct_layout.ferroscript_wrapper;
+    let identity_offset=(struct_layout.is_exception||private_author).then(|| *field_offsets.last().unwrap());
 
     assert!(!func_env.types[struct_ty].composite_type.shared);
     // Struct and exception payloads use different alias region keys.
@@ -2275,7 +2276,9 @@ fn initialize_struct_fields(
         // Fresh objects have no JS wrapper. Use a plain null initialization;
         // no prior edge exists and no GC can run during field initialization.
         let zero=builder.ins().iconst(ir::types::I32,0);
-        let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:struct_ty,field:field_values.len() as u32});
+        // Reserved field indices distinguish private traced edges from every public payload.
+        let field=if private_author {u32::MAX}else{field_values.len() as u32};
+        let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:struct_ty,field});
         builder.ins().store(flags,zero,raw_ptr_to_struct,i32::try_from(offset).unwrap());
     }
     Ok(())
@@ -2301,12 +2304,13 @@ impl FuncEnvironment<'_> {
         // Lazily compute and cache the layout.
         if !self.ty_to_gc_layout.contains_key(&type_index) {
             let ty = &self.types[type_index].composite_type;
-            let layout = gc_compiler(self)
+            let mut layout = gc_compiler(self)
                 .unwrap()
                 .layouts()
                 .gc_layout(ty)
                 .expect("gc_layout should not OOM at compile time")
                 .expect("should only call `FuncEnvironment::gc_layout` for GC types");
+            if self.types.ferroscript_author_gc_enabled() {layout=layout.ferroscript_author_wrapper().expect("author wrapper layout");}
             self.ty_to_gc_layout.insert(type_index, layout);
         }
 

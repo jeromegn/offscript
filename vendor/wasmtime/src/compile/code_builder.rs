@@ -50,6 +50,7 @@ pub struct CodeBuilder<'a> {
 
     /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
     pub(super) quick: bool,
+    pub(super) author_gc: bool,
     pub(super) code_limit: Option<(usize,usize)>,
 
     /// A map from import name to the Wasm bytes of the associated compile-time
@@ -84,6 +85,7 @@ impl<'a> CodeBuilder<'a> {
             dwarf_package_path: None,
             unsafe_intrinsics_import: None,
             quick: false,
+            author_gc: false,
             code_limit:None,
             #[cfg(feature = "compile-time-builtins")]
             compile_time_builtins: HashMap::default(),
@@ -98,6 +100,10 @@ impl<'a> CodeBuilder<'a> {
         self.quick = quick;
         self
     }
+
+    /// Select the isolated author GC type domain. Requires bounded compilation.
+    #[doc(hidden)]
+    pub fn ferroscript_author_gc(&mut self, enabled: bool) -> &mut Self {self.author_gc=enabled;self}
 
     /// Bound native text produced by `compile_module`, including trampolines.
     /// Bounded compilation bypasses disk caches and module-wide inlining.
@@ -841,6 +847,7 @@ impl<'a> CodeBuilder<'a> {
             &(),
             self.quick,
             self.code_limit,
+            self.author_gc,
         )?;
         Ok(v)
     }

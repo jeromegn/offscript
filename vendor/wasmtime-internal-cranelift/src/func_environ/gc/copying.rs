@@ -256,6 +256,11 @@ impl GcCompiler for CopyingCompiler {
         let len_addr = builder.ins().iadd_imm_s(object_addr, i64::from(len_offset));
         let flags = func_env.gc_memflags(&mut builder.func, GcAccess::ArrayLength);
         builder.ins().store(flags, len, len_addr, 0);
+        if array_layout.ferroscript_wrapper {
+            let zero=builder.ins().iconst(ir::types::I32,0);
+            let flags=func_env.gc_memflags(&mut builder.func,GcAccess::ExnPayload {exn_ty:interned_type_index,field:u32::MAX});
+            builder.ins().store(flags,zero,object_addr,16);
+        }
 
         Ok(array_ref)
     }

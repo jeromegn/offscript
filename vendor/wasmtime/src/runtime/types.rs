@@ -2445,6 +2445,10 @@ impl Display for FuncType {
 }
 
 impl FuncType {
+    /// Whether a scalar adapter with the same parameters/results has this exact ABI.
+    #[doc(hidden)]
+    pub fn ferroscript_plain_signature(&self)->bool {self.registered_type.ferroscript_plain_signature()}
+
     /// Creates a new function type from the given parameters and results.
     ///
     /// The function type returned will represent a function which takes

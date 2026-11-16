@@ -846,6 +846,48 @@ impl Clock {
 }
 
 impl MarkCompactHeap {
+    #[cold]
+    fn alloc_author_struct_or_exn(
+        &mut self,
+        ty: VMSharedTypeIndex,
+        layout: &GcStructLayout,
+    ) -> Result<Result<VMGcRef, u64>> {
+        let kind = if layout.is_exception {
+            VMGcKind::ExnRef
+        } else {
+            VMGcKind::StructRef
+        };
+        let mut header = VMGcHeader::from_kind_and_index(kind, ty);
+        header.set_reserved_u26(InlineTraceInfo::r#struct(layout).encode());
+        let result=self.alloc_raw(header, layout.layout())?;
+        if let Ok(reference)=&result {if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_heap(self.objects_end()).write_u32(reference.heap_index()?.get()+offset,0)?;}}
+        Ok(result)
+    }
+
+    #[cold]
+    fn alloc_author_array(
+        &mut self,
+        ty: VMSharedTypeIndex,
+        length: u32,
+        layout: &GcArrayLayout,
+    ) -> Result<Result<VMArrayRef, u64>> {
+        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
+        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
+        let private_wrapper=layout.ferroscript_wrapper;
+        let layout = layout
+            .layout(length)
+            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
+        let gc_ref = match self.alloc_raw(header, layout)? {
+            Err(n) => return Ok(Err(n)),
+            Ok(gc_ref) => gc_ref,
+        };
+        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
+        self.raw_heap(self.objects_end()).write_u32(at, length)?;
+        if private_wrapper {self.raw_heap(self.objects_end()).write_u32(gc_ref.heap_index()?.get()+16,0)?;}
+        Ok(Ok(gc_ref.into_arrayref_unchecked()))
+    }
+
+
     fn new(generational: bool) -> Result<Self> {
         log::trace!("allocating new mark-compact heap (generational: {generational})");
         let vmctx_data = VMCopyingHeapDataCell::default();
@@ -2098,6 +2140,19 @@ impl SlotVisitor for Updater<'_> {
     }
 }
 
+// Author arrays are the only arrays requiring out-of-line tracing.
+#[cold]
+fn for_each_author_array_slot(heap:&RawHeap,at:u32,size:u32,gc_ref_elems:bool,base_size:u32,wrapper:bool,f:&mut impl FnMut(u32)->Result<()>)->Result<()> {
+    if wrapper {f(at+16)?;}
+    if gc_ref_elems {
+        let len=unsafe{heap.read_in_object(at+ARRAY_LENGTH_OFFSET)};
+        let bytes=u64::from(base_size)+u64::from(len)*4;
+        if bytes>u64::from(size){bail_bug!("array elements outside object");}
+        for offset in (base_size..bytes as u32).step_by(4){f(at+offset)?;}
+    }
+    Ok(())
+}
+
 /// Visit the heap offset of each reference field of the object at `at`,
 /// whose header word and validated size are `word` and `size`.
 #[inline(always)]
@@ -2154,8 +2209,8 @@ fn for_each_gc_ref_slot<V: SlotVisitor>(
                         f(at + offset)?;
                     }
                 }
-                TraceInfo::Array { .. } => {
-                    bail_bug!("arrays should always have inline trace info");
+                TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
+                    for_each_author_array_slot(heap,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper,&mut f)?;
                 }
             }
         }
@@ -2765,6 +2820,7 @@ unsafe impl GcHeap for MarkCompactHeap {
         ty: VMSharedTypeIndex,
         layout: &GcStructLayout,
     ) -> Result<Result<VMGcRef, u64>> {
+        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
         let kind = if layout.is_exception {
             VMGcKind::ExnRef
         } else {
@@ -2785,6 +2841,7 @@ unsafe impl GcHeap for MarkCompactHeap {
         length: u32,
         layout: &GcArrayLayout,
     ) -> Result<Result<VMArrayRef, u64>> {
+        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
         let layout = layout

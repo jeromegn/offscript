@@ -8820,8 +8820,9 @@ mod non_collecting_tests {
         // header without depending on ELF section order or private metadata.
         let at = bytes.windows(MARKER.len() + 2).position(|w|
             w[1] as usize == MARKER.len() && &w[2..] == MARKER.as_bytes()).unwrap();
-        // ABI 4/5 includes the traced exception-wrapper identity edge.
-        assert!((4..=5).contains(&bytes[at]));
+        // ABI 6/7 adds isolated author-GC layout metadata. The earlier
+        // exception-wrapper ABI 4/5 must now be rejected too.
+        assert!((6..=7).contains(&bytes[at]));
         // SAFETY: this is this engine's own trusted artifact. Only its engine
         // version tag is altered below; executable code and relocations stay
         // intact even if rejection were accidentally broken.

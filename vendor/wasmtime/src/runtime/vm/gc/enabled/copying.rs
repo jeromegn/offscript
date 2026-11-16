@@ -258,6 +258,55 @@ struct CopyingHeap {
 }
 
 impl CopyingHeap {
+    #[cold]
+    fn alloc_author_struct_or_exn(
+        &mut self,
+        ty: VMSharedTypeIndex,
+        layout: &GcStructLayout,
+    ) -> Result<Result<VMGcRef, u64>> {
+        let kind = if layout.is_exception {
+            VMGcKind::ExnRef
+        } else {
+            VMGcKind::StructRef
+        };
+        let mut header = VMGcHeader::from_kind_and_index(kind, ty);
+        header.set_reserved_u26(InlineTraceInfo::r#struct(layout).encode());
+        let gc_ref = match self.alloc_raw(header, layout.layout())? {
+            Err(n) => return Ok(Err(n)),
+            Ok(gc_ref) => gc_ref,
+        };
+
+        if layout.ferroscript_wrapper {let offset=layout.fields.last().unwrap().offset;self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+offset,0)?;}
+        Ok(Ok(gc_ref))
+    }
+
+    #[cold]
+    fn alloc_author_array(
+        &mut self,
+        ty: VMSharedTypeIndex,
+        length: u32,
+        layout: &GcArrayLayout,
+    ) -> Result<Result<VMArrayRef, u64>> {
+        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
+        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
+        let private_wrapper=layout.ferroscript_wrapper;
+        let layout = layout
+            .layout(length)
+            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
+
+        let gc_ref = match self.alloc_raw(header, layout)? {
+            Err(n) => return Ok(Err(n)),
+            Ok(gc_ref) => gc_ref,
+        };
+
+        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
+        self.raw_spaces().write_u32(at, length)?;
+        if private_wrapper {self.raw_spaces().write_u32(gc_ref.heap_index()?.get()+16,0)?;}
+
+        Ok(Ok(gc_ref.into_arrayref_unchecked()))
+    }
+
+
     fn new() -> Result<Self> {
         log::trace!("allocating new copying heap");
         Ok(Self {
@@ -569,6 +618,20 @@ impl CopyingHeap {
         result
     }
 
+    // Only author arrays have out-of-line trace metadata. Keep their loop
+    // out of the always-inlined ordinary object scanner.
+    #[cold]
+    fn scan_author_array(&mut self,spaces:&RawSpaces,bump:&mut u32,at:u32,size:u32,gc_ref_elems:bool,base_size:u32,wrapper:bool)->Result<()> {
+        if wrapper {self.scan_slot(spaces,bump,at+16)?;}
+        if gc_ref_elems {
+            let len=spaces.read_u32(at+ARRAY_LENGTH_OFFSET)?;
+            let bytes=u64::from(base_size)+u64::from(len)*4;
+            if bytes>u64::from(size){bail_bug!("array elements outside object");}
+            for offset in (base_size..bytes as u32).step_by(4){self.scan_slot(spaces,bump,at+offset)?;}
+        }
+        Ok(())
+    }
+
     /// Scan the grey object at `at`; returns its size.
     #[inline(always)]
     fn scan_object(
@@ -626,8 +689,8 @@ impl CopyingHeap {
                             self.scan_slot(spaces, bump, at + offset)?;
                         }
                     }
-                    TraceInfo::Array { .. } => {
-                        bail_bug!("arrays should always have inline trace info");
+                    TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
+                        self.scan_author_array(spaces,bump,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper)?;
                     }
                 }
             }
@@ -886,6 +949,7 @@ unsafe impl GcHeap for CopyingHeap {
         ty: VMSharedTypeIndex,
         layout: &GcStructLayout,
     ) -> Result<Result<VMGcRef, u64>> {
+        if layout.ferroscript_wrapper {return self.alloc_author_struct_or_exn(ty, layout);}
         let kind = if layout.is_exception {
             VMGcKind::ExnRef
         } else {
@@ -913,6 +977,7 @@ unsafe impl GcHeap for CopyingHeap {
         length: u32,
         layout: &GcArrayLayout,
     ) -> Result<Result<VMArrayRef, u64>> {
+        if layout.ferroscript_wrapper {return self.alloc_author_array(ty, length, layout);}
         let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
         header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
         let layout = layout

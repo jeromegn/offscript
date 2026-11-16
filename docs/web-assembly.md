@@ -3702,3 +3702,1023 @@ resource caches have Store lifetime; the extra logical-buffer prototype roots
 are bounded by the same memory quota. No disk cache of arbitrary author modules
 was added. Shared memory and legacy EH are engineering limits described above,
 not architectural impossibility claims. The proposal APIs remain out of scope.
+
+## Round 5: complete-suite audit and additional interface surface
+
+This round starts at `90d16e2b` on `agent/web-wasm-5`. The current [JavaScript
+interface editor's draft (4 November 2026)](https://webassembly.github.io/spec/js-api/)
+includes string builtins and exported GC objects. They are not dismissed as
+proposal-only APIs. The [source-phase draft](https://tc39.es/proposal-source-phase-imports/)
+specifies the abstract module-source inheritance implemented here. Node 24.16.0
+already has that inheritance. Its typed-function constructor needs
+`--experimental-wasm-type-reflection`; its `length` is 1, whereas these WPTs
+require 2 (Ferroscript follows the tests). JSPI needs Node's
+`--experimental-wasm-jspi` flag.
+
+### First surface checkpoint
+
+The exact fetched suite remains under `target/web-assembly-wpt`, unchanged.
+`target/web-assembly-round5/wpt-surface/{results,summary}.json` records **1,217
+passed, 32 failed**, four feature-dependent setup failures and eighteen omitted
+HTML/ESM files. This is +54 passes and -54 assertion failures from 1,163/86:
+string constants/import reflection +37, Function +16, module-source +3, and two
+newly exposed stale-IDL conflicts (-2). The per-directory final table below will
+include the subsequent checkpoints rather than conceal these setup failures.
+
+Implemented at this checkpoint:
+
+- Compile options on Module/validate/compile/both instantiate overloads and both
+  streaming APIs; imported immutable string globals; builtin import filtering.
+  Options are snapshotted before asynchronous compilation, with original bytes
+  copied before options getters run. Descriptor conversion retains exceptions
+  and iterator closing. Default options have no extra metadata allocation.
+- Eleven non-array string operations: cast, test, fromCharCode, fromCodePoint,
+  charCodeAt, codePointAt, length, concat, substring, equals and compare. They
+  retain native string references; operations use the existing rope/slice/code
+  unit implementation, not UTF-8 conversions in Rust. Bad inputs trap, including
+  a non-string compared with null. The two GC-array operations remain rejected.
+- WebAssembly.Function construction, numeric/BigInt/reference signatures,
+  non-constructible callable wrappers, type() copies, table/import/export
+  identity, quotas and host compilation policy. The existing import adapters are
+  reused; no independent JavaScript call implementation was added.
+- Per-realm AbstractModuleSource constructor/prototype and branded
+  Symbol.toStringTag getter, without a global AbstractModuleSource binding.
+  Per-realm typed-function constructors/prototypes use the existing realm bank.
+- Non-nullable externref conversion and a checked fallback instead of incorrectly
+  entering the nullable-only scalar slot.
+
+Original regressions are `web-assembly-string-builtins.js`,
+`web-assembly-function-reflection.js`, `web-assembly-module-source.js` and the
+extended `web-assembly-realms.js`. Their encoders directly emit standard binary
+sections/opcodes. Node goldens use the pinned Node, with the type-reflection
+flag for the typed-function fixture. No external assembler or suite code is
+committed.
+
+The two root-directory failures are contradictory expectations in this fetched
+suite: `module/moduleSource.tentative.any.js` requires Module to inherit from
+AbstractModuleSource and Module.prototype from its prototype; idlharness's old
+IDL requires Function.prototype and Object.prototype respectively. Node 24
+reproduces those same two failures (`target/web-assembly-round5/node-idl3`:
+83/8, with six additional Node surface gaps). Passing both expectations in one
+configuration is impossible. The runner now executes Node's non-module tests
+as global scripts, rather than CommonJS modules, and exposes UMD WebIDL2 on the
+global object; the initial Node IDL setup failure was ours and is fixed. Failure
+logs include stacks, without changing assertion counts or suite files.
+
+### Legacy encoding and string-call checkpoint
+
+`wpt-legacy` records **1,219 passed / 30 failed**, with the exception directory
+now **22/0**. Original validation accepts legacy try/catch/rethrow for a bounded
+lowering to current try_table/catch_ref/throw_ref. Added blocks remap every
+branch and saved exception locals preserve identity and stack. Both the source
+and lowered module are validated. Limits: 64 nested legacy tries, 256 handlers
+per try, 50,000 locals, 10,000 total generated types, 8 MiB each of generated
+metadata/code/module; native text still uses the *original* input's 16x ceiling.
+Delegate and mixed old/new exception control in one legacy function remain
+CompileError cases; unrelated functions using current try_table are preserved.
+The original Node-checked regression covers br/br_if/br_table, branches to the
+try itself, typed block parameters, nested catches/rethrows, collection while
+an exception lives in a catch local, traps and async compilation.
+
+The first fixture sweep passed 126/129: its only failures were the three modes
+of the old boundary fixture that deliberately expected non-nullable externrefs
+to be rejected. That obsolete expectation was updated to Node's successful
+conversion and null rejection, and the updated fixture passes all three modes.
+All other fixtures, including the new legacy/Function/string cases, passed in
+native, threshold-2 and infinity modes.
+
+String builtin calls now use bounded per-signature cached Wasm modules importing
+the runtime's typed string helper. There is no Rust call trampoline, argument
+vector, temporary numeric box, per-call type registration or host rooting.
+Reference arguments/results stay on the common GC heap. Cache keys include all
+reference nullabilities (at most eight signatures per builtin); each instance's
+two functions and the cached native image are charged. The no-options path
+keeps an empty bindings vector, and singleton builtin lists allocate no set.
+String constants copy once to immutable native UTF-16 storage at instantiation.
+Typed-function signature iterators coerce and close in iteration order, with
+1,000 parameters/results and charged host metadata. Streaming snapshots options
+at entry rather than retaining a mutable options dictionary until body arrival.
+
+### Author GC: isolation, identity and collection
+
+Author GC is enabled with the copying, compacting and generational collectors.
+This is an engine-owned compilation mode, not an author-selectable Wasm flag.
+The serialized module format version changed, so old compiler artifacts cannot
+be read with the new metadata/layout ABI. Ordinary runtime modules keep their
+existing layouts and type registry domain.
+
+A second hash-consing domain contains recursion groups with author structs or
+arrays. Two author modules still agree on structural types; those groups never
+canonicalize with a structurally identical runtime group. Function-only groups
+retain the ordinary domain so numeric import/export signatures are unchanged.
+Function groups mentioning author types are distinct through their canonical
+references. Scalar slots are used only for standalone final function signatures;
+other signatures take the checked general call path. This is necessary because
+matching parameter lists alone do not imply equal recursive function types.
+
+Every author struct has one appended, private traced reference; every author
+array has one private reference before its elements (after the unchanged length
+word). Public struct field offsets stay unchanged. Compiler and host allocators
+initialize this edge to null. The wrapper is an empty, non-extensible object with
+null prototype; a private Proxy handler throws on mutation, including non-strict
+assignment/deletion, defineProperty, setPrototypeOf and preventExtensions.
+The author object caches that wrapper in its private edge. The wrapper's private
+target points back to the author object. These are ordinary traced edges, so an
+unreachable wrapper/object cycle is collectible and no Rust root cache retains
+one wrapper per object. Existing wrappers preserve identity across collections,
+modules, globals, tables, WeakMaps and repeated exports. Each new author object
+costs one private 4-byte GC edge plus alignment; the JS wrapper/handler is lazy.
+
+A JavaScript object/string/BigInt internalized as anyref must *not* become an
+eqref merely because Ferroscript implements it with a GC struct. Reference
+conversion instructions in author bodies are rewritten to two private, bounded
+host imports. A JS null maps to GC null; an integer in [-2^30, 2^30) except -0
+maps to i31; an opaque author wrapper unwraps to its author reference. Other JS
+values map to a private host-reference box outside the eqref hierarchy. Its
+payload is a collector-traced JS reference, not a Rust-owned root. Externalizing
+unwraps this box, preserving the original JS identity (including undefined,
+negative zero, symbols and thrown JS values). Ordinary externref arguments that
+never use internal-reference conversion retain the existing direct path.
+
+The final traced boxes use VMGcKind::AnyRef, outside eqref, with an inline
+trace bitmap. They have no Rust externref data. Ordinary externref copying and
+data access therefore need no new box checks. AnyRef type queries recognize
+this abstract host-value kind. Author arrays use out-of-line trace
+information for their private edge and their reference elements; ordinary arrays
+retain the old inline path. Compacting and generational tracing use the same
+layout metadata. Setting an old object's wrapper applies the full write barrier.
+The collector tests cover all three collectors, young edges in old objects,
+traced host boxes, packed array operations, runtime/author cast separation and
+collection of private wrapper cycles. The JS regression uses original opcode
+encoders and forces collection while references cross calls.
+
+GC conversion instructions inside constant expressions still fail with
+CompileError: an initializer cannot call the private bridge. Mixed legacy-EH/GC
+lowering is also not supported yet. DRC does not support these traced host boxes
+or layouts and rejects author GC rather than exposing raw runtime objects.
+
+The GC checkpoint (`wpt-gc`) is **1,260 passed / 30 failed**, with all four
+feature-dependent setups now executing successfully. GC is 36/0 and js-string
+46/0. The new array regression also covers nonzero start/end offsets: the
+current draft and Node use an end offset, although this fetched WPT's polyfill
+names it a count and exercises it only at zero. Validation rejects nullable
+string results and non-null string parameters like Node, and requires standalone
+final builtin function/array types. Packed i16 transfers use bounded bulk copies
+(maximum 8 Mi UTF-16 units), never per-element host calls. The final path below
+removes the initial Rust temporary and copies GC storage directly.
+The non-array operations still operate on native string references. Compilation
+admission additionally charges a conservative retained metadata estimate (four
+input bytes per byte plus 256/type, 64/field and 256/function) to the host's
+runtime budget; the existing input, count, native text and store quotas remain.
+
+### Shared memory decision (eight assertions remain)
+
+This round does **not** enable a constructor that merely returns a SAB and then
+breaks atomics or budgets. Shared construction still throws RangeError before
+allocation; shared-memory/threads author modules fail validation/compilation.
+This is an implementation gap, not a limitation of Wasm GC or same-Store memory
+aliasing. Wasmtime supports GC and shared linear memories together; the existing
+`shared_memory` integration test demonstrates that.
+
+The exact missing pieces are:
+
+1. `SharedArrayBufferRecord` currently addresses a block in the agent cluster's
+   **one** shared memory. Its accessor/copy functions are runtime-global. A
+   Wasm memory is an independent allocation at byte zero and has no cluster
+   header before it. Exposing it needs a per-backing accessor (including bulk
+   copy), a block lifetime owner, and lengths read from its Wasmtime allocation.
+   A fixed SAB object must retain its old length after growth; a new object sees
+   the new length. Growable SAB views need a live backing-length query.
+2. JS Atomics use `Cluster.waiters`, a FIFO shared by wait and waitAsync;
+   Wasmtime's native atomic wait/notify use `SharedMemory`'s separate ParkingSpot.
+   Sharing bytes alone does not join these queues. The compiler's wait/notify
+   libcalls or SharedMemory's wait backend need a pluggable common waiter list,
+   keyed by backing identity and address, including atomic check/enqueue.
+3. A native `memory.atomic.wait32/64` libcall currently blocks in ParkingSpot,
+   without polling Store fuel/epoch cancellation. A zero/infinite timeout can
+   therefore prevent an embedder's interruption budget from stopping the call.
+   The unified backend needs cancellable waits, [[CanBlock]] (including the
+   window agent), teardown wakeup and waitAsync settlement/removal.
+4. SharedMemory growth is not the local-memory Store limiter path. Allocation,
+   growth, logical maximum checks and cumulative Store quotas need reservation
+   and rollback around SharedMemory operations, including growth from author
+   instructions. New views must not double-charge existing bytes.
+
+Sources: `docs/atomics.md`, `src/shared_memory.rs` (Cluster, Block, ACCESSOR),
+SharedArrayBufferRecord/fs_shared_op in `vendor/jawsm/src/wasm.rs`,
+`vendor/wasmtime/src/runtime/vm/libcalls.rs` memory_atomic_wait32/64 and
+`vendor/wasmtime/src/runtime/vm/memory/shared_memory.rs` (ParkingSpot). These
+changes are feasible but were not built in this round (roughly 4–7 days with
+cross-agent wait/cancellation tests). Copying shared bytes into an external
+ArrayBuffer, or silently accepting shared memory while rejecting only waits,
+is not a sound substitute for the requested interface.
+
+### JSPI decision (twenty assertions remain)
+
+Suspending/promising remain absent. This is not dismissed as a proposal status
+issue. Node 24 exposes them with its JSPI flag; the requested behavior is in
+scope. A Promise wrapper around a synchronous export cannot preserve suspended
+Wasm locals/handlers or implement rejection/resumption and SuspendError.
+
+There are two plausible enabling routes in this vendor, neither is wired into
+the service:
+
+- `Func::call_async`/host async calls use fibers. The Cargo `async` feature is
+  currently absent. Its future borrows the Store mutably while pending; retaining
+  that future prevents using the same Store to execute the JS jobs that settle
+  the awaited promise. The dedicated guest execution stack also cannot simply
+  be reused underneath a suspended activation. The smallest host-fiber change
+  would be an owned suspended-call handle whose inactive stack/root registration
+  survives between turns without borrowing the Store, plus explicit resume and
+  cancellation on that Store. It must forbid suspension across arbitrary JS
+  frames and preserve call-depth/exception state independently per activation.
+- Guest continuation instructions are implemented by Cranelift on x86-64 Unix.
+  `stack-switching` is a separate disabled Cargo feature; Config's feature is
+  off. Enabling it currently forbids compiler inlining engine-wide, so it is not
+  a free author-only option in this Engine. An author-only compiler strategy or
+  compatible per-module switch setting, private resume/suspend adapters and
+  rooted continuation handles could implement JSPI without a live Rust borrow.
+  The vendor already traces suspended continuation frames and payload GC slots
+  (`StoreOpaque::trace_wasm_continuation_roots`), including moving collectors;
+  lack of *any* suspended-stack tracing is not the obstacle. Public `ContRef` is
+  an empty/unimplemented host value type. Continuation allocation/retention,
+  jobs, cancellation, teardown, re-entry and the global JS depth state still
+  need an owned activation service and limits.
+
+Sources: `runtime/func.rs` call_async/vmctx_async, `runtime/fiber.rs`,
+`runtime/vm/stack_switching.rs`, `runtime/store/gc.rs`, `runtime/values.rs`,
+Config::wasm_stack_switching and Config's inlining check. No claim is made that
+JSPI is fundamentally impossible in this architecture. The missing resumable
+activation service is substantial (about 1–2 weeks), and remains unimplemented.
+
+### ESM and browser harness decision
+
+All fifteen ESM drivers can be executed with `--include-esm`; assertions run
+against the actual loader, not imports rewritten to instantiate(). The shim now
+publishes its testharness functions globally for imported fixture modules, as a
+browser harness does. The loader currently accepts only JavaScript/JSON/text
+kinds and ModuleAnswer::Ready's String source. A binary `Wasm(Arc<[u8]>)` answer,
+source/evaluation phase on module requests, and cached Wasm module records are
+needed. Link/instantiate must resolve imports through the same graph; namespaces
+need live global bindings (including v128 TDZ), namespaceInstance identity,
+reserved-name validation and JS/Wasm cyclic linking. Compiling a wrapper script
+that snapshots Instance.exports would conceal these requirements. None of that
+module-record implementation is added here (roughly 1–2 weeks).
+
+The three remaining HTML files require real browsing-context entry/incumbent
+settings, window.open navigation, nested frames and postMessage source identity.
+A headless realm is not a browsing context; fabricating these DOM results in the
+shim would not test Ferroscript. Their filenames and blocked assertions are
+recorded separately from assertion failures. Constructor-realm HTML already
+runs through the real same-Store realm host and remains covered.
+
+### Complete-suite checkpoint by directory
+
+All counts are original WPT assertions, without expectation changes or suite edits. The final ESM-inclusive receipt below supersedes the fifteen omitted ESM drivers in this checkpoint.
+
+| Directory | Passed | Failed | Setup failures | Omitted | Remaining reason |
+|---|---:|---:|---:|---:|---|
+| constructor | 347 | 0 | 0 | 0 | Passing. |
+| esm-integration | 0 | 0 | 0 | 15 | Fifteen actual-loader drivers run separately with --include-esm. |
+| exception | 22 | 0 | 0 | 0 | Passing. |
+| function | 16 | 0 | 0 | 0 | Passing. |
+| functions | 0 | 0 | 0 | 3 | Three HTML browsing-context tests require entry/incumbent settings and DOM navigation/messages. |
+| gc | 36 | 0 | 0 | 0 | Passing. |
+| global | 145 | 0 | 0 | 0 | Passing. |
+| . | 286 | 2 | 0 | 0 | Two stale IDL assertions contradict moduleSource inheritance (Node also fails them). |
+| instance | 142 | 0 | 0 | 0 | Passing. |
+| js-string | 46 | 0 | 0 | 0 | Passing. |
+| jspi | 1 | 20 | 0 | 0 | Twenty assertions require a resumable activation service. |
+| memory | 64 | 8 | 0 | 0 | Eight shared-memory assertions; construction remains rejected for the backing/wait/quota reasons above. |
+| module | 49 | 0 | 0 | 0 | Passing. |
+| table | 95 | 0 | 0 | 0 | Passing. |
+| tag | 11 | 0 | 0 | 0 | Passing. |
+
+There are no remaining feature-dependent GC/string setups, timeouts, or pending assertions in this checkpoint. The original library collector test covers three collectors, reference-array elements as well as packed elements, actual minor collections and collectible identity cycles.
+
+The final GC isolation check also warms the native/pre-translation cache with
+an ordinary-layout module before compiling identical public types and bodies in
+the author domain. Both cache key forms include the layout-domain bit; identical
+Wasm bytes cannot reuse the other domain's array/struct allocation code. Numeric
+modules without GC types retain their ordinary domain and cache keys. The test
+passes with all three tracing collectors. The focused host-service run passed
+14/14 tests, including cross-realm opaque-object mutation errors, fuel/epoch
+termination, quotas, collectible exception cycles and namespace laziness.
+
+The final path avoids the initial Rust Vec plus GC-byte-array bridge for packed
+strings. A checked, allocation-free heap-range copy transfers i16 storage
+directly between the isolated author array and runtime StringChars; primitive
+elements need no write barrier. From-array allocates only the final immutable
+string storage. Into-array borrows an existing flat UTF-16 backing, or allocates
+one bounded widening/materialization buffer for Latin-1/static/view strings.
+The limit stays 8 Mi UTF-16 units; there is no 16 MiB Rust temporary. The
+collector test checks overlapping copies and serialization of the author-layout
+flag. Missing values in exported GC tables now use null defaults, while an
+explicit undefined still undergoes the table's actual reference conversion.
+
+GC table/global wrappers recognize the whole function-reference hierarchy,
+including concrete function types and nofunc. Missing GC-table values get the
+Core null default; non-nullable externref tables reject a missing value while
+still accepting an explicit undefined. Reflection now names abstract GC types
+and concrete `(ref [null] index)` types instead of incorrectly reporting them as
+externref. The cold lookup reads the module's original type-index map, never
+engine-global type IDs; aliases use the first matching local index. Module
+contexts for imported host callbacks and GC resources are materialized only
+for concrete references, charged at 96 bytes per entry, and bounded by the
+existing cumulative function/global/table/tag quotas. They hold no JS roots.
+Numeric modules skip the imported-callback scan. The author type-consing map
+itself is now optional, avoiding a second hasher's initialization when author
+GC is unused. These changes add no checks to numeric export-call loops.
+
+### Realm-policy integration
+
+The branch rebased onto `d0023457` (realm-policy on main). The one rebase conflict
+was the extracted import helper adjoining the moved synchronous compilation
+policy check. All three compilation paths, including the new Function
+constructor, query `allow_web_assembly(realm)` with the executing callee's key.
+The existing policy test's prototype oracle now follows AbstractModuleSource
+before Function.prototype. Its new JS regression checks typed construction,
+foreign new.target, bound and proxy constructors under both policy directions.
+The opaque GC wrapper handler is agent state, not a per-realm brand; a regression
+passes GC objects to concrete-reference exports across real realms and checks
+mutation errors from both realms. Realm-policy documentation now describes GC
+isolation instead of relying on the superseded GC rejection profile.
+
+The first full library run after rebasing passed 585 tests and found one stale
+fixture expecting serialized ABI 4/5. That test now expects 6/7 and still mutates
+the version back by two to prove old artifacts are rejected. The namespace
+codec also checks its 16 MiB byte ceiling before allocating a Rust copy, charges
+its bounded native temporary capacity, and decodes UTF-16 directly to String
+without an intermediate u16 vector. Final check receipts below supersede this
+first run.
+
+### Implemented surface and limits (authoritative round-5 table)
+
+| Surface | Status | Limits / remaining work |
+|---|---|---|
+| Module/Instance, validate, numeric/BigInt calls, imports/exports | Implemented | 8 MiB input; 10,000 functions/types, 100,000 type fields; private compiler names remain reserved. |
+| Module exports/imports/customSections | Implemented | Builtin/constant/private bridge imports are hidden; original custom bytes are retained. |
+| compile/instantiate and streaming variants | Implemented | Background compilation; both overloads/options; built-in Response/Streams; MIME/status policy. No JSPI suspension of executing exports. |
+| js-string and importedStringConstants | All 13 builtins implemented; 46/0 | Array transfers limited to 8 Mi UTF-16 units. Namespace encoding limited to 16 MiB, checked before Rust copying. |
+| WebAssembly.Function and resource type() | Implemented; Function 16/0 | Seven descriptor value types; GC reflection includes abstract names and module-local concrete labels (first canonical local alias). Node's constructor length differs from WPT. |
+| AbstractModuleSource inheritance/tag getter | Implemented per realm; module 49/0 | Follows source-phase draft. Two stale core IDL assertions contradict this inheritance. |
+| Private Memory, Table, Global APIs | Implemented | Logical limits, growth, fixed/resizable memory views and Store limiter integration. 4,096 pages and 100,000 table entries cumulatively; 128 memories/tables. |
+| Shared Memory/SAB/threads | Not implemented; 8 memory failures | Constructor rejects before allocation; author threads modules reject. Per-backing accessors, common wait queues, cancellable waits, CanBlock and growth quotas are missing. |
+| Tag/Exception/JSTag, modern EH | Implemented | JS exception identity preserved; traps remain outside author catches; fuel/epoch remain host termination. |
+| Legacy EH | WPT 22/0 | Bounded try/catch/rethrow lowering; delegate and mixed legacy/GC lowering remain CompileError limits. |
+| Author GC/typed references | Implemented; GC 36/0; all 3 setups run | Copying/compacting/generational collectors; separate canonical domain; traced boxes and opaque wrappers. Constant-expression reference conversions remain CompileError; DRC author GC remains rejected. |
+| SIMD/tail calls/multi-memory | Implemented for author code | v128 cannot cross JS directly. Memory64, continuation types and shared-GC proposals remain rejected. |
+| JSPI | Not implemented; 1/20 | Missing owned suspended-call/continuation service; existing async compilation is a separate mechanism. |
+| Wasm ESM and source-phase imports | Not implemented; 2/25 plus 3 setups | Missing binary ModuleKind/answer, phase-aware records/linking, live globals, cycles, namespaceInstance and v128 TDZ. |
+| Browser entry/incumbent settings tests | 3 HTML files / 5 assertions unexecuted | Require a real browsing-context/navigation/postMessage host. Headless realms cannot substitute for it. |
+| Defaults and policy | Script/Browser on; Test262 off | Lazy namespace; Rust HostLayer owns the service. Custom hosts implement the internal lazy contract or disable the option. Compilation uses allow_web_assembly(realm). |
+| Code, instances and retained native resources | Bounded/accounted | Native text <= min(64 KiB + 16×input, 64 MiB), <=16 MiB/function; 256 instances; 10,000 globals/tags/functions; depth 64; additional embedding budgets apply. |
+
+The three collectors share one Store heap with the JS runtime. GC object
+wrappers add one private 4-byte traced edge plus alignment; the wrapper and
+handler materialize on demand. Unreachable wrapper cycles are collectible;
+there is no permanent Rust GC-root cache. Wasmtime's retained definitions and
+resource/context bookkeeping still have Store lifetime and cumulative quotas.
+Packed string copies have a bounded host frame and type/range checks per
+transfer; no per-element host calls or Rust byte-vector bridge remain. This is
+an allocation/copy count statement, not a claim that resident memory fell by the
+same amount. The performance receipts below report measured process behavior.
+
+The full suite is **not complete**: shared memory, JSPI and Wasm module records
+remain implementation gaps, and the stale IDL expectations require an upstream
+test/spec alignment. The architecture supports routes to the missing features;
+this report does not claim they are fundamentally impossible.
+
+### Final complete-suite conformance receipt
+
+Final source `70d7d182`, receipt `target/web-assembly-round5/wpt-final/`. WPT snapshot `daaca7cbc962aa68b2d23528ffc353ea19de7833`, unchanged under target/. The ESM-inclusive run executes every driver the headless host can run. Counts below are assertions, with setup failures and omitted files separate.
+
+| Directory | Passed | Failed | Setup failures | Omitted files | Remaining reason |
+|---|---:|---:|---:|---:|---|
+| constructor | 347 | 0 | 0 | 0 | Passing. |
+| esm-integration | 2 | 25 | 3 | 0 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| exception | 22 | 0 | 0 | 0 | Passing. |
+| function | 16 | 0 | 0 | 0 | Passing. |
+| functions | 0 | 0 | 0 | 3 | 3 browsing-context HTML files (5 assertions) need a real DOM/navigation/message host. |
+| gc | 36 | 0 | 0 | 0 | Passing. |
+| global | 145 | 0 | 0 | 0 | Passing. |
+| . | 286 | 2 | 0 | 0 | Two old IDL prototype assertions conflict with the required ModuleSource chain. |
+| instance | 142 | 0 | 0 | 0 | Passing. |
+| js-string | 46 | 0 | 0 | 0 | Passing. |
+| jspi | 1 | 20 | 0 | 0 | Owned suspended/resumable activations are unimplemented. |
+| memory | 64 | 8 | 0 | 0 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| module | 49 | 0 | 0 | 0 | Passing. |
+| table | 95 | 0 | 0 | 0 | Passing. |
+| tag | 11 | 0 | 0 | 0 | Passing. |
+
+**Total: 1262 passed, 55 failed; 3 source-phase setups failed, 3 browser HTML files omitted, no pending assertions or timeouts.** The core run excluding ESM remains 1,260/30. No counts are converted from failures to skips.
+
+The flagged Node 24 oracle is 21/0 for JSPI and 30/5 for ESM, with all source-phase drivers executing. Its five ESM failures are two live mutable-global assertions, two namespaceInstance assertions and v128 TDZ behavior. Node also reproduces the two contradictory old IDL parents. These results establish scope, not an excuse for Ferroscript gaps.
+
+| Remaining failing assertion | Reason |
+|---|---|
+| esm-integration/exports.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports-live-bindings.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports-live-bindings.tentative.any.js #2 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports.tentative.any.js #2 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports.tentative.any.js #3 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports.tentative.any.js #4 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/global-exports.tentative.any.js #5 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/js-wasm-cycle.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/mutable-global-sharing.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/mutable-global-sharing.tentative.any.js #2 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/mutable-global-sharing.tentative.any.js #3 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/mutable-global-sharing.tentative.any.js #4 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/mutable-global-sharing.tentative.any.js #5 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/namespace-instance.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/namespace-instance.tentative.any.js #3 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/reserved-import-names.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/reserved-import-names.tentative.any.js #2 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/reserved-import-names.tentative.any.js #3 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/reserved-import-names.tentative.any.js #4 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/reserved-import-names.tentative.any.js #5 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/string-builtins.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/string-constants.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/v128-tdz.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| esm-integration/wasm-import-wasm-export.tentative.any.js #1 | Binary/source-phase module records and linking are unimplemented; 8 assertions remain behind 3 failed setups. |
+| idlharness.any.js #15 | Two old IDL prototype assertions conflict with the required ModuleSource chain. |
+| idlharness.any.js #18 | Two old IDL prototype assertions conflict with the required ModuleSource chain. |
+| jspi/js-promise-integration.any.js #2 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #12 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #3 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #4 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #5 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #6 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #7 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #8 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #9 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #10 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #11 | Owned suspended/resumable activations are unimplemented. |
+| jspi/js-promise-integration.any.js #13 | Owned suspended/resumable activations are unimplemented. |
+| jspi/notraps.any.js #1 | Owned suspended/resumable activations are unimplemented. |
+| jspi/notraps.any.js #3 | Owned suspended/resumable activations are unimplemented. |
+| jspi/notraps.any.js #2 | Owned suspended/resumable activations are unimplemented. |
+| jspi/rejects.any.js #1 | Owned suspended/resumable activations are unimplemented. |
+| jspi/rejects.any.js #2 | Owned suspended/resumable activations are unimplemented. |
+| jspi/rejects.any.js #3 | Owned suspended/resumable activations are unimplemented. |
+| jspi/rejects.any.js #4 | Owned suspended/resumable activations are unimplemented. |
+| jspi/rejects.any.js #5 | Owned suspended/resumable activations are unimplemented. |
+| memory/constructor-shared.tentative.any.js #2 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/constructor-shared.tentative.any.js #3 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/grow.any.js #19 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/to-fixed-length-buffer-shared.any.js #1 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/to-resizable-buffer-shared.any.js #1 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/to-resizable-buffer-shared.any.js #2 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/to-resizable-buffer-shared.any.js #3 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| memory/type.tentative.any.js #6 | Shared backing/wait integration, cancellable native waits and quotas remain unimplemented. |
+| esm-integration/source-phase-string-builtins.tentative.any.js setup | Dynamic source-phase import lowering and the binary/source-phase loader are absent. |
+| esm-integration/source-phase-string-constants.tentative.any.js setup | Dynamic source-phase import lowering and the binary/source-phase loader are absent. |
+| esm-integration/source-phase.tentative.any.js setup | Dynamic source-phase import lowering and the binary/source-phase loader are absent. |
+
+The three unexecuted files are `functions/entry-different-function-realm.html`,
+`functions/entry.html`, and `functions/incumbent.html`. They contain five
+assertions requiring browsing-context entry/incumbent settings, navigation and
+message-source identity, rather than just another JavaScript realm.
+
+### Validation checkpoint before the final presence work
+
+The production source at this checkpoint is `42372c0c`, rebased on main `d0023457`. A final
+fetch/rebase found the branch up to date. The release reference was built at
+`d0023457`; the candidate was built at `42372c0c`, both with
+`scripts/agent-cargo.sh rustc --release --locked --offline --features
+test262-cache --bin ferroscript`. The test-profile builds retained the wrapper's default 4 GiB cap. The requested
+release rustc command uses the wrapper's cargo passthrough inside the outer
+24 GiB scope. No memory-cap override or enlarged-cap retry was used. No Test262
+campaign ran.
+
+| Check | Final result | Receipt under target/web-assembly-round5/ |
+|---|---|---|
+| WebAssembly fixtures, native / threshold 2 / infinity | 46 each, 138/138 total | fixtures-final.log |
+| js_regressions, unoptimized | 872/872 | final-js-regressions.log |
+| js_regressions, default optimization | 872/872 | final-js-regressions-optimized.log |
+| Library | 586 passed, 30 ignored, 0 failed | final-lib-rerun.log |
+| CLI | 27/27 | final-cli.log |
+| Interpreter corpus, threshold 2 | 1,744/1,744; 131,449 interpreter entries; 9,234 compilations; 648.19 s | final-corpus-2.log |
+| Interpreter corpus, infinity | 1,744/1,744; 26,693,005 interpreter entries; no compilations; 88.51 s | final-corpus-inf.log |
+| ESM-inclusive WPT with rebuilt real-realm host | 1,262/55, plus 3 failed ESM setups and 3 omitted DOM files | wpt-landing/ |
+| Vendor patch replay and recorded source hashes | Passed for all three modified Wasmtime crates | final-provenance.log |
+| agents.py check | Passed | final-agents.log |
+
+The first library run exposed a stale ABI-version expectation; the corrected
+full rerun above is the final receipt. The js_regressions runner defaults to
+unoptimized only, so the second explicit `FERROSCRIPT_JS_VARIANTS=default` run
+verifies the optimized variant separately. There was one brief accidental
+overlap while the CLI check was exiting and the optimized regression run
+started. It involved no timing samples; subsequent checks were serialized by
+waiting for each recorded child PID to exit. No process/unit/group signals
+were used. All checks had foreground timeouts and logs inside memory-capped
+systemd scopes. Other agents drove load averages above 20 during several build
+and semantic checks; those durations are check receipts, not performance claims.
+
+The first release gate passed, but the additional 61-pair presence probe found
++0.1452% empty-script instructions (95% paired-median bootstrap interval
++0.1306% to +0.1483%) and +0.1839% page instructions (+0.1829% to +0.1848%).
+A section-by-section comparison found identical functions/globals/types and
+196 extra bytes of eager string data and lookup metadata, shifting four bytes
+of code offsets.
+The new compile-option/typed-function/error texts were embedded by the kernel
+DSL even when their functions were removed. They now use the existing late
+WebAssembly text table; the omission regression checks those data segments as
+well as service imports/functions. Final receipts below supersede this
+pre-fix candidate (`42372c0c`), rather than treating a passing broad gate as
+evidence that the narrower presence budget passed.
+
+### Directory changes from the landed round-4 baseline
+
+| Directory | Before passed/failed | After passed/failed |
+|---|---:|---:|
+| constructor | 347/0 | 347/0 |
+| esm-integration | 0/0 | 2/25 |
+| exception | 20/2 | 22/0 |
+| function | 0/16 | 16/0 |
+| functions | 0/0 | 0/0 |
+| gc | 0/0 | 36/0 |
+| global | 145/0 | 145/0 |
+| . | 288/0 | 286/2 |
+| instance | 142/0 | 142/0 |
+| js-string | 4/37 | 46/0 |
+| jspi | 1/20 | 1/20 |
+| memory | 64/8 | 64/8 |
+| module | 46/3 | 49/0 |
+| table | 95/0 | 95/0 |
+| tag | 11/0 | 11/0 |
+
+The baseline omitted the fifteen ESM drivers and three GC feature setups, and had one failing string feature setup. The final run attempts those drivers, so its full assertion denominator is larger. Excluding ESM, 1,163/86 becomes 1,260/30; the ESM-inclusive final total is 1,262/55.
+
+### Final ownership and performance review
+
+Production source at the final release/check point is `70d7d182`, directly on
+main `d0023457`. The full conformance goal is still incomplete; the remaining
+shared-memory, JSPI, ESM and browser-host work is listed above. In particular,
+no unavailable assertion is counted as a pass.
+
+The final host-value representation uses the existing abstract AnyRef GC kind
+with a private inline tracing bitmap and a payload reference at offset 16. It
+is outside eqref and cannot satisfy runtime struct/array casts. This removes
+the initial representation's special cases from ordinary externref copying and
+externref-data access. Opaque author objects keep a private traced wrapper edge;
+there is no Rust-owned per-object root cache. All three tracing collectors cover
+both host and guest allocation, actual young collections, identity cycles,
+serialization and ordinary/author cast separation. DRC is rejected before author
+GC compilation because it lacks this traced-box/private-edge implementation.
+
+Author-only array tracing is outlined from the always-inlined ordinary scanners.
+Author host allocation uses cold initialization helpers, keeping its extra field
+initialization out of the ordinary allocation frame. These are structural cost
+reductions, not claims that the overall presence target passed. The original
+normal allocator disassembly contained 95 static array instructions and 76
+struct instructions; the initial author-aware paths contained 109 and 122. These
+whole-function counts are not dynamic executed-path counts.
+
+The larger specialized/mirrored registrar experiments did not improve presence
+and were removed. The final registrar retains a bounded, lazy author map and
+prepares it once at author-module registration. Ordinary types still have a
+small domain selection cost. A layout model confirmed that the relevant native
+entry sizes did not grow: tracing entries 16 bytes, optional entries 24 bytes,
+and recursion-group records 48 bytes. This model does not establish resident
+memory savings.
+
+Fixed-period instruction profiles used period 1,000,003 and 61 empty processes
+per binary, with ELF symbols and no perf-map observer. There were no lost or
+throttled records, but the samples were too sparse to partition a 0.1% delta.
+The dynamic-registry cohort included a cold cache load and is excluded from
+comparative leaf percentages. Annotated paths and the paired counters are the
+stronger evidence. A temporary, wrapper-built preload probe counted instructions
+at existing load marks: about 20–26k of the Core delta appeared in runtime
+loading; about 234k of the page delta appeared during top-level execution, which
+also loads native engines. The probe and temporary Cargo example declaration
+are absent from production; its source and receipts stay under target/.
+
+A diagnostic artifact with author GC disabled and main's ordinary registrar
+restored measured -0.0843% empty and +0.1748% page instructions. It was used only
+for the original empty/page scripts, never for conformance or the gate. It is
+not a candidate implementation. This separates part of the registry cost from
+the unresolved page cost; it does not justify assigning all remaining work to
+one function.
+
+The final module-constant codec sizes its native UTF-16 temporary and calls the
+host admission hook before allocating it, reserving the exact logical capacity.
+Namespace encoding checks its ceiling before Rust copying. Packed array string
+transfers use a direct checked heap copy; into-array may still materialize a
+bounded widening/view buffer for non-flat-UTF-16 strings. Metadata contexts and
+store-owned definitions remain cumulatively bounded and have Store lifetime.
+Native metadata charges are estimates and do not constitute an RSS limit; an
+embedder must enforce its host budget and process/compiler-memory limits.
+
+### Final unused-feature presence measurement
+
+The final production candidate is `70d7d182` (binary SHA-256
+`3563eeeabbe3a1807012ea2177939f5ce311233bc8ac6b06cfe0b29c1a713c39`),
+against main `d0023457`. `presence-final-actual/results.json` records 61
+alternating pairs pinned to CPU 3, using the shared warm page and warm caches.
+One-minute host load ranged from 3.33 to 5.47; instructions are the primary
+measure and no quiet-window elapsed-time improvement is claimed.
+
+| Program | Main median instructions | Candidate median instructions | Paired median change | 95% paired-bootstrap interval |
+|---|---:|---:|---:|---:|
+| Empty | 22,144,080 | 22,171,799 | +0.12485% | +0.12144% to +0.13074% |
+| Warm page | 123,002,758 | 123,265,682 | +0.21413% | +0.21197% to +0.21542% |
+
+**The narrower presence requirement is not met.** The empty-script cost is
+measurable and the warm page exceeds 0.1%. Removing eager string data,
+specializing the ordinary registration path, putting author allocation and
+out-of-line tracing in cold helpers, and eliminating box checks from ordinary
+externref operations did not bring the final build inside that budget. The
+larger mirrored registrar experiment was removed. Fixed-period samples and
+load-mark counters locate work in runtime loading and native top-level
+execution, but do not yet give an exclusive attribution of this small delta.
+A passing repository gate must not be read as a pass of this tighter check.
+Existing numeric export/import paths were not freshly timed in this round;
+earlier call figures are historical receipts, not measurements of this build.
+
+### Recorded full-suite checkpoints
+
+The first checkpoint combined string options, Function and ModuleSource work; it is not presented as three separate runs. Subsequent receipts cover legacy lowering, author GC, and the final ESM-inclusive run. Each cell is passed/failed assertions; setups and omitted files are separate.
+
+| Directory | Surface | Legacy lowering | Author GC | Final (including ESM) |
+|---|---:|---:|---:|---:|
+| constructor | 347/0 | 347/0 | 347/0 | 347/0 |
+| esm-integration | 0/0 | 0/0 | 0/0 | 2/25 |
+| exception | 20/2 | 22/0 | 22/0 | 22/0 |
+| function | 16/0 | 16/0 | 16/0 | 16/0 |
+| functions | 0/0 | 0/0 | 0/0 | 0/0 |
+| gc | 0/0 | 0/0 | 36/0 | 36/0 |
+| global | 145/0 | 145/0 | 145/0 | 145/0 |
+| . | 286/2 | 286/2 | 286/2 | 286/2 |
+| instance | 142/0 | 142/0 | 142/0 | 142/0 |
+| js-string | 41/0 | 41/0 | 46/0 | 46/0 |
+| jspi | 1/20 | 1/20 | 1/20 | 1/20 |
+| memory | 64/8 | 64/8 | 64/8 | 64/8 |
+| module | 49/0 | 49/0 | 49/0 | 49/0 |
+| table | 95/0 | 95/0 | 95/0 | 95/0 |
+| tag | 11/0 | 11/0 | 11/0 | 11/0 |
+
+wpt-surface: 4 setups failed; 18 files omitted.
+wpt-legacy: 4 setups failed; 18 files omitted.
+wpt-gc: 0 setups failed; 18 files omitted.
+wpt-final: 3 setups failed; 3 files omitted.
+
+### Final production validation and gate
+
+Production source: `70d7d182`; later commits change documentation only.
+Reference: main `d0023457`. The final fetch/rebase is recorded below.
+
+| Check | Exit | Seconds | Load before / after (1 minute) |
+|---|---:|---:|---:|
+| final5-release | 0 | 407.36 | 1.12 / 3.52 |
+| final5-presence | 0 | 23.42 | 3.52 / 5.47 |
+| final5-fixtures | 0 | 29.15 | 5.47 / 11.56 |
+| final5-lib | 0 | 255.60 | 11.56 / 31.52 |
+| final5-js-regressions | 0 | 410.56 | 31.52 / 28.29 |
+| final5-js-regressions-optimized | 0 | 370.28 | 28.29 / 17.45 |
+| final5-cli | 0 | 60.12 | 17.45 / 14.58 |
+| final5-corpus-2 | 0 | 671.94 | 14.58 / 3.29 |
+| final5-corpus-inf | 0 | 94.09 | 3.29 / 3.79 |
+| final5-example-build | 0 | 13.61 | 3.79 / 3.31 |
+| final5-wpt | 0 | 30.61 | 3.31 / 2.85 |
+| final5-provenance | 0 | 0.12 | 2.85 / 2.85 |
+| final5-agents | 0 | 0.07 | 2.85 / 2.85 |
+| final5-gate | 0 | 234.76 | 2.85 / 1.42 |
+
+Semantic results: fixtures 138/138 (46 in each of native, threshold-2 and
+interpreter-only modes); js_regressions 872/872 unoptimized and 872/872
+optimized; library 586 passed, 30 ignored, zero failed; CLI 27/27.
+Both interpreter corpus settings passed 1,744 cases. Threshold 2 recorded
+131,449 interpreter entries and 9,234 compilations in 671.41 s; infinity
+recorded 26,693,005 entries and zero compilations in 93.48 s. Vendor patch
+replay/source hashes passed for wasmtime (61 files), environ (17) and
+Cranelift (21); agents.py passed. WPT exit zero means its run completed,
+**not** that its 55 assertion failures are waived; its full counts appear
+in the conformance receipt above.
+
+Each check runs in the foreground with its own timeout and log in a
+24 GiB memory-capped scope; the test-profile build wrapper retains its
+default 4 GiB build cap. No process/unit/group signals were used.
+
+Candidate SHA-256: `3563eeeabbe3a1807012ea2177939f5ce311233bc8ac6b06cfe0b29c1a713c39`. The unmodified gate uses
+CPU mask `2,3`, 5 timed repetitions and
+2 instruction repetitions, with an explicit
+15% compilation budget. Every comparison metric follows. Change is
+candidate/reference minus one. RSS is KiB; compile time is CPU seconds.
+These are whole-process measurements; they do not measure the author
+GC object layout in isolation.
+
+| Metric | Main | Candidate | Change | Result |
+|---|---:|---:|---:|---|
+| string-append.scaling | 4.000000 | 3.999619 | -0.0095% | Pass |
+| minimal.compile_seconds | 0.242390 | 0.238353 | -1.6655% | Pass |
+| minimal.compile_instructions | 2,175,229,472 | 2,170,975,753 | -0.1956% | Pass |
+| minimal.wasm_bytes | 1,040,811 | 1,040,811 | +0.0000% | Pass |
+| minimal.compile_page_faults | 21,001 | 20,921 | -0.3809% | Pass |
+| minimal.compile_peak_rss_kib | 113,572 | 116,892 | +2.9233% | Pass |
+| raytrace.instructions | 859,903,412.500000 | 860,045,348.000000 | +0.0165% | Pass |
+| raytrace.score | 6,821.000000 | 6,814.000000 | -0.1026% | Pass |
+| raytrace.compile_seconds | 0.296182 | 0.297336 | +0.3896% | Pass |
+| raytrace.compile_instructions | 2,811,604,560 | 2,810,193,873 | -0.0502% | Pass |
+| raytrace.wasm_bytes | 1,587,074 | 1,587,074 | +0.0000% | Pass |
+| raytrace.compile_page_faults | 19,705 | 19,582 | -0.6242% | Pass |
+| raytrace.compile_peak_rss_kib | 106,896 | 110,384 | +3.2630% | Pass |
+| raytrace.run_peak_rss_kib | 24,728 | 26,596 | +7.5542% | Pass |
+| richards.instructions | 657,447,302.000000 | 657,438,120.500000 | -0.0014% | Pass |
+| richards.score | 3,537.000000 | 3,537.000000 | +0.0000% | Pass |
+| richards.compile_seconds | 0.283024 | 0.288880 | +2.0691% | Pass |
+| richards.compile_instructions | 2,684,553,440 | 2,682,630,402 | -0.0716% | Pass |
+| richards.wasm_bytes | 1,550,870 | 1,550,870 | +0.0000% | Pass |
+| richards.compile_page_faults | 18,597 | 18,679 | +0.4409% | Pass |
+| richards.compile_peak_rss_kib | 103,484 | 105,788 | +2.2264% | Pass |
+| richards.run_peak_rss_kib | 24,288 | 24,092 | -0.8070% | Pass |
+| navier-stokes.instructions | 1,603,155,330.500000 | 1,603,181,916.500000 | +0.0017% | Pass |
+| navier-stokes.score | 7,546.000000 | 7,479.000000 | -0.8879% | Pass |
+| navier-stokes.compile_seconds | 0.285262 | 0.286174 | +0.3197% | Pass |
+| navier-stokes.compile_instructions | 2,711,933,181 | 2,709,990,126 | -0.0716% | Pass |
+| navier-stokes.wasm_bytes | 1,551,518 | 1,551,518 | +0.0000% | Pass |
+| navier-stokes.compile_page_faults | 18,731 | 18,635 | -0.5125% | Pass |
+| navier-stokes.compile_peak_rss_kib | 104,276 | 106,464 | +2.0983% | Pass |
+| navier-stokes.run_peak_rss_kib | 24,888 | 25,936 | +4.2109% | Pass |
+| deltablue.instructions | 840,322,877.500000 | 840,479,323.000000 | +0.0186% | Pass |
+| deltablue.score | 3,428.000000 | 3,451.000000 | +0.6709% | Pass |
+| deltablue.compile_seconds | 0.297253 | 0.296026 | -0.4128% | Pass |
+| deltablue.compile_instructions | 2,765,672,015 | 2,763,244,505 | -0.0878% | Pass |
+| deltablue.wasm_bytes | 1,573,453 | 1,573,453 | +0.0000% | Pass |
+| deltablue.compile_page_faults | 19,571 | 19,403 | -0.8584% | Pass |
+| deltablue.compile_peak_rss_kib | 107,328 | 109,872 | +2.3703% | Pass |
+| deltablue.run_peak_rss_kib | 28,448 | 29,300 | +2.9949% | Pass |
+| splay.instructions | 643,480,427.500000 | 643,479,380.500000 | -0.0002% | Pass |
+| splay.score | 8,108.000000 | 8,051.000000 | -0.7030% | Pass |
+| splay.compile_seconds | 0.279139 | 0.277729 | -0.5051% | Pass |
+| splay.compile_instructions | 2,578,848,181 | 2,576,748,470 | -0.0814% | Pass |
+| splay.wasm_bytes | 1,112,756 | 1,112,756 | +0.0000% | Pass |
+| splay.compile_page_faults | 18,199 | 18,064 | -0.7418% | Pass |
+| splay.compile_peak_rss_kib | 102,928 | 105,800 | +2.7903% | Pass |
+| splay.run_peak_rss_kib | 263,260 | 265,528 | +0.8615% | Pass |
+| crypto.instructions | 772,884,733.500000 | 772,946,550.500000 | +0.0080% | Pass |
+| crypto.score | 3,976.000000 | 3,973.000000 | -0.0755% | Pass |
+| crypto.compile_seconds | 0.334532 | 0.333857 | -0.2018% | Pass |
+| crypto.compile_instructions | 3,128,231,345 | 3,125,208,845 | -0.0966% | Pass |
+| crypto.wasm_bytes | 1,684,980 | 1,684,980 | +0.0000% | Pass |
+| crypto.compile_page_faults | 21,437 | 21,502 | +0.3032% | Pass |
+| crypto.compile_peak_rss_kib | 113,816 | 116,956 | +2.7588% | Pass |
+| crypto.run_peak_rss_kib | 25,540 | 25,772 | +0.9084% | Pass |
+
+**Gate: 54/54 metrics pass.**
+This does not waive the narrower unused-feature presence budget reported above.
+
+### Final output size, transfer cost and memory observations
+
+`final-size-copy-actual.log` and `size-copy/{sizes,copy}.json` use the same final
+candidate and main reference as the gate. Whole-program compilation of
+`console.log(1)` produces **1,040,823 bytes in both**, with identical SHA-256
+`4bc35539cde4126b0517fc7528b4a2c2dbfbe3379443b596a4dc5a7d9d314e3b`.
+`console.log(typeof WebAssembly)` produces 1,694,565 bytes on main and 1,698,612
+on the candidate: **+4,047 bytes / +0.23882%**. The registry still omits this
+group and its late text entirely when the source does not name it.
+
+Five alternating, CPU-3-pinned pairs compare 24 round trips of 65,536 UTF-16
+units with a zero-round control subtracted. Host load was 1.22 during the
+samples. The comparison is the initial round-5 string-array implementation at
+`03da26f7`, before the realm-policy rebase, versus the final candidate; it is
+**not** a comparison with main, which lacks these functions. Median instructions
+per round trip fell from **7,108,202 to 1,114,904 (-84.315%)**; median net
+task-clock fell from 353.75 to 108.33 microseconds. The measured benefit is
+removing per-element host work and intermediate representations, not a claim
+that compilation or GC allocation is free.
+
+The release native ELF text section grows from 55,851,488 to 56,224,736 bytes
+(+373,248); rodata grows by 19,648 bytes and exception-frame data by 13,548.
+These are fixed CLI code/data costs, distinct from the unchanged unnamed Wasm
+output. The gate observes compile peak RSS increases of 2.10–3.26% across its
+programs; warm-run RSS ranges from -0.81% to +7.55% (RayTrace). Those are process
+measurements, not exclusive attribution to the author heap or evidence of
+memory neutrality. No claim of reduced resident memory is made from the bulk
+copy's lower allocation traffic.
+
+The round ends with full-suite conformance and the narrow unused-feature
+budget **still incomplete**. Shared memories need the unified backing/wait/
+quota work; JSPI needs an owned activation service; ESM needs actual binary and
+phase-aware module records. The two contradictory IDL assertions require
+upstream alignment. The final fetch still found main at `d0023457`; rebasing
+onto it is a no-op. No branch was pushed.
+
+## Presence follow-up: defer collector-only metadata
+
+This follow-up starts at `f497acb4`, still on `agent/web-wasm-5`, against main
+`d0023457`. The change is in Wasmtime's native type-registration/collector
+boundary; it does not remove any WebAssembly surface or weaken the isolated
+author type domain. Production source is `c5615972`.
+
+### Attribution and eager-state inventory
+
+The retained shared-runtime Wasm declaration view
+(`runtime-v18-script-…-direct-window.wasm`) has the following counts on both
+main and the round-5 candidate. These are declaration-view counts, not a claim
+that every body is in the native Core projection. Wasmtime additionally creates
+its own trampoline/type bookkeeping when loading compiled images.
+
+| Declared item | Main | Round 5 | Added |
+|---|---:|---:|---:|
+| Type records | 1,026 | 1,026 | 0 |
+| Recursion groups | 1,025 | 1,025 | 0 |
+| Function declarations | 6,156 | 6,156 | 0 |
+| Globals | 1,806 | 1,806 | 0 |
+| Imports | 56 | 56 | 0 |
+| Exported names | 3,707 | 3,707 | 0 |
+| Data segments | 2 | 2 | 0 |
+
+The type, import, function-declaration and export sections are byte-identical.
+Data grows by 136 bytes for the immutable facade descriptor table; initializer
+offsets change accordingly. This table is mapped data, not an array decoded at
+store creation. The previous Core native-body comparison changed only
+`fs_web_lazy_materialize`, from 2,779 to 2,933 static machine instructions; that
+cold body creates members after namespace touch. Thus the approximately 7,400
+instructions/type and 1,050/export slopes from startup-lazy cannot explain the
+regression as *additional* declarations: both increments are zero.
+
+| New round-5 capability | First creation/decoding point |
+|---|---|
+| String builtin bindings and adapter cache | Module compilation/instantiation with options; cache initially empty after service load |
+| Five string/GC helper exports | Deferred WebAssembly unit load, not Core/store instantiation |
+| Function reflection and concrete-type contexts | Existing class dispatch; module context map remains absent until concrete reflection needs it |
+| Author wrapper/handler | First author object externalized; uses existing Object/Proxy GC types |
+| Author canonicalization map | First module selecting the author-GC domain |
+| Legacy exception lowering tables | Compilation of a module containing the legacy encoding |
+| AbstractModuleSource and per-realm installation | Existing WebAssembly intrinsic materialization, after touch |
+
+The avoidable recurring work was in the native metadata path these changes
+extend. `register_module_types_impl` eagerly looked up GC layouts and built an
+`Option<TraceInfo>` slot for **every** registered module type, including function
+types with no tracing information. Registration then made another pass to
+build a shared-index reverse map. Module teardown dropped these tables even
+when no collection had used them. Author-domain/layout handling adds work to
+this existing path; a count of newly declared Wasm types does not capture it.
+
+This fix removes the consumer-only table construction from registration rather
+than duplicating/specializing the registrar. An intermediate paired experiment
+isolating that removal saved 0.7763% empty and 0.1676% page instructions versus
+`f497acb4`; receipts are `target/web-assembly-presence-fix/before-after/`.
+Those differences include native code-generation effects and are not an
+exclusive instruction attribution of every branch in the original 0.125% /
+0.214% regression. The final safe build below is the acceptance measurement.
+
+The shared page is not a strict no-touch control: its harness assigns
+`window = globalThis`, and the application feature-detects `window.WebAssembly`
+and namespace membership. This materializes the facade, including its new
+Function placeholder and descriptor loop, though it does not compile a Wasm
+module. Empty is the strict no-touch measurement. The original page delta must
+not all be assigned to native loading. Separate diagnostic copies below leave
+the primary benchmark unchanged and distinguish facade touch from mere presence.
+
+### Lifetime and collector safety
+
+`TypeCollection` now owns a fallible synchronized `OnceLock<TraceMetadata>`.
+Before collection, there is no tracing vector, reverse map, per-field tracing
+copy or corresponding teardown pass. Canonical type registration, layouts and
+cross-module type matching still finish before module execution. Existing
+type registrations keep all source layouts alive until the module is released.
+
+Collector preflight prepares the tables for registered modules **before any
+heap object or root moves**. Allocation failure therefore returns before a
+moving collection can be half-finished. Lookup uses the ready immutable cache;
+the same module shares it across Stores. Failed initialization is retryable and
+does not publish a partial table. Dropping the module releases it. There are no
+new JS roots, global queues or process-lifetime caches.
+
+This defers work, rather than claiming that a long-lived module which collects
+will never pay it. The eventual bounds remain one tracing slot per registered
+module type, offsets for its GC-reference fields, and one reverse entry per
+traceable canonical type. Host-created GC types retain their existing Store
+path. Copying, compacting and generational collectors use the same prepared
+metadata, including private author-wrapper edges. Native text shrinks by 4,544
+bytes relative to the pre-fix binary; dynamic relocation count remains 151.
+
+### Initial production acceptance measurement
+
+Both CLIs use the release build, with no debug assertions or timing observer.
+Reference SHA-256 is
+`5a290df6cd16b9faf66cfe7f5b37b21ee6e85f2038a5a4790b998c75d4a3f023`;
+candidate is
+`bb63129a95a8c8c7ccbfda68aea54dacdb6fe4acd04abffd60e982409ed0a8c5`.
+The 101 alternating pairs use CPU 3 and independent warmed caches. Host
+one-minute load ranged from 0.83 to 1.18. Instructions are the primary metric;
+no elapsed-time improvement is claimed from this run.
+
+| Program | Previous round-5 change | Fixed change | 95% paired-bootstrap interval |
+|---|---:|---:|---:|
+| Empty | +0.12485% | -1.25999% | -1.26260% to -1.25576% |
+| Warm page | +0.21413% | -0.06508% | -0.06645% to -0.06331% |
+
+Both are below the maximum +0.05% regression. A fresh 201-pair confirmation,
+conformance and complete validation receipts follow after the serialized checks.
+
+
+### Final follow-up confirmation and checks
+
+The final production binary is from `c5615972`, with SHA-256 `bb63129a95a8c8c7ccbfda68aea54dacdb6fe4acd04abffd60e982409ed0a8c5`. Later commits change documentation only. Reference remains main `d0023457`, SHA-256 `5a290df6cd16b9faf66cfe7f5b37b21ee6e85f2038a5a4790b998c75d4a3f023`. The serialized artifact format does not change in this follow-up: these live-engine lookup tables were never serialized.
+
+The independent confirmation uses **201 alternating pairs per program**, pinned to CPU 3, after the semantic checks. Host load was 2.10–2.48. The shared page is unchanged; its SHA-256 remains `4c02903f751fe5376f31fb4e49b1b7cd71eeebc0c4f40ce82f7e6307d799b478`. Instructions, not time, decide the budget.
+
+| Program | Main median instructions | Fixed median instructions | Paired change | 95% interval |
+|---|---:|---:|---:|---:|
+| empty | 22,143,449 | 21,865,281 | -1.25461% | -1.25869% to -1.25114% |
+| page | 123,004,526 | 122,924,583 | -0.06491% | -0.06593% to -0.06406% |
+
+**The maximum +0.05% regression requirement passes on both programs.** The former +0.12485% / +0.21413% results are superseded by these final -1.25461% / -0.06491% results, not removed from the historical record.
+
+All checks ran one at a time in the foreground with timeouts and logs in 24 GiB scopes; the test-profile build cap stayed at 4 GiB. No override, Test262 run or process/unit/group signal was used. The requested release rustc command uses the wrapper passthrough inside the outer scope. Some semantic checks ran during other agents' builds; their durations are not quiet-window speed claims.
+
+| Check | Result | Seconds | Load before / after |
+|---|---|---:|---:|
+| release | Pass | 0.32 | 0.60 / 0.60 |
+| presence | 101 pairs; target passes | 28.34 | 0.60 / 1.18 |
+| fixtures | 138/138; 46 each mode | 16.93 | 1.18 / 1.48 |
+| lib | 586 passed, 30 ignored, zero failed | 288.19 | 1.48 / 8.03 |
+| js-regressions | 1,744/1,744; both optimization variants | 690.42 | 8.03 / 17.08 |
+| cli | 27/27 | 59.23 | 17.08 / 15.57 |
+| corpus-2 | 1,744 cases, zero failures; 131,449 entries / 9,234 compiles | 497.28 | 15.57 / 2.25 |
+| corpus-inf | 1,744 cases, zero failures; 26,693,005 entries / zero compiles | 87.27 | 2.25 / 3.58 |
+| example | Pass | 7.83 | 3.58 / 3.26 |
+| wpt | 1,262/55; every directory unchanged | 30.54 | 3.26 / 2.70 |
+| provenance | 62 / 17 / 21 source hashes and patch replay pass | 0.12 | 2.70 / 2.70 |
+| agents | Pass | 0.08 | 2.70 / 2.70 |
+| presence-confirm | 201 pairs; target passes | 45.10 | 2.70 / 2.10 |
+| gate | 54/54 comparisons pass | 233.69 | 2.10 / 2.36 |
+
+WPT's full per-directory summary is identical as JSON data to the previous final run: 1,262 passed / 55 failed, three source-phase setups failed and three DOM files omitted. No assertion counts drop and no failures are converted to skips. The per-directory table and individual failure reasons above remain authoritative.
+
+### Attribution controls and limits
+
+The controls compare main with the **pre-fix** `f497acb4` binary, separately from the acceptance cohort. `void WebAssembly` costs 11,889 additional instructions on main and 14,132 on round 5 by differences of medians: about 2,243 extra for facade touch. A local page copy prefixed with `delete globalThis.WebAssembly` still shows +0.21351% (95% +0.21265% to +0.21446%). Thus the benchmark's feature probe is real, but the new placeholder/descriptor setup does **not** explain most of its former regression. Neither the shared benchmark nor fetched suites were edited.
+
+A separate seven-pair, per-thread load-mark counter probe locates about **279,143 fewer empty instructions in runtime loading**, and **276,703 fewer page instructions there**. Program-image loading falls by 12,880 / 11,118 respectively. Page top-level execution still adds about 185,374 instructions versus main; the smaller whole-process total meets the requested budget. These observer-enabled phase counts are diagnostic and do not replace the independent full-process acceptance counters or exclusively assign the residual to one source function. The fix removes a measured recurring cost in the changed registration path; it does not claim a complete exclusive breakdown of every original extra instruction.
+
+GC diagnostics on both binaries report **zero collections** for empty and page. The preflight itself is therefore absent from the acceptance executions. Their savings come from avoiding eager registration/teardown metadata and the generated native code, not from doing a collection sooner. Native tracing work is paid once when a module actually participates in collection. All diagnostic sources, logs and caches remain under `target/web-assembly-presence-fix/`.
+
+### Every final gate comparison
+
+Unmodified gate, CPU mask `2,3`, 5 score repetitions, 2 instruction repetitions, explicit 15% compilation budget. The gate started at load 2.10 and ended at 2.36. RSS is KiB and compile time is CPU seconds. Process RSS is reported rather than inferred from allocation counts.
+
+| Metric | Main | Fixed | Change | Result |
+|---|---:|---:|---:|---|
+| string-append.scaling | 4.000000 | 3.995687 | -0.1078% | Pass |
+| minimal.compile_seconds | 0.241291 | 0.242517 | +0.5081% | Pass |
+| minimal.compile_instructions | 2,175,349,255 | 2,170,985,061 | -0.2006% | Pass |
+| minimal.wasm_bytes | 1,040,811 | 1,040,811 | +0.0000% | Pass |
+| minimal.compile_page_faults | 21,176 | 20,991 | -0.8736% | Pass |
+| minimal.compile_peak_rss_kib | 115,032 | 115,760 | +0.6329% | Pass |
+| raytrace.instructions | 859,877,773.000000 | 860,167,177.000000 | +0.0337% | Pass |
+| raytrace.score | 6,814.000000 | 6,875.000000 | +0.8952% | Pass |
+| raytrace.compile_seconds | 0.285010 | 0.287606 | +0.9108% | Pass |
+| raytrace.compile_instructions | 2,812,176,579 | 2,809,607,054 | -0.0914% | Pass |
+| raytrace.wasm_bytes | 1,587,074 | 1,587,074 | +0.0000% | Pass |
+| raytrace.compile_page_faults | 19,616 | 19,657 | +0.2090% | Pass |
+| raytrace.compile_peak_rss_kib | 108,412 | 109,072 | +0.6088% | Pass |
+| raytrace.run_peak_rss_kib | 25,084 | 25,572 | +1.9455% | Pass |
+| richards.instructions | 657,439,385.000000 | 657,432,420.500000 | -0.0011% | Pass |
+| richards.score | 3,520.000000 | 3,505.000000 | -0.4261% | Pass |
+| richards.compile_seconds | 0.273498 | 0.271329 | -0.7931% | Pass |
+| richards.compile_instructions | 2,683,947,570 | 2,682,995,217 | -0.0355% | Pass |
+| richards.wasm_bytes | 1,550,870 | 1,550,870 | +0.0000% | Pass |
+| richards.compile_page_faults | 18,605 | 18,655 | +0.2687% | Pass |
+| richards.compile_peak_rss_kib | 105,332 | 105,324 | -0.0076% | Pass |
+| richards.run_peak_rss_kib | 24,584 | 24,584 | +0.0000% | Pass |
+| navier-stokes.instructions | 1,603,133,872.500000 | 1,603,193,796.000000 | +0.0037% | Pass |
+| navier-stokes.score | 7,508.000000 | 7,361.000000 | -1.9579% | Pass |
+| navier-stokes.compile_seconds | 0.272037 | 0.275221 | +1.1704% | Pass |
+| navier-stokes.compile_instructions | 2,711,691,819 | 2,710,641,499 | -0.0387% | Pass |
+| navier-stokes.wasm_bytes | 1,551,518 | 1,551,518 | +0.0000% | Pass |
+| navier-stokes.compile_page_faults | 18,725 | 18,732 | +0.0374% | Pass |
+| navier-stokes.compile_peak_rss_kib | 105,896 | 106,212 | +0.2984% | Pass |
+| navier-stokes.run_peak_rss_kib | 24,584 | 24,584 | +0.0000% | Pass |
+| deltablue.instructions | 840,328,891.500000 | 840,607,933.500000 | +0.0332% | Pass |
+| deltablue.score | 3,385.000000 | 3,408.000000 | +0.6795% | Pass |
+| deltablue.compile_seconds | 0.281445 | 0.280846 | -0.2128% | Pass |
+| deltablue.compile_instructions | 2,765,141,673 | 2,763,887,326 | -0.0454% | Pass |
+| deltablue.wasm_bytes | 1,573,453 | 1,573,453 | +0.0000% | Pass |
+| deltablue.compile_page_faults | 19,466 | 19,526 | +0.3082% | Pass |
+| deltablue.compile_peak_rss_kib | 108,004 | 109,564 | +1.4444% | Pass |
+| deltablue.run_peak_rss_kib | 28,120 | 26,936 | -4.2105% | Pass |
+| splay.instructions | 643,469,649.000000 | 643,471,856.000000 | +0.0003% | Pass |
+| splay.score | 8,108.000000 | 8,059.000000 | -0.6043% | Pass |
+| splay.compile_seconds | 0.263046 | 0.261772 | -0.4843% | Pass |
+| splay.compile_instructions | 2,578,353,754 | 2,576,352,782 | -0.0776% | Pass |
+| splay.wasm_bytes | 1,112,756 | 1,112,756 | +0.0000% | Pass |
+| splay.compile_page_faults | 18,224 | 18,151 | -0.4006% | Pass |
+| splay.compile_peak_rss_kib | 104,584 | 105,248 | +0.6349% | Pass |
+| splay.run_peak_rss_kib | 265,136 | 263,980 | -0.4360% | Pass |
+| crypto.instructions | 772,822,700.000000 | 772,971,484.500000 | +0.0193% | Pass |
+| crypto.score | 3,970.000000 | 3,959.000000 | -0.2771% | Pass |
+| crypto.compile_seconds | 0.315632 | 0.316697 | +0.3374% | Pass |
+| crypto.compile_instructions | 3,128,354,075 | 3,125,232,930 | -0.0998% | Pass |
+| crypto.wasm_bytes | 1,684,980 | 1,684,980 | +0.0000% | Pass |
+| crypto.compile_page_faults | 21,401 | 21,483 | +0.3832% | Pass |
+| crypto.compile_peak_rss_kib | 115,896 | 116,520 | +0.5384% | Pass |
+| crypto.run_peak_rss_kib | 25,204 | 25,364 | +0.6348% | Pass |
+
+**Gate: 54/54 non-failing comparisons, exit 0.** No gate budgets or protected scripts were changed.
+
+The six gate loop instruction changes range from -0.0011% to +0.0337%; Splay is +0.00034%. This is the measured check against moving startup savings into a large recurring collector cost, not a claim of exactly zero extra instructions on every scan. The final source review found no new JS roots, copied payloads or unbounded cache lifetime in this follow-up.

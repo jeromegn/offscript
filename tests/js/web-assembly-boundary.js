@@ -100,13 +100,9 @@ var escapeStart=wasm([
 caught(WebAssembly.RuntimeError,function(){instance(escapeStart,{env:{table:sink}})});
 assert(sink.get(0)(8)===9&&sink.get(0).name==='1','failed start reference remains callable');
 console.log('growth and start traps');
-// The prototype deliberately excludes Wasm GC author modules: raw externrefs
-// would otherwise expose the engine's own structural GC implementation types.
+// Author GC types have an isolated canonical domain and opaque JS wrappers.
 var gcModule=wasm([sec(1,[1,95,1,127,1])]);
-if(typeof JAWSM!=='undefined'){
- assert(!WebAssembly.validate(gcModule),'GC profile is denied');
- caught(WebAssembly.CompileError,function(){new WebAssembly.Module(gcModule)});
-}else assert(WebAssembly.validate(gcModule),'Node supports the unrestricted GC profile');
+assert(WebAssembly.validate(gcModule),'author GC profile');new WebAssembly.Module(gcModule);
 var memory64Module=wasm([sec(5,[1,5,0,1])]),sharedModule=wasm([sec(5,[1,3,1,1])]);
 if(typeof JAWSM!=='undefined'){assert(!WebAssembly.validate(memory64Module)&&!WebAssembly.validate(sharedModule),'memory64/shared profile is denied')}
 else assert(WebAssembly.validate(memory64Module)&&WebAssembly.validate(sharedModule),'Node supports memory64/shared');
@@ -120,12 +116,9 @@ if(typeof JAWSM!=='undefined')assert(!WebAssembly.validate(annotation),'private 
 else assert(WebAssembly.validate(annotation),'ordinary custom section accepted by Node');
 console.log('feature profile');
 
-// Generalized/non-nullable ref signatures are deliberately not exposed yet.
+// Non-nullable externref signatures now have subtype-aware boundary conversion.
 var nonnull=wasm([sec(1,[1,96,1,100,111,0]),sec(3,[1,0]),sec(6,[1,127,1,65,0,11]),sec(7,vec([ex('touch',0,0),ex('value',3,0)])),sec(10,vec([body([65,1,36,0])]))]);
-if(typeof JAWSM!=='undefined'){
- if(WebAssembly.validate(nonnull)){var nr=instance(nonnull);caught(TypeError,function(){nr.touch({})});assert(nr.value.value===0,'unsupported ref rejects before execution')}
- else caught(WebAssembly.CompileError,function(){new WebAssembly.Module(nonnull)});
-}else {var nr=instance(nonnull);nr.touch({});assert(nr.value.value===1,'Node non-null reference');caught(TypeError,function(){nr.touch(null)})}
+var nr=instance(nonnull);nr.touch({});assert(nr.value.value===1,'non-null reference');caught(TypeError,function(){nr.touch(null)});
 // A late bad resource import must charge the store budget before an earlier
 // function import allocates a trampoline. Otherwise repeated failures retain
 // unbounded callbacks. Node has no prototype's conservative attempt quota.

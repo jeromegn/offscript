@@ -62,6 +62,7 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_web_asm_function_cache",
     "$fs_web_asm_object_cache",
     "$fs_web_asm_clone_brand",
+    "$fs_web_asm_gc_handler",
     "$fs_web_fetch_watch_brand",
     "$fs_web_fetch_watch_map",
     "$fs_web_fetch_watch_serial",
@@ -1503,16 +1504,18 @@ mod tests {
             f.script("var bytes=new Uint8Array([0,97,115,109,1,0,0,0]);globalThis.rootWasm=WebAssembly;globalThis.childWasm=other.WebAssembly;globalThis.policyTimers=[];globalThis.policyScheduler=function(cb){policyTimers.push(cb);return function(){}};function policyTick(){var n=policyTimers.length;for(var i=0;i<n;i++)policyTimers.shift()();__fsDrain()}void setTimeout;JAWSM.setAbortTimeout(policyScheduler);");
             // These pristine intrinsic functions inherit their own realm's
             // Function.prototype. Use that public, independent realm oracle.
-            f.script("function wasmExpected(f,id){var p=Object.getPrototypeOf(f);check(p===Function.prototype||p===other.Function.prototype,'Wasm function realm prototype');return p===(id===111?Function.prototype:other.Function.prototype)?'CompileError':'object'}");
+            f.script("function wasmExpected(f,id){var p=Object.getPrototypeOf(f);if(p!==Function.prototype&&p!==other.Function.prototype)p=Object.getPrototypeOf(p);check(p===Function.prototype||p===other.Function.prototype,'Wasm function realm prototype');return p===(id===111?Function.prototype:other.Function.prototype)?'CompileError':'object'}");
             let denied=Arc::new(AtomicU64::new(0));
             let seen=Arc::new(Mutex::new(Vec::new()));
             let (deny,log)=(denied.clone(),seen.clone());
             f.store.data_mut().compilation_policy=Some(Box::new(move |id,kind| {
                 log.lock().unwrap().push((id,kind));id!=deny.load(Ordering::Relaxed)
             }));
-            f.script("check(Object.getPrototypeOf(rootWasm.Module)===Function.prototype,'root Wasm intrinsic realm');check(Object.getPrototypeOf(childWasm.Module)===other.Function.prototype,'child Wasm intrinsic realm');new rootWasm.Module(bytes);new childWasm.Module(bytes);");
+            f.script("check(Object.getPrototypeOf(Object.getPrototypeOf(rootWasm.Module))===Function.prototype,'root Wasm intrinsic realm');check(Object.getPrototypeOf(Object.getPrototypeOf(childWasm.Module))===other.Function.prototype,'child Wasm intrinsic realm');new rootWasm.Module(bytes);new childWasm.Module(bytes);");
             for id in [111,222] {
                 denied.store(id,Ordering::Relaxed);
+                f.script(&format!("globalThis.__wasmDeniedId={id};"));
+                f.script(include_str!("../tests/js/web-assembly-realm-policy.js"));
                 f.script(&format!("var wasmRootExpected=wasmExpected(rootWasm.Module,{id}),wasmChildExpected=wasmExpected(childWasm.Module,{id});check(result(function(){{return typeof new rootWasm.Module(bytes)}})===wasmRootExpected,'root wasm callee policy');check(result(function(){{return typeof new childWasm.Module(bytes)}})===wasmChildExpected,'child wasm callee policy');var rootAsyncWasm='',childAsyncWasm='';rootWasm.compile(bytes).then(function(){{rootAsyncWasm='object'}},function(e){{rootAsyncWasm=e.name}});childWasm.compile(bytes).then(function(){{childAsyncWasm='object'}},function(e){{childAsyncWasm=e.name}});__fsDrain();"));
                 for _ in 0..20 {f.script("policyTick();");}
                 f.script(&format!("check(rootAsyncWasm===wasmExpected(rootWasm.compile,{id}) && childAsyncWasm===wasmExpected(childWasm.compile,{id}),'async wasm callee policy');"));
