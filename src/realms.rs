@@ -1025,6 +1025,93 @@ mod tests {
     }
 
     #[test]
+    fn realm_tierup_sequential_captures() {
+        fn lazy(f: &mut PolicyFixture, text: &str) {
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(32), batch_bytes: 1, ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, text, 0, &policy).unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, text));
+            crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+        }
+        fn source(prefix: &str) -> String {
+            let vars = (0..240).map(|i| format!("{prefix}v{i}={i}")).collect::<Vec<_>>().join(",");
+            let mut s = format!("(function(){{var {vars};");
+            for i in 0..400 {
+                let sum = (0..154).map(|j| format!("{prefix}v{}", (i + j) % 240)).collect::<Vec<_>>().join("+");
+                s.push_str(&format!("function {prefix}f{i}(){{return {sum}}}"));
+            }
+            s.push_str("globalThis.captureFunctions=[");
+            s.push_str(&(0..10).map(|i|format!("{prefix}f{i}")).collect::<Vec<_>>().join(","));
+            s.push_str("];})();");
+            s
+        }
+        // Same-realm sequential scripts are sufficient; the Browser report
+        // used separate realms. Also catch a silent wrong-global read when
+        // the missing capture's spelling exists on the second realm's global.
+        for (second_realm, shadow_global) in [(false, false), (true, false), (true, true)] {
+            let mut f = PolicyFixture::new();
+            crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
+            lazy(&mut f, &source("first"));
+            lazy(&mut f, "globalThis.firstCapture=captureFunctions[0];for(var n=0;n<40;n++)firstCapture();");
+            assert_eq!(crate::dynamic::take_tier_up_totals(&mut f.store).installations, 1);
+            let previous = second_realm.then(|| {
+                let child = f.child();
+                let probe = f.get(child, "Object");
+                let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+                f.call("func/bp_install", &[]);
+                f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+                previous
+            });
+            lazy(&mut f, &source("second"));
+            if shadow_global { lazy(&mut f, "globalThis.secondv2=900000;"); }
+            for group in ["[0]", "[1,2,3]", "[4,5,6,7,8]"] {
+                lazy(&mut f, &format!("var group={group};for(var n=0;n<40;n++)for(var k=0;k<group.length;k++){{var id=group[k];var value=captureFunctions[id]();if(value!==11781+154*id)throw new Error('capture '+id+': '+value);}}"));
+                // Verify each installed group before warming the next one.
+                lazy(&mut f, "for(var k=0;k<group.length;k++){var id=group[k];var value=captureFunctions[id]();if(value!==11781+154*id)throw new Error('native capture '+id+': '+value);}");
+            }
+            assert_eq!(crate::dynamic::take_tier_up_totals(&mut f.store).installations, 3);
+            if let Some(previous) = previous { f.call("func/fs_realm_restore", &[previous]); }
+            lazy(&mut f, "if(firstCapture()!==11781)throw new Error('first script capture changed');");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires captured React bundle via FERROSCRIPT_CAPTURE_PROBE_SOURCE"]
+    fn realm_tierup_react_receipt_probe() {
+        fn lazy(f: &mut PolicyFixture, text: &str) {
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(32), batch_bytes: 1, ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, text, 0, &policy).unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, text));
+            crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+        }
+        let mut f = PolicyFixture::new();
+        crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
+        lazy(&mut f, "function firstCapture(x){return x+1}for(var i=0;i<40;i++)firstCapture(i);");
+        let child=f.child();let probe=f.get(child,"Object");
+        let previous=f.call("func/fs_realm_enter_probe",&[probe])[0];
+        f.call("func/bp_install",&[]);
+        f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+        let source=std::fs::read_to_string(std::env::var("FERROSCRIPT_CAPTURE_PROBE_SOURCE").unwrap()).unwrap();
+        use sha2::Digest;
+        assert_eq!(format!("{:x}", sha2::Sha256::digest(source.as_bytes())),
+            "80c43f227da4583ffe8ebf73dfb29ae9dd9fa4a3717749b11ae18d5e89b5cb32");
+        // Keep the real reconciler and dependency bodies, but replace the
+        // TodoMVC/DOM startup with initialization of the ReactDOM module.
+        // The five functions retain their original source offsets and ids.
+        let source=source.replacen("t.render=function(e,t,n){",
+            "globalThis.reactCaptureProbe=[Oa,ii,Nu,Lu,Ki];t.render=function(e,t,n){",1);
+        let end=source.find(",(()=>{\"use strict\";var e,t=l(294),n=l.t(t,2),r=l(935);").unwrap();
+        let source=format!("{};l(448);}})();",&source[..end]);
+        lazy(&mut f,&source);
+        lazy(&mut f,"for(var i=0;i<40;i++)for(var j=0;j<5;j++)try{reactCaptureProbe[j]()}catch(e){}");
+        lazy(&mut f,"var sameProps={};var current={memoizedProps:sameProps,dependencies:null};var next={pendingProps:sameProps,tag:99,lanes:0,childLanes:0};if(reactCaptureProbe[4](current,next,0)!==null)throw new Error('React Ki result');");
+        f.call("func/fs_realm_restore",&[previous]);
+    }
+
+    #[test]
     #[ignore = "perf stat instruction probe; REALM_POLICY_BENCH_N controls the loop"]
     fn realm_policy_switch_instruction_probe() {
         let mut f = PolicyFixture::new();

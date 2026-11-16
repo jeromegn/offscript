@@ -255,7 +255,15 @@ pub(crate) fn translate(
                     .map(|capture| catalog.name(capture.name))
                     .filter(|name| {
                         let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-                        translator.module.data_offset_of(&units).is_none_or(|key| outer.unresolved.contains(&(key as i32)))
+                        // Only immutable canonical layers identify names in the
+                        // interpreter's scopes. A preceding body in this batch
+                        // may have allocated a new copy of an unspelled name;
+                        // that unit-local offset is not evidence it is global.
+                        let key = translator.module.shared_data_offsets.iter()
+                            .find_map(|layer| layer.get(units.as_slice())).copied()
+                            .or_else(|| translator.module.shared_data_lookups.iter()
+                                .find_map(|layer| layer.offset(&units)));
+                        key.is_none_or(|key| outer.unresolved.contains(&(key as i32)))
                     })
                     .collect(),
                 _ => Vec::new(),
