@@ -451,7 +451,7 @@ pub(crate) fn expression(e: &Expression<'_>) -> bool {
         // Wide calls stream directly into one JSArgs; ordinary calls retain
         // their compact scalar and fixed-array paths.
         Expression::ImportMeta(_) => true,
-        Expression::ImportExpression(e) => e.phase.is_none() && expression(&e.source) && e.options.as_ref().is_none_or(expression),
+        Expression::ImportExpression(e) => e.phase != Some(ImportPhase::Defer) && expression(&e.source) && e.options.as_ref().is_none_or(expression),
         Expression::NewExpression(e) => {
             expression(&e.callee)
                 && e.arguments.iter().all(argument)
@@ -826,6 +826,12 @@ impl WasmTranslator {
     /// below the global environment): other references read the global
     /// environment directly, as a classic script's do.
     pub fn translate_oxc_module(&mut self, f: &Function<'_, '_>, metadata: Metadata, info: &str, non_global: Option<Vec<&str>>) {
+        self.translate_oxc_module_sources(f, metadata, info, non_global, None);
+    }
+
+    /// Source metadata is installed by the source-bearing unit itself; an
+    /// ordinary module keeps its existing registration entry and data format.
+    pub fn translate_oxc_module_sources(&mut self, f: &Function<'_, '_>, metadata: Metadata, info: &str, non_global: Option<Vec<&str>>, sources: Option<&str>) {
         let previous = std::mem::replace(&mut self.module_code, true);
         self.module_wrapper = true;
         let name = self.translate_oxc_body(f, Environment {
@@ -847,6 +853,17 @@ impl WasmTranslator {
             W::i32_const(1), W::call("$fs_function_with_strict"), W::i32_const(0), W::call("$fs_function_with_length"),
             W::call(if f.suspension == 3 { "$fs_async_generator_function" } else { "$fs_generator_function" })]);
         self.oxc_fixed_call(&mut code, 2);
+        if let Some(sources) = sources {
+            let record = self.current_function().add_local("$module_record", WasmType::Anyref);
+            code.push(W::local_set(&record));
+            let key = self.oxc_key("module_native");
+            code.extend([W::local_get(&receiver), self.module.data_address(key), W::call("$fs_get_call_property"), W::local_get(&receiver),
+                W::f64_const(6.0), W::call("$new_number"), W::local_get(&record)]);
+            let units: Vec<u16> = sources.encode_utf16().collect();
+            let (offset, length) = self.insert_data(&units);
+            code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$new_static_string")]);
+            self.oxc_fixed_call(&mut code, 3);
+        }
         code.push(self.completion_target().map_or(W::Drop, W::global_set));
         code.extend([W::ref_null_any(), W::local_set(receiver)]);
         self.current_function().add_instructions(code);
@@ -5084,6 +5101,16 @@ impl WasmTranslator {
             code.extend(self.oxc_expression(expression));
             code.push(W::local_set(&value));
             arguments.push(value);
+        }
+        if e.phase == Some(ImportPhase::Source) {
+            if e.options.is_none() {
+                let options = self.current_function().add_local("$import_options", WasmType::Anyref);
+                code.extend([W::ref_null_any(), W::local_set(&options)]);
+                arguments.push(options);
+            }
+            let phase = self.current_function().add_local("$import_phase", WasmType::Anyref);
+            code.extend([W::f64_const(16.0), W::call("$new_number"), W::local_set(&phase)]);
+            arguments.push(phase);
         }
         code.extend([W::local_get(&callee), W::ref_null_any(), W::local_set(callee),
             W::local_get(&receiver), W::ref_null_any(), W::local_set(receiver)]);

@@ -392,11 +392,16 @@ pub trait Host: 'static {
     /// imports against, and `source` its text, which the runtime compiles
     /// (for `ModuleKind::Json` it checks the text is JSON and makes a module
     /// whose default export is the parsed value; for `Text`, the string).
+    /// `Wasm` declares `application/wasm` and carries immutable binary bytes;
+    /// it is accepted only for ordinary (JavaScript-or-Wasm) imports. The host
+    /// checks its loading policy, including CSP `script-src`, for `realm`
+    /// before answering. Imports do not use the byte-compilation unsafe-eval
+    /// hook (`allow_web_assembly`); see docs/wasm-esm.md.
     /// `Failed` rejects the import with a TypeError carrying the message.
     /// The runtime asks only when `allow_dynamic(realm, DynamicKind::ModuleLoad)`.
     /// By default no module can be loaded; the CLI's host reads files
     /// (docs/module-embedding.md).
-    fn load_module(&mut self, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {
+    fn load_module(&mut self, _realm: RealmId, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {
         ModuleAnswer::Failed("this host loads no modules".into())
     }
     /// A host may isolate native code generation in a killable, bounded
@@ -413,6 +418,7 @@ pub trait Host: 'static {
 /// The kind of module an import asks for, from its import attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleKind {
+    /// An ordinary import: JavaScript or WebAssembly, as declared by the host.
     JavaScript,
     /// `with { type: "json" }`
     Json,
@@ -423,6 +429,9 @@ pub enum ModuleKind {
 /// A host's answer to [`Host::load_module`].
 #[derive(Clone, Debug)]
 pub enum ModuleAnswer {
+    /// The host declares the response's media type to be `application/wasm`.
+    /// Neither the specifier nor the final URL selects the module's format.
+    Wasm { key: String, url: String, bytes: std::sync::Arc<[u8]> },
     Ready { key: String, url: String, source: String },
     Failed(String),
 }

@@ -51,8 +51,8 @@ def run(item):
   for url in ['/interfaces/wasm-js-api.idl','/wasm/incrementer.wasm']:
    data=(checkout/url.lstrip('/')).read_bytes();routes[url]='data:application/octet-stream;base64,'+base64.b64encode(data).decode()
   resources.insert(0,'var GLOBAL={isWindow:()=>false,isWorker:()=>true,isShadowRealm:()=>false};const __wptNativeFetch=fetch;const __wptRoutes='+json.dumps(routes)+';globalThis.fetch=function(url){return __wptNativeFetch(__wptRoutes[url]||url)};')
- # The current JS module loader has no Wasm binary/source-phase module records.
- # Rewriting these imports to instantiate() would conceal the behavior tested.
+ # ESM exercises the actual host-declared binary loader. Rewriting imports
+ # to instantiate() would conceal the behavior tested.
  if group=='esm-integration' and not a.include_esm:row['unsupported_harness']='Wasm ESM/source-phase module records; use --include-esm to run the actual loader';return row
  if group=='esm-integration':
   # Move only the test driver's base URL to its original location. Imported
@@ -83,7 +83,6 @@ def run(item):
  row['registered']=len(re.findall(r'^REGISTER ',output,re.M));row['pending']=row['registered']-row['passed']-row['failed']
  row['setup_or_engine_failure']='HARNESS_REGISTERED' not in output
  if row['setup_or_engine_failure'] and (group in ['gc','js-string'] or group=='esm-integration' and 'import.source' in source):row['feature_dependent_setup']=group
- if group=='esm-integration':row['unimplemented_feature']='Wasm ESM/source-phase module records'
  return row
 rows=[]
 with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:

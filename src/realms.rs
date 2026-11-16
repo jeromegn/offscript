@@ -1614,7 +1614,7 @@ mod tests {
         let mut f=PolicyFixture::new();
         f.script(POLICY_PROBES);
         let source="function moduleTag(s){return s}globalThis.moduleTemplateSite=function(){return moduleTag`module`};globalThis.moduleTemplate=moduleTemplateSite();export const n=0;";
-        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_|crate::embedding::ModuleAnswer::Ready {
+        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_,_|crate::embedding::ModuleAnswer::Ready {
             key:"realm-template-module".into(),url:"https://example.test/template.js".into(),source:source.into(),
         }));
         assert!(matches!(crate::embedding::import_module(&mut f.store,f.runtime,"template").unwrap(),crate::embedding::ModuleEntry::Evaluated));
@@ -1966,7 +1966,7 @@ mod tests {
         // Host policy keys may repeat. Module maps use internal realm tags.
         let count=Arc::new(AtomicUsize::new(0));
         let loads=count.clone();
-        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_| {
+        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_,_| {
             let n=loads.fetch_add(1,Ordering::Relaxed)+1;
             crate::embedding::ModuleAnswer::Ready {key:"shared-policy-key".into(),url:format!("https://example.test/{n}"),
                 source:"globalThis.moduleResult=globalThis.moduleValue; export const n=0;".into()}
@@ -1989,6 +1989,84 @@ mod tests {
         f.store.data_mut().allow_module_load=Some(false);
         assert!(matches!(crate::embedding::import_module(&mut f.store,f.runtime,"refused").unwrap(),crate::embedding::ModuleEntry::Threw(_)));
         assert_eq!(count.load(Ordering::Relaxed),2);
+    }
+
+    #[test]
+    fn wasm_esm_browser_realms_cache_policy_and_callee_identity() {
+        use crate::embedding::{ModuleAnswer,ModuleEntry};
+        use std::sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}};
+        let mut f=PolicyFixture::new();
+        crate::embedding::set_realm_id(&mut f.store,f.runtime,11).unwrap();
+        f.script(POLICY_PROBES);
+        f.gate(false);
+        let denied=Arc::new(AtomicBool::new(false));let block=denied.clone();
+        let loads=Arc::new(Mutex::new(Vec::new()));let seen=loads.clone();
+        f.store.data_mut().module_loader=Some(Box::new(move |realm,_,specifier,_| {
+            seen.lock().unwrap().push(realm);
+            if realm==22 && block.load(Ordering::Relaxed) {return ModuleAnswer::Failed("document policy denied module".into())}
+            if specifier=="entry" {
+                ModuleAnswer::Ready{key:"same-entry-key".into(),url:format!("https://example.test/{realm}/entry"),source:
+                    "import source m from './bytes';import * as ns from './bytes';globalThis.esmSource=m;globalThis.esmNamespace=ns;globalThis.esmValue=ns.answer();globalThis.esmRead=function(){return import.source('./bytes')};".into()}
+            }else{
+                ModuleAnswer::Wasm{key:"same-blob-key".into(),url:format!("https://example.test/{realm}/bytes"),
+                    bytes:wat::parse_str(format!("(module(func(export \"answer\")(result i32)i32.const {realm}))")).unwrap().into()}
+            }
+        }));
+        let hooks=Arc::new(Mutex::new(Vec::new()));let seen=hooks.clone();
+        f.store.data_mut().compilation_policy=Some(Box::new(move |realm,kind|{seen.lock().unwrap().push((realm,kind));kind.is_some()}));
+        assert_eq!(crate::embedding::import_module(&mut f.store,f.runtime,"entry").unwrap(),ModuleEntry::Evaluated);
+        let child=f.prepared_child(22);let previous=f.enter(child);
+        assert_eq!(crate::embedding::import_module(&mut f.store,f.runtime,"entry").unwrap(),ModuleEntry::Evaluated);
+        f.call("func/fs_realm_restore",&[previous]);f.expose("other",child);
+        f.script(r#"
+          check(esmValue===11&&other.esmValue===22,'bytes digest, not host key or length');
+          check(esmSource!==other.esmSource&&esmNamespace!==other.esmNamespace,'realm records and namespaces');
+          check(Object.getPrototypeOf(esmSource)===WebAssembly.Module.prototype,'parent source prototype');
+          check(Object.getPrototypeOf(other.esmSource)===other.WebAssembly.Module.prototype,'child source prototype');
+          const a=WebAssembly.namespaceInstance(esmNamespace),b=WebAssembly.namespaceInstance(other.esmNamespace);
+          check(a!==b&&Object.getPrototypeOf(b)===other.WebAssembly.Instance.prototype,'realm instances');
+          other.esmRead().then(function(m){check(m===other.esmSource,'foreign callee source identity');globalThis.sourceReturned=true});
+          __fsDrain();check(sourceReturned,'cross-realm source job');
+        "#);
+        assert!(hooks.lock().unwrap().iter().all(|(_,kind)|kind.is_some()),"ESM must not call unsafe-eval's Wasm hook");
+        denied.store(true,Ordering::Relaxed);
+        f.script("other.esmRead().catch(function(e){check(e instanceof other.TypeError,'callee realm load error');globalThis.cacheDenied=true});__fsDrain();check(cacheDenied,'host policy rechecked on cache hit');");
+        assert_eq!(loads.lock().unwrap().last(),Some(&22));
+        f.script("try{new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]));throw new Error('allowed byte compilation')}catch(e){check(e instanceof WebAssembly.CompileError,'byte hook remains denied')}");
+        assert_eq!(hooks.lock().unwrap().iter().filter(|(_,kind)|kind.is_none()).copied().collect::<Vec<_>>(),vec![(11,None)]);
+    }
+
+    #[test]
+    fn wasm_esm_browser_source_records_do_not_retain_dead_realms() {
+        use wasmtime::{RootScope,Val};
+        let mut f=PolicyFixture::new();let runtime=f.runtime;
+        f.script(POLICY_PROBES);
+        let bytes:std::sync::Arc<[u8]>=wat::parse_str("(module)").unwrap().into();
+        f.store.data_mut().module_loader=Some(Box::new(move |_,_,specifier,_| {
+            if specifier=="entry" {crate::embedding::ModuleAnswer::Ready{key:"source-entry".into(),url:String::new(),source:"import source m from './bytes';export {m};".into()}}
+            else{crate::embedding::ModuleAnswer::Wasm{key:"source-bytes".into(),url:String::new(),bytes:bytes.clone()}}
+        }));
+        let key=f.text("Object");
+        let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+        let realm_type=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        for _ in 0..3 {
+            {
+                let mut scope=RootScope::new(&mut f.store);
+                let child=crate::embedding::create_realm(&mut scope,runtime,22).unwrap();
+                let mut object=[Val::null_any_ref()];
+                runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
+                let mut previous=[Val::null_any_ref()];
+                runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                // Keep this oracle about module/code-cache ownership;
+                // property-site collection has separate realm regressions.
+                assert_eq!(crate::embedding::import_module(&mut scope,runtime,"entry").unwrap(),crate::embedding::ModuleEntry::Evaluated);
+                runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            }
+            f.store.gc(None).unwrap();
+            let rows=f.store.gc_heap_object_statistics().unwrap();
+            assert_eq!(rows.iter().find(|r|r.0==realm_type).map_or(0,|r|r.1),1,"only the parent Realm survives");
+            assert_eq!(crate::web_assembly::esm_statistics(&f.store.data().embedded).unwrap().2,0,"weak compiled-code cache has no live source Module");
+        }
     }
 
     #[test]

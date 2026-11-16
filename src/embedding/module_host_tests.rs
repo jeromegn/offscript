@@ -30,7 +30,7 @@ impl Page {
         let (mut store, runtime, result) = testing::start(options, &unit, true);
         assert_eq!(result.unwrap(), 0);
         store.data_mut().module_cache = Some(cache);
-        store.data_mut().module_loader = Some(Box::new(move |referrer: &str, specifier: &str, kind: ModuleKind| {
+        store.data_mut().module_loader = Some(Box::new(move |_, referrer: &str, specifier: &str, kind: ModuleKind| {
             let url = resolve(referrer, specifier);
             match sources.get(&url) {
                 // A JSON module is keyed apart from a script at its URL.
@@ -52,9 +52,17 @@ impl Page {
     /// A later classic script, with its microtask checkpoint.
     fn script(&mut self, source: &str) {
         let source = format!("{source}\n__fsDrain();");
-        let unit = super::compile_script_unit(&mut self.store, &source).unwrap();
-        let module = Module::new(testing::engine(), &unit.wasm).unwrap();
-        let entry = super::link_script_unit(&mut self.store, &unit, &module).unwrap();
+        let entry = if let Ok(threshold) = std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+            let threshold = if threshold == "inf" { u32::MAX } else { threshold.parse().unwrap() };
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut self.store, &source, 0, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            crate::dynamic::link_lazy_script_unit(&mut self.store, &unit, &module).unwrap()
+        } else {
+            let unit = super::compile_script_unit(&mut self.store, &source).unwrap();
+            let module = Module::new(testing::engine(), &unit.wasm).unwrap();
+            super::link_script_unit(&mut self.store, &unit, &module).unwrap()
+        };
         entry.call(&mut self.store, &[], &mut [Val::AnyRef(None)]).unwrap();
     }
 
@@ -212,4 +220,257 @@ fn legacy_adapter_modules_keep_working() {
         assert!(output.contains("legacy dep:https://example.test/app/dep.js?response lazy https://example.test/app/entry.js?response\n"), "cache {cache}: {output}");
         assert!(output.contains("state 1\n"), "cache {cache}: {output}");
     }
+}
+
+
+#[test]
+fn wasm_esm_source_phase_uses_binary_answers_and_the_real_module_map() {
+    let mut page = Page::new("__es.module_set_referrer('');", HashMap::new(), true);
+    let bytes: std::sync::Arc<[u8]> = wat::parse_str(r#"(module
+        (import "./not-loaded.js" "f" (func))
+        (func (export "answer") (result i32) i32.const 42))"#).unwrap().into();
+    let loads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = loads.clone();
+    page.store.data_mut().module_loader = Some(Box::new(move |_, referrer, specifier, _| {
+        let url = resolve(referrer, specifier);
+        seen.lock().unwrap().push(url.clone());
+        if url.ends_with("/binary.js") {
+            ModuleAnswer::Wasm { key: url.clone(), url, bytes: bytes.clone() }
+        } else if url.ends_with("/entry.js") {
+            ModuleAnswer::Ready { key: url.clone(), url, source:
+                "import source first from './binary.js'; import source second from './binary.js'; export {first}; globalThis.savedSource=first; console.log('static',first===second,first instanceof WebAssembly.Module);".into() }
+        } else if url.ends_with("/text.wasm") {
+            ModuleAnswer::Ready { key: url.clone(), url, source:"export const value=43;".into() }
+        } else { ModuleAnswer::Failed("unexpected dependency".into()) }
+    }));
+    assert_eq!(page.import(&format!("{BASE}entry.js")), ModuleEntry::Evaluated);
+    assert!(!loads.lock().unwrap().iter().any(|url| url.ends_with("/not-loaded.js")));
+    page.script(&format!(r#"
+        import.source('{BASE}binary.js').then(function(m){{
+          console.log('dynamic',m===savedSource,WebAssembly.Module.exports(m)[0].name);
+          console.log('instance',new WebAssembly.Instance(m,{{'./not-loaded.js':{{f:function(){{}}}}}}).exports.answer());
+        }});
+        import('{BASE}entry.js').then(function(n){{console.log('reexport',n.first===savedSource)}});
+        import('{BASE}text.wasm').then(function(n){{console.log('text',n.value)}});
+        import.source('{BASE}text.wasm').catch(function(e){{console.log('js-source',e instanceof SyntaxError)}});
+        import('{BASE}binary.js').catch(function(e){{console.log('evaluation',e instanceof TypeError)}});
+    "#));
+    let out = page.output();
+    for expected in ["static true true", "dynamic true answer", "instance 42", "reexport true", "text 43", "js-source true", "evaluation true"] {
+        assert!(out.contains(expected), "missing {expected}: {out}");
+    }
+    assert_eq!(loads.lock().unwrap().iter().filter(|url| url.ends_with("/not-loaded.js")).count(), 1);
+}
+
+
+fn wasm_esm_page(js: &[(&str, &str)], wasm: &[(&str, &str)]) -> Page {
+    let mut answers = HashMap::new();
+    for &(name, source) in js {
+        let url = format!("{BASE}{name}");
+        answers.insert(url.clone(), ModuleAnswer::Ready { key: url.clone(), url, source: source.into() });
+    }
+    for &(name, source) in wasm {
+        let url = format!("{BASE}{name}");
+        answers.insert(url.clone(), ModuleAnswer::Wasm { key: url.clone(), url, bytes: wat::parse_str(source).unwrap().into() });
+    }
+    let mut page = Page::new("__es.module_set_referrer('');", HashMap::new(), true);
+    assert!(page.store.data().embedded.web_assembly().is_none(), "no Wasm state before first use");
+    page.store.data_mut().module_loader = Some(Box::new(move |_, referrer, specifier, _| {
+        let url = resolve(referrer, specifier);
+        answers.get(&url).cloned().unwrap_or_else(|| ModuleAnswer::Failed(format!("Missing {url}")))
+    }));
+    page
+}
+
+#[test]
+fn wasm_esm_graph_cycles_live_bindings_and_namespace_identity() {
+    let mut page = wasm_esm_page(&[
+        ("host.js", "import {value} from './main.wasm'; export function host(){return 3} globalThis.observedCycle=function(){return value};"),
+        ("entry.js", "import * as ns from './main.wasm'; import {value,set,sum} from './main.wasm'; import source source from './main.wasm'; export {value,set,sum,ns,source};"),
+    ], &[
+        ("dep.wasm", "(module (global (export \"g\") (mut i32) (i32.const 100)))"),
+        ("main.wasm", r#"(module
+          (import "./host.js" "host" (func $host (result i32)))
+          (import "./dep.wasm" "g" (global $g (mut i32)))
+          (global $local (mut i32) (i32.const 7))
+          (global $v v128 (v128.const i32x4 1 2 3 4))
+          (export "value" (global $local)) (export "opaque" (global $v))
+          (func (export "set") (param i32) local.get 0 global.set $local)
+          (func (export "sum") (result i32) call $host global.get $g i32.add global.get $local i32.add))"#),
+    ]);
+    assert_eq!(page.import(&format!("{BASE}entry.js")), ModuleEntry::Evaluated);
+    page.script(&format!(r#"
+      import('{BASE}entry.js').then(async function(n){{
+        console.log('initial',n.value,n.ns.value,observedCycle(),n.sum());
+        n.set(19); console.log('live',n.value,n.ns.value,observedCycle(),n.sum());
+        const again=await import('{BASE}main.wasm');
+        const instance=WebAssembly.namespaceInstance(again);
+        console.log('identity',again===n.ns,instance===WebAssembly.namespaceInstance(n.ns),instance instanceof WebAssembly.Instance);
+        instance.exports.set(25); console.log('instance',n.value,n.ns.value);
+        const source=await import.source('{BASE}main.wasm'); console.log('source',source===n.source);
+        try{{console.log(again.opaque)}}catch(e){{console.log('tdz',e instanceof ReferenceError)}}
+        console.log('native',Function.prototype.toString.call(WebAssembly.namespaceInstance));
+      }}).catch(function(e){{console.log('unexpected',e.name,e.message)}});
+    "#));
+    let out = page.output();
+    for expected in ["initial 7 7 7 110", "live 19 19 19 122", "identity true true true", "instance 25 25", "source true", "tdz true", "[native code]"] {
+        assert!(out.contains(expected), "missing {expected}: {out}");
+    }
+}
+
+#[test]
+fn wasm_esm_wasm_cycles_and_js_tdz_fail_at_evaluation() {
+    let mut page = wasm_esm_page(&[
+        ("tdz.js", "import './tdz.wasm'; export const uninitialized=9;"),
+    ], &[
+        ("a.wasm", r#"(module (import "./b.wasm" "f" (func)) (func (export "f")))"#),
+        ("b.wasm", r#"(module (import "./a.wasm" "f" (func)) (func (export "f")))"#),
+        ("tdz.wasm", r#"(module (import "./tdz.js" "uninitialized" (global i32)))"#),
+    ]);
+    page.script(&format!(r#"
+      import('{BASE}a.wasm').catch(async function(e){{
+        console.log('wasm-cycle',e instanceof WebAssembly.LinkError);
+        console.log('source-after-error',(await import.source('{BASE}a.wasm')) instanceof WebAssembly.Module);
+      }});
+      import('{BASE}tdz.js').catch(function(e){{console.log('js-tdz',e instanceof ReferenceError)}});
+    "#));
+    let out=page.output();
+    for expected in ["wasm-cycle true", "source-after-error true", "js-tdz true"] { assert!(out.contains(expected), "{out}"); }
+}
+
+#[test]
+fn wasm_esm_policy_cache_hits_attributes_and_intrinsic_constructors() {
+    let mut page=wasm_esm_page(&[], &[("module", "(module)")]);
+    let checks=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen=checks.clone();
+    page.store.data_mut().compilation_policy=Some(Box::new(move |realm,kind| {
+        seen.lock().unwrap().push((realm,kind)); kind.is_some()
+    }));
+    page.script(&format!(r#"
+      const NativeModule=WebAssembly.Module;
+      globalThis.WebAssembly={{Module:function(){{throw new Error('poisoned constructor')}}}};
+      import.source('{BASE}module').then(async function(first){{
+        console.log('intrinsic',first instanceof NativeModule);
+        console.log('cached',first===await import.source('{BASE}module'));
+        try{{await import.source('{BASE}module',{{with:{{type:'json'}}}})}}catch(e){{console.log('attribute',e instanceof TypeError)}}
+        console.log('not-poisoned',first===await import.source('{BASE}module'));
+      }}).catch(function(e){{console.log('unexpected',e.name,e.message)}});
+    "#));
+    let out=page.output();
+    for expected in ["intrinsic true", "cached true", "attribute true", "not-poisoned true"] { assert!(out.contains(expected), "{out}"); }
+    assert!(checks.lock().unwrap().iter().all(|(_,kind)|kind.is_some()), "ESM must not call the byte-compilation hook");
+    page.store.data_mut().allow_module_load=Some(false);
+    page.script(&format!("import.source('{BASE}module').catch(function(e){{console.log('denied-cache',e.name)}});"));
+    assert!(page.output().contains("denied-cache"), "{}",page.output());
+}
+
+#[test]
+fn wasm_esm_record_quota_and_compiled_code_cache_are_bounded() {
+    let mut page=Page::new("__es.module_set_referrer('');",HashMap::new(),true);
+    let bytes:std::sync::Arc<[u8]>=wat::parse_str("(module)").unwrap().into();
+    page.store.data_mut().module_loader=Some(Box::new(move |_,_,specifier,_| ModuleAnswer::Wasm{
+        key:specifier.into(),url:specifier.into(),bytes:bytes.clone(),
+    }));
+    page.script(r#"
+      const requests=[];
+      for(let i=0;i<260;i++)requests.push(import.source('source-'+i));
+      Promise.allSettled(requests).then(function(results){
+        let accepted=0,rejected=0;for(const result of results){if(result.status==='fulfilled')accepted++;else if(result.reason instanceof WebAssembly.CompileError)rejected++}
+        console.log('quota',accepted,rejected,Object.keys(__es.module_map).length);
+      });
+    "#);
+    assert!(page.output().contains("quota 256 4 256"),"{}",page.output());
+    let (records,keys,live,bytes)=crate::web_assembly::esm_statistics(&page.store.data().embedded).unwrap();
+    assert_eq!((records,keys,live),(256,1,1));
+    assert!(bytes<64*1024*1024);
+}
+
+
+#[test]
+fn wasm_esm_parse_errors_are_cached_without_evaluating_dependencies() {
+    let mut page=wasm_esm_page(&[("root", "import './good'; import './bad';"), ("host", "export function run(){globalThis.started=true}")], &[
+        ("good",r#"(module (import "./host" "run" (func $run)) (start $run))"#),
+        ("reserved",r#"(module (import "wasm-js:forbidden" "f" (func)))"#),
+    ]);
+    let original=page.store.data_mut().module_loader.take().unwrap();
+    let mut original=original;
+    page.store.data_mut().module_loader=Some(Box::new(move |realm,referrer,specifier,kind|{
+        if specifier.ends_with("bad") {ModuleAnswer::Wasm{key:format!("{BASE}bad"),url:String::new(),bytes:vec![0,97,115,109,1].into()}}
+        else{original(realm,referrer,specifier,kind)}
+    }));
+    page.script(&format!(r#"
+      import.source('{BASE}bad').catch(async function(first){{
+        console.log('decode',first instanceof WebAssembly.CompileError);
+        try{{await import.source('{BASE}bad')}}catch(second){{console.log('cached-error',first===second)}}
+      }});
+      import.source('{BASE}reserved').catch(function(e){{console.log('reserved',e instanceof WebAssembly.LinkError)}});
+    "#));
+    for expected in ["decode true","cached-error true","reserved true"] {assert!(page.output().contains(expected),"{}",page.output());}
+    // A loading failure must happen before any start function can execute.
+    assert!(matches!(page.import(&format!("{BASE}root")),ModuleEntry::Threw(_)));
+    page.script(&format!("import('{BASE}root').catch(function(e){{console.log('root-error',e instanceof WebAssembly.CompileError,globalThis.started===undefined)}});"));
+    assert!(page.output().contains("root-error true true"),"{}",page.output());
+    // A successfully loaded sibling must not be poisoned by the root's
+    // unrelated parse failure, and its start runs only when imported itself.
+    assert_eq!(page.import(&format!("{BASE}good")),ModuleEntry::Evaluated);
+    page.script("console.log('sibling-started',globalThis.started===true);");
+    assert!(page.output().contains("sibling-started true"),"{}",page.output());
+}
+
+#[test]
+fn wasm_esm_load_failures_cannot_resolve_success_keys_or_skip_dependencies() {
+    let mut page=wasm_esm_page(&[
+        ("bad-root", "import source m from './js'; export const leaked=1;"),
+        ("second-root", "import './bad-root'; export const leaked=2;"),
+        ("js", "export const value=3;"),
+        ("syntax", "export const = ;"),
+    ], &[("denied", "(module)"), ("denied (load failed)", "(module)")]);
+    page.script(&format!(r#"
+      Promise.all([import.source('{BASE}denied'),import.source('{BASE}denied (load failed)')]).then(function(){{console.log('loaded')}});
+      import('{BASE}bad-root').catch(async function(first){{
+        console.log('first-source-error',first instanceof SyntaxError);
+        try{{await import('{BASE}second-root')}}catch(second){{console.log('second-source-error',second===first)}}
+      }});
+      import('{BASE}syntax').catch(async function(e){{
+        console.log('js-syntax',e instanceof SyntaxError);
+        try{{await import('{BASE}syntax')}}catch(e){{console.log('js-syntax-again',e instanceof SyntaxError)}}
+      }});
+    "#));
+    page.store.data_mut().module_loader=Some(Box::new(|_,_,_,_|ModuleAnswer::Failed(format!("{BASE}denied"))));
+    page.script("import.source('denied-by-policy').catch(function(e){console.log('collision-denied',e instanceof TypeError)});");
+    for expected in ["loaded","first-source-error true","second-source-error true","js-syntax true","js-syntax-again true","collision-denied true"] {
+        assert!(page.output().contains(expected),"missing {expected}: {}",page.output());
+    }
+}
+
+#[test]
+fn wasm_esm_waits_for_async_js_dependencies_and_jstag_stays_an_intrinsic() {
+    let mut page=wasm_esm_page(&[("async-js", "await Promise.resolve(); export function f(){return 39}"),
+        ("before-js", "import * as ns from './before'; globalThis.beforeEmpty=WebAssembly.namespaceInstance(ns)===undefined; export function mark(){}"),
+        ("entry", "import {f} from './main'; export const answer=f();")], &[
+        ("before", r#"(module (import "./before-js" "mark" (func)) (func (export "f") (result i32) i32.const 9))"#),
+        ("main", r#"(module (import "./async-js" "f" (func $f (result i32))) (func (export "f") (result i32) call $f i32.const 3 i32.add))"#),
+    ]);
+    page.script(&format!(r#"
+      import('{BASE}before').then(function(n){{console.log('early-instance',beforeEmpty,WebAssembly.namespaceInstance(n) instanceof WebAssembly.Instance)}}).catch(function(e){{console.log('unexpected-before',e.name,e.message)}});
+      import('{BASE}entry').then(function(n){{console.log('async-dependency',n.answer)}}).catch(function(e){{console.log('unexpected',e.name,e.message)}});
+      const tag=WebAssembly.JSTag;
+      console.log('jstag',tag===WebAssembly.JSTag,tag instanceof WebAssembly.Tag,
+        Object.getOwnPropertyDescriptor(WebAssembly,'JSTag').value===tag,
+        Object.getOwnPropertyDescriptor(WebAssembly,'namespaceInstance').enumerable);
+    "#));
+    for expected in ["async-dependency 42","jstag true true true true","early-instance true true"] {assert!(page.output().contains(expected),"{}",page.output());}
+}
+
+#[test]
+fn wasm_esm_ordinary_modules_allocate_no_binary_loader_state() {
+    let mut page=Page::new("Object.defineProperty(Object.prototype,'p',{get(){throw new Error('inherited metadata')}});",[(format!("{BASE}ordinary"),"export const value=42;".into())].into(),true);
+    assert!(crate::web_assembly::esm_statistics(&page.store.data().embedded).is_none());
+    assert_eq!(page.import(&format!("{BASE}ordinary")),ModuleEntry::Evaluated);
+    assert!(crate::web_assembly::esm_statistics(&page.store.data().embedded).is_none());
+    // A failed module request must consume and clear its private literal tag;
+    // subsequent normal/regexp literal evals keep their existing protocol.
+    page.script("import('missing').catch(function(e){console.log('literal-after-failure',e instanceof TypeError,eval('42'),eval('/x/').test('x'))});");
+    assert!(page.output().contains("literal-after-failure true 42 true"),"{}",page.output());
+    assert!(crate::web_assembly::esm_statistics(&page.store.data().embedded).is_none());
 }

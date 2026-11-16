@@ -1404,3 +1404,28 @@ fn standalone_web_linking_policies_and_module_graph_names() {
     assert!(!dir.call(&["compile","case.js","--web-linking","unknown"]).status.success());
     assert!(!dir.call(&["compile","case.js","--link","runtime","--web-linking","names"]).status.success());
 }
+
+#[test]
+fn wasm_esm_cli_requires_declared_response_types() {
+    let dir=Directory::new();
+    // Deliberately reversed suffixes: only explicit content types choose Wasm.
+    let binary=dir.0.join("binary.js");
+    let javascript=dir.0.join("javascript.wasm");
+    fs::write(&binary,wat::parse_str("(module (func (export \"f\") (result i32) i32.const 42))").unwrap()).unwrap();
+    fs::write(&javascript,"export const value=7;").unwrap();
+    fs::write(dir.0.join("entry.mjs"),"import source m from './binary.js'; import {f} from './binary.js'; import {value} from './javascript.wasm'; console.log(m instanceof WebAssembly.Module,f(),value);").unwrap();
+    let manifest=dir.0.join("types.json");
+    fs::write(&manifest,serde_json::to_vec(&serde_json::json!({(binary.to_str().unwrap()):"application/wasm",(javascript.to_str().unwrap()):"text/javascript"})).unwrap()).unwrap();
+    let run=|declared:bool| {
+        let mut command=Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        command.current_dir(&dir.0).env("FERROSCRIPT_CACHE_DIR",dir.0.join("cache"));
+        if declared {command.env("FERROSCRIPT_MODULE_CONTENT_TYPES",&manifest);} else {command.env_remove("FERROSCRIPT_MODULE_CONTENT_TYPES");}
+        command.args(["run","entry.mjs"]).output().unwrap()
+    };
+    for _ in 0..2 {assert_eq!(success(run(true)),"true 42 7\n");}
+    assert!(!run(false).status.success(),"binary input must not be sniffed");
+    fs::write(&manifest,serde_json::to_vec(&serde_json::json!({(binary.to_str().unwrap()):"text/plain"})).unwrap()).unwrap();
+    assert!(!run(true).status.success());
+    fs::write(dir.0.join("entry.mjs"),"try { await import.source('./binary.js'); console.log('accepted'); } catch(e) { console.log(e instanceof TypeError); }").unwrap();
+    assert_eq!(success(run(true)),"true\n");
+}

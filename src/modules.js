@@ -94,13 +94,64 @@ function __fsModuleRegister(info, wrapper) {
 // the key of one already in the map, or, for a string that names no record,
 // the host's load failure (Host::load_module), a TypeError.
 function __fsModuleLoaded(result) {
-  if (typeof result !== 'string') return result;
+  if (typeof result !== 'string') {
+    // Native binary answers and compiled JS units are private null-prototype
+    // records. A source exists only on the binary record; no prototype read
+    // or extra call/allocation is needed for an ordinary JS module answer.
+    if (result.source !== undefined) {
+      if (result.uncached !== true) __fsModuleMap[result.key] = result;
+      if (result.status < 0) throw result.error;
+    }
+    return result;
+  }
   var m = __fsModuleMap[result];
   if (m === undefined) throw new __fsModuleLoadError(result);
+  if (m.status < 0) throw m.error;
   return m;
 }
 
 function __fsModuleLoad(m) {
+  if (m.loadFailed) throw m.error;
+  // Reuse the existing DFS slot as an immediate active-load marker. Numeric
+  // DFS indices are assigned at linking; no extra per-record field or catch
+  // region is needed on this recursive successful path.
+  m.dfsIndex = true;
+  if (m.source !== undefined && m.requests === undefined) {
+    // A genuine Wasm cyclic module record. Source-phase loads materialize
+    // neither its environment nor its dependency graph.
+    var metadata = __fsModuleNative(9, m.bridge, 4, m.source), info = metadata[0];
+    m.exportBindings = metadata[1];
+    m.requests = []; m.wasmImports = []; m.local = []; m.indirect = []; m.star = []; m.imports = [];
+    m.loaded = __fsModuleObjectCreate(null); m.wasmNames = __fsModuleObjectCreate(null);
+    m.tla = false; m.namespace = null; m.instance = undefined;
+    m.capability = null; m.cycleRoot = null; m.hasError = false; m.error = undefined;
+    m.asyncEvaluation = false; m.asyncParents = []; m.pending = 0;
+    m.exportInfo = info.exports;
+    var requestIds = __fsModuleObjectCreate(null);
+    for (var b = 0; b < info.imports.length; b++) {
+      var item = info.imports[b], request = requestIds[item.module];
+      if (request === undefined) {
+        request = m.requests.length; requestIds[item.module] = request; __fsModulePush(m.requests, item.module);
+      }
+      __fsModulePush(m.wasmImports, [request, item.name]);
+    }
+    for (b = 0; b < info.exports.length; b++) {
+      var name = info.exports[b].name, key = b + 1;
+      __fsModulePush(m.local, [name, key]); m.wasmNames[key] = name;
+    }
+    m.env = __fsModuleNative(6, m.local);
+  }
+  if (m.sourceImports !== undefined) {
+    var sources = m.sourceImports;
+    for (var j = 0; j < sources.length; j++) {
+      var entry = sources[j], flags = entry[1];
+      if (flags === 3) throw new __fsModuleSyntaxError('Unsupported import attribute');
+      if (flags === 4) throw new __fsModuleLoadError('Unsupported module type');
+      var source = __fsModuleLoaded(__fsModuleCompile(7 | ((flags | 16) << 8), m.key, entry[0]));
+      if (source.source === undefined) throw new __fsModuleSyntaxError('This module has no source phase');
+      entry[3] = source.source;
+    }
+  }
   var requests = m.requests;
   for (var i = 0; i < requests.length; i++) {
     if (i in m.loaded) continue;
@@ -116,6 +167,7 @@ function __fsModuleLoad(m) {
       __fsModuleLoad(loaded);
     }
   }
+  m.dfsIndex = false;
 }
 
 function __fsModuleImported(m, request) {
@@ -177,6 +229,19 @@ function __fsModuleUnresolvable(name) {
 }
 
 function __fsModuleInitialize(m) {
+  if (m.wasmImports !== undefined) {
+    for (var w = 0; w < m.wasmImports.length; w++) {
+      var wasmImport = m.wasmImports[w];
+      var wasmResolution = __fsModuleResolve(__fsModuleImported(m, wasmImport[0]), wasmImport[1], []);
+      if (wasmResolution === null || wasmResolution === __fsModuleAmbiguous) __fsModuleUnresolvable(wasmImport[1]);
+    }
+  }
+  if (m.sourceImports !== undefined) {
+    for (var s = 0; s < m.sourceImports.length; s++) {
+      var source = m.sourceImports[s];
+      __fsModuleNative(2, m.env, source[2], source[3]);
+    }
+  }
   for (var i = 0; i < m.indirect.length; i++) {
     var e = m.indirect[i];
     if (e[2] === null) continue;
@@ -197,6 +262,7 @@ function __fsModuleInitialize(m) {
 }
 
 function __fsModuleLinkInner(m, stack, index) {
+  if (m.loadFailed) throw m.error;
   if (m.status >= 2) return index;
   m.status = 2; m.dfsIndex = index; m.dfsAncestor = index; index++;
   __fsModulePush(stack, m);
@@ -216,17 +282,72 @@ function __fsModuleLinkInner(m, stack, index) {
   return index;
 }
 
-function __fsModuleLink(m) {
+function __fsModuleLink(m, failure, loadFailed) {
+  if (loadFailed) {
+    // Only the still-active DFS ancestry failed. Completed siblings remain
+    // valid records that another entry can link and evaluate independently.
+    while (m !== undefined) {
+      m.loadFailed = true; m.hasError = true; m.error = failure;
+      m.status = 6; m.cycleRoot = null; m.capability = null;
+      var next = undefined;
+      if (m.loaded !== undefined) for (var j = 0; j < m.requests.length; j++) {
+        var required = m.loaded[j];
+        if (required !== undefined && required.dfsIndex === true && !required.loadFailed) { next = required; break; }
+      }
+      m.dfsIndex = false;
+      m = next;
+    }
+    return;
+  }
   var stack = [];
   try {
+    if (m.status === 0) { m.status = 1; __fsModuleLoad(m); }
     __fsModuleLinkInner(m, stack, 0);
   } catch (error) {
+    if (m.dfsIndex === true) __fsModuleLink(m, error, true);
     for (var i = 0; i < stack.length; i++) stack[i].status = 1;
     throw error;
   }
 }
 
 function __fsModuleExecute(m) {
+  if (m.wasmImports !== undefined) {
+    var values = [];
+    for (var i = 0; i < m.wasmImports.length; i++) {
+      var item = m.wasmImports[i];
+      var resolution = __fsModuleResolve(__fsModuleImported(m, item[0]), item[1], []);
+      var imported = resolution[0], value;
+      if (resolution[1] !== null && imported.wasmImports !== undefined) {
+        // Wasm-to-Wasm imports use the actual external value, including
+        // Global addresses (even v128), rather than the JS binding's value.
+        if (imported.instance === undefined) __fsModuleNative(9, m.bridge, 5);
+        var exports = __fsModuleNative(9, m.bridge, 1, imported.instance);
+        value = exports[imported.wasmNames[resolution[1]]];
+      } else {
+        value = __fsModuleBindingValue(resolution);
+      }
+      __fsModulePush(values, value);
+    }
+    m.instance = __fsModuleNative(9, m.bridge, 0, m.source, values);
+    var raw = __fsModuleNative(9, m.bridge, 1, m.instance);
+    for (i = 0; i < m.exportInfo.length; i++) {
+      var entry = m.exportInfo[i], key = m.local[i][1];
+      value = raw[entry.name];
+      if (entry.kind === 'global') {
+        // The proposal leaves unrepresentable globals uninitialized (TDZ).
+        if (m.exportBindings[i] < 0) continue;
+        if (m.exportBindings[i] === 1) {
+          if (m.globalGetter === undefined) m.globalGetter = __fsModuleNative(9, m.bridge, 3);
+          __fsModuleNative(8, m.env, key, m.globalGetter, value);
+        } else {
+          __fsModuleNative(2, m.env, key, __fsModuleNative(9, m.bridge, 2, value));
+        }
+      } else {
+        __fsModuleNative(2, m.env, key, value);
+      }
+    }
+    return;
+  }
   __es.call1(__fsGeneratorNext, m.generator, undefined);
 }
 
@@ -294,8 +415,6 @@ function __fsModuleEvaluate(m) {
 // resolution phase), then evaluate it.
 function __fsModuleLinkEntry(path, source) {
   var m = __fsModuleCompile(6, path, source);
-  m.status = 1;
-  __fsModuleLoad(m);
   __fsModuleLink(m);
   __fsModuleResult = m;
 }
@@ -361,6 +480,7 @@ function __fsModuleNamespace(m) {
     }
   }
   m.namespace = __fsModuleNamespaceCreate(exports);
+  if (m.wasmImports !== undefined) __fsModuleNative(9, m.bridge, 6, m.namespace, m);
   return m.namespace;
 }
 
@@ -539,29 +659,36 @@ function __fsModuleAttributes(options) {
   throw new __fsModuleTypeError('Unsupported module type ' + type);
 }
 
-function __fsModuleImport(referrer, specifier, options) {
+function __fsModuleImport(referrer, specifier, options, phase) {
   var promise = __es.promise_new();
   try {
     var text = `${specifier}`;
-    var flags = __fsModuleAttributes(options);
+    var flags = __fsModuleAttributes(options) | (phase === 16 ? 16 : 0);
     var key = referrer === undefined ? __fsModuleScriptReferrer : referrer;
     if (key === undefined) throw new __fsModuleTypeError('Cannot resolve ' + text + ' without a referrer');
     var m = __fsModuleLoaded(__fsModuleCompile(7 | (flags << 8), key, text));
-    if (m.status === 0) {
+    phase = phase === 16;
+    if (!phase && m.status === 0) {
       m.status = 1;
       __fsModuleLoad(m);
     }
   } catch (error) {
+    if (m !== undefined && m.dfsIndex === true) __fsModuleLink(m, error, true);
     __es.promise_reject(promise, error);
     return promise;
   }
   // ContinueDynamicImport links and evaluates in a reaction to the loading
   // promise, never during the caller's own evaluation.
   var loaded = __es.promise_new();
-  __es.promise_fulfill(loaded, undefined);
-  __es.promise_await_callbacks(loaded, function () {
+  __es.promise_fulfill(loaded, phase);
+  __es.promise_await_callbacks(loaded, function (sourcePhase) {
     var evaluation;
     try {
+      if (sourcePhase) {
+        if (m.source === undefined) throw new __fsModuleSyntaxError('This module has no source phase');
+        __es.promise_resolve(promise, m.source);
+        return;
+      }
       if (m.status === 1) __fsModuleLink(m);
       evaluation = __fsModuleEvaluate(m);
     } catch (error) {
@@ -607,11 +734,7 @@ function __fsModuleRunEntry(specifier) {
   try {
     var key = __fsModuleScriptReferrer === undefined ? '' : __fsModuleScriptReferrer;
     var m = __fsModuleLoaded(__fsModuleCompile(7, key, `${specifier}`));
-    if (m.status === 0) {
-      m.status = 1;
-      __fsModuleLoad(m);
-    }
-    if (m.status === 1) __fsModuleLink(m);
+    if (m.status <= 1) __fsModuleLink(m);
     promise = __fsModuleEvaluate(m);
   } catch (error) {
     __es.promise_drain();

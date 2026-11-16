@@ -22,7 +22,7 @@ pub(crate) struct Host {
     pub agent: Option<crate::test262_agents::Role>,
     /// A test's module loader in place of the file loader (an embedder's
     /// `Host::load_module`), and its `Host::module_cache` answer.
-    pub module_loader: Option<Box<dyn FnMut(&str, &str, crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer + Send>>,
+    pub module_loader: Option<Box<dyn FnMut(crate::embedding::RealmId, &str, &str, crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer + Send>>,
     pub module_cache: Option<bool>,
     /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
     pub allow_module_load: Option<bool>,
@@ -50,10 +50,10 @@ impl crate::embedding::Host for Host {
     /// against the referrer's directory; no bare specifiers. JSON and text
     /// modules are keyed apart from a JavaScript module at the same path.
     /// `import.meta.url` stays the prelude's `file:` URL of the key.
-    fn load_module(&mut self, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
+    fn load_module(&mut self, realm: crate::embedding::RealmId, referrer: &str, specifier: &str, kind: crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer {
         use crate::embedding::{ModuleAnswer, ModuleKind};
         if let Some(loader) = &mut self.module_loader {
-            return loader(referrer, specifier, kind);
+            return loader(realm, referrer, specifier, kind);
         }
         let Some(path) = crate::dynamic::resolve_module(referrer, specifier) else {
             return ModuleAnswer::Failed(format!("Cannot find module {specifier}"));
@@ -63,11 +63,56 @@ impl crate::embedding::Host for Host {
             ModuleKind::Text => format!("text:{path}"),
             ModuleKind::JavaScript => path.clone(),
         };
+        // A filesystem has no response headers. Its embedding configuration
+        // declares content types explicitly; the engine never guesses from a
+        // URL, suffix or magic bytes (see docs/wasm-esm.md).
+        match declared_module_types() {
+            Err(message) => return ModuleAnswer::Failed(message.clone()),
+            Ok(Some(types)) if types.get(&path).is_some_and(|mime| mime.eq_ignore_ascii_case("application/wasm")) => {
+                return match bounded_file_read(&path, 8 * 1024 * 1024 + 1) {
+                    Ok(bytes) => ModuleAnswer::Wasm { key, url: String::new(), bytes: bytes.into() },
+                    Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
+                };
+            }
+            Ok(Some(types)) => {
+                if let Some(mime) = types.get(&path) {
+                    let valid = match kind {
+                        ModuleKind::JavaScript => ["text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript"].iter().any(|m| mime.eq_ignore_ascii_case(m)),
+                        ModuleKind::Json => mime.eq_ignore_ascii_case("application/json") || mime.to_ascii_lowercase().ends_with("+json"),
+                        ModuleKind::Text => mime.eq_ignore_ascii_case("text/plain"),
+                    };
+                    if !valid { return ModuleAnswer::Failed(format!("Incompatible declared module content type: {mime}")); }
+                }
+            }
+            _ => {}
+        }
         match std::fs::read_to_string(&path) {
             Ok(source) => ModuleAnswer::Ready { key, url: String::new(), source },
             Err(error) => ModuleAnswer::Failed(format!("Cannot load module {specifier}: {error}")),
         }
     }
+}
+
+fn bounded_file_read(path: impl AsRef<std::path::Path>, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// Consulted only by the CLI file loader, at its first module request. An
+// unused Wasm-ESM feature creates no manifest, registry or native interface.
+fn declared_module_types() -> &'static std::result::Result<Option<std::collections::HashMap<String, String>>, String> {
+    static TYPES: std::sync::OnceLock<std::result::Result<Option<std::collections::HashMap<String, String>>, String>> = std::sync::OnceLock::new();
+    TYPES.get_or_init(|| {
+        let Some(path) = std::env::var_os("FERROSCRIPT_MODULE_CONTENT_TYPES") else { return Ok(None) };
+        let data = bounded_file_read(path, 1024 * 1024 + 1).map_err(|e| format!("Cannot read module content types: {e}"))?;
+        if data.len() > 1024 * 1024 { return Err("Module content-type manifest exceeds 1 MiB".into()); }
+        let types: std::collections::HashMap<String, String> = serde_json::from_slice(&data)
+            .map_err(|e| format!("Invalid module content types: {e}"))?;
+        if types.len() > 16384 { return Err("Module content-type manifest exceeds 16384 entries".into()); }
+        Ok(Some(types))
+    })
 }
 
 /// Which sentinels the collector has swept, for weak collections and

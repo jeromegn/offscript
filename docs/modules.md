@@ -22,8 +22,9 @@ In scope: module records, linking with live bindings across units, cyclic
 graphs and the evaluation order of ES2024 16.2.1.5.2–16.2.1.5.3, top-level
 await (async module evaluation, 16.2.1.5.3.2–16.2.1.5.3.4), `import()`,
 `import.meta`, module namespace objects, and JSON modules if the parser work
-is small. Out of scope: `import defer` and source-phase imports (Stage 3
-proposals; 97 and 2 Test262 files), `ShadowRealm`, module blocks.
+is small. Host-declared Wasm modules and both source-import forms now use this
+loader; see [Wasm ESM phases, policy and bounds](wasm-esm.md). Out of scope:
+`import defer`, `ShadowRealm`, module blocks.
 
 Test262: 832 test files carry the `module` flag and are harness-blocked
 ("module realm/loader adapter not implemented"); with the scripts that call

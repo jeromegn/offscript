@@ -151,7 +151,7 @@ pub(crate) fn with_module<T>(
     let mut request_by_statement = std::collections::HashMap::new();
     for statement in &parsed.program.body {
         let request = match statement {
-            Statement::ImportDeclaration(d) if d.phase.is_none() => {
+            Statement::ImportDeclaration(d) if d.phase != Some(ImportPhase::Defer) => {
                 Some((&d.source, d.with_clause.as_deref()))
             }
             Statement::ImportDeclaration(_) => bail!("unsupported module import phase"),
@@ -163,7 +163,11 @@ pub(crate) fn with_module<T>(
             let Some(name) = source.value.as_str() else {
                 bail!("module specifier contains an unpaired surrogate");
             };
-            let item = (name, attributes(clause));
+            let phase = match statement {
+                Statement::ImportDeclaration(d) if d.phase == Some(ImportPhase::Source) => 16,
+                _ => 0,
+            };
+            let item = (name, attributes(clause) | phase);
             let index = *request_indices.entry(item).or_insert_with(|| {
                 let index = requests.len();
                 requests.push(item);
@@ -268,6 +272,7 @@ pub(crate) fn with_module<T>(
         let imports: Vec<_> = record
             .import_entries
             .iter()
+            .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
             .map(|e| {
                 json!([
                     request_by_statement[&e.statement_span.start],
@@ -279,6 +284,7 @@ pub(crate) fn with_module<T>(
         let imported: std::collections::HashMap<_, _> = record
             .import_entries
             .iter()
+            .filter(|e| requests[request_by_statement[&e.statement_span.start]].1 & 16 == 0)
             .map(|e| (e.local_name.name.as_str(), e))
             .collect();
         let mut local = Vec::new();
@@ -317,20 +323,47 @@ pub(crate) fn with_module<T>(
                 ExportImportName::Name(n) => json!(n.name.as_str()),
                 _ => Value::Null,
             };
-            indirect.push(json!([
-                export,
-                request_by_statement[&entry.statement_span.start],
-                name
-            ]));
+            let request = request_by_statement[&entry.statement_span.start];
+            if requests[request].1 & 16 != 0 {
+                // Oxc normalizes `export { sourceBinding }` to an indirect
+                // export. Source imports instead export their local Module
+                // object binding, never an export of the imported module.
+                let binding = record.import_entries.iter().find(|e| e.statement_span == entry.statement_span)
+                    .ok_or_else(|| anyhow::anyhow!("missing source-phase import binding"))?;
+                local.push(json!([export, local_key(translator, binding.local_name.name.as_str())]));
+            } else {
+                indirect.push(json!([export, request, name]));
+            }
         }
         let star: Vec<_> = record
             .star_export_entries
             .iter()
             .map(|e| request_by_statement[&e.statement_span.start])
             .collect();
-        let info = json!({"k": key, "r": requests.iter().map(|r| r.0).collect::<Vec<_>>(),
-        "a": requests.iter().map(|r| r.1).collect::<Vec<_>>(), "i": imports, "l": local, "x": indirect, "s": star,
-        "t": tla.0, "d": if default_function { json!(local_key(translator, "default")) } else { json!(false) }, "m": if meta { json!(local_key(translator, "*import.meta*")) } else { json!(false) }, "q": if import { json!(local_key(translator, "*referrer*")) } else { json!(false) }}).to_string();
+        let mut imports = imports;
+        let mut indirect = indirect;
+        let mut star = star;
+        // Ordinary graphs keep their existing request indices. Only source
+        // imports need a compact evaluation graph; remap it in linear time.
+        if requests.iter().any(|r| r.1 & 16 != 0) {
+            let mut next = 0;
+            let remap: Vec<_> = requests.iter().map(|r| {
+                let index = next;
+                if r.1 & 16 == 0 { next += 1; }
+                index
+            }).collect();
+            for entry in &mut imports { entry[0] = json!(remap[entry[0].as_u64().unwrap() as usize]); }
+            for entry in &mut indirect { entry[1] = json!(remap[entry[1].as_u64().unwrap() as usize]); }
+            for index in &mut star { *index = remap[*index]; }
+        }
+        let sources: Vec<_> = record.import_entries.iter().filter_map(|e| {
+            let request = requests[request_by_statement[&e.statement_span.start]];
+            (request.1 & 16 != 0).then(|| json!([request.0, request.1 & 15, local_key(translator, e.local_name.name.as_str())]))
+        }).collect();
+        let info = json!({"k": key, "r": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.0).collect::<Vec<_>>(),
+        "a": requests.iter().filter(|r| r.1 & 16 == 0).map(|r| r.1).collect::<Vec<_>>(), "i": imports, "l": local, "x": indirect, "s": star,
+        "t": tla.0, "d": if default_function { json!(local_key(translator, "default")) } else { json!(false) }, "m": if meta { json!(local_key(translator, "*import.meta*")) } else { json!(false) }, "q": if import { json!(local_key(translator, "*referrer*")) } else { json!(false) }});
+        let info = info.to_string();
         let source_sites = catalog.functions.len() > 1 || !catalog.classes.is_empty();
         let identity = if source_sites {
             jawsm::script_identity(source)
@@ -372,7 +405,11 @@ pub(crate) fn with_module<T>(
             .chain(record.import_entries.iter().map(|entry| entry.local_name.name.as_str()))
             .chain(["default", "*import.meta*", "*referrer*"])
             .collect();
-        translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
+        if sources.is_empty() {
+            translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
+        } else {
+            translator.translate_oxc_module_sources(&function, metadata, &info, Some(non_global), Some(&json!(sources).to_string()));
+        }
         for &symbol in &constants {
             let name = catalog.name(catalog.bindings[symbol as usize].name);
             let sym = translator.interner.get_or_intern(name);

@@ -222,6 +222,17 @@ fn configure_inner(
                 W::global_get("$fs_web_asm_namespace"),
             ]
         };
+        if slim {
+            // The module loader must initialize the native interface without
+            // reading the replaceable global WebAssembly property.
+            // A compiler-only carrier; dynamic::install folds this body
+            // into the existing dispatcher and removes the carrier function.
+            let mut initialize = tarnik_ast::WatFunction::new("fs_module_wasm_initialize");
+            initialize.add_result(T::Anyref);
+            initialize.add_local_exact("$slot", T::I32);
+            initialize.set_body(value.clone());
+            m.add_function(initialize);
+        }
         namespace_loader = Some(value.clone());
         let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
         if !f.body.borrow().is_empty() {
@@ -761,6 +772,23 @@ fn configure_inner(
                 "func",
                 "$fs_web_asm_namespace_get",
             );
+            // Loader-only entry. It creates the current realm's intrinsic
+            // wrapper without calling a replaceable author constructor.
+            crate::ecmascript::raw(m, "fs_web_asm_import_source",
+                &[("$kind", T::I32), ("$handle", T::Anyref)], Some(T::Anyref), &[],
+                "call $fs_web_asm_ensure
+                 local.get $kind i32.const 0 i32.ge_s
+                 if
+                   block $failed (result anyref)
+                     try_table (catch $JSException $failed)
+                       local.get $kind call $fs_web_asm_fail return
+                     end
+                     unreachable
+                   end
+                   return
+                 end
+                 i32.const 0 local.get $handle ref.null any call $fs_web_asm_wrap");
+            m.add_export("func/fs_web_asm_import_source", "func", "$fs_web_asm_import_source");
         } else {
             crate::engines::request_loader(m);
             let f = m.get_function_mut("fs_web_asm_host").unwrap();
@@ -773,8 +801,164 @@ fn configure_inner(
         }
     }
     if active {
+        configure_esm(m, extension)?;
         realm_intrinsics(m)?;
     }
+
+    Ok(())
+}
+
+// Native module-record operations are linked with the lazy Wasm facade. They
+// never call public constructors, methods, accessors or import-object getters.
+fn configure_esm(m: &mut tarnik_ast::WatModule, extension: bool) -> anyhow::Result<()> {
+    use tarnik_ast::{WasmType as T, WatInstruction as W};
+    // This brand is private to the optional native unit. Keeping it out of
+    // Core avoids decoding/interning an unused GC type in every JS unit.
+    m.add_type("$FsModuleNamespace", T::Struct(vec![
+        tarnik_ast::StructField { name: Some("$record".into()), ty: T::Anyref, mutable: false },
+        tarnik_ast::StructField { name: Some("$brand".into()), ty: T::I32, mutable: false },
+    ]));
+    let js = [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+        ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
+    // An untouched JSTag must not put its realm's wrapper into the strong,
+    // store-lifetime address cache merely because a Module source is loaded.
+    // The private lazy descriptor owns itself; the facade can attach its
+    // matching descriptor as a second materialization destination.
+    crate::ecmascript::raw(m, "fs_web_asm_lazy_jstag", &js, Some(T::Anyref),
+        &[("$property", T::ref_null("$Property")), ("$facade", T::Anyref), ("$value", T::Anyref)],
+        "local.get $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray ref.cast (ref $Property) local.set $property
+         local.get $property ref.as_non_null struct.get $Property $flags i32.const 64 i32.and i32.eqz
+         if local.get $property ref.as_non_null struct.get $Property $value return end
+         i32.const 8 i32.const 55 ref.null any ref.null any call $fs_web_asm_host ref.null any call $fs_web_asm_wrap local.set $value
+         local.get $property ref.as_non_null local.get $value struct.set $Property $value
+         local.get $property ref.as_non_null local.get $property ref.as_non_null struct.get $Property $flags i32.const -201 i32.and struct.set $Property $flags
+         local.get $scope struct.get $Scope $entries i32.const 1 array.get $EntriesArray local.tee $facade ref.test (ref $Property)
+         if
+           local.get $facade ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and
+           if
+             local.get $facade ref.cast (ref $Property) local.get $value struct.set $Property $value
+             local.get $facade ref.cast (ref $Property) local.get $facade ref.cast (ref $Property) struct.get $Property $flags i32.const -201 i32.and struct.set $Property $flags
+           end
+         end
+         global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $value");
+    let (jstag_get_name, _) = m.add_data("get JSTag".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let ensure = m.get_function_mut("fs_web_asm_ensure").unwrap();
+    ensure.add_local_exact("$esm_jstag_property", T::ref_null("$Property"));
+    ensure.add_local_exact("$esm_jstag_scope", T::ref_null("$Scope"));
+    let mut body = ensure.body.borrow_mut();
+    let at = body.windows(2).position(|w| matches!(&w[0], W::I32Const(65)) && matches!(&w[1], W::Call(n) if n == "$fs_web_asm_text"))
+        .ok_or_else(|| anyhow::anyhow!("JSTag initializer changed"))? - 1;
+    let end = at + body[at..].iter().position(|op| matches!(op,W::Call(n) if n == "$set_property")).unwrap() + 1;
+    let namespace = body[at].clone();
+    body.splice(at..end, [
+        W::Identifier(crate::allocator::flat_body("ref.null any i32.const 204 i32.const 0 struct.new $Property local.set $esm_jstag_property global.get $global_scope local.get $esm_jstag_property ref.null any array.new_fixed $EntriesArray 2 i32.const 0 ref.null $I32Array struct.new $Scope local.set $esm_jstag_scope local.get $esm_jstag_property ref.as_non_null local.get $esm_jstag_scope ref.as_non_null")),
+        W::ref_func("$fs_web_asm_lazy_jstag"), W::ref_null_any(), W::call("$new_function"),
+        W::i32_const(jstag_get_name as i32), W::i32_const(0), W::call("$fs_named_builtin"), W::ref_null(T::r#ref("$Function")), W::StructNew("$AccessorMethod".into()), W::StructSet("$Property".into(),"$value".into()),
+        namespace, W::i32_const(65), W::call("$fs_web_asm_text"), W::local_get("$esm_jstag_property"), W::RefAsNonNull, W::call("$set_property"),
+    ]);
+    drop(body);
+    crate::ecmascript::raw(m, "fs_web_asm_esm_global_value", &[("$value", T::Anyref)], Some(T::Anyref),
+        &[("$record", T::ref_null("$AnyrefArray")), ("$result", T::Anyref)],
+        "local.get $value i32.const 4 call $fs_web_asm_record ref.cast (ref $AnyrefArray) local.set $record
+         i32.const 20 local.get $record ref.as_non_null i32.const 2 array.get $AnyrefArray ref.null any call $fs_web_asm_host local.set $result
+         local.get $record ref.as_non_null i32.const 3 array.get $AnyrefArray call $ToInt32 i32.const 1 i32.eq
+         local.get $result call $is_null_or_undefined i32.eqz i32.and
+         if local.get $result call $fs_web_asm_function return end local.get $result");
+    crate::ecmascript::raw(m, "fs_web_asm_esm_global_get", &js, Some(T::Anyref), &[],
+        "local.get $this call $fs_web_asm_esm_global_value");
+    crate::ecmascript::raw(m, "fs_web_asm_esm_namespace_instance", &js, Some(T::Anyref),
+        &[("$proxy", T::ref_null("$ProxyRecord")), ("$marker", T::Anyref)],
+        "local.get $arguments i32.const 0 call $get_arguments_element call $fs_proxy_record local.tee $proxy ref.is_null
+         if i32.const 3 call $fs_web_asm_fail return end
+         local.get $proxy ref.as_non_null struct.get $ProxyRecord $handler ref.test (ref $Object) i32.eqz
+         if i32.const 3 call $fs_web_asm_fail return end
+         local.get $proxy ref.as_non_null struct.get $ProxyRecord $handler ref.cast (ref $Object) struct.get $Object $value local.tee $marker
+         ref.test (ref $FsModuleNamespace) i32.eqz if i32.const 3 call $fs_web_asm_fail return end
+         local.get $marker ref.cast (ref $FsModuleNamespace) struct.get $FsModuleNamespace $brand i32.const 1163087181 i32.ne
+         if i32.const 3 call $fs_web_asm_fail return end
+         local.get $marker ref.cast (ref $FsModuleNamespace) struct.get $FsModuleNamespace $record
+         INSTANCE_KEY call $offset_to_string call $ToString call $get_property_value_str");
+    let (instance_key, _) = m.add_data("instance".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let f = m.get_function_mut("fs_web_asm_esm_namespace_instance").unwrap();
+    for op in f.body.borrow_mut().iter_mut() {
+        if let W::Identifier(body) = op { *body = body.replace("INSTANCE_KEY", &format!("i32.const {instance_key}")); }
+    }
+    let (name, _) = m.add_data("namespaceInstance".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let (getter_name, _) = m.add_data("get value".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    // The ensure guard means one intrinsic method per realm, created on the
+    // first WebAssembly use, alongside the existing namespace methods.
+    m.get_function_mut("fs_web_asm_ensure").unwrap().body.borrow_mut().extend([
+        W::global_get("$fs_web_asm_namespace"), W::i32_const(name as i32),
+        W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_web_asm_esm_namespace_instance"), W::ref_null_any(), W::call("$new_function"),
+        W::i32_const(name as i32), W::i32_const(1), W::call("$fs_named_builtin"),
+        W::i32_const(7), W::i32_const(0), W::StructNew("$Property".into()), W::call("$set_property"),
+    ]);
+    let (global_kind, _) = m.add_data("global".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    crate::ecmascript::raw(m, "fs_web_asm_esm", &[("$op", T::I32), ("$value", T::Anyref), ("$argument", T::Anyref)], Some(T::Anyref),
+        &[("$list", T::ref_null("$Array")), ("$values", T::ref_null("$JSArgs")), ("$length", T::I32), ("$i", T::I32), ("$record", T::ref_null("$AnyrefArray")), ("$info", T::Anyref), ("$import", T::Anyref), ("$native", T::Anyref)],
+        &format!("local.get $op i32.eqz if
+            local.get $argument ref.cast (ref $Array) local.tee $list struct.get $Array $length local.tee $length array.new_default $JSArgs local.set $values
+            local.get $value i32.const 0 call $fs_web_asm_record i32.const 21 call $fs_web_asm_info local.set $info
+            block $done loop $next
+              local.get $i local.get $length i32.ge_u br_if $done
+              local.get $list ref.as_non_null local.get $i call $get_array_element local.set $import
+              local.get $info local.get $i call $get_array_element i32.const 24 call $fs_web_asm_field call $ToString
+              i32.const {global_kind} call $offset_to_string call $ToString call $fs_string_equals
+              if
+                local.get $import i32.const -1 call $fs_web_asm_record local.tee $native ref.is_null i32.eqz
+                if
+                  local.get $native ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray ref.cast (ref i31) i31.get_s i32.const 4 i32.eq
+                  if local.get $native ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray local.set $import end
+                end
+              else local.get $import call $fs_web_asm_import local.set $import end
+              local.get $values ref.as_non_null local.get $i local.get $import array.set $JSArgs
+              local.get $i i32.const 1 i32.add local.set $i br $next
+            end end
+            local.get $value local.get $values ref.as_non_null ref.null any call $fs_web_asm_instance_prepared return end
+          local.get $op i32.const 1 i32.eq if
+            local.get $value i32.const 1 call $fs_web_asm_record ref.cast (ref $AnyrefArray) i32.const 3 array.get $AnyrefArray return end
+          local.get $op i32.const 2 i32.eq if local.get $value call $fs_web_asm_esm_global_value return end
+          local.get $op i32.const 3 i32.eq if
+            global.get $global_scope ref.cast (ref $Scope) ESM_GETTER_CODE ref.null any call $new_function
+            i32.const {getter_name} i32.const 0 call $fs_named_builtin return end
+          local.get $op i32.const 6 i32.eq if
+            local.get $value call $fs_proxy_record ref.as_non_null struct.get $ProxyRecord $handler ref.cast (ref $Object)
+            local.get $argument i32.const 1163087181 struct.new $FsModuleNamespace struct.set $Object $value ref.null any return end
+          local.get $op i32.const 4 i32.eq if
+            local.get $value i32.const 0 call $fs_web_asm_record ref.cast (ref $AnyrefArray) local.tee $record
+            i32.const 21 call $fs_web_asm_info drop
+            local.get $record ref.as_non_null i32.const 3 array.get $AnyrefArray local.set $info
+            i32.const 2 local.get $record ref.as_non_null i32.const 2 array.get $AnyrefArray i32.const 1 ref.i31 call $fs_web_asm_host
+            call $ToString i32.const 0 call $fs_json_parse local.set $native
+            local.get $info local.get $native array.new_fixed $JSArgs 2 call $fs_web_asm_list return end
+          i32.const 1 call $fs_web_asm_fail"));
+    // A real RefFunc instruction lets the unit linker relocate it to the
+    // runtime's code-table index ABI (raw textual ref.func would bypass it).
+    let f = m.get_function_mut("fs_web_asm_esm").unwrap();
+    let mut body = Vec::new();
+    for op in std::mem::take(&mut *f.body.borrow_mut()) {
+        if let W::Identifier(text) = &op {
+            if let Some((before, after)) = text.split_once("ESM_GETTER_CODE") {
+                body.extend([W::Identifier(before.into()), W::ref_func("$fs_web_asm_esm_global_get"), W::Identifier(after.into())]);
+                continue;
+            }
+        }
+        body.push(op);
+    }
+    f.set_body(body);
+    crate::ecmascript::raw(m, "fs_web_asm_esm_call", &js, Some(T::Anyref), &[],
+        "local.get $arguments i32.const 2 call $get_arguments_element call $ToInt32
+         local.get $arguments i32.const 3 call $get_arguments_element
+         local.get $arguments i32.const 4 call $get_arguments_element call $fs_web_asm_esm");
+    let (bridge_name, _) = m.add_data("Wasm module record".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let mut factory = tarnik_ast::WatFunction::new("fs_web_asm_esm_function");
+    factory.add_result(T::Anyref);
+    factory.add_instructions(vec![W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_web_asm_esm_call"), W::ref_null_any(), W::call("$new_function"),
+        W::i32_const(bridge_name as i32), W::i32_const(0), W::call("$fs_named_builtin")]);
+    m.add_function(factory);
+    if extension { m.add_export("func/fs_web_asm_esm_function", "func", "$fs_web_asm_esm_function"); }
 
     Ok(())
 }
@@ -997,6 +1181,9 @@ fn mapped(e: wasmtime::Error, kind: u8) -> Failure {
 pub(crate) struct State {
     runtime: Option<Arc<Runtime>>,
     namespace_entry: Option<i32>,
+    // The lazy native interface has no JS roots; its realm bank is guest-owned.
+    unit: Option<Instance>,
+    esm: Option<Box<EsmState>>,
     fetch_bridge: Option<u32>,
     async_pending: Option<Arc<std::sync::atomic::AtomicUsize>>,
     instances: usize,
@@ -1023,6 +1210,17 @@ pub(crate) struct State {
     // lazy ArrayBuffer wrapper is exposed. Growth checks run only when dirty.
     memories: Vec<Arc<MemoryData>>,
 }
+#[derive(Default)]
+struct EsmState {
+    records: usize,
+    code_bytes: usize,
+    // SHA-256 keys; weak code-only values cannot retain a realm or code.
+    compiled: HashMap<[u8; 32], Weak<Compiled>>,
+}
+fn esm<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut EsmState {
+    state(s).esm.get_or_insert_with(Default::default)
+}
+
 fn state<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut State {
     s.data_mut().ferroscript_mut().web_assembly_mut()
 }
@@ -1768,6 +1966,99 @@ fn bootstrap<T: Host>(mut c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
         .ok_or_else(|| wasmtime::format_err!("external table"))?;
     Ok(table.grow(&mut c, 1, Ref::Func(Some(service)))? as i32)
 }
+/// Native interface reuse is store-local and contains no realm-owned roots.
+pub(crate) fn esm_unit<T: Host>(c: &mut Caller<'_, T>) -> Option<Instance> {
+    c.data().ferroscript().web_assembly().and_then(|s| s.unit)
+}
+pub(crate) fn remember_unit<T: Host>(c: &mut Caller<'_, T>, unit: Instance) {
+    state(&mut c.as_context_mut()).unit = Some(unit);
+}
+
+/// Parse a host-declared application/wasm response. This is ESM compilation,
+/// governed by Host::load_module's script loading policy, not unsafe-eval.
+/// Return an intrinsic Module or an intrinsic error, plus whether it is an
+/// error. The guest throws errors after the compiler returns to its caller.
+pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed: bool)
+    -> anyhow::Result<(Js, bool, Js, bool)>
+{
+    if esm_unit(c).is_none() {
+        let runtime = c.data().ferroscript().dynamic.as_ref().ok_or_else(|| anyhow::anyhow!("module runtime"))?.runtime();
+        let function = runtime.get_func(&mut *c, "func/fs_module_native").ok_or_else(|| anyhow::anyhow!("module dispatcher"))?;
+        let ty = function.ty(&*c).params().nth(2).ok_or_else(|| anyhow::anyhow!("module arguments type"))?;
+        let wasmtime::HeapType::ConcreteArray(array) = ty.as_ref().unwrap().heap_type() else { anyhow::bail!("module arguments array") };
+        let array = ArrayRefPre::new(&mut *c, array.clone());
+        let op = runtime.get_typed_func::<f64, Js>(&mut *c, "func/new_number").map_err(|e|anyhow::anyhow!("{e:#}"))?
+            .call(&mut *c, 7.0).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+        let arguments = ArrayRef::new_fixed(&mut *c, &array, &[Val::AnyRef(op)]).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+        let scope = runtime.get_global(&mut *c, "global/global_scope").ok_or_else(||anyhow::anyhow!("global scope"))?.get(&mut *c);
+        function.call(&mut *c, &[scope, Val::AnyRef(None), Val::AnyRef(Some(arguments.to_anyref())), Val::AnyRef(None)], &mut [Val::AnyRef(None)])
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    }
+    let unit = esm_unit(c).ok_or_else(|| anyhow::anyhow!("missing Wasm interface"))?;
+    let cache = esm(&mut c.as_context_mut()).records < 256;
+    if cache { esm(&mut c.as_context_mut()).records += 1; }
+    let parsed = (|| -> Result<Js> {
+        if !cache { return Err(api(0, "Wasm module-record limit exceeded")); }
+        if typed { return Err(api(3, "WebAssembly imports do not accept a type attribute")); }
+        if bytes.len() > MAX_MODULE_BYTES { return Err(api(0, "Module byte limit exceeded")); }
+        c.data_mut().runtime_charge(bytes.len())?;
+        let options = CompileOptions { js_string: true,
+            strings: Some("wasm:js/string-constants".into()), duplicates: false };
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"ferroscript-wasm-esm-v1\0"); hash.update(bytes);
+        let digest: [u8; 32] = hash.finalize().into();
+        let reused = esm(&mut c.as_context_mut()).compiled.get(&digest).and_then(Weak::upgrade);
+        if let Some(module) = reused { return handle(c, Native::Module(module)); }
+        let module = compile_with_options(c.engine(), bytes, &options)?;
+        for (i, import) in module.module.imports().enumerate() {
+            if module.builtin_imports.get(i).is_some_and(Option::is_some) { continue; }
+            if import.module().starts_with("wasm-js:") || reserved_esm_name(import.name()) {
+                return Err(api(1, "Reserved WebAssembly module import name"));
+            }
+        }
+        if module.exports.iter().any(|export| reserved_esm_name(&export.name)) {
+            return Err(api(1, "Reserved WebAssembly module export name"));
+        }
+        let image = module.module.image_range();
+        let size = image.end as usize - image.start as usize + module.metadata_bytes;
+        let mut context = c.as_context_mut();
+        let st = esm(&mut context);
+        if st.code_bytes.saturating_add(size) > 64 * 1024 * 1024 {
+            return Err(api(0, "Wasm module-record native code limit exceeded"));
+        }
+        st.code_bytes += size;
+        c.data_mut().runtime_charge(size)?;
+        let module = Arc::new(module);
+        esm(&mut c.as_context_mut()).compiled.insert(digest, Arc::downgrade(&module));
+        handle(c, Native::Module(module))
+    })();
+    let (kind, value) = match parsed {
+        Ok(value) => (-1, value),
+        Err(Failure::Api(kind, _)) => (i32::from(kind), None),
+        Err(Failure::Host(error)) => return Err(anyhow::anyhow!("{error:#}")),
+    };
+    let value = unit.get_typed_func::<(i32, Js), Js>(&mut *c, "func/fs_web_asm_import_source")
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?
+        .call(&mut *c, (kind, value)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    // A realm-owned private JS-ABI bridge reuses Core's existing call type.
+    // No ESM-only function signature or guest root is installed in Core.
+    let bridge = if kind < 0 {
+        unit.get_typed_func::<(), Js>(&mut *c, "func/fs_web_asm_esm_function")
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?.call(&mut *c, ()).map_err(|e|anyhow::anyhow!("{e:#}"))?
+    } else { None };
+    Ok((value, kind >= 0, bridge, cache))
+}
+#[cfg(test)]
+pub(crate) fn esm_statistics(state: &crate::embedding::State) -> Option<(usize, usize, usize, usize)> {
+    let esm = state.web_assembly()?.esm.as_ref()?;
+    Some((esm.records, esm.compiled.len(), esm.compiled.values().filter(|entry| entry.strong_count() != 0).count(), esm.code_bytes))
+}
+
+fn reserved_esm_name(name: &str) -> bool {
+    name.starts_with("wasm:") || name.starts_with("wasm-js:")
+}
+
 fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime::Result<i32> {
     if let Some(entry) = c
         .data()
@@ -1833,6 +2124,7 @@ fn configure_lazy_namespace(
     // Unit signature views import this Core body and its immutable data.
     if !tarnik_ast::keep_body("fs_web_lazy_materialize") {return Ok(());}
     let mut names = Vec::new();
+    let mut jstag = 0;
     for name in [
         "Module",
         "Instance",
@@ -1850,16 +2142,18 @@ fn configure_lazy_namespace(
         "JSTag",
         "compileStreaming",
         "instantiateStreaming",
+        "namespaceInstance",
         "Function",
     ] {
         let (at, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        if name == "JSTag" { jstag = at; }
         names.push(at);
     }
     // Keep cold descriptor code/safepoints constant-sized as classes grow.
     // This immutable table is emitted only with the lazy namespace facade.
     let mut descriptors = Vec::with_capacity(names.len()*8);
     for (i, at) in names.iter().enumerate() {
-        let flags:u32 = (if (8..11).contains(&i) || (14..16).contains(&i) {78}else{76}) | if i==13 {128}else{0};
+        let flags:u32 = (if (8..11).contains(&i) || (14..17).contains(&i) {78}else{76}) | if i==13 {128}else{0};
         descriptors.extend_from_slice(&(*at as u32).to_le_bytes());
         descriptors.extend_from_slice(&flags.to_le_bytes());
     }
@@ -1875,8 +2169,24 @@ fn configure_lazy_namespace(
         "ref.null any call $new_function local.get $namespace_at i32.const 0 call $fs_named_builtin local.set $getter local.get $getter ref.as_non_null local.get $namespace_at struct.set $Function $source local.get $getter ref.as_non_null ref.null $Function struct.new $AccessorMethod i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load offset=4 i32.const 0 struct.new $Property call $set_property local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end"
     ))));
     create.push(W::Identifier(crate::allocator::flat_body(&format!("local.get $namespace global.get $symbol_to_string_tag ref.cast (ref $Symbol) i32.const {namespace_name} call $offset_to_string call $ToString i32.const 4 i32.const 0 struct.new $Property call $set_property_sym global.get $global_this i32.const {namespace_name} call $get_own_property ref.cast (ref $Property) local.tee $property_arg ref.cast (ref $Property) local.get $namespace struct.set $Property $value local.get $property_arg ref.cast (ref $Property) i32.const 5 struct.set $Property $flags global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace return"))));
-    let finish=format!("i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {} i32.ge_u br_if 1 i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load local.set $namespace_at local.get $namespace local.get $namespace_at call $get_own_property local.tee $property_arg ref.is_null i32.eqz if local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and if local.get $property_arg ref.cast (ref $Property) local.get $value local.get $namespace_at call $get_property_value struct.set $Property $value local.get $property_arg ref.cast (ref $Property) local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 2 i32.and local.get $value local.get $namespace_at call $get_own_property ref.cast (ref $Property) struct.get $Property $flags i32.const 5 i32.and i32.or struct.set $Property $flags end end local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace local.get $key call $get_property_value",names.len());
+    let finish=format!("i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {} i32.ge_u br_if 1 i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load local.set $namespace_at local.get $namespace local.get $namespace_at call $get_own_property local.tee $property_arg ref.is_null i32.eqz if local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and if
+           local.get $value local.get $namespace_at call $get_own_property ref.cast (ref $Property) local.set $namespace_native_property
+           local.get $namespace_at i32.const {jstag} i32.eq
+           local.get $namespace_native_property ref.as_non_null struct.get $Property $flags i32.const 64 i32.and i32.eqz i32.eqz i32.and
+           if
+             local.get $namespace_native_property ref.as_non_null struct.get $Property $value ref.cast (ref $AccessorMethod) struct.get $AccessorMethod $get ref.as_non_null struct.get $Function $scope struct.get $Scope $entries
+             i32.const 1 local.get $property_arg array.set $EntriesArray
+             local.get $property_arg ref.cast (ref $Property) local.get $namespace_native_property ref.as_non_null struct.get $Property $value struct.set $Property $value
+             local.get $property_arg ref.cast (ref $Property) local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 2 i32.and
+             local.get $namespace_native_property ref.as_non_null struct.get $Property $flags i32.const 205 i32.and i32.or struct.set $Property $flags
+           else
+             local.get $property_arg ref.cast (ref $Property) local.get $namespace_native_property ref.as_non_null local.get $value call $get_value_of_property struct.set $Property $value
+             local.get $property_arg ref.cast (ref $Property) local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 2 i32.and
+             local.get $namespace_native_property ref.as_non_null struct.get $Property $flags i32.const 5 i32.and i32.or struct.set $Property $flags
+           end
+         end end local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace local.get $key call $get_property_value",names.len());
     let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
+    f.add_local_exact("$namespace_native_property", T::ref_null("$Property"));
     f.add_local_exact("$namespace_i", T::I32);
     f.add_local_exact("$namespace_at", T::I32);
     f.add_local_exact("$namespace", T::Anyref);
@@ -2205,6 +2515,18 @@ fn operation<T: Host>(
             let Native::Module(m) = native(s, v)? else {
                 return Err(api(3, "Expected Module"));
             };
+            if a.is_some() {
+                // ESM-only compact binding metadata. Do not add fields or
+                // allocations to ordinary Module reflection's cached objects.
+                let flags: Vec<i8> = m.exports.iter().map(|e| {
+                    match m.module.get_export(&e.name) {
+                        Some(wasmtime::ExternType::Global(ty)) if !js_compatible(ty.content()) => -1,
+                        Some(wasmtime::ExternType::Global(ty)) if ty.mutability() == wasmtime::Mutability::Var => 1,
+                        _ => 0,
+                    }
+                }).collect();
+                return r.string(s, &serde_json::to_string(&flags).map_err(|e| api(0, e.to_string()))?);
+            }
             r.string(s, m.info.get_or_init(|| module_info(&m)))
         }
         3 => {

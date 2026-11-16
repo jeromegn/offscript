@@ -199,14 +199,20 @@ the unit is cached by its text unless `Host::module_cache()` answers false.
 ### The API (`ferroscript::embedding`)
 
 ```rust
-pub enum ModuleKind { JavaScript, Json, Text }              // from import attributes
-pub enum ModuleAnswer { Ready { key: String, url: String, source: String }, Failed(String) }
+pub enum ModuleKind { JavaScript, Json, Text } // ordinary (JS or Wasm), JSON, text
+pub enum ModuleAnswer {
+    Ready { key: String, url: String, source: String },
+    Wasm { key: String, url: String, bytes: std::sync::Arc<[u8]> },
+    Failed(String),
+}
 
 trait Host {
     // HostLoadImportedModule, synchronous. Default: Failed("this host loads no modules").
-    fn load_module(&mut self, referrer: &str, specifier: &str, kind: ModuleKind) -> ModuleAnswer;
+    fn load_module(&mut self, realm: RealmId, referrer: &str, specifier: &str, kind: ModuleKind) -> ModuleAnswer;
 }
 
+// Wasm answers are selected by the host response MIME type, not the URL.
+// See docs/wasm-esm.md for phases, CSP and resource bounds.
 pub enum ModuleEntry { Evaluated, Pending, Threw(String) }
 pub fn import_module(store, runtime: Instance, specifier: &str) -> Result<ModuleEntry>;
 pub fn settled_module_entries(store, runtime: Instance) -> Result<Vec<(String, Result<(), String>)>>;

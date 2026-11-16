@@ -279,13 +279,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $result"
         ),
     );
+    let (type_error, _) = module.add_data(utf16("TypeError"));
     crate::ecmascript::raw(
         module,
         "fs_dynamic_literal",
         &[],
         Some(T::Anyref),
         &[("$value", T::Anyref), ("$flags", T::Anyref)],
-        "global.get $fs_dynamic_value local.set $value
+        &format!("global.get $fs_dynamic_value local.set $value
          global.get $fs_dynamic_flags local.set $flags
          ref.null any global.set $fs_dynamic_value
          ref.null any global.set $fs_dynamic_flags
@@ -293,8 +294,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          if (result anyref)
            local.get $value
          else
+           local.get $flags ref.test (ref i31)
+           if i32.const {type_error} local.get $value ref.cast (ref $String) call $create_error throw $JSException end
            local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
-         end",
+         end"),
     );
     install_module_runtime(module)?;
     // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
@@ -1014,22 +1017,54 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     module_variable_sites(module);
     // A binding in a module environment, found from the module's top-level
     // scope; module top levels have no other enclosing scope below the global.
+    // Mutable Wasm exports use the existing import-alias path unchanged.
+    // Their private reader scope deliberately has no named bindings. Only
+    // the pre-existing lookup-miss branch enters this cold native reader.
     crate::ecmascript::raw(
-        module,
-        "fs_module_slot",
-        &[("$scope", T::r#ref("$Scope")), ("$key", T::I32)],
-        Some(T::I32),
-        &[("$slot", T::I32)],
+        module, "fs_module_slot",
+        &[("$scope", T::r#ref("$Scope")), ("$key", T::I32)], Some(T::I32),
+        &[("$slot", T::I32), ("$entries", T::ref_null("$EntriesArray")), ("$value", T::Anyref)],
         "local.get $scope local.get $key call $variablemap_get local.tee $slot
          i32.const 0 i32.lt_s
-         if local.get $key call $create_reference_error throw $JSException end
-         local.get $slot",
+         if
+           local.get $key i32.const -1 i32.eq
+         if
+           local.get $scope struct.get $Scope $entries local.tee $entries array.len i32.const 3 i32.eq
+           if
+             local.get $entries ref.as_non_null i32.const 0 array.get $EntriesArray
+             local.get $entries ref.as_non_null i32.const 2 array.get $EntriesArray
+             global.get $fs_empty_js_args ref.null any call $call_function local.set $value
+             local.get $entries ref.as_non_null i32.const 1 local.get $value array.set $EntriesArray
+             i32.const 0 return
+           end
+         end
+         local.get $key call $create_reference_error throw $JSException
+         end local.get $slot",
     );
     // Reading an import binding reads the exporter's binding, including its
     // temporal dead zone.
     let original = module.get_function("fs_scope_read").context("scope read")?.clone();
     ensure!(original.params.len() == 2 && original.results == [T::Anyref], "scope read signature changed");
     module.rename_function("fs_scope_read", "fs_scope_read_binding")?;
+    // Wasm module environments have a null outer environment and private
+    // compact export-slot keys. Their TDZ message must not interpret a slot
+    // as another document's canonical name. Ordinary reads do no extra work.
+    let generic = throw(module, "ReferenceError", "Uninitialized WebAssembly export");
+    fn tdz(list: &mut [W], scope: &str, generic: &str) {
+        for op in list {
+            for child in tarnik_ast::rewrite::nested_lists(op) { tdz(&mut child.borrow_mut(), scope, generic); }
+            if matches!(op, W::Call(name) if name == "$create_reference_error") {
+                *op = W::Identifier(crate::allocator::flat_body(&format!("local.set $fs_module_tdz_key
+                    local.get {scope} struct.get $Scope $parent ref.is_null
+                    local.get {scope} global.get $global_scope ref.eq i32.eqz i32.and
+                    if {generic} end local.get $fs_module_tdz_key call $create_reference_error")));
+            }
+        }
+    }
+    let scope_name = original.params[0].0.as_ref().context("scope parameter")?;
+    let binding = module.get_function_mut("fs_scope_read_binding").unwrap();
+    binding.add_local_exact("$fs_module_tdz_key", T::I32);
+    tdz(&mut binding.body.borrow_mut(), scope_name, &generic);
     let mut wrapper = WatFunction::new("fs_scope_read");
     wrapper.params = original.params.clone();
     wrapper.add_result(T::Anyref);
@@ -1080,12 +1115,14 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     };
     let import_value = format!("{} {} struct.new $ModuleImport", env(3), number(4));
     let bound_value = "local.get $arguments i32.const 3 call $get_arguments_element".to_string();
+    let (source_imports_name, _) = module.add_data(utf16("sourceImports"));
     crate::ecmascript::raw(
         module,
         "fs_module_native",
         js,
         Some(T::Anyref),
-        &[("$op", T::I32), ("$env", T::ref_null("$Scope")), ("$key", T::I32), ("$slot", T::I32), ("$value", T::Anyref)],
+        &[("$op", T::I32), ("$env", T::ref_null("$Scope")), ("$key", T::I32), ("$slot", T::I32), ("$value", T::Anyref),
+          ("$list", T::ref_null("$Array")), ("$entries", T::ref_null("$EntriesArray")), ("$length", T::I32)],
         &format!(
             "{op} local.set $op
              local.get $op i32.eqz
@@ -1107,20 +1144,83 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
              end
              local.get $op i32.const 1 i32.eq if {import} end
              local.get $op i32.const 2 i32.eq if {bound} end
+             local.get $op i32.const 3 i32.eq
+             if
              {env1} local.set $env
              local.get $arguments i32.const 2 call $get_arguments_element local.tee $value ref.test (ref $Number)
              if (result i32) {key2}
              else local.get $value call $fs_string_key_offset end
              local.set $key
              local.get $env ref.as_non_null local.get $key call $fs_module_slot local.set $slot
-             local.get $env ref.as_non_null local.get $slot call $fs_scope_read",
+             local.get $env ref.as_non_null local.get $slot call $fs_scope_read return end
+             local.get $op i32.const 6 i32.eq
+             if
+               local.get $arguments i32.const 1 call $get_arguments_element ref.test (ref $Array) i32.eqz
+               if
+                 local.get $arguments i32.const 1 call $get_arguments_element local.set $value
+                 local.get $arguments i32.const 2 call $get_arguments_element call $ToString i32.const 0 call $fs_json_parse
+                 ref.cast (ref $Array) local.tee $list struct.get $Array $length local.set $length
+                 i32.const 0 local.set $slot
+                 block $sources_done loop $sources_next
+                   local.get $slot local.get $length i32.ge_u br_if $sources_done
+                   local.get $list ref.as_non_null local.get $slot call $get_array_element ref.cast (ref $Array) i32.const 2 call $get_array_element ref.test (ref $String)
+                   local.get $list ref.as_non_null local.get $slot call $get_array_element ref.cast (ref $Array) i32.const 2 call $get_array_element ref.test (ref $StaticString) i32.or
+                   if
+                     local.get $list ref.as_non_null local.get $slot call $get_array_element ref.cast (ref $Array) i32.const 2
+                     local.get $list ref.as_non_null local.get $slot call $get_array_element ref.cast (ref $Array) i32.const 2 call $get_array_element
+                     call $fs_string_key_offset f64.convert_i32_s call $new_number call $fs_create_array_data_property
+                   end
+                   local.get $slot i32.const 1 i32.add local.set $slot br $sources_next
+                 end end
+                 local.get $value ref.cast (ref $Object) i32.const {source_imports_name} call $offset_to_string local.get $list call $fs_define_literal_property
+                 local.get $value return
+               end
+               local.get $arguments i32.const 1 call $get_arguments_element ref.cast (ref $Array) local.tee $list
+               struct.get $Array $length local.tee $length i32.const 1 i32.shl array.new_default $EntriesArray local.set $entries
+               i32.const 0 local.set $slot
+               block $env_done loop $env_next
+                 local.get $slot local.get $length i32.ge_u br_if $env_done
+                 local.get $list ref.as_non_null local.get $slot call $get_array_element ref.cast (ref $Array)
+                 i32.const 1 call $get_array_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.set $key
+                 local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl
+                 local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata array.set $EntriesArray
+                 local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add
+                 i32.const 4 ref.i31 array.set $EntriesArray
+                 local.get $slot i32.const 1 i32.add local.set $slot br $env_next
+               end end
+               ref.null $Scope local.get $entries ref.as_non_null local.get $length ref.null $I32Array struct.new $Scope return
+             end
+             local.get $op i32.const 8 i32.eq
+             if {getter} end
+             local.get $op i32.const 9 i32.eq
+             if
+               local.get $arguments i32.const 1 call $get_arguments_element
+               ref.null any local.get $arguments ref.null any call $call_function return
+             end
+             ref.null any",
             op = number(0),
             import = bind(&import_value),
             bound = bind(&bound_value),
+            getter = bind("ref.null $Scope local.get $arguments i32.const 3 call $get_arguments_element ref.null any local.get $arguments i32.const 4 call $get_arguments_element array.new_fixed $EntriesArray 3 i32.const 0 ref.null $I32Array struct.new $Scope i32.const -1 struct.new $ModuleImport"),
             env1 = env(1),
             key2 = number(2),
         ),
     );
+    // The optional namespace loader is configured before this dispatcher.
+    // Fold its compiler-only carrier into a cold operation, so ordinary
+    // programs decode no additional Core function, type or export.
+    if let Some(initialize) = module.get_function("fs_module_wasm_initialize").map(|f| f.body.borrow().clone()) {
+        let f = module.get_function_mut("fs_module_native").unwrap();
+        let mut body = f.body.borrow_mut();
+        if !body.is_empty() {
+            let W::Identifier(tail) = body.last_mut().unwrap() else { anyhow::bail!("module dispatcher changed") };
+            *tail = tail.trim_end().strip_suffix("ref.null any").context("module dispatcher tail changed")?.into();
+            let mut initialize = initialize; initialize.push(W::Return);
+            body.extend([W::local_get("$op"), W::i32_const(7), W::I32Eq, W::r#if(initialize, None), W::ref_null_any()]);
+        }
+        drop(body);
+        module.retain_functions(|f| f.name != "fs_module_wasm_initialize");
+    }
     let mut setup = WatFunction::new("fs_module_install");
     setup.add_instructions(es_native(module, "module_native", "$fs_module_native", 5));
     module.add_function(setup);
@@ -2227,7 +2327,10 @@ fn compile<T: crate::embedding::Host>(
     let realm_global = runtime_global(caller, runtime, RuntimeGlobal::Realm)?;
     let first = runtime_global(caller, runtime, RuntimeGlobal::FirstRealmHostId)?;
     let realm = crate::embedding::realm_id_from_globals(caller, realm_global, first)?;
-    if !caller.data().allow_dynamic(realm, kind) { return Err(Failure::Report(UNSUPPORTED)); }
+    if !caller.data().allow_dynamic(realm, kind) {
+        if kind == DynamicKind::ModuleLoad { return module_failure_entry(caller, runtime, "Module loading denied by host policy"); }
+        return Err(Failure::Report(UNSUPPORTED));
+    }
     let memory = runtime
         .get_memory(&mut *caller, "memory")
         .context("runtime memory")?;
@@ -2295,7 +2398,6 @@ fn compile<T: crate::embedding::Host>(
             } else {
                 parameters
             };
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(key.clone());
             (kind, key, body)
         }
         DynamicKind::ModuleLoad => {
@@ -2309,20 +2411,53 @@ fn compile<T: crate::embedding::Host>(
             }
             // The host resolves and fetches (Host::load_module); the module
             // type comes from import attributes: 1 JSON, 2 text.
-            let kind = match flags {
+            let kind = match flags & 15 {
                 1 => crate::embedding::ModuleKind::Json,
                 2 => crate::embedding::ModuleKind::Text,
                 _ => crate::embedding::ModuleKind::JavaScript,
             };
-            let (key, url, text) = match caller.data_mut().load_module(&parameters, &body, kind) {
+            let (key, url, text) = match caller.data_mut().load_module(realm, &parameters, &body, kind) {
                 crate::embedding::ModuleAnswer::Ready { key, url, source } => (key, url, source),
-                // A string that names no record: the prelude throws it as a
-                // TypeError (__fsModuleLoaded).
-                crate::embedding::ModuleAnswer::Failed(mut message) => {
-                    if caller.data().ferroscript().dynamic.as_ref().unwrap().modules.get(&module_realm).is_some_and(|keys| keys.contains(&message)) {
-                        message.push_str(" (load failed)");
+                crate::embedding::ModuleAnswer::Wasm { key, url, bytes } => {
+                    if !crate::web_assembly::enabled(options, Some(variant)) {
+                        return Err(Failure::Report(UNSUPPORTED));
                     }
-                    return literal_entry(caller, runtime, Literal::String(message.encode_utf16().collect()));
+                    if kind == crate::embedding::ModuleKind::JavaScript && caller.data().ferroscript().dynamic.as_ref().unwrap().modules.get(&module_realm).is_some_and(|keys| keys.contains(&key)) {
+                        return literal_entry(caller, runtime, Literal::String(key.encode_utf16().collect()));
+                    }
+                    let (source, failed, bridge, cache) = crate::web_assembly::import_source(caller, &bytes, kind != crate::embedding::ModuleKind::JavaScript)?;
+                    let cache = cache && kind == crate::embedding::ModuleKind::JavaScript;
+                    let key_value = host_string(caller, runtime, &key.encode_utf16().collect::<Vec<_>>())?;
+                    // Build the final null-prototype record directly. A tuple
+                    // plus JS-side copy would add a transient array and make
+                    // every ordinary JS answer pay a discriminator call.
+                    let create = runtime.get_func(&mut *caller, "func/fs_new_object").context("module result object")?;
+                    let mut record = [wasmtime::Val::AnyRef(None)];
+                    create.call(&mut *caller, &[wasmtime::Val::AnyRef(None), wasmtime::Val::AnyRef(None)], &mut record)
+                        .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+                    let set = runtime.get_func(&mut *caller, "func/fs_define_literal_property").context("module result property")?;
+                    let number = runtime.get_typed_func::<f64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut *caller, "func/new_number")
+                        .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+                    let status = number.call(&mut *caller, if failed { -1.0 } else { 0.0 }).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+                    for (name, value) in [("key", key_value), ("source", wasmtime::Val::AnyRef(source)),
+                        ("error", wasmtime::Val::AnyRef(source)), ("status", wasmtime::Val::AnyRef(status)), ("bridge", wasmtime::Val::AnyRef(bridge))] {
+                        let name = host_string(caller, runtime, &name.encode_utf16().collect::<Vec<_>>())?;
+                        set.call(&mut *caller, &[record[0].clone(), name, value], &mut [])
+                            .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+                    }
+                    if !cache {
+                        let name = host_string(caller, runtime, &"uncached".encode_utf16().collect::<Vec<_>>())?;
+                        let yes = wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(1));
+                        set.call(&mut *caller, &[record[0].clone(), name, wasmtime::Val::AnyRef(Some(yes))], &mut [])
+                            .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+                    }
+                    let state = caller.data_mut().ferroscript_mut();
+                    if cache && !url.is_empty() { state.module_urls.entry(module_realm).or_default().insert(key.clone(), url); }
+                    if cache { state.dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(key); }
+                    return literal_entry(caller, runtime, Literal::Value(record[0].clone()));
+                }
+                crate::embedding::ModuleAnswer::Failed(message) => {
+                    return module_failure_entry(caller, runtime, &message);
                 }
             };
             if !url.is_empty() {
@@ -2333,7 +2468,7 @@ fn compile<T: crate::embedding::Host>(
                 let units = key.encode_utf16().collect();
                 return literal_entry(caller, runtime, Literal::String(units));
             }
-            let source = match flags {
+            let source = match flags & 15 {
                 // JSON.parse of the text, after checking it is JSON.
                 1 => {
                     serde_json::from_str::<serde_json::Value>(&text)
@@ -2343,14 +2478,15 @@ fn compile<T: crate::embedding::Host>(
                 2 => format!("export default {};", serde_json::Value::String(text)),
                 _ => text,
             };
-            state.modules.entry(module_realm).or_default().insert(key.clone());
             let kind = DynamicKind::Module;
             (kind, key, source)
         }
         _ => (kind, parameters, body),
     };
     if kind == DynamicKind::Module && crate::units::module_cache::enabled() && caller.data().module_cache() {
-        return module_unit(caller, runtime, memory, variant, options, &parameters, &body);
+        let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body)?;
+        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
+        return Ok(entry);
     }
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
@@ -2426,6 +2562,9 @@ fn compile<T: crate::embedding::Host>(
     let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve, below_floor)?;
     let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve);
     if switched { restore_arena(caller, runtime)?; }
+    if kind == DynamicKind::Module && placed.is_ok() {
+        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
+    }
     placed
 }
 
@@ -2651,7 +2790,6 @@ fn place_and_link<T: crate::embedding::Host>(
         stats.reclaimable_bytes += u64::from(region.end - region.start);
         if let Some(base) = namespace { state.regions.track_namespace(base); }
     }
-    let _ = kind;
     if let Some(key) = key {
         state.linked.insert(key, Linked { entry, root });
         if let Some(count) = count {
@@ -3759,6 +3897,9 @@ pub(crate) fn enable_native_extensions<T:crate::embedding::Host>(c:&mut wasmtime
 /// Trusted engine code, linked at the current arena/code-table positions.
 /// This does not evaluate author JavaScript or use its dynamic compiler hook.
 pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::Caller<'_,T>)->Result<wasmtime::Func> {
+    if let Some(instance) = crate::web_assembly::esm_unit(c) {
+        return instance.get_func(&mut *c,"func/fs_web_asm_namespace_get").context("native namespace getter");
+    }
     let snapshot=snapshot_script_unit(c,"")?;
     let disk=c.data().dynamic_disk_cache();
     let unit=crate::units::on_compiler_thread(|| {
@@ -3778,6 +3919,7 @@ pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::
         Failure::Trap(error)=>error,Failure::Report(code)=>anyhow::anyhow!("native WebAssembly link failed: {code}")
     })?;
     entry.typed::<(),Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&*c).and_then(|f|f.call(&mut *c,())).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    crate::web_assembly::remember_unit(c, instance);
     instance.get_func(&mut *c,"func/fs_web_asm_namespace_get").context("native namespace getter")
 }
 
@@ -4214,6 +4356,7 @@ fn percent_decode(text: &str) -> Option<String> {
 /// The value of eval code that is one literal expression statement.
 enum Literal {
     Number(f64),
+    Value(wasmtime::Val),
     String(Vec<u16>),
     Boolean(bool),
     Null,
@@ -4417,6 +4560,21 @@ fn host_string<T: crate::embedding::Host>(
     Ok(result[0].clone())
 }
 
+// Failure messages never share the successful module-key channel: a denied
+// fetch cannot be mistaken for an existing record with the same string key.
+fn module_failure_entry<T: crate::embedding::Host>(
+    caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, message: &str,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let entry = literal_entry(caller, runtime, Literal::String(message.encode_utf16().collect()))?;
+    // Regex flags are strings; an internal i31 tags a module-load exception.
+    // The null-flags path for ordinary literals stays exactly as before.
+    let tag = wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(0));
+    runtime.get_global(&mut *caller, "global/fs_dynamic_flags").context("literal flags")?
+        .set(&mut *caller, wasmtime::Val::AnyRef(Some(tag)))
+        .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    Ok(entry)
+}
+
 fn literal_entry<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>,
     runtime: wasmtime::Instance,
@@ -4460,6 +4618,7 @@ fn literal_entry<T: crate::embedding::Host>(
         call(caller, "func/fs_string_from_units", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
     };
     let value = match literal {
+        Literal::Value(value) => value,
         Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
         Literal::String(units) => string(caller, &units)?,
         Literal::RegExp(pattern, flags) => {
