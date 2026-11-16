@@ -203,6 +203,11 @@ agent-global allocation table.
 
 ## Separate first-realm replay discrepancy
 
+**Resolved:** see [Fresh linked-script name index](browser-ctor-fields.md). The
+fixture exposed an independent engine name-index initialization bug; this case
+now joins the default two-realm replay. The observations below describe the
+original pre-fix investigation.
+
 While expanding the replay, `constructor-fields.js` produced incorrect Color
 values in the Browser lazy-script-unit fixture **before the first realm switch**.
 I repeated that experiment after restoring the unchanged c5519b19 runtime

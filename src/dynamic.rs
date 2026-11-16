@@ -4930,9 +4930,11 @@ fn register_hashed_names<'a, T: crate::embedding::Host>(
     if let Some(existing) = &mut existing { existing.extend(names.clone().map(|(offset, text, _)| (offset, text.to_vec()))); }
     caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().names =
         existing.map(|existing| (table as u32, count as u32, std::sync::Arc::new(existing)));
-    // The hash index exists when the runtime looks names up by hash.
+    // A fresh shared runtime has no unit index yet. Its absence does not
+    // disable indexed lookup: that is the immutable runtime index's policy.
+    // Publish the first unit index before guest code can query these names.
     let size = global_i32(caller, runtime, RuntimeGlobal::UnitIndexSize)? as usize;
-    if size == 0 {
+    if size == 0 && global_i32(caller, runtime, RuntimeGlobal::StringIndexSize)? == 0 {
         return Ok(());
     }
     let state_count = global_i32(caller, runtime, RuntimeGlobal::UnitIndexCount)? as usize;

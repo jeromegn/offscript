@@ -1212,12 +1212,55 @@ mod tests {
         assert_eq!(pending.get(&mut f.store).unwrap_i32(), 0, "dead watches are drained in another realm");
     }
 
+    #[test]
+    fn browser_linked_names_initial_index() {
+        use crate::units::{Variant, testing};
+        let source = include_str!("../tests/js/linked-name-index.js");
+        let expected = include_str!("../tests/js/linked-name-index.stdout");
+        for variant in [Variant::Browser, Variant::Script] {
+            for options in [Default::default(), crate::JavascriptOptions::UNOPTIMIZED] {
+                // Fresh runtime, no constructor prefix, eager / interpreter / tier-up.
+                for threshold in [None, Some(u32::MAX), Some(2)] {
+                    let mut f = if variant == Variant::Browser {
+                        PolicyFixture::with_options(options)
+                    } else {
+                        let linked = testing::linked(variant, options);
+                        let linker = crate::host::linker(testing::engine()).unwrap();
+                        let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+                        let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+                        crate::dynamic::enable(&mut store, runtime, variant, options).unwrap();
+                        runtime.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start").unwrap().call(&mut store, ()).unwrap();
+                        PolicyFixture { store, runtime }
+                    };
+                    if threshold == Some(2) {
+                        crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
+                    }
+                    let entry = if let Some(threshold) = threshold {
+                        let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                        let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, source, 0, &policy).unwrap();
+                        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+                        crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap()
+                    } else {
+                        let unit = crate::dynamic::compile_script_unit(&mut f.store, source).unwrap();
+                        let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
+                        crate::dynamic::link_script_unit(&mut f.store, &unit, &module).unwrap()
+                    };
+                    f.store.data_mut().stdout.clear();
+                    entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+                    crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+                    assert_eq!(String::from_utf8_lossy(&f.store.data().stdout), expected,
+                        "{variant:?}, optimize_lookups={:?}, threshold={threshold:?}", options.optimize_lookups);
+                }
+            }
+        }
+    }
+
     // A small ordinary-corpus replay catches ownership mistakes that whole
     // modules and fresh-Store-per-case tests cannot exercise.
     #[test]
     fn realm_cache_constructor_corpus_twice() {
         let selected = std::env::var("FERROSCRIPT_REALM_CORPUS_CASES").ok();
-        let names = selected.as_deref().unwrap_or("constructor-fields-derived,class-field-runs,class-construction-sites,shape-constructor-stores,enumeration-shape-cache");
+        let names = selected.as_deref().unwrap_or("constructor-fields,constructor-fields-derived,class-field-runs,class-construction-sites,shape-constructor-stores,enumeration-shape-cache");
         for name in names.split(',') {
             let mut source = String::new();
             for i in 0..24 {
@@ -1892,10 +1935,8 @@ mod tests {
         assert_eq!(observed,std::collections::BTreeSet::from([111,222]));
     }
 
-    // A separately discovered baseline Browser failure blocks the additional
-    // author-Wasm import callback probe: Wasm import metadata uses JSON fields.
+    // Parsed keys must agree with a linked script's static member names.
     #[test]
-    #[ignore = "pre-existing Browser JSON member lookup, reproduced at 62529cf5"]
     fn browser_json_member_lookup_for_wasm_metadata() {
         let mut f=PolicyFixture::new();
         f.script("var x=JSON.parse('{\"module\":\"m\",\"name\":\"f\",\"kind\":\"function\"}');if(x.module!=='m')throw Error('JSON module field');");
