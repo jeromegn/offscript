@@ -17,6 +17,7 @@ path = "lib.rs"
 # Unicode 17 data the pinned Test262 expects; docs/string-normalize.md).
 icu_provider = { version = "2.3.1", default-features = false, features = ["deserialize_postcard_1", "alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc"] }
+icu_pattern = { version = "=0.5.0", default-features = false, features = ["alloc"] }
 writeable = { version = "0.6.4", default-features = false }
 fixed_decimal = { version = "=0.7.2", default-features = false }
 icu_decimal = { version = "=2.3.0", default-features = false, features = ["serde", "unstable"] }

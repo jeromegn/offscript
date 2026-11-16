@@ -261,6 +261,26 @@ fn expand_available(set: &mut BTreeSet<String>) {
     set.extend(more);
 }
 
+// Unit categories partition by locale preferences, not by unit identity.
+// Search every partition at a locale before following its fallback parent.
+fn write_unit_marker_groups(out_dir: &std::path::Path) {
+    use icu_experimental::dimension::provider::units::categorized_display_names::*;
+    let mut source = String::from("fn unit_marker_group(hash: u32) -> Option<[u32; 3]> { match hash {\n");
+    macro_rules! group {
+        ($a:ty, $b:ty, $c:ty) => {{
+            let hashes = [marker_hash(<$a>::INFO), marker_hash(<$b>::INFO), marker_hash(<$c>::INFO)];
+            source.push_str(&format!("{} | {} | {} => Some({hashes:?}),\n", hashes[0], hashes[1], hashes[2]));
+        }};
+    }
+    group!(UnitsNamesAreaCoreV1, UnitsNamesAreaExtendedV1, UnitsNamesAreaOutlierV1);
+    group!(UnitsNamesDurationCoreV1, UnitsNamesDurationExtendedV1, UnitsNamesDurationOutlierV1);
+    group!(UnitsNamesLengthCoreV1, UnitsNamesLengthExtendedV1, UnitsNamesLengthOutlierV1);
+    group!(UnitsNamesMassCoreV1, UnitsNamesMassExtendedV1, UnitsNamesMassOutlierV1);
+    group!(UnitsNamesVolumeCoreV1, UnitsNamesVolumeExtendedV1, UnitsNamesVolumeOutlierV1);
+    source.push_str("_ => None, } }\n");
+    std::fs::write(out_dir.join("intl-unit-markers.rs"), source).unwrap();
+}
+
 fn main() {
     // The blob depends on nothing else in the environment, so the binary is
     // the same whatever the build machine's locale.
@@ -361,6 +381,7 @@ fn main() {
     }
     std::fs::write(out_dir.join("intl-canonical.bin"), canonical).unwrap();
 
+    write_unit_marker_groups(&out_dir);
     let mut out = Vec::new();
     write(&blob, &available, &mut out);
     let path = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("intl-data.bin");

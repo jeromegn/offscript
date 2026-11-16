@@ -51,7 +51,7 @@
   var OP_COLL_COMPARE = 300, OP_COLL_HAS_COLLATION = 301, OP_COLL_DEFAULT_IGNORE_PUNCTUATION = 302;
   var OP_LIST_FORMAT = 400;
   var OP_RELATIVE_PATTERN = 500;
-  var OP_NF_FORMAT = 100, OP_NF_FORMAT_PARTS = 101, OP_NF_FORMAT_RANGE = 102, OP_NF_FORMAT_RANGE_PARTS = 103,
+  var OP_NF_FORMAT = 100, OP_NF_FORMAT_PARTS = 101, OP_NF_FORMAT_RANGE = 102, OP_NF_FORMAT_RANGE_PARTS = 103, OP_NF_CURRENCY_DIGITS = 104,
     OP_PR_SELECT = 110, OP_PR_CATEGORIES = 111, OP_PR_SELECT_RANGE = 112;
 
   // ==== Kinds of Intl objects ====
@@ -387,6 +387,8 @@
   var NOTATIONS = ['standard', 'scientific', 'engineering', 'compact'];
   var GROUPINGS = [false, 'always', 'auto', 'min2'];
   var SIGN_DISPLAYS = ['auto', 'never', 'always', 'exceptZero', 'negative'];
+  var CURRENCY_DISPLAYS = ['symbol', 'narrowSymbol', 'code', 'name'];
+  var UNIT_DISPLAYS = ['short', 'narrow', 'long'];
 
   // Slots of NumberFormat and PluralRules objects (array indices).
   var S_LOCALE = 0, S_DATA_LOCALE = 1, S_NUMBERING_SYSTEM = 2, S_STYLE = 3, S_CURRENCY = 4,
@@ -394,7 +396,8 @@
     S_MIN_FRAC = 10, S_MAX_FRAC = 11, S_MIN_SIG = 12, S_MAX_SIG = 13, S_ROUNDING_TYPE = 14,
     S_ROUNDING_PRIORITY = 15, S_ROUNDING_INCREMENT = 16, S_ROUNDING_MODE = 17,
     S_TRAILING_ZERO = 18, S_NOTATION = 19, S_COMPACT_DISPLAY = 20, S_USE_GROUPING = 21,
-    S_SIGN_DISPLAY = 22, S_BOUND_FORMAT = 23, S_TYPE = 24;
+    S_SIGN_DISPLAY = 22, S_BOUND_FORMAT = 23, S_TYPE = 24, S_STYLE_ID = 25;
+  var nextStyleId = 0;
 
   // An array literal defines its elements as data properties: no setter
   // on Array.prototype runs, as with append, without a descriptor object
@@ -529,14 +532,17 @@
     return includes(SANCTIONED_UNITS, numerator) && includes(SANCTIONED_UNITS, denominator);
   }
 
-  // ISO 4217 minor units other than 2 (CurrencyDigits, 16.5.1).
-  var CURRENCY_DIGITS = { BHD: 3, BIF: 0, CLF: 4, CLP: 0, DJF: 0, GNF: 0, IQD: 3, ISK: 0, JOD: 3, JPY: 0,
-    KMF: 0, KRW: 0, KWD: 3, LYD: 3, OMR: 3, PYG: 0, RWF: 0, TND: 3, UGX: 0, UYI: 0, UYW: 4, VND: 0,
-    VUV: 0, XAF: 0, XOF: 0, XPF: 0 };
-
+  // CurrencyDigits uses ICU4X's global fraction marker, loaded only by
+  // standard currency construction. Bound the per-realm scalar cache.
+  var currencyDigitCache = create(null), currencyDigitCount = 0;
   function currencyDigits(currency) {
-    var digits = CURRENCY_DIGITS[currency];
-    return digits === undefined ? 2 : digits;
+    var digits = currencyDigitCache[currency];
+    if (digits !== undefined) return digits;
+    digits = call(OP_NF_CURRENCY_DIGITS, currency);
+    if (currencyDigitCount >= 32) { currencyDigitCache = create(null); currencyDigitCount = 0; }
+    currencyDigitCache[currency] = digits;
+    currencyDigitCount++;
+    return digits;
   }
 
   // SetNumberFormatUnitOptions (16.1.2).
@@ -549,7 +555,7 @@
     } else if (!isAsciiLetters(currency, 3)) {
       throw new RangeErrorCtor('Invalid currency code');
     }
-    var currencyDisplay = GetOption(options, 'currencyDisplay', 'string', ['code', 'symbol', 'narrowSymbol', 'name'], 'symbol');
+    var currencyDisplay = GetOption(options, 'currencyDisplay', 'string', CURRENCY_DISPLAYS, 'symbol');
     var currencySign = GetOption(options, 'currencySign', 'string', ['standard', 'accounting'], 'standard');
     var unit = GetOption(options, 'unit', 'string', undefined, undefined);
     if (unit === undefined) {
@@ -557,7 +563,7 @@
     } else if (!isWellFormedUnitIdentifier(unit)) {
       throw new RangeErrorCtor('Invalid unit argument');
     }
-    var unitDisplay = GetOption(options, 'unitDisplay', 'string', ['short', 'narrow', 'long'], 'short');
+    var unitDisplay = GetOption(options, 'unitDisplay', 'string', UNIT_DISPLAYS, 'short');
     if (style === 'currency') {
       s[S_CURRENCY] = invoke(toUpperCase, currency);
       s[S_CURRENCY_DISPLAY] = currencyDisplay;
@@ -602,15 +608,15 @@
     s[S_NUMBERING_SYSTEM] = r.nu;
     SetNumberFormatUnitOptions(s, options);
     var style = s[S_STYLE];
+    var notation = GetOption(options, 'notation', 'string', NOTATIONS, 'standard');
+    s[S_NOTATION] = notation;
     var mnfdDefault, mxfdDefault;
-    if (style === 'currency') {
+    if (style === 'currency' && notation === 'standard') {
       mnfdDefault = mxfdDefault = currencyDigits(s[S_CURRENCY]);
     } else {
       mnfdDefault = 0;
       mxfdDefault = style === 'percent' ? 0 : 3;
     }
-    var notation = GetOption(options, 'notation', 'string', NOTATIONS, 'standard');
-    s[S_NOTATION] = notation;
     SetNumberFormatDigitOptions(s, options, mnfdDefault, mxfdDefault, notation);
     var compactDisplay = GetOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
     var defaultUseGrouping = notation === 'compact' ? 'min2' : 'auto';
@@ -626,6 +632,7 @@
       numberFormatTemplates[templateKey] = copySlots(s);
       numberFormatTemplateCount++;
     }
+    if (style === 'currency' || style === 'unit') append(s, ++nextStyleId);
     return init(object, NUMBER_FORMAT, s);
   }
 
@@ -640,7 +647,19 @@
   function numberCall(op, s, value, extra, more) {
     var locale = s[S_DATA_LOCALE];
     if (s[S_NUMBERING_SYSTEM] !== undefined) locale = `${locale}-u-nu-${s[S_NUMBERING_SYSTEM]}`;
-    return call(op, locale, indexIn(STYLES, s[S_STYLE]), s[S_MIN_INT], s[S_MIN_FRAC], s[S_MAX_FRAC],
+    var style = indexIn(STYLES, s[S_STYLE]);
+    if (style >= 2) {
+      return call(op, locale, style, s[S_MIN_INT], s[S_MIN_FRAC], s[S_MAX_FRAC],
+      s[S_MIN_SIG], s[S_MAX_SIG], indexIn(ROUNDING_TYPES, s[S_ROUNDING_TYPE]), s[S_ROUNDING_INCREMENT],
+      indexIn(ROUNDING_MODES, s[S_ROUNDING_MODE]), s[S_TRAILING_ZERO] === 'stripIfInteger' ? 1 : 0,
+      indexIn(NOTATIONS, s[S_NOTATION]), s[S_COMPACT_DISPLAY] === 'long' ? 1 : 0,
+      indexIn(GROUPINGS, s[S_USE_GROUPING]), indexIn(SIGN_DISPLAYS, s[S_SIGN_DISPLAY]), value, extra, more,
+        style === 2 ? s[S_CURRENCY] : s[S_UNIT],
+        style === 2 ? indexIn(CURRENCY_DISPLAYS, s[S_CURRENCY_DISPLAY]) :
+          indexIn(UNIT_DISPLAYS, s[S_UNIT_DISPLAY]),
+        s[S_CURRENCY_SIGN] === 'accounting' ? 1 : 0, s[S_STYLE_ID]);
+    }
+    return call(op, locale, style, s[S_MIN_INT], s[S_MIN_FRAC], s[S_MAX_FRAC],
       s[S_MIN_SIG], s[S_MAX_SIG], indexIn(ROUNDING_TYPES, s[S_ROUNDING_TYPE]), s[S_ROUNDING_INCREMENT],
       indexIn(ROUNDING_MODES, s[S_ROUNDING_MODE]), s[S_TRAILING_ZERO] === 'stripIfInteger' ? 1 : 0,
       indexIn(NOTATIONS, s[S_NOTATION]), s[S_COMPACT_DISPLAY] === 'long' ? 1 : 0,
@@ -702,6 +721,12 @@
       if (mark === 0) return 'NaN';
     }
     if (i !== n) return numberToDecimal(ToNumber(text));
+    // StringIntlMV classifies positive overflow as infinity. Preserve exact
+    // finite literals (including underflow), and keep BigInt on its own path.
+    if (integerDigits.length > 308 || exponent !== '') {
+      var numeric = ToNumber(literal);
+      if (numeric === 1 / 0 || numeric === -1 / 0) return numberToDecimal(numeric);
+    }
     return `${sign}${integerDigits === '' ? '0' : integerDigits}${fractionDigits === '' ? '' : `.${fractionDigits}`}${exponent}`;
   }
 

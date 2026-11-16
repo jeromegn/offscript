@@ -521,6 +521,15 @@ Measured (shipping configuration, units):
 | the same as a linked unit | 11,348 (+184 over `print(1)`) |
 | CLI binary | 101,339,120 (+20.5 MB over trunk; see "Host data" below for the subset) |
 
+Current NumberFormat style support and its measured costs are tracked in
+[NumberFormat currency and unit styles](intl-number-styles.md):
+
+| Style | format / parts | ranges |
+| --- | --- | --- |
+| decimal, percent | supported, with the data gaps documented there | existing uncollapsed fallback |
+| currency | symbol/narrowSymbol/code/name, accounting, ECMA-402 rounding | explicit missing-data error |
+| unit | short/narrow/long in ICU4X's five supplied categories; other categories/compounds explicitly report missing data | explicit missing-data error |
+
 ### Step 2: DateTimeFormat and Date's toLocale*String
 
 Implemented:

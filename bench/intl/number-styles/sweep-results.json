@@ -1,0 +1,26 @@
+{
+  "candidate_code_revision": "b83d2c6f2156366a5a4002052516eec1817807c8",
+  "node_version": "v24.16.0",
+  "results": {
+    "probe": {
+      "records": 184,
+      "different_records": 2
+    },
+    "sweep": {
+      "records": 462,
+      "different_records": 74
+    },
+    "style-options": {
+      "records": 336,
+      "different_records": 40
+    },
+    "option-bounds": {
+      "records": 146,
+      "different_records": 0
+    },
+    "other-options": {
+      "records": 375,
+      "different_records": 281
+    }
+  }
+}

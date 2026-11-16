@@ -21,7 +21,10 @@
 //! | 15 | the value: a decimal string, `NaN`, `Infinity` or `-Infinity` |
 //!
 //! Then: the range end (16) for the range formats; the type (16: 0
-//! cardinal, 1 ordinal) and the range end (17) for PluralRules.
+//! cardinal, 1 ordinal) and the range end (17) for PluralRules. NumberFormat
+//! styles append the currency/unit (18), display code (19), accounting flag
+//! (20), and per-realm object identity (21). CurrencyDigits (104) takes only
+//! the already validated currency code in operand 0.
 
 use crate::provider::HostProvider;
 use crate::{Args, Error, Global, Result, Value};
@@ -33,15 +36,19 @@ use fixed_decimal::{
 use icu_decimal::options::{CompactDecimalFormatterOptions, DecimalFormatterOptions, GroupingStrategy};
 use icu_decimal::preferences::CompactDecimalFormatterPreferences;
 use icu_decimal::{CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences};
-use icu_experimental::dimension::percent::formatter::{PercentFormatter, PercentFormatterPreferences};
 use icu_locale_core::Locale;
 use icu_plurals::{PluralCategory, PluralRuleType, PluralRules, PluralRulesPreferences, PluralRulesWithRanges};
 use icu_provider::buf::AsDeserializingBufferProvider;
+use writeable::Writeable;
+
+#[path = "number_styles.rs"]
+mod styles;
 
 pub(crate) const NF_FORMAT: u32 = 100;
 pub(crate) const NF_FORMAT_PARTS: u32 = 101;
 pub(crate) const NF_FORMAT_RANGE: u32 = 102;
 pub(crate) const NF_FORMAT_RANGE_PARTS: u32 = 103;
+pub(crate) const NF_CURRENCY_DIGITS: u32 = 104;
 pub(crate) const PR_SELECT: u32 = 110;
 pub(crate) const PR_CATEGORIES: u32 = 111;
 pub(crate) const PR_SELECT_RANGE: u32 = 112;
@@ -52,6 +59,7 @@ pub(crate) fn call(op: u32, args: &Args) -> Result<Value> {
         NF_FORMAT_PARTS => format(args, true).map(Value::Text),
         NF_FORMAT_RANGE => format_range(args, false).map(Value::Text),
         NF_FORMAT_RANGE_PARTS => format_range(args, true).map(Value::Text),
+        NF_CURRENCY_DIGITS => styles::currency_digits(&args.string(0)).map(|digits| Value::Number(f64::from(digits))),
         PR_SELECT => select(args).map(Value::Text),
         PR_CATEGORIES => categories(args).map(Value::Text),
         PR_SELECT_RANGE => select_range(args).map(Value::Text),
@@ -184,8 +192,16 @@ fn value(text: &str) -> core::result::Result<Decimal, Option<Sign>> {
         "Infinity" => Err(Some(Sign::None)),
         "-Infinity" => Err(Some(Sign::Negative)),
         _ => {
-            let text: String = text.chars().filter(|&c| c != '+').collect();
-            Decimal::try_from_str(&text).map_err(|_| None)
+            let mut number = if text.as_bytes().contains(&b'+') {
+                let text: String = text.chars().filter(|&c| c != '+').collect();
+                Decimal::try_from_str(&text)
+            } else {
+                Decimal::try_from_str(text)
+            }.map_err(|_| None)?;
+            // Input spelling does not set minimumIntegerDigits. This changes
+            // only the magnitude bound; the significant digit buffer is unchanged.
+            number.absolute.trim_start();
+            Ok(number)
         }
     }
 }
@@ -204,9 +220,11 @@ fn sign_display(code: i32) -> SignDisplay {
 
 struct Formatter {
     key: String,
+    grouping: i32,
     decimal: DecimalFormatter,
-    percent: Option<PercentFormatter<DecimalFormatter>>,
+    percent: Option<styles::Percent>,
     compact: [Option<CompactDecimalFormatter>; 2],
+    exponent: Option<alloc::boxed::Box<DecimalFormatter>>,
 }
 
 /// Formatters by locale and grouping; recreated after eviction.
@@ -222,38 +240,61 @@ fn grouping(code: i32) -> GroupingStrategy {
     }
 }
 
+// ICU4X treats Always like Auto for minimum grouping. ECMA-402's
+// "always" overrides the locale minimum, while retaining its group sizes.
+struct NumberProvider { always: bool }
+
+impl icu_provider::DataProvider<icu_decimal::provider::DecimalSymbolsV1> for NumberProvider {
+    fn load(&self, req: icu_provider::DataRequest) -> core::result::Result<icu_provider::DataResponse<icu_decimal::provider::DecimalSymbolsV1>, icu_provider::DataError> {
+        let mut response = icu_provider::DataProvider::<icu_decimal::provider::DecimalSymbolsV1>::load(&HostProvider.as_deserializing(), req)?;
+        if self.always {
+            response.payload = response.payload.map_project(|data, _| {
+                let mut data = data.clone();
+                data.grouping_sizes.min_grouping = 1;
+                data
+            });
+        }
+        Ok(response)
+    }
+}
+
+macro_rules! number_provider {
+    ($($marker:ty),*) => { $(
+        impl icu_provider::DataProvider<$marker> for NumberProvider {
+            fn load(&self, req: icu_provider::DataRequest) -> core::result::Result<icu_provider::DataResponse<$marker>, icu_provider::DataError> {
+                icu_provider::DataProvider::<$marker>::load(&HostProvider.as_deserializing(), req)
+            }
+        }
+    )* };
+}
+number_provider!(icu_decimal::provider::DecimalDigitsV1, icu_decimal::provider::DecimalCompactShortV1,
+    icu_decimal::provider::DecimalCompactLongV1, icu_plurals::provider::PluralsCardinalV1);
+
 fn decimal_formatter(locale: &Locale, grouping_code: i32) -> Result<DecimalFormatter> {
     let mut options = DecimalFormatterOptions::default();
     options.grouping_strategy = Some(grouping(grouping_code));
-    DecimalFormatter::try_new_with_buffer_provider(&HostProvider, DecimalFormatterPreferences::from(locale), options)
+    DecimalFormatter::try_new_unstable(&NumberProvider { always: grouping_code == 1 }, DecimalFormatterPreferences::from(locale), options)
         .map_err(|_| DATA)
 }
 
-fn formatter(locale: &Locale, tag: &str, grouping_code: i32, percent: bool, compact: Option<bool>) -> Result<&'static Formatter> {
+fn formatter(locale: &Locale, tag: &str, grouping_code: i32, percent: bool, compact: Option<bool>, scientific: bool) -> Result<&'static Formatter> {
     let cache = FORMATTERS.get();
-    let mut key = String::from(tag);
-    key.push(char::from(b'0' + grouping_code as u8));
-    let index = match cache.iter().position(|f| f.key == key) {
+    let index = match cache.iter().position(|f| f.key == tag && f.grouping == grouping_code) {
         Some(index) => index,
         None => {
             if cache.len() == FORMATTER_CAPACITY {
                 cache.remove(0);
             }
             let decimal = decimal_formatter(locale, grouping_code)?;
-            cache.push(Formatter { key, decimal, percent: None, compact: [None, None] });
+            cache.push(Formatter { key: String::from(tag), grouping: grouping_code, decimal, percent: None, compact: [None, None], exponent: None });
             cache.len() - 1
         }
     };
+    if scientific && cache[index].exponent.is_none() {
+        cache[index].exponent = Some(alloc::boxed::Box::new(decimal_formatter(locale, 0)?));
+    }
     if percent && cache[index].percent.is_none() {
-        let decimal = decimal_formatter(locale, grouping_code)?;
-        let percent = PercentFormatter::try_new_with_decimal_formatter_unstable(
-            &HostProvider.as_deserializing(),
-            PercentFormatterPreferences::from(locale),
-            decimal,
-            Default::default(),
-        )
-        .map_err(|_| DATA)?;
-        cache[index].percent = Some(percent);
+        cache[index].percent = Some(styles::Percent::new(locale)?);
     }
     if let Some(long) = compact {
         if cache[index].compact[long as usize].is_none() {
@@ -261,9 +302,9 @@ fn formatter(locale: &Locale, tag: &str, grouping_code: i32, percent: bool, comp
             options.grouping_strategy = Some(grouping(grouping_code));
             let prefs = CompactDecimalFormatterPreferences::from(locale);
             let formatter = if long {
-                CompactDecimalFormatter::try_new_long_with_buffer_provider(&HostProvider, prefs, options)
+                CompactDecimalFormatter::try_new_long_unstable(&NumberProvider { always: grouping_code == 1 }, prefs, options)
             } else {
-                CompactDecimalFormatter::try_new_short_with_buffer_provider(&HostProvider, prefs, options)
+                CompactDecimalFormatter::try_new_short_unstable(&NumberProvider { always: grouping_code == 1 }, prefs, options)
             }
             .map_err(|_| DATA)?;
             cache[index].compact[long as usize] = Some(formatter);
@@ -308,8 +349,38 @@ fn untyped(text: &str, compact: bool, out: &mut Parts) {
 /// belongs to the innermost part around it, and runs of the same part are
 /// one part.
 fn flatten(collector: &Collector, compact: bool) -> Parts {
+    // The ordinary case has few annotations. For large grouped BigInts,
+    // scanning every annotation at every character is quadratic. PartsWrite
+    // emits nested intervals: sort parents before children, then sweep their
+    // boundaries with a stack. Equal-span children were recorded first by
+    // Collector, so reversing their indices preserves innermost's tie rule.
+    if collector.parts.len() <= 16 {
+        return flatten_kinds(collector, compact, |index| collector.innermost(index, "decimal"));
+    }
+    let mut ordered: Vec<usize> = Vec::with_capacity(collector.parts.len());
+    ordered.extend(collector.parts.iter().enumerate().filter_map(|(i, &(category, _, start, end))| {
+        (category == "decimal" && start < end).then_some(i)
+    }));
+    ordered.sort_unstable_by_key(|&i| {
+        let (_, _, start, end) = collector.parts[i];
+        (start, core::cmp::Reverse(end), core::cmp::Reverse(i))
+    });
+    let mut active: Vec<usize> = Vec::new();
+    let mut next = 0;
+    flatten_kinds(collector, compact, |index: usize| {
+        while active.last().is_some_and(|&i| collector.parts[i].3 <= index) { active.pop(); }
+        while let Some(&i) = ordered.get(next) {
+            if collector.parts[i].2 > index { break; }
+            if collector.parts[i].3 > index { active.push(i); }
+            next += 1;
+        }
+        active.last().map(|&i| collector.parts[i].1)
+    })
+}
+
+#[inline]
+fn flatten_kinds(collector: &Collector, compact: bool, mut kind_at: impl FnMut(usize) -> Option<&'static str>) -> Parts {
     let text = &collector.text;
-    let kind_at = |index: usize| collector.innermost(index, "decimal");
     let mut out = Parts::new();
     let mut at = 0;
     let mut run: Option<&'static str> = None;
@@ -317,6 +388,17 @@ fn flatten(collector: &Collector, compact: bool) -> Parts {
         let kind = if index < text.len() { kind_at(index) } else { Some("") };
         if index > at && kind != run {
             match run {
+                Some(kind @ ("minusSign" | "plusSign")) => {
+                    // ICU includes bidi controls in its sign part. ECMA-402
+                    // exposes the controls as literals adjoining the sign.
+                    for c in text[at..index].chars() {
+                        let k = if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2066}'..='\u{2069}') { "literal" } else { kind };
+                        if let Some((previous, value)) = out.last_mut() {
+                            if *previous == k { value.push(c); continue; }
+                        }
+                        out.push((k, String::from(c)));
+                    }
+                }
                 Some(kind) => out.push((kind, String::from(&text[at..index]))),
                 None => untyped(&text[at..index], compact, &mut out),
             }
@@ -385,14 +467,14 @@ impl Options {
             style: args.int(1, 0),
             digits: Digits::read(args),
             notation: args.int(11, 0),
-            compact_long: args.int(12, 0) == 1,
+            compact_long: args.int(12, 0) == 1 && !(args.int(1, 0) == 2 && args.int(19, 0) != 3),
             grouping: args.int(13, 2),
             signs: args.int(14, 0),
         })
     }
 
     fn formatter(&self) -> Result<&'static Formatter> {
-        formatter(&self.locale, &self.tag, self.grouping, self.style == 1, (self.notation == 3).then_some(self.compact_long))
+        formatter(&self.locale, &self.tag, self.grouping, self.style == 1, (self.notation == 3).then_some(self.compact_long), self.notation == 1 || self.notation == 2)
     }
 }
 
@@ -439,23 +521,20 @@ fn scaled(x: &Decimal, options: &Options, formatter: &Formatter) -> (Decimal, i1
 }
 
 /// FormatNumericToParts of one value.
-fn format_value(options: &Options, text: &str) -> Result<Parts> {
-    if options.style >= 2 {
-        return Err(Error::Type("currency and unit styles are not supported yet"));
-    }
+fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> {
     let formatter = options.formatter()?;
     let percent = options.style == 1;
     match value(text) {
         Ok(x) => {
             let (mut rounded, exponent) = scaled(&x, options, formatter);
             rounded.apply_sign_display(sign_display(options.signs));
+            let sign = rounded.sign;
+            if options.style >= 1 { rounded.set_sign(Sign::None); }
             let compact = options.notation == 3;
             let collector = if compact {
                 let cdf = formatter.compact[options.compact_long as usize].as_ref().ok_or(DATA)?;
                 let formatted = cdf.format_with_exponent(&rounded, exponent as u8).map_err(|_| DATA)?;
                 collect(&formatted)
-            } else if percent {
-                collect(&formatter.percent.as_ref().ok_or(DATA)?.format(&rounded))
             } else {
                 collect(&formatter.decimal.format(&rounded))
             };
@@ -463,11 +542,20 @@ fn format_value(options: &Options, text: &str) -> Result<Parts> {
             if options.notation == 1 || options.notation == 2 {
                 parts.push(("exponentSeparator", String::from("E")));
                 let power = Decimal::from(exponent as i32);
-                for (kind, value) in flatten(&collect(&formatter.decimal.format(&power)), false) {
-                    let kind = if kind == "minusSign" { "exponentMinusSign" } else { "exponentInteger" };
+                let exponent_formatter = formatter.exponent.as_deref().ok_or(DATA)?;
+                for (kind, value) in flatten(&collect(&exponent_formatter.format(&power)), false) {
+                    let kind = match kind {
+                        "minusSign" => "exponentMinusSign",
+                        "literal" => "literal",
+                        _ => "exponentInteger",
+                    };
                     parts.push((kind, value));
                 }
             }
+            if options.style >= 2 {
+                return styles::apply(args, options, &formatter.decimal, parts, Some(&rounded), exponent, sign);
+            }
+            if percent { return Ok(formatter.percent.as_ref().ok_or(DATA)?.apply(parts, sign)); }
             Ok(parts)
         }
         Err(special) => {
@@ -479,6 +567,12 @@ fn format_value(options: &Options, text: &str) -> Result<Parts> {
                 Some(Sign::Negative) => (if signs == 1 { Sign::None } else { Sign::Negative }, "∞", "infinity"),
                 Some(_) => (if signs == 2 || signs == 3 { Sign::Positive } else { Sign::None }, "∞", "infinity"),
             };
+            if options.style >= 2 {
+                return styles::apply(args, options, &formatter.decimal, alloc::vec![(kind, String::from(symbol))], None, 0, sign);
+            }
+            if percent {
+                return Ok(formatter.percent.as_ref().ok_or(DATA)?.apply(alloc::vec![(kind, String::from(symbol))], sign));
+            }
             let affix = (sign != Sign::None).then(|| sign_affix(&formatter.decimal, sign));
             let sign_kind = if sign == Sign::Negative { "minusSign" } else { "plusSign" };
             let mut parts = Parts::new();
@@ -489,9 +583,6 @@ fn format_value(options: &Options, text: &str) -> Result<Parts> {
             if let Some((text, false)) = &affix {
                 parts.push((sign_kind, text.clone()));
             }
-            if percent {
-                parts.push(("percentSign", String::from("%")));
-            }
             Ok(parts)
         }
     }
@@ -499,9 +590,35 @@ fn format_value(options: &Options, text: &str) -> Result<Parts> {
 
 fn format(args: &Args, with_parts: bool) -> Result<String> {
     let options = Options::read(args)?;
-    let parts = format_value(&options, &args.string(15))?;
-    let parts: Vec<_> = parts.into_iter().map(|(kind, value)| (kind, value, "")).collect();
-    Ok(encode(&parts, with_parts))
+    let input = args.string(15);
+    // Scalar standard output does not need a collector, annotation ranges,
+    // per-part strings or a parts Vec. Keep the general path for parts,
+    // styles, nonstandard notation and special values.
+    if !with_parts && options.notation == 0 && options.style <= 1 {
+        if let Ok(x) = value(&input) {
+            let formatter = options.formatter()?;
+            let (mut rounded, _) = scaled(&x, &options, formatter);
+            rounded.apply_sign_display(sign_display(options.signs));
+            if options.style == 1 {
+                let sign = rounded.sign;
+                rounded.set_sign(Sign::None);
+                return Ok(formatter.percent.as_ref().ok_or(DATA)?.format(&formatter.decimal.format(&rounded), sign));
+            }
+            return Ok(formatter.decimal.format(&rounded).write_to_string().into_owned());
+        }
+    }
+    let parts = format_value(args, &options, &input)?;
+    // Single-value output needs no source column or intermediate triple Vec.
+    let mut out = String::with_capacity(parts.iter().map(|(kind, value)| value.len() + if with_parts { kind.len() + 2 } else { 0 }).sum());
+    for (kind, value) in parts {
+        if with_parts {
+            if !out.is_empty() { out.push('\x1e'); }
+            out.push_str(kind);
+            out.push('\x1f');
+        }
+        out.push_str(&value);
+    }
+    Ok(out)
 }
 
 /// PartitionNumberRangePattern (16.5.21): the two values joined by an en
@@ -509,8 +626,15 @@ fn format(args: &Args, with_parts: bool) -> Result<String> {
 /// approximately sign when they format the same.
 fn format_range(args: &Args, with_parts: bool) -> Result<String> {
     let options = Options::read(args)?;
-    let start = format_value(&options, &args.string(15))?;
-    let end = format_value(&options, &args.string(16))?;
+    // The pinned ICU4X release exposes no number-range pattern marker. Its
+    // date ranges are not interchangeable with numeric ranges (e.g. ja uses
+    // a different separator). Do not pretend an English concatenation is a
+    // localized currency or unit range.
+    if options.style >= 2 {
+        return Err(Error::Range("ICU4X has no number range formatting patterns"));
+    }
+    let start = format_value(args, &options, &args.string(15))?;
+    let end = format_value(args, &options, &args.string(16))?;
     let mut parts: Vec<(&str, String, &str)> = Vec::new();
     if start == end {
         let sign = start.iter().position(|p| p.0 != "minusSign" && p.0 != "plusSign").unwrap_or(0);

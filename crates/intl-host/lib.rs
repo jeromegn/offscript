@@ -25,6 +25,8 @@ use std::sync::OnceLock;
 static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
 static CANONICAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-canonical.bin"));
 
+include!(concat!(env!("OUT_DIR"), "/intl-unit-markers.rs"));
+
 fn u32_at(at: usize) -> u32 {
     u32::from_le_bytes(BLOB[at..at + 4].try_into().unwrap())
 }
@@ -159,7 +161,15 @@ pub fn serve(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
 }
 
 fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
-    let marker = marker(hash).ok_or(UNKNOWN_MARKER)?;
+    let requested_marker = marker(hash).ok_or(UNKNOWN_MARKER)?;
+    let siblings = unit_marker_group(hash).map(|hashes| hashes.map(marker));
+    let find_here = |wanted: &[u8]| {
+        if let Some(siblings) = &siblings {
+            siblings.iter().flatten().find_map(|marker| find(marker, wanted, prefix))
+        } else {
+            find(&requested_marker, wanted, prefix)
+        }
+    };
     let (locale, attributes) = id.split_once('\x1e').unwrap_or((id, ""));
     let with = |locale: &str| {
         let mut key = String::with_capacity(locale.len() + attributes.len() + 1);
@@ -173,19 +183,19 @@ fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
     // The request already owns the exact key. Strip an empty attribute
     // separator as before, but allocate a key only for fallback locales.
     let requested = if attributes.is_empty() { locale } else { id };
-    if let Some(entry) = find(&marker, requested.as_bytes(), prefix) {
+    if let Some(entry) = find_here(requested.as_bytes()) {
         return Ok(payload(entry));
     }
     let locale: DataLocale = locale.parse().map_err(|_| NOT_FOUND)?;
     let mut config = LocaleFallbackConfig::default();
-    config.priority = match marker.priority {
+    config.priority = match requested_marker.priority {
         1 => LocaleFallbackPriority::Script,
         2 => LocaleFallbackPriority::Region,
         _ => LocaleFallbackPriority::Language,
     };
     let mut chain = LocaleFallbacker::new().for_config(config).fallback_for(locale);
     loop {
-        if let Some(entry) = find(&marker, with(&chain.get().to_string()).as_bytes(), prefix) {
+        if let Some(entry) = find_here(with(&chain.get().to_string()).as_bytes()) {
             return Ok(payload(entry));
         }
         if chain.get().is_unknown() {
