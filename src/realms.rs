@@ -41,8 +41,18 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_async_resume_value",
     "$pollables",
     "$symbols",
-    "$fs_property_shapes",
     "$fs_property_shape_hints",
+    // Field-run cells and the allocation count are agent-wide. The cache
+    // stores structural shapes and numeric prototype identities, not realms.
+    "$fs_field_caches",
+    // These describe the agent's regexp buffers and host time-zone service.
+    "$fs_regex_held_refs",
+    "$fs_regex_held_ints",
+    "$fs_date_period_starts",
+    "$fs_date_period_ends",
+    "$fs_date_period_offsets",
+    // Weak notifications and watch IDs are shared by the Store.
+    "$fs_web_abort_registry",
     // The holder keys and watch epoch are agent-wide; their GC roots must
     // follow the same lifetime when code reads an object across realms.
     "$fs_holder_refs",
@@ -68,10 +78,6 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_web_fetch_watch_serial",
     "$fs_weak_generations",
     "$fs_weak_free",
-    "$fs_regex_subject_data",
-    "$fs_regex_subject_data_1",
-    "$fs_regex_subject_text",
-    "$fs_regex_subject_text_1",
     "$fs_test_thrown",
     "$fs_benchmark_state",
     // Registers of dynamic code and modules (src/dynamic.rs) that hand a
@@ -104,6 +110,9 @@ const REALM_SCALARS: &[&str] = &[
     "$fs_global_lexical_filter",
     "$fs_global_slot_count",
     "$fs_global_property_hints",
+    // The pinned shape and accessor are per realm; its unchecked compact
+    // values-array index must belong to that same pin.
+    "$fs_typedarray_length_index",
 ];
 
 // Optional browser state: classify only globals actually present. The core
@@ -327,6 +336,15 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
         let names = |globals: &[Global]| globals.iter().map(|g| g.name.clone()).collect::<Vec<_>>();
         eprintln!("ferroscript: per-realm globals {:?} {:?}", names(&values), names(&scalars));
+        #[cfg(test)]
+        {
+            let mut globals: Vec<_> = module.globals.values().filter(|g| g.mutable).collect();
+            globals.sort_by(|a, b| a.name.cmp(&b.name));
+            for global in globals {
+                let owner = if values.iter().chain(&scalars).any(|g| g.name == global.name) { "realm" } else { "agent" };
+                eprintln!("realm-runtime-inventory\t{}\t{owner}\t{:?}", global.name, global.ty);
+            }
+        }
     }
     // The record: one typed field per per-realm global, so that switching
     // needs no casts. Fields are nullable so that a fresh record has defaults.
@@ -905,6 +923,7 @@ mod tests {
             "$fs_realm",
             "$fs_weak_generations",
             "$fs_weak_free",
+            "$fs_field_caches",
         ] {
             assert!(!values.contains(&shared), "{shared} must be agent-wide");
         }
@@ -912,6 +931,12 @@ mod tests {
         if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
             eprintln!("per-realm values ({}): {values:?}", values.len());
             eprintln!("per-realm scalars: {scalars:?}");
+            let mut globals: Vec<_> = module.globals.values().filter(|g| g.mutable).collect();
+            globals.sort_by(|a, b| a.name.cmp(&b.name));
+            for global in globals {
+                let owner = if values.contains(&global.name.as_str()) || scalars.contains(&global.name.as_str()) { "realm" } else { "agent" };
+                eprintln!("realm-inventory\t{}\t{owner}\t{:?}", global.name, global.ty);
+            }
         }
     }
 
@@ -928,7 +953,7 @@ mod tests {
             let linked = testing::linked(Variant::Browser, options);
             let mut linker = crate::host::linker(testing::engine()).unwrap();
             // Browser bridges are deliberately inert: the probes use only JS.
-            linker.func_wrap("bowser_console_v1", "fd_write", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
+            linker.alias("wasi_snapshot_preview1", "fd_write", "bowser_console_v1", "fd_write").unwrap();
             for ns in ["bowser_document_v1", "bowser_page_io_v1"] {
                 linker.func_wrap(ns, "call", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
             }
@@ -1021,6 +1046,261 @@ mod tests {
             let previous = self.call("func/fs_realm_enter_probe", &[probe])[0];
             self.call("func/fs_realm_restore", &[previous]);
             child
+        }
+    }
+
+    #[test]
+    fn realm_field_runs_share_site_indices() {
+        fn lazy(f: &mut PolicyFixture, source: &str, threshold: u32) {
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, source, 0, &policy).unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, source));
+            crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+        }
+        fn constructors(prefix: &str) -> String {
+            let mut source = String::new();
+            for i in 0..24 {
+                source.push_str(&format!("function {prefix}{i}(x){{this.a{i}=x;this.b{i}=x+1;this.c{i}=x+2;}}"));
+            }
+            source.push_str("globalThis.exercise=function(){");
+            for i in 0..24 {
+                source.push_str(&format!("var o=new {prefix}{i}({i});if(o.a{i}!=={i}||o.b{i}!=={}||o.c{i}!=={})throw new Error('fields {prefix}{i}');", i+1, i+2));
+            }
+            source.push_str("};exercise();exercise();");
+            source
+        }
+        for threshold in [u32::MAX, 2] {
+            for child_first in [false, true] {
+                let mut f = PolicyFixture::new();
+                if threshold != u32::MAX {
+                    crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
+                }
+                let child = f.child();
+                let probe = f.get(child, "Object");
+                let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
+                f.call("func/bp_install", &[]);
+                f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+                f.call("func/fs_realm_restore", &[parent]);
+                if child_first { f.call("func/fs_realm_enter_probe", &[probe]); }
+                lazy(&mut f, &constructors("First"), threshold);
+                if child_first { f.call("func/fs_realm_restore", &[parent]); }
+                else { f.call("func/fs_realm_enter_probe", &[probe]); }
+                // New cells after the shared count exceeds a fresh table's 16
+                // entries, then the first realm's already recorded cells.
+                lazy(&mut f, &constructors("Second"), threshold);
+                lazy(&mut f, "exercise();", threshold);
+                if child_first { f.call("func/fs_realm_enter_probe", &[probe]); }
+                else { f.call("func/fs_realm_restore", &[parent]); }
+                lazy(&mut f, "exercise();", threshold);
+                if threshold != u32::MAX {
+                    assert!(crate::dynamic::take_tier_up_totals(&mut f.store).installations > 0, "the threshold-two case must install native code");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn realm_field_run_cache_indices_and_budget() {
+        use wasmtime::Val;
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let cell = f.call("page_alloc", &[Val::I32(8 * 4200)])[0].unwrap_i32();
+        let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+        memory.write(&mut f.store, cell as usize, &vec![0; 8 * 4200]).unwrap();
+        f.store.gc(None).unwrap();
+        let before = f.store.gc_heap_allocated_bytes();
+        // A single bytecode cell must keep its cache identity in both realms.
+        let first = f.call("func/fs_field_cache", &[Val::I32(cell)])[0];
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        let second = f.call("func/fs_field_cache", &[Val::I32(cell)])[0];
+        assert!(wasmtime::Rooted::ref_eq(&f.store, first.unwrap_anyref().unwrap(), second.unwrap_anyref().unwrap()).unwrap());
+        // Fill the cold record path; a failed shape proof still consumes one
+        // record, so this needs neither thousands of functions nor JS objects.
+        for index in 1..4200 {
+            f.call("func/fs_field_cache_record", &[Val::null_any_ref(), Val::I32(cell + index * 8), Val::null_any_ref(), Val::I32(0), Val::I32(0)]);
+        }
+        let count = f.runtime.get_global(&mut f.store, "global/fs_field_cache_count").unwrap();
+        assert_eq!(count.get(&mut f.store).unwrap_i32(), 4096);
+        f.call("func/fs_realm_restore", &[previous]);
+        assert_eq!(count.get(&mut f.store).unwrap_i32(), 4096);
+        f.store.gc(None).unwrap();
+        eprintln!("field-cache budget: 4096 records and table retain {} GC bytes", f.store.gc_heap_allocated_bytes() - before);
+        let state = &memory.data(&f.store)[cell as usize + 4199 * 8 + 4..cell as usize + 4200 * 8];
+        assert_eq!(i32::from_le_bytes(state.try_into().unwrap()), -1);
+        let source = "function BeyondBudget(v){this.x=v;this.y=v+1;}for(var n=0;n<4;n++){var o=new BeyondBudget(n);if(o.x!==n||o.y!==n+1)throw new Error('budget fallback');}";
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+        let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, source, 0, &policy).unwrap();
+        let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+        entry.call(&mut f.store, &[], &mut [Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, source));
+        assert_eq!(count.get(&mut f.store).unwrap_i32(), 4096);
+    }
+
+    #[test]
+    fn realm_cache_regexp_subject_buffers() {
+        let mut f = PolicyFixture::new();
+        f.script("globalThis.regexA='A'.repeat(100);if(!/^A+$/.test(regexA))throw new Error('initial A');");
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("globalThis.regexB='B'.repeat(100);if(!/^B+$/.test(regexB))throw new Error('initial B');");
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script("if(!/^A+$/.test(regexA)||/^B+$/.test(regexA))throw new Error('A subject replaced by B');");
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script("if(!/^B+$/.test(regexB)||/^A+$/.test(regexB))throw new Error('B subject replaced by A');");
+    }
+
+    #[test]
+    fn realm_cache_typedarray_length_slot() {
+        let mut f = PolicyFixture::new();
+        let prototype = f.runtime.get_global(&mut f.store, "global/global_typedarray_prototype").unwrap().get(&mut f.store);
+        assert_eq!(f.call("func/fs_typedarray_length_pin", &[prototype])[0].unwrap_i32(), 1);
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        // Pin the intrinsic getter again after moving its property beyond the
+        // first realm's compact values array. The two realms have different slots.
+        f.script("var tp=Object.getPrototypeOf(Uint8Array.prototype);var ld=Object.getOwnPropertyDescriptor(tp,'length');delete tp.length;for(var k=0;k<40;k++)tp['extra'+k]=k;Object.defineProperty(tp,'length',ld);");
+        let child_prototype = f.runtime.get_global(&mut f.store, "global/global_typedarray_prototype").unwrap().get(&mut f.store);
+        assert_eq!(f.call("func/fs_typedarray_length_pin", &[child_prototype])[0].unwrap_i32(), 1);
+        f.call("func/fs_realm_restore", &[previous]);
+        assert_eq!(f.call("func/fs_typedarray_length_intact", &[prototype])[0].unwrap_i32(), 1);
+        f.script("if(new Uint8Array(7).length!==7)throw new Error('parent length');");
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script("if(new Uint8Array(9).length!==9)throw new Error('child length');");
+    }
+
+    #[test]
+    fn realm_cache_date_zone_reset() {
+        let mut f = PolicyFixture::new();
+        let set_zone = "function zone(s){for(var i=0;i<s.length;i++)JAWSM.hostLocalZonePush(s.charCodeAt(i));if(!JAWSM.hostLocalZoneSelect())throw new Error('zone');}";
+        f.script(set_zone);
+        f.script("zone('UTC');if(new Date(0).getTimezoneOffset()!==0)throw new Error('initial UTC');");
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(set_zone);
+        f.script("zone('America/New_York');if(new Date(0).getTimezoneOffset()!==300)throw new Error('initial NY');");
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script("if(new Date(0).getTimezoneOffset()!==300)throw new Error('stale UTC');zone('UTC');");
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script("if(new Date(0).getTimezoneOffset()!==0)throw new Error('stale NY');");
+    }
+
+    #[test]
+    fn realm_cache_abort_watch_registry() {
+        let mut f = PolicyFixture::with_options(crate::JavascriptOptions { web_abort: Some(true), web_events: Some(true), ..Default::default() });
+        f.script("globalThis.abortSource=new AbortController();globalThis.abortDependent=AbortSignal.any([abortSource.signal]);abortDependent.addEventListener('abort',function(){});");
+        let registry = f.runtime.get_global(&mut f.store, "global/fs_web_abort_registry").unwrap();
+        let first = registry.get(&mut f.store);
+        assert!(first.unwrap_anyref().is_some());
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        let second = registry.get(&mut f.store);
+        assert!(second.unwrap_anyref().is_some(), "agent weak notifications must find the first realm's watches");
+        assert!(wasmtime::Rooted::ref_eq(&f.store, first.unwrap_anyref().unwrap(), second.unwrap_anyref().unwrap()).unwrap());
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script("abortSource.abort('cross-realm cleanup');if(!abortDependent.aborted||abortDependent.reason!=='cross-realm cleanup')throw new Error('abort');abortSource=null;abortDependent=null;");
+        f.store.gc(None).unwrap();
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script("__fsDrain();");
+        let pending = f.runtime.get_global(&mut f.store, "global/fs_web_abort_pending_watchers").unwrap();
+        assert_eq!(pending.get(&mut f.store).unwrap_i32(), 0, "dead watches are drained in another realm");
+    }
+
+    // A small ordinary-corpus replay catches ownership mistakes that whole
+    // modules and fresh-Store-per-case tests cannot exercise.
+    #[test]
+    fn realm_cache_constructor_corpus_twice() {
+        let selected = std::env::var("FERROSCRIPT_REALM_CORPUS_CASES").ok();
+        let names = selected.as_deref().unwrap_or("constructor-fields-derived,class-field-runs,class-construction-sites,shape-constructor-stores,enumeration-shape-cache");
+        for name in names.split(',') {
+            let mut source = String::new();
+            for i in 0..24 {
+                source.push_str(&format!("function Seed{i}(x){{this.left=x;this.right=x;}}new Seed{i}({i});new Seed{i}({i});"));
+            }
+            let path = format!("tests/js/{name}");
+            source.push_str(&std::fs::read_to_string(format!("{path}.js")).unwrap());
+            let expected = std::fs::read_to_string(format!("{path}.stdout")).unwrap();
+            let mut f = PolicyFixture::new();
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, &source, 0, &policy).unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+            f.script("globalThis.print=console.log;");
+            f.store.data_mut().stdout.clear();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, &source));
+            assert_eq!(String::from_utf8_lossy(&f.store.data().stdout), expected, "{name}");
+            let child = f.child();
+            let probe = f.get(child, "Object");
+            let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+            f.script("globalThis.print=console.log;");
+            f.store.data_mut().stdout.clear();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, &source));
+            assert_eq!(String::from_utf8_lossy(&f.store.data().stdout), expected, "{name}");
+            f.call("func/fs_realm_restore", &[previous]);
+        }
+    }
+
+    #[test]
+    fn realm_cache_field_shapes_do_not_retain_realms() {
+        use wasmtime::{RootScope, Val};
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let key = f.text("Object");
+        let realm_type = runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
+        let realm_id = f.store.gc_heap_type_id(realm_type.content().as_ref().unwrap().heap_type()).unwrap();
+        for _ in 0..3 {
+            {
+                let mut scope = RootScope::new(&mut f.store);
+                let child = crate::embedding::create_realm(&mut scope, runtime, 222).unwrap();
+                let mut probe = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/get_property_value_str").unwrap().call(&mut scope, &[Val::AnyRef(child), key], &mut probe).unwrap();
+                let mut previous = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap().call(&mut scope, &probe, &mut previous).unwrap();
+                let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+                let unit = crate::dynamic::compile_lazy_script_unit(&mut scope, "function Fields(x){this.a=x;this.b=x;}globalThis.savedFields=new Fields(1);new Fields(2);", 0, &policy).unwrap();
+                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+                let entry = crate::dynamic::link_lazy_script_unit(&mut scope, &unit, &module).unwrap();
+                entry.call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
+            }
+            f.store.gc(None).unwrap();
+            let count = f.store.gc_heap_object_statistics().unwrap().iter().find(|r| r.0 == realm_id).map_or(0, |r| r.1);
+            assert_eq!(count, 1, "field-run shapes must not retain a retired realm");
+        }
+    }
+
+    #[test]
+    fn realm_cache_metadata_ownership_pairs() {
+        let module = jawsm::wasm::generate_module();
+        let classes = super::classify(&module);
+        let is_realm = |name: &str| {
+            assert!(module.globals.contains_key(name), "inventory name disappeared: {name}");
+            classes.values.iter().chain(&classes.scalars).any(|g| g.name == name)
+        };
+        // Unchecked indices and external buffer identities must have exactly
+        // the backing storage's ownership. Validated hints are deliberately
+        // not in this list; the note enumerates those separate cases.
+        for (table, metadata) in [
+            ("$fs_field_caches", "$fs_field_cache_count"),
+            ("$fs_jobs", "$fs_jobs_head"), ("$fs_jobs", "$fs_jobs_count"), ("$fs_jobs", "$fs_jobs_mask"),
+            ("$fs_weak_generations", "$fs_weak_slot_count"), ("$fs_weak_free", "$fs_weak_free_count"),
+            ("$fs_property_shape_hints", "$fs_property_shape_count"),
+            ("$fs_holder_refs", "$fs_watch_epoch"),
+            ("$fs_regex_held_refs", "$fs_regex_subject_slot"), ("$fs_regex_held_ints", "$fs_regex_held_clock"),
+            ("$fs_date_period_starts", "$fs_date_period_next"), ("$fs_date_period_ends", "$fs_date_period_next"), ("$fs_date_period_offsets", "$fs_date_period_next"),
+            ("$fs_typedarray_length_shape", "$fs_typedarray_length_index"),
+            ("$fs_web_abort_registry", "$fs_web_abort_pending_watchers"), ("$fs_web_abort_registry", "$fs_web_abort_serial"),
+            ("$fs_web_timer_registry", "$fs_web_timer_serial"),
+            ("$fs_atomics_promises", "$fs_atomics_next_slot"),
+            ("$fs_json_nodes", "$fs_json_top"), ("$fs_json_stack", "$fs_json_frame"),
+        ] {
+            assert_eq!(is_realm(table), is_realm(metadata), "split cache ownership: {table} / {metadata}");
         }
     }
 

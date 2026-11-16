@@ -47291,6 +47291,11 @@ pub fn generate_module() -> WatModule {
             epoch: mut i32,
             misses: mut i32,
         }
+        // Agent-wide, like the bytecode cells and count. No objects, scopes
+        // or prototype references: only bounded structural shape metadata.
+        // At most 4096 site records, each with at most 64 slot words. New
+        // sites beyond the budget keep their ordinary stores permanently.
+        static FS_FIELD_CACHE_LIMIT: i32 = 4096;
         static mut fs_field_caches: Nullable<AnyrefArray> = null;
         static mut fs_field_cache_count: i32 = 0;
 
@@ -47337,6 +47342,10 @@ pub fn generate_module() -> WatModule {
         // up. The run's `count` names are the words at `names`.
         fn fs_field_cache_record(target: anyref, cell: i32, before: anyref, names: i32, count: i32) {
             if memory::<i32>[cell + 4] != 0 { return; }
+            if memory::<i32>[cell] == 0 && fs_field_cache_count >= FS_FIELD_CACHE_LIMIT {
+                memory::<i32>[cell + 4] = -1;
+                return;
+            }
             let cache: FieldRunCache = fs_field_cache(cell);
             let initial: Nullable<PropertyShape> = null;
             if ref_test!(before, PropertyShape) { initial = before as PropertyShape; }
@@ -51704,7 +51713,7 @@ pub fn generate_module() -> WatModule {
             // strong owner for an observed dependent or timeout.
             record.sentinel = fs_weak_sentinel(-2, cell.id as f64, cell.id as f64);
             fs_web_abort_pending_watchers += 1;
-            if ref_test!(fs_web_abort_registry, null) { fs_web_abort_registry = fs_new_object(global_object_prototype, fs_collection_table(0)); }
+            if ref_test!(fs_web_abort_registry, null) { fs_web_abort_registry = fs_new_object(null, fs_collection_table(0)); }
             let registry: Object = fs_web_abort_registry as Object;
             fs_collection_put(registry, registry.value as CollectionTable, new_number(cell.id as f64), cell);
         }
