@@ -835,6 +835,8 @@ pub fn generate_module() -> WatModule {
         struct Realm {
             tag: i32,
             values: mut anyref,
+            // Embedder policy key, never a JS property or addressable memory.
+            host_id: mut i64,
         }
 
         struct Array {
@@ -1406,6 +1408,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_realm: Nullable<Realm> = null;
         static mut fs_realm_tag: i32 = 0;
         static mut fs_realm_count: i32 = 0;
+        static mut fs_first_realm_host_id: i64 = 0;
         // The constructors that the preludes implement in JavaScript, each
         // followed by its prototype, in registration order (the same in every
         // realm): GetPrototypeFromConstructor's defaults for them.
@@ -40902,7 +40905,7 @@ pub fn generate_module() -> WatModule {
         fn fs_realm_supported() -> i32 { return 0; }
         fn fs_realm_prelude() { }
         fn fs_realm_allocate(tag: i32) -> Realm {
-            return Realm { tag: tag, values: null };
+            return Realm { tag: tag, values: null, host_id: 0 as i64 };
         }
         fn fs_realm_find(value: anyref, from: Realm, to: Realm) -> anyref { return null; }
         fn fs_realm_save(realm: Realm) { }
@@ -40939,7 +40942,22 @@ pub fn generate_module() -> WatModule {
         // Create a realm with its own intrinsics, global object and global
         // environment in this agent, and return its global object. The
         // running realm is unchanged afterwards.
+        fn fs_realm_host_id() -> i64 {
+            if ref_test!(fs_realm, null) { return fs_first_realm_host_id; }
+            return (fs_realm as Realm).host_id;
+        }
+
+        // Host-only exports: JavaScript has no binding for these functions.
+        fn fs_realm_set_host_id(id: i64) {
+            if ref_test!(fs_realm, null) { fs_first_realm_host_id = id; }
+            else { (fs_realm as Realm).host_id = id; }
+        }
+
         fn fs_realm_create() -> anyref {
+            return fs_realm_create_with_host_id(fs_realm_host_id());
+        }
+
+        fn fs_realm_create_with_host_id(id: i64) -> anyref {
             if fs_realm_supported() == 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("This program cannot create realms")));
             }
@@ -40949,6 +40967,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(fs_realm, null) {
                 // The first realm's record exists only once a second one does.
                 let first: Realm = fs_realm_allocate(0);
+                first.host_id = fs_first_realm_host_id;
                 fs_realm = first;
                 fs_realm_link(first);
                 fs_realm_save_all(first);
@@ -40958,6 +40977,7 @@ pub fn generate_module() -> WatModule {
             fs_realm_save(previous);
             fs_realm_count += 1;
             let realm: Realm = fs_realm_allocate(fs_realm_count << 8);
+            realm.host_id = id;
             fs_realm = realm;
             fs_realm_tag = realm.tag;
             fs_realm_reset();

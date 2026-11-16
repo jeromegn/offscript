@@ -92,8 +92,9 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
     m.get_function_mut("bp_install")
         .context("page bootstrap")?
         .add_instructions(vec![
-            W::call("$create_object"),
-            W::global_set("$bp_tt_brand"),
+            W::global_get("$bp_tt_brand"),
+            W::Identifier("ref.is_null\n".into()),
+            W::r#if(vec![W::call("$create_object"), W::global_set("$bp_tt_brand")], None),
         ]);
     raw(m,"bp_tt_kind",&[("$v",T::Anyref)],Some(T::I32),&[("$d",T::Anyref)],
         "local.get $v ref.test (ref $Object) i32.eqz if i32.const 0 return end

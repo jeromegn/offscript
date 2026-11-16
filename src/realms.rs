@@ -15,11 +15,28 @@ use tarnik_ast::{Global, Nullable, TypeDefinition, WasmType as T, WatFunction, W
 /// keyed by structure rather than by realm, and host bookkeeping.
 const AGENT_GLOBALS: &[&str] = &[
     "$fs_realm",
+    // A private per-store Trusted Types brand follows values across realms.
+    "$bp_tt_brand",
+    // JAWSM's embedder services are agent-wide. Their configuration and
+    // timer registry must agree with their already shared numeric state.
+    "$fs_web_fetch_handler",
+    "$fs_web_evt_clock_hook",
+    "$fs_web_evt_report_hook",
+    "$fs_web_perf_clock_hook",
+    "$fs_web_perf_origin",
+    "$fs_web_nav_agent",
+    "$fs_timeout_hook",
+    "$fs_web_timer_registry",
     "$current_function",
     "$current_home_object",
     "$current_generator_function",
     "$current_string_lookup",
     "$thenables",
+    // The queue's head/count/mask are agent-wide numeric globals. Splitting
+    // its backing array by realm corrupts the ring during cross-realm jobs.
+    "$fs_jobs",
+    // Passed to an await continuation before its call switches realms.
+    "$fs_async_resume_value",
     "$pollables",
     "$symbols",
     "$fs_property_shapes",
@@ -87,6 +104,10 @@ const REALM_SCALARS: &[&str] = &[
     "$fs_global_property_hints",
 ];
 
+// Optional browser state: classify only globals actually present. The core
+// runtime must keep exactly REALM_SCALARS, without browser-only fields.
+const BROWSER_REALM_SCALARS: &[&str] = &["$bp_eval_allowed"];
+
 /// The per-realm globals, references and numbers, each sorted by name; each
 /// is a field of the realm record.
 pub(crate) struct Classification {
@@ -119,7 +140,7 @@ pub(crate) fn classify(module: &WatModule) -> Classification {
             continue;
         }
         let name = global.name.as_str();
-        if REALM_SCALARS.contains(&name) {
+        if REALM_SCALARS.contains(&name) || BROWSER_REALM_SCALARS.contains(&name) {
             scalars.push(global.clone());
             continue;
         }
@@ -303,7 +324,11 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
             _ => "",
         };
         load.push_str(&format!("local.get $record struct.get {RECORD} {name} {non_null}global.set {name} "));
-        reset.push_str(&format!("{} global.set {name} ", init_text(global)));
+        // Inherit the creator's gate at the instant of creation. This also
+        // keeps the first realm's initializer (allowed) unchanged.
+        if name != "$bp_eval_allowed" {
+            reset.push_str(&format!("{} global.set {name} ", init_text(global)));
+        }
     }
     // fs_realm_find: the field of `to` that matches the field of `from`
     // holding `value`.
@@ -344,7 +369,7 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
             &[("$tag", T::I32)],
             Some(realm_param()),
             &[],
-            &format!("local.get $tag struct.new_default {RECORD} struct.new $Realm"),
+            &format!("local.get $tag struct.new_default {RECORD} i64.const 0 struct.new $Realm"),
         ),
     )?;
     replace(
@@ -373,6 +398,10 @@ fn single_realm(module: &mut WatModule) -> Result<()> {
     replace(
         module,
         raw("fs_realm_create", &[], Some(T::Anyref), &[], "call $fs_realm_unsupported"),
+    )?;
+    replace(
+        module,
+        raw("fs_realm_create_with_host_id", &[("$id", T::I64)], Some(T::Anyref), &[], "call $fs_realm_unsupported"),
     )?;
     replace(module, raw("fs_realm_enter", &[("$realm", realm_param())], None, &[], ""))?;
     for name in SINGLE_REALM_CONSTANTS {
@@ -566,8 +595,8 @@ fn strip_realm_checks(body: &mut Vec<tarnik_ast::WatInstruction>) -> usize {
     removed
 }
 
-/// Constant in modules that cannot create realms (their only writers are
-/// `fs_realm_create` and `fs_realm_enter`).
+/// Constant in modules that cannot create realms: the creation and entry
+/// writers are replaced with stubs by `single_realm`.
 pub(crate) const SINGLE_REALM_CONSTANTS: [&str; 2] = ["$fs_realm_count", "$fs_realm_tag"];
 
 /// Test262 executor only: bind `fs_create_realm_builtin` to the const global
@@ -842,4 +871,474 @@ mod tests {
             eprintln!("per-realm scalars: {scalars:?}");
         }
     }
+
+    // This fixture drives the Browser runtime directly, without a DOM adapter
+    // or the Test262 runner. Host compilation is trusted script loading, not eval.
+    struct PolicyFixture {
+        store: wasmtime::Store<crate::host::Host>,
+        runtime: wasmtime::Instance,
+    }
+    impl PolicyFixture {
+        fn new() -> Self { Self::with_options(Default::default()) }
+        fn with_options(options: crate::JavascriptOptions) -> Self {
+            use crate::units::{Variant, testing};
+            let linked = testing::linked(Variant::Browser, options);
+            let mut linker = crate::host::linker(testing::engine()).unwrap();
+            // Browser bridges are deliberately inert: the probes use only JS.
+            linker.func_wrap("bowser_console_v1", "fd_write", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
+            for ns in ["bowser_document_v1", "bowser_page_io_v1"] {
+                linker.func_wrap(ns, "call", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
+            }
+            linker.func_wrap("bowser_document_v1", "console", |_: i32, _: i32| {}).unwrap();
+            linker.func_wrap("bowser_document_v1", "authorize_trusted_staged", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
+            linker.func_wrap("bowser_document_v1", "authorize_trusted_sink", |_: i32, _: i32| -> i32 { 0 }).unwrap();
+            linker.func_wrap("bowser_document_v1", "trusted_script_next", |_: i64, _: i32, _: i32| -> i32 { -1 }).unwrap();
+            linker.func_wrap("bowser_document_v1", "trusted_script_finish", |_: i64, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
+            let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+            let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+            crate::dynamic::enable(&mut store, runtime, Variant::Browser, options).unwrap();
+            store.data_mut().embedded.enable_lazy_profiling(true);
+            runtime.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start").unwrap().call(&mut store, ()).unwrap();
+            let mut fixture = Self { store, runtime };
+            fixture.call("page_init", &[]);
+            fixture.script("__ferroTTInstall(function(x){return x}, function(x){return x});");
+            fixture
+        }
+        fn call(&mut self, name: &str, args: &[wasmtime::Val]) -> Vec<wasmtime::Val> {
+            let f = self.runtime.get_func(&mut self.store, name).unwrap_or_else(|| panic!("missing {name}"));
+            let mut out = vec![wasmtime::Val::null_any_ref(); f.ty(&self.store).results().len()];
+            f.call(&mut self.store, args, &mut out).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            out
+        }
+        fn script(&mut self, text: &str) {
+            // Explicit modes avoid mutating process environment inside parallel tests.
+            if let Ok(threshold) = std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+                let threshold = if threshold == "inf" { u32::MAX } else { threshold.parse().unwrap() };
+                let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                let unit = crate::dynamic::compile_lazy_script_unit(&mut self.store, text, 0, &policy).unwrap();
+                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+                let entry = crate::dynamic::link_lazy_script_unit(&mut self.store, &unit, &module).unwrap();
+                entry.call(&mut self.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| self.script_error(e, text));
+            } else {
+                let unit = crate::dynamic::compile_script_unit(&mut self.store, text).unwrap();
+                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+                let entry = crate::dynamic::link_script_unit(&mut self.store, &unit, &module).unwrap();
+                entry.call(&mut self.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| self.script_error(e, text));
+            }
+        }
+        fn script_error(&mut self, error: wasmtime::Error, text: &str) -> ! {
+            let exception = wasmtime::AsContextMut::as_context_mut(&mut self.store).take_pending_exception();
+            let mut message = String::new();
+            if let Some(exception) = exception {
+                let value = exception.field(&mut self.store, 0).unwrap();
+                let p = self.call("page_alloc", &[wasmtime::Val::I32(65536)])[0].unwrap_i32();
+                let n = self.call("func/br_encode", &[value, wasmtime::Val::I32(p)])[0].unwrap_i32();
+                let memory = self.runtime.get_memory(&mut self.store, "memory").unwrap();
+                message = String::from_utf8_lossy(&memory.data(&self.store)[p as usize..(p+n) as usize]).into_owned();
+            }
+            panic!("script: {message}\n{error:#}\n{text}");
+        }
+        fn text(&mut self, text: &str) -> wasmtime::Val {
+            let p=self.call("page_alloc", &[wasmtime::Val::I32(text.len() as i32)])[0].unwrap_i32();
+            self.runtime.get_memory(&mut self.store,"memory").unwrap().write(&mut self.store,p as usize,text.as_bytes()).unwrap();
+            self.call("func/br_decode", &[wasmtime::Val::I32(p),wasmtime::Val::I32(text.len() as i32)])[0]
+        }
+        fn module_url(&mut self) -> String {
+            let key=self.text("shared-policy-key");
+            let empty=self.text("");
+            let value=self.call("func/fs_dynamic_compile", &[wasmtime::Val::I32(7 | (8 << 8)), key, empty])[0];
+            let p=self.call("page_alloc", &[wasmtime::Val::I32(65536)])[0].unwrap_i32();
+            let n=self.call("func/br_encode", &[value,wasmtime::Val::I32(p)])[0].unwrap_i32();
+            let memory=self.runtime.get_memory(&mut self.store,"memory").unwrap();
+            String::from_utf8_lossy(&memory.data(&self.store)[p as usize..(p+n) as usize]).into_owned()
+        }
+        fn get(&mut self, object: wasmtime::Val, key: &str) -> wasmtime::Val {
+            let bytes = key.as_bytes();
+            let p = self.call("page_alloc", &[wasmtime::Val::I32(bytes.len() as i32)])[0].unwrap_i32();
+            self.runtime.get_memory(&mut self.store, "memory").unwrap().write(&mut self.store, p as usize, &bytes).unwrap();
+            let key = self.call("func/br_decode", &[wasmtime::Val::I32(p), wasmtime::Val::I32(bytes.len() as i32)])[0];
+            self.call("func/get_property_value_str", &[object, key])[0]
+        }
+        fn global(&mut self) -> wasmtime::Val {
+            self.runtime.get_global(&mut self.store, "global/global_this").unwrap().get(&mut self.store)
+        }
+        fn expose(&mut self, name: &str, value: wasmtime::Val) {
+            let global = self.global();
+            // Decode an ordinary string with the existing bridge, then define
+            // a property in the currently entered realm.
+            let bytes = name.as_bytes();
+            let p = self.call("page_alloc", &[wasmtime::Val::I32(bytes.len() as i32)])[0].unwrap_i32();
+            self.runtime.get_memory(&mut self.store, "memory").unwrap().write(&mut self.store, p as usize, &bytes).unwrap();
+            let key = self.call("func/br_decode", &[wasmtime::Val::I32(p), wasmtime::Val::I32(bytes.len() as i32)])[0];
+            self.call("func/set_property_value_str", &[global, key, value]);
+        }
+        fn child(&mut self) -> wasmtime::Val {
+            let child = self.call("func/fs_realm_create", &[])[0];
+            let probe = self.get(child, "Object");
+            let previous = self.call("func/fs_realm_enter_probe", &[probe])[0];
+            self.call("func/fs_realm_restore", &[previous]);
+            child
+        }
+    }
+
+    #[test]
+    #[ignore = "perf stat instruction probe; REALM_POLICY_BENCH_N controls the loop"]
+    fn realm_policy_switch_instruction_probe() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        f.expose("other", child);
+        let n = std::env::var("REALM_POLICY_BENCH_N").unwrap_or_else(|_| "200000".into());
+        f.script(&format!("function realmPolicyLoop(n) {{ var o={{}}; for(var i=0;i<n;i++) other.Object.getPrototypeOf(o); }} realmPolicyLoop({n});"));
+    }
+
+
+    const POLICY_PROBES: &str = r#"
+        function check(x, message) { if (!x) throw Error(message); }
+        function result(f) { try { return f(); } catch(e) { return e.name; } }
+        function direct() { var policyLocal=40; return eval('policyLocal+2'); }
+        function indirect() { return (0,eval)('40+2'); }
+        function makeFunction() { return Function('return 42')(); }
+        var GF = (function*(){}).constructor;
+        var AF = (async function(){}).constructor;
+        var AGF = (async function*(){}).constructor;
+        function makeGenerator() { return GF('yield 42')().next().value; }
+        function makeAsync() { return typeof AF('return 42'); }
+        function makeAsyncGenerator() { return typeof AGF('yield 42'); }
+        function newTargetLocal() {}
+        newTargetLocal.prototype = null;
+        function reenter(callback) {
+            var nestedLocal=40,before,after;
+            try{before=eval('nestedLocal+2')}catch(e){before=e.name}
+            var inner=callback();
+            try{after=eval('nestedLocal+2')}catch(e){after=e.name}
+            return [before,inner,after].join('/');
+        }
+        function nested(other) {
+            var nestedLocal=40,before,after;
+            try{before=eval('nestedLocal+2')}catch(e){before=e.name}
+            var inside=other.reenter(function(){var callbackLocal=40;try{return eval('callbackLocal+2')}catch(e){return e.name}});
+            try{after=eval('nestedLocal+2')}catch(e){after=e.name}
+            return [before,inside,after].join('/');
+        }
+        function throwCrossRealm(){throw 1}
+        function* suspended() { var bodyLocal=42;try {yield eval('bodyLocal')}catch(e){yield e.name}try{yield eval('bodyLocal')}catch(e){yield e.name} }
+        function* abrupt() {var bodyLocal=42;try{yield 1}finally{try{globalThis.finalPolicy=eval('bodyLocal')}catch(e){globalThis.finalPolicy=e.name}}}
+        async function suspendedAsync() {
+            var bodyLocal=42,before,after;
+            try{before=eval('bodyLocal')}catch(e){before=e.name}
+            var resumed = await 42;
+            check(resumed===42,'await value across realms');
+            try{after=eval('bodyLocal')}catch(e){after=e.name}
+            globalThis.asyncPolicy=before+'/'+after;
+        }
+        async function* suspendedAsyncGenerator() {var bodyLocal=42;try{yield eval('bodyLocal')}catch(e){yield e.name}await 0;try{yield eval('bodyLocal')}catch(e){yield e.name}}
+        function reaction(){var jobLocal=42;try{globalThis.jobPolicy=eval('jobLocal')}catch(e){globalThis.jobPolicy=e.name}}
+        function microtask(){var jobLocal=42;try{globalThis.microPolicy=eval('jobLocal')}catch(e){globalThis.microPolicy=e.name}}
+        function thenableJob(){return {then:function(resolve){var jobLocal=42;try{globalThis.thenablePolicy=eval('jobLocal')}catch(e){globalThis.thenablePolicy=e.name}resolve(1)}}}
+        function makeOps(other, expected, foreignExpected) {
+            function checkResult(f, want, label) { check(result(f) === want, label + ':' + result(f)); }
+            // Callee realm, even when the caller uses another realm's call/apply.
+            var funcs = [direct, indirect, makeFunction, makeGenerator, makeAsync, makeAsyncGenerator,
+                         globalThis.cachedPolicyDirect || direct, globalThis.cachedPolicyIndirect || indirect];
+            for(var k=0;k<funcs.length;k++) {
+                var want = expected === 42 && k>=4 && k<=5 ? 'function' : expected;
+                checkResult(funcs[k], want, 'ordinary '+k);
+                checkResult(funcs[k].bind(null), want, 'bound '+k);
+                checkResult(new Proxy(funcs[k], {}), want, 'proxy target '+k);
+                checkResult(function(){ return other.Function.prototype.call.call(funcs[k], null); }, want, 'foreign call '+k);
+            }
+            checkResult(function(){return other.eval('40+2')}, foreignExpected, 'foreign eval');
+            checkResult(function(){var eval=other.eval;return eval('40+2')},foreignExpected,'foreign syntactic binding');
+            var setter={};Object.defineProperty(setter,'x',{set:function(){var setterLocal=40;try{this.observed=eval('setterLocal+2')}catch(e){this.observed=e.name}}});
+            other.Reflect.set(setter,'x',1);check(setter.observed===expected,'setter');
+            var constructors=[other.Function, other.GF, other.AF, other.AGF];
+            for(var c=0;c<constructors.length;c++) {
+                checkResult(function(){return typeof Reflect.construct(constructors[c], ['return 42'],newTargetLocal)},
+                            foreignExpected===42 ? 'function' : foreignExpected, 'foreign constructor '+c);
+                checkResult(function(){return typeof constructors[c].bind(null)('return 42')},
+                            foreignExpected===42 ? 'function' : foreignExpected,'bound constructor '+c);
+                checkResult(function(){return typeof new (new Proxy(constructors[c],{}))('return 42')},
+                            foreignExpected===42 ? 'function' : foreignExpected,'proxy constructor '+c);
+            }
+            var getter={}; Object.defineProperty(getter,'x',{get:direct});
+            checkResult(function(){return other.Reflect.get(getter,'x')},expected,'getter');
+            var proxy=new Proxy(function(){return 0},{apply:direct});
+            checkResult(function(){return other.Reflect.apply(proxy,null,[])},expected,'proxy trap');
+            var mapped=other.Array.prototype.map.call([1],function(){var mapLocal=40;try{return eval('mapLocal+2')}catch(e){return e.name}});
+            check(mapped[0]===expected,'builtin callback');
+            var restoreLocal=40,restored;
+            try{other.throwCrossRealm()}catch(e){}
+            try{restored=eval('restoreLocal+2')}catch(e){restored=e.name}
+            check(restored===expected,'exception restores caller realm');
+            // The next method's realm is different from the suspended body.
+            var gen=suspended(), next=Object.getPrototypeOf(other.suspended()).next;
+            check(next.call(gen).value===expected,'generator first resume');
+            check(next.call(gen).value===expected,'generator second resume');
+            var end=abrupt(); next.call(end); other.Object.getPrototypeOf(end).return.call(end);
+            check(finalPolicy===expected,'generator return/finally');
+            var thrown=abrupt(); next.call(thrown); try { other.Object.getPrototypeOf(thrown).throw.call(thrown,1); } catch(e) {}
+            check(finalPolicy===expected,'generator throw/finally');
+            suspendedAsync();
+            other.Promise.resolve().then(reaction);
+            other.Promise.resolve(thenableJob());
+            other.queueMicrotask(microtask);
+            var agen=suspendedAsyncGenerator();
+            var anext=Object.getPrototypeOf(other.suspendedAsyncGenerator()).next;
+            globalThis.agPolicy='';
+            anext.call(agen).then(function(r){check(r.value===expected,'async generator first');globalThis.agPolicy+='a'});
+            anext.call(agen).then(function(r){check(r.value===expected,'async generator second');globalThis.agPolicy+='b'});
+            return 42;
+        }
+    "#;
+
+    impl PolicyFixture {
+        fn enter(&mut self, global: wasmtime::Val) -> wasmtime::Val {
+            let probe = self.get(global, "direct");
+            self.call("func/fs_realm_enter_probe", &[probe])[0]
+        }
+        fn gate(&mut self, allowed: bool) {
+            self.call("page_set_eval_allowed", &[wasmtime::Val::I32(allowed as i32)]);
+        }
+        fn prepared_child(&mut self, id: u64) -> wasmtime::Val {
+            let child = wasmtime::Val::AnyRef(crate::embedding::create_realm(&mut self.store, self.runtime, id).unwrap());
+            let probe = self.get(child, "Object");
+            let previous = self.call("func/fs_realm_enter_probe", &[probe])[0];
+            assert_eq!(crate::embedding::current_realm_id(&mut self.store, self.runtime).unwrap(), id);
+            self.call("func/bp_install", &[]);
+            self.script("__ferroTTInstall(function(x){return x}, function(x){return x});");
+            self.script(POLICY_PROBES);
+            self.call("func/fs_realm_restore", &[previous]);
+            child
+        }
+    }
+
+    #[test]
+    fn realm_policy_browser_calls_jobs_and_inheritance() {
+        use std::sync::{Arc, Mutex};
+        let mut f = PolicyFixture::new();
+        crate::embedding::set_realm_id(&mut f.store, f.runtime, u64::MAX).unwrap();
+        f.script(POLICY_PROBES);
+        let parent = f.global();
+        let child = f.prepared_child(222);
+        f.expose("other", child);
+        let cached = r#"globalThis.cachedPolicyDirect=Function('var cacheLocal=40;return eval("cacheLocal+2")');globalThis.cachedPolicyIndirect=Function('return (0,eval)("40+2")');"#;
+        f.script(cached);
+        let previous = f.enter(child);
+        f.expose("other", parent);
+        // Identical source reuses code, but each Function has its own realm.
+        f.script(cached);
+        f.call("func/fs_realm_restore", &[previous]);
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = log.clone();
+        let denied = Arc::new(std::sync::atomic::AtomicU64::new(222));
+        let denied_hook = denied.clone();
+        f.store.data_mut().compilation_policy = Some(Box::new(move |realm, kind| {
+            seen.lock().unwrap().push((realm,kind));
+            realm != denied_hook.load(std::sync::atomic::Ordering::Relaxed)
+        }));
+        // Each operation crosses in both directions, repeatedly, including
+        // warmed source caches and promoted native callers at threshold 2.
+        for parent_allowed in [false,true] {
+            denied.store(if parent_allowed {222} else {u64::MAX}, std::sync::atomic::Ordering::Relaxed);
+            f.gate(parent_allowed);
+            let previous = f.enter(child);
+            f.gate(!parent_allowed);
+            f.call("func/fs_realm_restore", &[previous]);
+            let (a,b)=if parent_allowed {("42","'EvalError'")} else {("'EvalError'","42")};
+            for _ in 0..4 {
+                f.script(&format!("makeOps(other,{a},{b}); other.makeOps(globalThis,{b},{a}); check(nested(other)===[{a},{b},{a},{b},{a}].join('/'),'nested returns'); __fsDrain(); check(asyncPolicy===[{a},{a}].join('/'),'async resume'); check(other.asyncPolicy===[{b},{b}].join('/'),'foreign async resume'); check(jobPolicy==={a} && other.jobPolicy==={b},'reaction jobs'); check(thenablePolicy==={a} && other.thenablePolicy==={b},'thenable jobs'); check(agPolicy==='ab' && other.agPolicy==='ab','async generator jobs');check(microPolicy==={a} && other.microPolicy==={b},'microtask jobs');"));
+            }
+        }
+        let entries=log.lock().unwrap();
+        for id in [u64::MAX,222] {
+            for kind in [crate::units::DynamicKind::DirectEval,crate::units::DynamicKind::Eval,crate::units::DynamicKind::Function,crate::units::DynamicKind::Generator,crate::units::DynamicKind::AsyncFunction,crate::units::DynamicKind::AsyncGenerator] {
+                assert!(entries.contains(&(id,Some(kind))),"missing host identity {id} {kind:?}");
+            }
+        }
+        drop(entries);
+        // The creator's value is snapshotted, and the identity is supplied
+        // before creation runs its preludes. Script-created keys inherit.
+        f.gate(false);
+        let inherited = f.prepared_child(333);
+        let previous=f.enter(inherited);
+        f.script("check(result(direct)==='EvalError','initial inherited denial');");
+        assert_eq!(crate::embedding::current_realm_id(&mut f.store,f.runtime).unwrap(),333);
+        let script_child=f.child();
+        let probe=f.get(script_child,"Object");
+        let back=f.call("func/fs_realm_enter_probe",&[probe])[0];
+        assert_eq!(crate::embedding::current_realm_id(&mut f.store,f.runtime).unwrap(),333);
+        f.call("func/fs_realm_restore",&[back]);
+        f.call("func/fs_realm_restore",&[previous]);
+        f.gate(true);
+        let previous=f.enter(inherited);
+        f.script("check(result(direct)==='EvalError','independent inherited denial');");
+        f.call("func/fs_realm_restore",&[previous]);
+        let allowed=f.prepared_child(444);
+        let previous=f.enter(allowed);
+        f.script("check(direct()===42,'initial inherited allow');");
+        f.call("func/fs_realm_restore",&[previous]);
+        let totals=f.store.data_mut().embedded.take_lazy_totals();
+        if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+            assert!(totals.bytecode_requests>0,"interpreter path was not exercised: {totals:?}");
+            if threshold=="2" { assert!(totals.heat_promotions>0,"native tier-up was not exercised: {totals:?}"); }
+            if threshold=="inf" { assert_eq!(totals.heat_promotions,0); }
+        }
+    }
+
+
+    #[test]
+    fn realm_policy_browser_host_gates_cache_hits() {
+        use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+        let mut f=PolicyFixture::new();
+        crate::embedding::set_realm_id(&mut f.store,f.runtime,111).unwrap();
+        f.script(POLICY_PROBES);
+        let child=f.prepared_child(222);
+        f.expose("other",child);
+        let denied=Arc::new(AtomicU64::new(0));
+        let seen=Arc::new(Mutex::new(Vec::new()));
+        let (deny,log)=(denied.clone(),seen.clone());
+        f.store.data_mut().compilation_policy=Some(Box::new(move |id,kind| {
+            log.lock().unwrap().push((id,kind)); id!=deny.load(Ordering::Relaxed)
+        }));
+        // Warm each cache under allow, then deny without changing the source.
+        f.script("check(direct()===42 && other.direct()===42,'warm eval'); check(makeFunction()===42 && other.makeFunction()===42,'warm function');");
+        for id in [111,222] {
+            denied.store(id,Ordering::Relaxed);
+            let (a,b)=if id==111 {("'TypeError'","42")} else {("42","'TypeError'")};
+            f.script(&format!("for(var i=0;i<5;i++) {{ check(result(direct)==={a},'host direct cache'); check(result(other.direct)==={b},'foreign host direct cache'); check(result(makeFunction)==={a},'host function cache'); check(result(other.makeFunction)==={b},'foreign host function cache'); }}"));
+        }
+        let entries=seen.lock().unwrap();
+        assert!(entries.iter().any(|&(id,kind)| id==111 && kind.is_some()));
+        assert!(entries.iter().any(|&(id,kind)| id==222 && kind.is_some()));
+    }
+
+    #[test]
+    fn realm_policy_browser_wasm_host_identity() {
+        use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+        let mut observed=std::collections::BTreeSet::new();
+        // Both native materialization orders must retain each realm's own
+        // intrinsics, and permission must follow the pristine callee's realm.
+        for child_first in [false,true] {
+            let mut f=PolicyFixture::with_options(crate::JavascriptOptions {web_timers:Some(true),..Default::default()});
+            crate::embedding::set_realm_id(&mut f.store,f.runtime,111).unwrap();
+            f.script(POLICY_PROBES);
+            let child=f.prepared_child(222);
+            f.expose("other",child);
+            if child_first {
+                let previous=f.enter(child);
+                f.script("void WebAssembly.Module;");
+                f.call("func/fs_realm_restore",&[previous]);
+            }
+            f.script("var bytes=new Uint8Array([0,97,115,109,1,0,0,0]);globalThis.rootWasm=WebAssembly;globalThis.childWasm=other.WebAssembly;globalThis.policyTimers=[];globalThis.policyScheduler=function(cb){policyTimers.push(cb);return function(){}};function policyTick(){var n=policyTimers.length;for(var i=0;i<n;i++)policyTimers.shift()();__fsDrain()}void setTimeout;JAWSM.setAbortTimeout(policyScheduler);");
+            // These pristine intrinsic functions inherit their own realm's
+            // Function.prototype. Use that public, independent realm oracle.
+            f.script("function wasmExpected(f,id){var p=Object.getPrototypeOf(f);check(p===Function.prototype||p===other.Function.prototype,'Wasm function realm prototype');return p===(id===111?Function.prototype:other.Function.prototype)?'CompileError':'object'}");
+            let denied=Arc::new(AtomicU64::new(0));
+            let seen=Arc::new(Mutex::new(Vec::new()));
+            let (deny,log)=(denied.clone(),seen.clone());
+            f.store.data_mut().compilation_policy=Some(Box::new(move |id,kind| {
+                log.lock().unwrap().push((id,kind));id!=deny.load(Ordering::Relaxed)
+            }));
+            f.script("check(Object.getPrototypeOf(rootWasm.Module)===Function.prototype,'root Wasm intrinsic realm');check(Object.getPrototypeOf(childWasm.Module)===other.Function.prototype,'child Wasm intrinsic realm');new rootWasm.Module(bytes);new childWasm.Module(bytes);");
+            for id in [111,222] {
+                denied.store(id,Ordering::Relaxed);
+                f.script(&format!("var wasmRootExpected=wasmExpected(rootWasm.Module,{id}),wasmChildExpected=wasmExpected(childWasm.Module,{id});check(result(function(){{return typeof new rootWasm.Module(bytes)}})===wasmRootExpected,'root wasm callee policy');check(result(function(){{return typeof new childWasm.Module(bytes)}})===wasmChildExpected,'child wasm callee policy');var rootAsyncWasm='',childAsyncWasm='';rootWasm.compile(bytes).then(function(){{rootAsyncWasm='object'}},function(e){{rootAsyncWasm=e.name}});childWasm.compile(bytes).then(function(){{childAsyncWasm='object'}},function(e){{childAsyncWasm=e.name}});__fsDrain();"));
+                for _ in 0..20 {f.script("policyTick();");}
+                f.script(&format!("check(rootAsyncWasm===wasmExpected(rootWasm.compile,{id}) && childAsyncWasm===wasmExpected(childWasm.compile,{id}),'async wasm callee policy');"));
+            }
+            for &(id,kind) in seen.lock().unwrap().iter() {if kind.is_none(){observed.insert(id);}}
+        }
+        assert_eq!(observed,std::collections::BTreeSet::from([111,222]));
+    }
+
+    // A separately discovered baseline Browser failure blocks the additional
+    // author-Wasm import callback probe: Wasm import metadata uses JSON fields.
+    #[test]
+    #[ignore = "pre-existing Browser JSON member lookup, reproduced at 62529cf5"]
+    fn browser_json_member_lookup_for_wasm_metadata() {
+        let mut f=PolicyFixture::new();
+        f.script("var x=JSON.parse('{\"module\":\"m\",\"name\":\"f\",\"kind\":\"function\"}');if(x.module!=='m')throw Error('JSON module field');");
+    }
+
+    #[test]
+    fn realm_policy_browser_trusted_types_cross_realm_brand() {
+        let mut f=PolicyFixture::new();
+        f.script(POLICY_PROBES);
+        let root=f.global();
+        let child=f.prepared_child(222);
+        f.expose("other",child);
+        f.script("globalThis.trusted=__ferroTTMint('40+2',1,null);check(__ferroTTKind(trusted)===1,'native brand');");
+        let previous=f.enter(child);
+        f.expose("other",root);
+        f.script("check(__ferroTTKind(other.trusted)===1,'cross realm brand');check(__ferroTTData(other.trusted,1)==='40+2','cross realm text');globalThis.trusted=__ferroTTMint('return 42',2,null);check(__ferroTTKind({})===0,'unbranded object');check(__ferroTTKind(new Proxy(other.trusted,{}))===0,'proxy cannot forge');");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.script("check(__ferroTTKind(other.trusted)===2,'reverse realm brand');check(__ferroTTData(other.trusted,2)==='return 42','reverse realm text');");
+    }
+
+    #[test]
+    fn realm_policy_browser_module_instances_and_urls_are_local() {
+        use std::sync::{Arc, atomic::{AtomicUsize,Ordering}};
+        let mut f=PolicyFixture::new();
+        f.script(POLICY_PROBES);
+        crate::embedding::set_realm_id(&mut f.store,f.runtime,777).unwrap();
+        // Host policy keys may repeat. Module maps use internal realm tags.
+        let count=Arc::new(AtomicUsize::new(0));
+        let loads=count.clone();
+        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_| {
+            let n=loads.fetch_add(1,Ordering::Relaxed)+1;
+            crate::embedding::ModuleAnswer::Ready {key:"shared-policy-key".into(),url:format!("https://example.test/{n}"),
+                source:"globalThis.moduleResult=globalThis.moduleValue; export const n=0;".into()}
+        }));
+        f.script("globalThis.moduleValue=1;globalThis.moduleResult=0;globalThis.moduleUrl='';");
+        let outcome=crate::embedding::import_module(&mut f.store,f.runtime,"same").unwrap();
+        assert!(matches!(outcome,crate::embedding::ModuleEntry::Evaluated),"{outcome:?}");
+        f.script("check(globalThis.moduleResult===1,'parent module');");
+        assert_eq!(f.module_url(), "https://example.test/1");
+        let child=f.prepared_child(777);
+        let previous=f.enter(child);
+        f.script("globalThis.moduleValue=2;globalThis.moduleResult=0;globalThis.moduleUrl='';");
+        let outcome=crate::embedding::import_module(&mut f.store,f.runtime,"same").unwrap();
+        assert!(matches!(outcome,crate::embedding::ModuleEntry::Evaluated),"{outcome:?}");
+        f.script("check(globalThis.moduleResult===2,'child module');");
+        assert_eq!(f.module_url(), "https://example.test/2");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.script("check(globalThis.moduleResult===1,'parent module survives child');");
+        assert_eq!(f.module_url(), "https://example.test/1");
+        f.store.data_mut().allow_module_load=Some(false);
+        assert!(matches!(crate::embedding::import_module(&mut f.store,f.runtime,"refused").unwrap(),crate::embedding::ModuleEntry::Threw(_)));
+        assert_eq!(count.load(Ordering::Relaxed),2);
+    }
+
+    #[test]
+    fn realm_policy_browser_classification() {
+        crate::units::on_compiler_thread(|| {
+            let runtime=crate::units::runtime(crate::units::Variant::Browser,Default::default())?;
+            for name in ["$bp_eval_allowed","$bp_tt_eval","$bp_tt_function","$bp_tt_dynamic_function"] {
+                assert!(runtime.manifest.globals.iter().any(|entry|entry.name==name),"missing {name}");
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+
+    #[test]
+    fn realm_policy_browser_jawsm_services_are_agent_wide() {
+        let mut f=PolicyFixture::with_options(crate::JavascriptOptions {
+            web_performance:Some(true),web_navigator:Some(true),web_events:Some(true),web_abort:Some(true),web_timers:Some(true),web_fetch:Some(true),web_headers:Some(true),web_blob:Some(true),web_form_data:Some(true),..Default::default()
+        });
+        f.script(POLICY_PROBES);
+        let root=f.global();
+        let child=f.prepared_child(222);
+        f.expose("other",child);
+        let previous=f.enter(child);
+        f.expose("other",root);
+        f.script("void navigator;void performance;void Event;void AbortController;void fetch;");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.script("void navigator;void performance;void Event;void AbortController;void fetch;check(typeof JAWSM.setUserAgent==='function','UA setter');check(typeof JAWSM.setPerformanceClock==='function','clock setter');check(typeof JAWSM.webEventHooks==='function','event setter');check(typeof JAWSM.setAbortTimeout==='function','timer setter');check(typeof JAWSM.setFetchHandler==='function','fetch setter');JAWSM.setUserAgent('Parent'); JAWSM.setPerformanceClock({now:function(){return 123},timeOrigin:1000}); JAWSM.webEventHooks({now:function(){return 55}}); globalThis.canceledTimers=0; JAWSM.setAbortTimeout(function(){return function(){globalThis.canceledTimers++}});globalThis.parentTimer=setTimeout(function(){},1000000); JAWSM.setFetchHandler(function(){return Promise.resolve({status:201,body:new Uint8Array([65])})});");
+        let previous=f.enter(child);
+        f.script("check(navigator.userAgent==='Parent','shared UA');check(performance.now()===123 && performance.timeOrigin===1000,'shared clock');clearTimeout(other.parentTimer);check(other.canceledTimers===1,'shared timer cancellation');fetch('https://example.test').then(function(r){globalThis.fetchPolicyStatus=r.status});__fsDrain();check(fetchPolicyStatus===201,'shared fetch handler');JAWSM.setUserAgent('Child');JAWSM.setPerformanceClock({now:function(){return 456},timeOrigin:2000});JAWSM.setFetchHandler(function(){return Promise.resolve({status:202,body:new Uint8Array([66])})});");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.script("check(navigator.userAgent==='Child','replace UA');check(performance.now()===456 && performance.timeOrigin===2000,'replace clock');fetch('https://example.test').then(function(r){globalThis.fetchPolicyStatus=r.status});__fsDrain();check(fetchPolicyStatus===202,'replace fetch');JAWSM.setFetchHandler(null);JAWSM.setPerformanceClock(null);JAWSM.webEventHooks(null);JAWSM.setAbortTimeout(null);");
+    }
+
 }

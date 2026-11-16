@@ -1035,6 +1035,7 @@ fn allocation_quota<T: Host>(
 }
 
 struct Runtime {
+    realm: Option<(Global, Global)>,
     bits: TypedFunc<(i32, Js), i64>,
     boxed: TypedFunc<(i32, i64), Js>,
     invoke: TypedFunc<(Js, Rooted<ArrayRef>), Js>,
@@ -1085,6 +1086,19 @@ impl Runtime {
                 .and_then(Extern::into_func)
                 .ok_or_else(|| wasmtime::format_err!("missing runtime export {name}"))
         }
+        // Lazy native kernels run in an extension instance. Policy belongs
+        // to the shared runtime, whose current Realm Record changes on calls.
+        let runtime = c.data().ferroscript().dynamic.as_ref().map(|state| state.runtime());
+        let realm_global = |c: &mut Caller<'_, T>, name: &str| {
+            runtime.and_then(|runtime| runtime.get_global(&mut *c, name))
+                .or_else(|| c.get_export(name).and_then(Extern::into_global))
+        };
+        let realm = match (realm_global(c, "global/fs_realm"), realm_global(c, "global/fs_first_realm_host_id")) {
+            (Some(realm), Some(first)) => Some((realm, first)),
+            // Whole programs without a realm interface have the default key.
+            (None, None) => None,
+            _ => return Err(wasmtime::format_err!("incomplete runtime realm interface")),
+        };
         let tag = c
             .get_export("tag/fs_web_asm_trap")
             .and_then(Extern::into_tag)
@@ -1111,6 +1125,7 @@ impl Runtime {
             .or_else(||core.and_then(|core|core.get_global(&mut *c,"global/fs_typed_result_number")));
         let typed_number=match typed_number {Some(g)=>g,None=>Global::new(&mut *c,wasmtime::GlobalType::new(ValType::F64,wasmtime::Mutability::Var),Val::F64(0))?};
         Ok(Self {
+            realm,
             bits: f(c, "fs_web_asm_bits")?.typed(&*c)?,
             boxed: f(c, "fs_web_asm_box")?.typed(&*c)?,
             bytes: f(c, "fs_web_asm_bytes")?.typed(&*c)?,
@@ -1166,6 +1181,12 @@ impl Runtime {
                 .get_export("global/fs_web_asm_memory_views")
                 .and_then(Extern::into_global)
                 .ok_or_else(|| wasmtime::format_err!("memory view flag"))?,
+        })
+    }
+    fn realm_id<T: Host>(&self, s: &mut impl AsContextMut<Data = T>) -> wasmtime::Result<crate::embedding::RealmId> {
+        self.realm.map_or(Ok(0), |(realm, first)| {
+            crate::embedding::realm_id_from_globals(s, realm, first)
+                .map_err(|e| wasmtime::format_err!("{e:#}"))
         })
     }
     fn string<T: Host>(&self, s: &mut impl AsContextMut<Data = T>, text: &str) -> Result<Js> {
@@ -1850,7 +1871,8 @@ fn operation<T: Host>(
                     wasmtime::I31::wrapping_i32(valid as i32),
                 )));
             }
-            if !s.as_context().data().allow_web_assembly() {
+            let realm = r.realm_id(s)?;
+            if !s.as_context().data().allow_web_assembly(realm) {
                 return Err(api(0, "Wasm compilation is disabled by this host"));
             }
             s.as_context_mut().data_mut().runtime_charge(length)?;
@@ -2453,7 +2475,8 @@ fn operation<T: Host>(
             Ok(None)
         }
         30 => {
-            if !s.data().allow_web_assembly() {
+            let realm = r.realm_id(s)?;
+            if !s.data().allow_web_assembly(realm) {
                 return Err(api(0, "Wasm compilation is disabled by this host"));
             }
             // BufferSource errors have priority over queue admission. Keep

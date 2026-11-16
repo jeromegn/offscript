@@ -26,6 +26,8 @@ pub(crate) struct Host {
     pub module_cache: Option<bool>,
     /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
     pub allow_module_load: Option<bool>,
+    #[cfg(test)]
+    pub compilation_policy: Option<Box<dyn Fn(crate::embedding::RealmId, Option<crate::units::DynamicKind>) -> bool + Send>>,
 }
 
 impl crate::embedding::Host for Host {
@@ -34,8 +36,15 @@ impl crate::embedding::Host for Host {
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
-    fn allow_dynamic(&self, kind: crate::units::DynamicKind) -> bool {
+    fn allow_dynamic(&self, realm: crate::embedding::RealmId, kind: crate::units::DynamicKind) -> bool {
+        #[cfg(test)]
+        if let Some(policy) = &self.compilation_policy { if !policy(realm, Some(kind)) { return false; } }
+        let _ = realm;
         kind != crate::units::DynamicKind::ModuleLoad || self.allow_module_load != Some(false)
+    }
+    #[cfg(test)]
+    fn allow_web_assembly(&self, realm: crate::embedding::RealmId) -> bool {
+        self.compilation_policy.as_ref().is_none_or(|policy| policy(realm, None))
     }
     /// Files: a relative or absolute path, or a `file:` URL, resolved
     /// against the referrer's directory; no bare specifiers. JSON and text

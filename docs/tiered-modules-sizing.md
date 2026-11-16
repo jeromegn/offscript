@@ -80,7 +80,7 @@ What is missing, by kind:
 **Modules.** There is no module-graph embedding API. Modules exist only through
 the dynamic host hook:
 
-- `Host::allow_dynamic(DynamicKind::Module | ModuleLoad)` must allow them.
+- `Host::allow_dynamic(realm, DynamicKind::Module | ModuleLoad)` must allow them.
 - `Host::compile_native` compiles them.
 - In the CLI, the runtime reads module files itself (`resolve_module`).
 - `compile`/`module_bundle` bundle a graph into one module, whole or linked.

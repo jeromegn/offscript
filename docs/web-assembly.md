@@ -267,7 +267,7 @@ browser resource policy, networking and worker integration.
 At `352603e2`, `src/web_assembly.rs`, `src/web_assembly.js`, and the `fs_web_asm_*` runtime
 helpers implement the service. `embedding::link` and `link_page` include it
 through `javascript::link_host`; the CLI uses that same generic service.
-`Host::allow_web_assembly()` defaults true and can deny author compilation.
+`Host::allow_web_assembly(realm)` defaults true and can deny author compilation.
 There is one runtime per embedding State/store, as with the existing dynamic
 compiler. `validate` still works when compilation is denied. The implementation
 never uses the JS unit/native disk caches for author modules.
@@ -481,7 +481,7 @@ host must either disable `web_assembly` (no import), link the Rust service, or
 supply this service including rooting/re-entry/error semantics. Missing the
 import is an ordinary artifact link failure; it is not silently polyfilled.
 A denying host must throw the guest CompileError via `fs_web_asm_fail(0)` on
-compile operations (or use `Host::allow_web_assembly() == false` with our linker).
+compile operations (or use `Host::allow_web_assembly(realm) == false` with our linker).
 The helper exports have these signatures:
 
 - bits `(i32, anyref) -> i64`; box `(i32, i64) -> anyref`;

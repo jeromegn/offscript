@@ -13,9 +13,9 @@ pub struct State {
     lazy_promotion: Option<Vec<u64>>,
     /// The JavaScript frames stack traces have seen (src/stack_traces.rs).
     pub(crate) stacks: crate::stack_traces::Frames,
-    /// Each loaded module's `import.meta.url`, by key, from the host's
-    /// `load_module` answers.
-    pub(crate) module_urls: std::collections::HashMap<String, String>,
+    /// Each realm's loaded module URLs, keyed by internal realm tag and host
+    /// key. Host-selected policy IDs may repeat, so cannot partition these.
+    pub(crate) module_urls: std::collections::HashMap<i32, std::collections::HashMap<String, String>>,
 }
 
 /// Cold native groups share an existing optional slot, so adding a service does
@@ -305,15 +305,68 @@ impl State {
         self.weak.get_or_init(Default::default)
     }
 }
+/// An embedder-selected policy key. Zero is the default for the first realm;
+/// script-created realms inherit their creator's key. It need not be unique.
+pub type RealmId = u64;
+
+/// Assign the current realm's host policy key before running author code.
+/// The key lives in a private GC record, never in a JavaScript binding.
+pub fn set_realm_id<T: Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, id: RealmId,
+) -> anyhow::Result<()> {
+    runtime.get_typed_func::<i64, ()>(&mut *store, "func/fs_realm_set_host_id").map_err(|e| anyhow::anyhow!("{e:#}"))?
+        .call(store, id as i64).map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+/// Create a realm with its policy key installed before its trusted preludes
+/// run. Returns the new global object and restores the creator's realm.
+/// The browser eval gate inherits the creator's current value. Enter the new
+/// realm through a function of that realm before setting its document policy.
+pub fn create_realm<T: Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, id: RealmId,
+) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
+    runtime.get_typed_func::<i64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
+        &mut *store, "func/fs_realm_create_with_host_id").map_err(|e| anyhow::anyhow!("{e:#}"))?
+        .call(store, id as i64).map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+/// The executing realm, including during nested guest calls and host re-entry.
+/// Reading the private record adds no work to realm switches.
+pub fn current_realm_id<T: Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance,
+) -> anyhow::Result<RealmId> {
+    let realm = runtime.get_global(&mut *store, "global/fs_realm")
+        .ok_or_else(|| anyhow::anyhow!("missing runtime realm"))?;
+    let first = runtime.get_global(&mut *store, "global/fs_first_realm_host_id")
+        .ok_or_else(|| anyhow::anyhow!("missing first realm identity"))?;
+    realm_id_from_globals(store, realm, first)
+}
+
+pub(crate) fn realm_id_from_globals(
+    store: &mut impl wasmtime::AsContextMut, realm: wasmtime::Global, first: wasmtime::Global,
+) -> anyhow::Result<RealmId> {
+    // Public between-turn queries must not leave a root to each realm they
+    // inspect in the Store's outer root scope.
+    let mut scope = wasmtime::RootScope::new(&mut *store);
+    match realm.get(&mut scope).unwrap_anyref() {
+        Some(record) => {
+            let record = record.as_struct(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?.ok_or_else(|| anyhow::anyhow!("invalid realm record"))?;
+            // Realm { tag, values, host_id }; host_id is not linear memory.
+            Ok(record.field(&mut scope, 2).map_err(|e| anyhow::anyhow!("{e:#}"))?.unwrap_i64() as u64)
+        }
+        None => Ok(first.get(&mut scope).unwrap_i64() as u64),
+    }
+}
+
 pub trait Host: 'static {
     fn ferroscript(&self) -> &State;
     fn ferroscript_mut(&mut self) -> &mut State;
     /// The embedding host accounts resources and checks interruption here.
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
     /// Deny author Wasm compilation even when the runtime includes the interface.
-    fn allow_web_assembly(&self) -> bool { true }
+    fn allow_web_assembly(&self, _realm: RealmId) -> bool { true }
     /// Reject source compilation before any source or module path is read.
-    fn allow_dynamic(&self, _kind: crate::units::DynamicKind) -> bool { true }
+    fn allow_dynamic(&self, _realm: RealmId, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
     /// It governs eval and `Function` code only; module units have
     /// `module_cache`.
@@ -340,7 +393,7 @@ pub trait Host: 'static {
     /// (for `ModuleKind::Json` it checks the text is JSON and makes a module
     /// whose default export is the parsed value; for `Text`, the string).
     /// `Failed` rejects the import with a TypeError carrying the message.
-    /// The runtime asks only when `allow_dynamic(DynamicKind::ModuleLoad)`.
+    /// The runtime asks only when `allow_dynamic(realm, DynamicKind::ModuleLoad)`.
     /// By default no module can be loaded; the CLI's host reads files
     /// (docs/module-embedding.md).
     fn load_module(&mut self, _referrer: &str, _specifier: &str, _kind: ModuleKind) -> ModuleAnswer {

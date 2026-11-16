@@ -1872,7 +1872,7 @@ snapshots and are erased after the host returns, including error paths.
 `web_assembly` now defaults on in Script and Browser and off in Test262. This
 supersedes the older Browser inventory for this namespace. The Rust embedding
 API's `HostLayer` supplies the service automatically; implementing the
-`embedding::Host` trait requires no new callback. `Host::allow_web_assembly()`
+`embedding::Host` trait requires no new callback. `Host::allow_web_assembly(realm)`
 may deny author compilation: synchronous and asynchronous compilation then
 produce `WebAssembly.CompileError`. Store fuel, epoch deadlines and an installed
 ResourceLimiter apply to author Wasm as well as JavaScript. The additional

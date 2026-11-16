@@ -4,7 +4,9 @@ Status: realm records, realm switching at calls, `$262.createRealm` and
 `$262.evalScript` in the Test262 executor, and the realm-correct built-in
 behaviors are in, including code that other realms compile at run time
 (`new other.Function()`, `other.eval`, on the dynamic units of
-`src/dynamic.rs`). Lane: realms. Code: `src/realms.rs`, the realm block
+`src/dynamic.rs`). Lane: realms. See [realm-policy.md](realm-policy.md) for compilation permissions, private host
+policy keys, the browser-state audit and current call/resumption tests.
+Code: `src/realms.rs`, the realm block
 after `fs_call_explicit` in `vendor/jawsm/src/wasm.rs`.
 
 ## Requirements
@@ -63,7 +65,7 @@ Instead the **running realm's state stays in those globals**, and a
 are not running:
 
 ```
-struct Realm { tag: i32, values: mut anyref }  // values: (ref $RealmValues)
+struct Realm { tag: i32, values: mut anyref, host_id: mut i64 }  // values: (ref $RealmValues)
 ```
 
 `src/realms.rs` classifies the runtime's mutable globals when the runtime is
@@ -73,8 +75,9 @@ queue, the registry and well-known symbols, shape caches, the `[[ErrorData]]`
 brand, host bookkeeping, per-site caches of the translator); numeric globals
 are agent-wide except the three that describe a realm's global environment
 (`fs_global_slot_count`, `fs_global_property_hints`,
-`fs_global_lexical_filter`). Today that is 101 reference and 3 numeric
-globals. New intrinsic globals become per-realm without any edit. It then
+`fs_global_lexical_filter`), plus the browser-only `bp_eval_allowed` gate.
+The original implementation had 101 reference and 3 numeric globals; the
+classifier derives the current set from the installed runtime. New intrinsic globals become per-realm without any edit. It then
 generates the record type `$RealmValues` (one typed, nullable field per
 per-realm global, so that copying needs no casts), `fs_realm_save`,
 `fs_realm_load`, `fs_realm_reset` (each global's initializer),
@@ -190,8 +193,7 @@ partial.
 
 Known gaps: template objects are cached per call site, not per realm
 (prelude code and a dynamic unit reused across realms would share them);
-resuming a generator through another realm's `%GeneratorPrototype%.next`
-runs its body in the caller's realm; the TypeError of a derived constructor
+the TypeError of a derived constructor
 returning a non-object and the ReferenceError of an uninitialized `this`
 belong to the callee's realm, while [[Construct]] throws them after the
 callee's context is gone, in the caller's realm (they are thrown from the

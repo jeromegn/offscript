@@ -1,0 +1,289 @@
+{
+  "baseline_commit": "62529cf5963bc2e09205df3cbc76bca09deffee8",
+  "integrated_main": "90d16e2b",
+  "source_branch": "agent/realm-policy",
+  "no_test262_suite": true,
+  "build_memory_limit_retry": false,
+  "merged_checks": [
+    {
+      "name": "browser-tier2",
+      "exit": 0,
+      "wall_seconds": 0.7284319042228162,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "realm_policy_browser",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "2",
+        "FERROSCRIPT_TIER_DETERMINISTIC": "1"
+      }
+    },
+    {
+      "name": "browser-inf",
+      "exit": 0,
+      "wall_seconds": 4.54087038198486,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "realm_policy_browser",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "inf"
+      }
+    },
+    {
+      "name": "js-regressions",
+      "exit": 0,
+      "wall_seconds": 617.8426151862368,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--test",
+        "js_regressions"
+      ],
+      "environment": {
+        "FERROSCRIPT_JS_VARIANTS": "default,unoptimized"
+      }
+    },
+    {
+      "name": "lib",
+      "exit": 0,
+      "wall_seconds": 163.83797760633752,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "cli",
+      "exit": 0,
+      "wall_seconds": 68.28361858287826,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--test",
+        "cli"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "corpus-tier2",
+      "exit": 0,
+      "wall_seconds": 483.9221681980416,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "tier0_js_corpus",
+        "--ignored",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "2",
+        "FERROSCRIPT_CHECK_ENCODE": "1"
+      }
+    },
+    {
+      "name": "corpus-inf",
+      "exit": 0,
+      "wall_seconds": 93.73847493901849,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "tier0_js_corpus",
+        "--ignored",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "inf",
+        "FERROSCRIPT_CHECK_ENCODE": "1"
+      }
+    },
+    {
+      "name": "agents-check",
+      "exit": 0,
+      "wall_seconds": 0.0624448056332767,
+      "command": [
+        "python3",
+        "scripts/agents.py",
+        "check",
+        "--path",
+        "."
+      ],
+      "environment": {}
+    },
+    {
+      "name": "candidate-build",
+      "exit": 0,
+      "wall_seconds": 0.2670031553134322,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "build",
+        "--bin",
+        "ferroscript"
+      ],
+      "environment": {}
+    }
+  ],
+  "final_checks": [
+    {
+      "name": "browser-tier2-strong",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 6.703320594038814,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "realm_policy_browser",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "2",
+        "FERROSCRIPT_TIER_DETERMINISTIC": "1"
+      }
+    },
+    {
+      "name": "browser-inf-strong",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 5.07136574620381,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "realm_policy_browser",
+        "--nocapture"
+      ],
+      "environment": {
+        "FERROSCRIPT_TIER_THRESHOLD": "inf"
+      }
+    },
+    {
+      "name": "browser-json-known-baseline",
+      "exit": 1,
+      "expected": 1,
+      "wall_seconds": 0.33005642611533403,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "browser_json_member_lookup_for_wasm_metadata",
+        "--ignored",
+        "--nocapture"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "policy-handle-layout",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 0.3389541641809046,
+      "command": [
+        "scripts/agent-cargo.sh",
+        "test",
+        "--lib",
+        "--",
+        "runtime_import_context_preserves_types_runtime_identity_and_nested_storage",
+        "--nocapture"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "layout-baseline",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 1.8462902777828276,
+      "command": [
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/baseline-lib",
+        "realms::tests::realm_policy_switch_instruction_probe",
+        "--exact",
+        "--ignored",
+        "--nocapture"
+      ],
+      "environment": {
+        "REALM_POLICY_BENCH_N": "0",
+        "FERROSCRIPT_REALMS_DEBUG": "1",
+        "FERROSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-baseline"
+      }
+    },
+    {
+      "name": "layout-candidate",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 2.136490704957396,
+      "command": [
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/candidate-lib",
+        "realms::tests::realm_policy_switch_instruction_probe",
+        "--exact",
+        "--ignored",
+        "--nocapture"
+      ],
+      "environment": {
+        "REALM_POLICY_BENCH_N": "0",
+        "FERROSCRIPT_REALMS_DEBUG": "1",
+        "FERROSCRIPT_CACHE_DIR": "/data/ferro-agents/agents/realm-policy/target/realm-policy/layout-cache-candidate"
+      }
+    },
+    {
+      "name": "switch-instructions",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 14.057874795049429,
+      "command": [
+        "python3",
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/measure-switch.py"
+      ],
+      "environment": {}
+    },
+    {
+      "name": "perf-gate",
+      "exit": 0,
+      "expected": 0,
+      "wall_seconds": 270.5047660684213,
+      "command": [
+        "python3",
+        "scripts/perf-gate.py",
+        "--ferro",
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/candidate",
+        "--reference",
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/baseline-62529cf5",
+        "--score-budget",
+        "0.05",
+        "--identical-score-budget",
+        "0.05",
+        "--compile-budget",
+        "0.15",
+        "--output",
+        "/data/ferro-agents/agents/realm-policy/target/realm-policy/perf-gate.json"
+      ],
+      "environment": {}
+    }
+  ],
+  "long_control": {
+    "iterations": 2000000,
+    "pairs": 3,
+    "exit": 0
+  },
+  "known_browser_json": {
+    "baseline_control_exit": 0,
+    "baseline_json_exit": 101,
+    "candidate_wrapper_exit": 1,
+    "status": "pre-existing failure; ignored reproducer"
+  }
+}

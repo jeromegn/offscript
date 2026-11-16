@@ -1433,9 +1433,9 @@ pub(crate) struct State {
     names_digest: [u8; 32],
     names_hasher: sha2::Sha256,
     digest_read: usize,
-    /// Host keys of the modules compiled into this store; a module is
-    /// compiled once, and later imports get its key.
-    modules: std::collections::HashSet<String>,
+    /// Host keys already registered in each realm's module map. Internal
+    /// realm tags (not host keys, which can repeat) isolate module instances.
+    modules: std::collections::HashMap<i32, std::collections::HashSet<String>>,
     /// The lazily compiled program linked into this store (lazy.rs), found
     /// and pinned at instantiation, before its first lazy call.
     pub(crate) lazy: Option<std::sync::Arc<crate::lazy::Program>>,
@@ -2122,6 +2122,9 @@ enum RuntimeGlobal {
     UnitIndexSize,
     UnitNames,
     UnitNamesCapacity,
+    Realm,
+    RealmTag,
+    FirstRealmHostId,
     StrictMode,
 }
 const RUNTIME_GLOBAL_COUNT: usize = RuntimeGlobal::StrictMode as usize + 1;
@@ -2149,6 +2152,9 @@ impl RuntimeGlobal {
             Self::UnitIndexSize => "global/fs_unit_index_size",
             Self::UnitNames => "global/fs_unit_names",
             Self::UnitNamesCapacity => "global/fs_unit_names_capacity",
+            Self::Realm => "global/fs_realm",
+            Self::RealmTag => "global/fs_realm_tag",
+            Self::FirstRealmHostId => "global/fs_first_realm_host_id",
             Self::StrictMode => "global/global_strict_mode",
         }
     }
@@ -2218,7 +2224,10 @@ fn compile<T: crate::embedding::Host>(
         return compile_lazy(caller, runtime, variant, options, at as u32);
     }
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
-    if !caller.data().allow_dynamic(kind) { return Err(Failure::Report(UNSUPPORTED)); }
+    let realm_global = runtime_global(caller, runtime, RuntimeGlobal::Realm)?;
+    let first = runtime_global(caller, runtime, RuntimeGlobal::FirstRealmHostId)?;
+    let realm = crate::embedding::realm_id_from_globals(caller, realm_global, first)?;
+    if !caller.data().allow_dynamic(realm, kind) { return Err(Failure::Report(UNSUPPORTED)); }
     let memory = runtime
         .get_memory(&mut *caller, "memory")
         .context("runtime memory")?;
@@ -2270,6 +2279,11 @@ fn compile<T: crate::embedding::Host>(
     };
     // Modules: the host resolves and reads imported modules, and compiles
     // each key once per store; an import of a compiled module gets its key.
+    // Module identities and import.meta URLs belong to a Realm Record, even
+    // when two documents use identical host keys or the same policy key.
+    let module_realm = if matches!(kind, DynamicKind::Module | DynamicKind::ModuleLoad) {
+        global_i32(caller, runtime, RuntimeGlobal::RealmTag)?
+    } else { 0 };
     let (kind, parameters, body) = match kind {
         DynamicKind::Module => {
             // Absolute keys are files (Test262, run); a linked bundle's
@@ -2281,15 +2295,17 @@ fn compile<T: crate::embedding::Host>(
             } else {
                 parameters
             };
-            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
+            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(key.clone());
             (kind, key, body)
         }
         DynamicKind::ModuleLoad => {
             // Flag 8: the `import.meta.url` of the module keyed `parameters`,
             // from the host's answer ("" if it gave none; __fsModuleMeta).
             if flags == 8 {
-                let url = caller.data().ferroscript().module_urls.get(&parameters).cloned().unwrap_or_default();
-                return literal_entry(caller, runtime, Literal::String(url.encode_utf16().collect()));
+                let units = caller.data().ferroscript().module_urls.get(&module_realm)
+                    .and_then(|urls| urls.get(&parameters))
+                    .map(|url| url.encode_utf16().collect()).unwrap_or_default();
+                return literal_entry(caller, runtime, Literal::String(units));
             }
             // The host resolves and fetches (Host::load_module); the module
             // type comes from import attributes: 1 JSON, 2 text.
@@ -2303,17 +2319,17 @@ fn compile<T: crate::embedding::Host>(
                 // A string that names no record: the prelude throws it as a
                 // TypeError (__fsModuleLoaded).
                 crate::embedding::ModuleAnswer::Failed(mut message) => {
-                    if caller.data().ferroscript().dynamic.as_ref().unwrap().modules.contains(&message) {
+                    if caller.data().ferroscript().dynamic.as_ref().unwrap().modules.get(&module_realm).is_some_and(|keys| keys.contains(&message)) {
                         message.push_str(" (load failed)");
                     }
                     return literal_entry(caller, runtime, Literal::String(message.encode_utf16().collect()));
                 }
             };
             if !url.is_empty() {
-                caller.data_mut().ferroscript_mut().module_urls.insert(key.clone(), url);
+                caller.data_mut().ferroscript_mut().module_urls.entry(module_realm).or_default().insert(key.clone(), url);
             }
             let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-            if state.modules.contains(&key) {
+            if state.modules.get(&module_realm).is_some_and(|keys| keys.contains(&key)) {
                 let units = key.encode_utf16().collect();
                 return literal_entry(caller, runtime, Literal::String(units));
             }
@@ -2327,7 +2343,7 @@ fn compile<T: crate::embedding::Host>(
                 2 => format!("export default {};", serde_json::Value::String(text)),
                 _ => text,
             };
-            state.modules.insert(key.clone());
+            state.modules.entry(module_realm).or_default().insert(key.clone());
             let kind = DynamicKind::Module;
             (kind, key, source)
         }
@@ -5937,6 +5953,8 @@ mod tests {
         assert!(super::global_i32(&mut store, second, RuntimeGlobal::ArenaEnd).is_err());
         eprintln!("runtime global cache layout: {} slots, {} bytes", super::RUNTIME_GLOBAL_COUNT,
             std::mem::size_of::<[Option<wasmtime::Global>; super::RUNTIME_GLOBAL_COUNT]>());
+        eprintln!("realm identity global pair layout: {} bytes",
+            std::mem::size_of::<Option<(wasmtime::Global, wasmtime::Global)>>());
     }
 
     #[test]

@@ -213,7 +213,7 @@ pub fn settled_module_entries(store, runtime: Instance) -> Result<Vec<(String, R
 ```
 
 - **`load_module`.** The runtime asks it for every module request, static or
-  `import()`, when `allow_dynamic(DynamicKind::ModuleLoad)` allows it.
+  `import()`, when `allow_dynamic(realm, DynamicKind::ModuleLoad)` allows it.
   - `referrer` is the importing module's key, or the script referrer for a
     script's `import()` and for entries (`""` unless the host set one).
   - The host resolves (relative URLs, import maps, redirects) and answers
