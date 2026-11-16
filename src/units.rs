@@ -1498,6 +1498,7 @@ fn unit_passes(
     }
     // The translator's module is not read again; the passes take it.
     let mut module = std::mem::take(&mut translator.module);
+    crate::realms::specialize_templates(&mut module, true);
     use crate::timings::time;
     time("hoisting", || HoistingTransformer::new(&mut module).transform());
     if options.optimize_properties {
@@ -1735,6 +1736,7 @@ fn finish_unit(
     let (mut module, site_functions, resolved, early_sources) = if native {
         translator.exit_function();
         let mut module = std::mem::take(&mut translator.module);
+        crate::realms::specialize_templates(&mut module, true);
         // Preserve the ordinary unit's entry and import/type ordering exactly.
         // Cranelift removes this unused local; changing the entry need not be
         // part of avoiding the general compiler view.
@@ -3460,6 +3462,7 @@ fn emit_unit(
     baseline_globals: &HashSet<String>,
     entry: Entry<'_>,
 ) -> Result<(String, Vec<u8>)> {
+    crate::realms::specialize_native_templates(module);
     let shared = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table"))
         .is_some_and(|table| table.functions.iter().any(|entry| {
             entry.trim_start_matches('$').starts_with("fs_args_entry_")

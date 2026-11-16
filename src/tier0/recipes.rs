@@ -117,6 +117,9 @@ const CALLS: &[&str] = &[
     "$fs_intrinsic_slice_1",
     "$fs_template_set",
     "$fs_template_finish",
+    "$fs_template_realm_cache",
+    "$fs_template_native_get",
+    "$fs_template_native_put",
     "$fs_tier0_recipe_template_get",
     "$fs_tier0_recipe_template_put",
     "$fs_tier0_run",
@@ -306,6 +309,12 @@ impl Program<'_> {
     fn body(&mut self, body: &[W]) -> Option<()> {
         let mut index = 0;
         while index < body.len() {
+            if let [W::Call(marker), W::If { r#else, .. }, ..] = &body[index..]
+                && marker == "$fs_template_native_cache" {
+                if let Some(map) = r#else { self.body(&map.borrow())?; }
+                index += 2;
+                continue;
+            }
             if matches!(&body[index..], [W::RefFunc(_), W::Drop, ..]) {
                 // Compiler capture edges have served their purpose once
                 // binding analysis completes; no function value escapes.

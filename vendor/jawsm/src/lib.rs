@@ -1663,6 +1663,63 @@ impl WasmTranslator {
             W::ref_null(WasmType::ref_null("$Array")), W::local_set(&raw_local),
             W::ref_null(WasmType::ref_null("$Array")), W::local_set(&cooked_local),
         ]);
+        let value_local = self.current_function().add_local("$template_value", WasmType::Anyref);
+        let (key_code, get, put) = if let Some(((script, base), offset)) = self.tier0_template_context
+            .filter(|(_, base)| base.is_some() || !self.lazy_stubs.is_empty()).zip(offset) {
+            let namespace = if let Some(base) = base { W::i32_const(base as i32) } else {
+                self.module.globals.entry("$fs_tier0_template_namespace".into()).or_insert_with(|| Global {
+                    name: "$fs_tier0_template_namespace".into(), ty: WasmType::I32, mutable: false, init: vec![W::i32_const(0)],
+                });
+                W::global_get("$fs_tier0_template_namespace")
+            };
+            (vec![namespace, W::I64Const(((u64::from(script) << 32) | u64::from(offset)) as i64)],
+             "$fs_tier0_template_get", "$fs_tier0_template_put")
+        } else {
+            // A unit's placed marker receives a nonreused native Parse Node ID.
+            // The immutable compiler metadata global is never read by guest
+            // code and drops out at reachability; no object is retained here.
+            let name = format!("{site}_key");
+            let marker = if let Some(global) = self.module.globals.get(name.as_str()) {
+                let W::I32Const(marker) = global.init[0] else { unreachable!() }; marker
+            } else {
+                let marker = self.module.data_offset as i32;
+                self.module.add_raw_data(vec![0; 4]);
+                self.module.globals.insert(name.clone().into(), Global {
+                    name: name.into(), ty: WasmType::I32, mutable: false, init: vec![W::I32Const(marker)],
+                });
+                marker
+            };
+            (vec![self.module.data_address(marker)], "$fs_template_native_get", "$fs_template_native_put")
+        };
+        let mut realm_initialize: Vec<_> = initialize.iter().map(W::deep_clone).collect();
+        for instruction in &mut realm_initialize {
+            if *instruction == W::global_set(site.as_str()) { *instruction = W::local_set(&value_local); }
+        }
+        realm_initialize.extend(key_code.iter().map(W::deep_clone));
+        realm_initialize.extend([W::local_get(&value_local), W::call(put)]);
+        let mut lookup = key_code;
+        lookup.extend([W::call(get), W::local_set(&value_local), W::local_get(&value_local),
+            W::RefTest(WasmType::NullRef), W::r#if(realm_initialize, None)]);
+        let clear_name = format!("{}_clear", site.trim_start_matches('$'));
+        if self.module.get_function(&clear_name).is_none() {
+            let mut clear = WatFunction::new(clear_name.as_str());
+            clear.set_body(vec![W::ref_null_any(), W::global_set(site.as_str())]);
+            self.module.add_function(clear);
+        }
+        lookup.extend([W::call("$fs_template_native_cache"), W::r#if(vec![
+            W::global_get("$fs_realm_count"), W::I32Eqz, W::r#if(vec![
+                // Register first: allocation/interruption must never leave
+                // a published array without its clearing setter.
+                W::ref_func(format!("${clear_name}")), W::call("$fs_template_register_cache"),
+                W::local_get(&value_local), W::global_set(site.as_str()),
+            ], None),
+        ], None)]);
+        // Share the miss/initialization body between native and recipe paths.
+        // Recipes select null here and omit native cache publication below.
+        let realm = vec![W::call("$fs_template_native_cache"), W::r#if(
+            vec![W::global_get(site.as_str()), W::local_set(&value_local)],
+            Some(vec![W::ref_null_any(), W::local_set(&value_local)])),
+            W::local_get(&value_local), W::RefTest(WasmType::NullRef), W::r#if(lookup, None)];
         // A factory's native children can be recreated by its hot batch. Their
         // local globals are distinct but must refer to the original site object.
         // An initial shared site always follows an emitted stub, so its namespace
@@ -1681,8 +1738,13 @@ impl WasmTranslator {
                     W::global_get(site.as_str()), W::RefTest(WasmType::NullRef), W::r#if(initialize, None)];
             }
         }
-        let result = vec![W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)];
-        (site, result)
+        let single = vec![W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None),
+            W::global_get(site.as_str()), W::local_set(&value_local)];
+        // The compiler selects this branch before optimization. Single-realm
+        // programs retain their original cached-global read. Realm-capable
+        // caches are cleared before the first realm creation, then never hold
+        // an array again. Their authoritative values live in each realm map.
+        (value_local.to_string(), vec![W::call("$fs_template_realm_cache"), W::r#if(realm, Some(single))])
 
     }
 

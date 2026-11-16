@@ -183,7 +183,7 @@ partial.
 | The running realm's global environment | `global_scope`, `global_this`: name resolution, sloppy `this`, global declarations | Same. |
 | GetPrototypeFromConstructor fallbacks | `fs_binary_prototype` (Array, String, Boolean, Number, binary data...), `Reflect.construct`, `Array.from`, `Iterator`, `new F()` with a non-object `prototype`, derived constructors' base receiver | `fs_realm_intrinsic_for` / `fs_intrinsic_default_for`: take the same per-realm global of newTarget's realm (`fs_realm_counterpart` maps a value to its slot). These run only when `prototype` is not an object; for a compiled `new`, `fs_constructor_prototype` returns the fallback itself (intrinsic constructors' prototypes are always objects, so every caller wants it). |
 | Identity predicates that decide semantics | `fs_is_intrinsic_constructor` (cached in `strict` bits 2..3), `fs_is_error_constructor`, `fs_intrinsic_default_prototype` | Evaluated in the constructor's own realm when it is not the running one. |
-| Pristine fast paths | `fs_array_species_is_default`, `global_array_values`, `fs_builtin_apply`, `fs_regexp_exec`, `fs_array_plain_hole_safe` | Compare with the running realm's intrinsics; another realm's objects take the general path, which is correct. `fs_array_indexed_prototype_clean` is agent-wide and cleared when the second realm is created, since a write to another realm's `Array.prototype` would not clear it. |
+| Pristine fast paths | `fs_array_species_is_default`, `global_array_values`, `fs_builtin_apply`, `fs_regexp_exec`, `fs_array_plain_hole_safe` | Compare with the running realm's intrinsics; another realm's objects take the general path, which is correct. `fs_array_indexed_prototype_clean` is agent-wide; private intrinsic-prototype marker bits make writes to any realm's prototypes invalidate it without retaining those prototypes in an agent list. |
 | ArraySpeciesCreate step 4 | `prepend.js` `arraySpeciesConstructor` | `JAWSM.ArraySpeciesForeignArray(C)`: another realm's `%Array%` becomes undefined. |
 | Constructors written in the preludes | Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, Date, Promise | `fs_js_intrinsics`, a per-realm list of each constructor and its prototype, filled from the global object right after the preludes run (`fs_register_js_intrinsics`, at the program start of a whole module, in `fs_runtime_start` and in `fs_realm_create`). `fs_intrinsic_default_prototype` consults it, and `fs_intrinsic_default_for` takes the same entry of newTarget's realm. This also fixes `Reflect.construct(Map, [], C)` with one realm, which fell back to `%Object.prototype%`. |
 | Dynamic functions | `Function`, `GeneratorFunction`, `AsyncFunction`, `AsyncGeneratorFunction` (`src/dynamic.rs`) | Without an object `newTarget.prototype`, the new function's intrinsic prototype is mapped to newTarget's realm. |
@@ -191,9 +191,12 @@ partial.
 | Intrinsics the preludes capture | `prepend.js` `$Array`, collections, Date, promises | Per realm: each realm runs the preludes. |
 | Agent-wide by specification | well-known symbols, `Symbol.for`, job queue | Shared. |
 
-Known gaps: template objects are cached per call site, not per realm
-(prelude code and a dynamic unit reused across realms would share them);
-the TypeError of a derived constructor
+Template objects now use a per-realm map across native/interpreter execution,
+linked code and promotions; see [realm-templates.md](realm-templates.md). The
+first-realm native fast cache is cleared before a second realm is created,
+and intrinsic prototype watchers use private bits instead of strong roots.
+
+Known gaps: the TypeError of a derived constructor
 returning a non-object and the ReferenceError of an uninitialized `this`
 belong to the callee's realm, while [[Construct]] throws them after the
 callee's context is gone, in the caller's realm (they are thrown from the

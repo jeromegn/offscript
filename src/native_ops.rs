@@ -84,10 +84,10 @@ pub(crate) fn length_entry() -> WatFunction {
           br_on_cast $direct_case anyref (ref $Object)
           drop br $miss
         end
-        struct.get $PropertyMap $identity i32.const 1073741823 i32.and
+        struct.get $PropertyMap $identity i32.const 536870911 i32.and
         local.get $site i32.load offset=12 i32.ne br_if $miss
         global.get $fs_typedarray_length_map br_on_null $miss local.set $intrinsic
-        local.get $intrinsic struct.get $PropertyMap $identity i32.const 1073741823 i32.and
+        local.get $intrinsic struct.get $PropertyMap $identity i32.const 536870911 i32.and
         local.get $site i32.load i32.ne br_if $miss
         global.get $fs_typedarray_length_accessor br_on_null $miss local.set $accessor
         block $accessor_case (result (ref $AccessorMethod))

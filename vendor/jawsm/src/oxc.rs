@@ -4872,7 +4872,7 @@ impl WasmTranslator {
         code.extend([W::ref_null_any(), W::i32_const((e.quasi.expressions.len() + 1) as i32),
             W::array_new("$JSArgs"), W::local_set(&args),
             W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::i32_const(0),
-            W::global_get(&site), W::array_set("$JSArgs")]);
+            W::local_get(&site), W::array_set("$JSArgs"), W::ref_null_any(), W::local_set(&site)]);
         for (index, expression) in e.quasi.expressions.iter().enumerate() {
             code.extend(self.oxc_expression(expression));
             code.extend([W::local_set(&value), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),

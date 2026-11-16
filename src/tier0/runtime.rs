@@ -61,33 +61,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $count i32.const 1 i32.sub local.set $count br $next
              end end");
     }
-    // Materialized only for evaluated sites that can be recreated by a hot
-    // batch. Native local globals cache successful lookups: this list is never
-    // scanned on the repeated-site path. Entries and frozen arrays live with
-    // their Store, just like the existing native site globals.
-    module.add_type("$fs_tier0_template_site", T::Struct(vec![
-        tarnik_ast::StructField { name: Some("$base".into()), ty: T::I32, mutable: false },
-        tarnik_ast::StructField { name: Some("$site".into()), ty: T::I64, mutable: false },
-        tarnik_ast::StructField { name: Some("$value".into()), ty: T::Anyref, mutable: false },
-        tarnik_ast::StructField { name: Some("$next".into()), ty: T::ref_null("$fs_tier0_template_site"), mutable: false },
-    ]));
-    module.globals.insert("$fs_tier0_templates".into(), Global {
-        name: "$fs_tier0_templates".into(), ty: T::ref_null("$fs_tier0_template_site"), mutable: true,
-        init: vec![W::ref_null(T::ref_null("$fs_tier0_template_site"))],
-    });
+    // Native promotions and interpreted sites use the same realm-owned map.
     crate::ecmascript::raw(module, "fs_tier0_template_get",
-        &[("$base", T::I32), ("$site", T::I64)], Some(T::Anyref),
-        &[("$entry", T::ref_null("$fs_tier0_template_site"))],
-        "global.get $fs_tier0_templates local.set $entry
-         block $missing loop $find
-           local.get $entry ref.is_null br_if $missing
-           local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $base local.get $base i32.eq
-           if
-             local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $site local.get $site i64.eq
-             if local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $value return end
-           end
-           local.get $entry ref.as_non_null struct.get $fs_tier0_template_site $next local.set $entry br $find
-         end end ref.null any");
+        &[("$base", T::I32), ("$site", T::I64)], Some(T::Anyref), &[],
+        "local.get $base local.get $site call $fs_template_get");
     crate::ecmascript::raw(module, "fs_tier0_regexp_literal",
         &[("$record", T::I32)], Some(T::Anyref),
         &[("$slot", T::I32), ("$value", T::Anyref)],
@@ -106,9 +83,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $value call $fs_regexp_from_record");
     crate::ecmascript::raw(module, "fs_tier0_template_literal",
         &[("$record", T::I32)], Some(T::Anyref),
-        &[("$slot", T::I32), ("$index", T::I32), ("$row", T::I32), ("$raw", T::r#ref("$Array")), ("$cooked", T::r#ref("$Array")), ("$value", T::Anyref)],
-        "local.get $record i32.load offset=16 local.tee $slot
-         if local.get $slot i32.const 1 i32.sub table.get $fs_tier0_constants return end
+        &[("$map", T::r#ref("$TemplateMap")), ("$slot", T::I32), ("$index", T::I32), ("$row", T::I32), ("$raw", T::r#ref("$Array")), ("$cooked", T::r#ref("$Array")), ("$value", T::Anyref)],
+        "local.get $record i32.load offset=16 local.set $slot
+         block $miss
+           global.get $fs_templates br_on_null $miss local.set $map
+           local.get $map struct.get $TemplateMap $record local.get $slot i32.eq
+           if local.get $map struct.get $TemplateMap $record_value return end
+         end
+         local.get $slot i32.eqz
+         if local.get $record i32.const 16 i32.add call $fs_template_native_id i32.wrap_i64 local.set $slot end
          local.get $record i32.load local.get $record i64.load offset=4 call $fs_tier0_template_get local.set $value
          local.get $value ref.is_null if
            local.get $record i32.load offset=12 call $create_array local.set $raw
@@ -127,16 +110,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            local.get $cooked local.get $raw call $fs_template_finish local.set $value
            local.get $record i32.load local.get $record i64.load offset=4 local.get $value call $fs_tier0_template_put
          end
-         table.size $fs_tier0_constants i32.const 65536 i32.lt_u if
-           local.get $value i32.const 1 table.grow $fs_tier0_constants local.tee $slot i32.const -1 i32.eq if unreachable end
-           local.get $record local.get $slot i32.const 1 i32.add i32.store offset=16
-         end
+         global.get $fs_templates ref.as_non_null local.tee $map local.get $slot struct.set $TemplateMap $record
+         local.get $map local.get $value struct.set $TemplateMap $record_value
          local.get $value");
 
     crate::ecmascript::raw(module, "fs_tier0_template_put",
         &[("$base", T::I32), ("$site", T::I64), ("$value", T::Anyref)], None, &[],
-        "local.get $base local.get $site local.get $value global.get $fs_tier0_templates
-         struct.new $fs_tier0_template_site global.set $fs_tier0_templates");
+        "local.get $base local.get $site local.get $value call $fs_template_put");
     // Named deletes of ordinary objects need no temporary key string or
     // descriptor for compact maps. Exotic references keep the general helper.
     crate::ecmascript::raw(module, "fs_tier0_delete_named",

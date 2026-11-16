@@ -15,6 +15,8 @@ use tarnik_ast::{Global, Nullable, TypeDefinition, WasmType as T, WatFunction, W
 /// keyed by structure rather than by realm, and host bookkeeping.
 const AGENT_GLOBALS: &[&str] = &[
     "$fs_realm",
+    // Cleared once, before a second realm exists. Holds pure Wasm setters.
+    "$fs_template_first_caches",
     // A private per-store Trusted Types brand follows values across realms.
     "$bp_tt_brand",
     // JAWSM's embedder services are agent-wide. Their configuration and
@@ -83,12 +85,11 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_module_environment",
     // Atomics.waitAsync promises pending in this agent, by host id.
     "$fs_atomics_promises",
-    // Every realm's intrinsic Array.prototype and Object.prototype, whose
-    // indexed properties clear the agent-wide hole fast path flag.
-    "$fs_watched_prototypes",
 ];
 
-/// Agent-wide prefixes: the well-known symbols, per-site caches that
+/// Agent-wide prefixes: the well-known symbols, single-realm-only template
+/// globals (cleared before the second realm exists; later writes are disabled),
+/// immutable regexp records and other per-site caches that
 /// script lowering adds (a unit's view of the runtime lacks the preludes'),
 /// JSON's transient parse/stringify state and name caches (docs/json.md),
 /// and the program's global records (src/global_records.rs), which a realm
@@ -253,6 +254,46 @@ fn has_program_start(module: &WatModule) -> bool {
     })
 }
 
+/// Select template ownership before native/recipe optimization. The marker
+/// is emitted only by tagged-template lowering; this removes the unused cache
+/// branch entirely, including its roots, from every linked or whole unit.
+pub(crate) fn specialize_templates(module: &WatModule, multiple: bool) {
+    specialize_template_marker(module, "$fs_template_realm_cache", multiple);
+}
+
+/// Recipe emission deliberately selects the map-only branch. Only physical
+/// native globals can register their pure-Wasm clearing setter. Select this
+/// after recipe lowering, before encoding the remaining native functions.
+pub(crate) fn specialize_native_templates(module: &WatModule) {
+    specialize_template_marker(module, "$fs_template_native_cache", true);
+}
+fn specialize_template_marker(module: &WatModule, marker: &str, enabled: bool) {
+    // Every marker is emitted with its site's global, including in linked
+    // units and partitions. Ordinary modules need no recursive IR walk.
+    if !module.globals.keys().any(|name| name.starts_with("$fs_template_site_")) {
+        return;
+    }
+    use tarnik_ast::WatInstruction as W;
+    fn rewrite(body: &mut Vec<W>, marker: &str, enabled: bool) {
+        let mut at = 0;
+        while at < body.len() {
+            if body[at] == W::call(marker) {
+                if let Some(W::If { then, r#else }) = body.get(at + 1) {
+                    let selected = if enabled { Some(then) } else { r#else.as_ref() };
+                    let selected: Vec<_> = selected.map_or_else(Vec::new, |body| body.borrow().iter().map(W::deep_clone).collect());
+                    body.splice(at..at + 2, selected);
+                    continue;
+                }
+            }
+            for child in tarnik_ast::rewrite::nested_lists(&body[at]) {
+                rewrite(&mut child.borrow_mut(), marker, enabled);
+            }
+            at += 1;
+        }
+    }
+    for function in module.functions() { rewrite(&mut function.body.borrow_mut(), marker, enabled); }
+}
+
 /// Replace the realm stubs with the copies of the per-realm globals and let
 /// realm creation run the preludes. The separately compiled runtime's `init`
 /// is the preludes; a whole module's `init` returns after them when asked.
@@ -260,6 +301,7 @@ fn has_program_start(module: &WatModule) -> bool {
 /// ordinary programs keep the stubs and their size.
 pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     register_js_intrinsics(module)?;
+    specialize_templates(module, runtime || (module.get_function(TEST262_HOOK).is_some() && has_program_start(module)));
     let prelude = if runtime {
         module.get_function("init").context("runtime init")?;
         "call $init".to_string()
@@ -991,6 +1033,235 @@ mod tests {
         f.script(&format!("function realmPolicyLoop(n) {{ var o={{}}; for(var i=0;i<n;i++) other.Object.getPrototypeOf(o); }} realmPolicyLoop({n});"));
     }
 
+
+    #[test]
+    #[ignore = "template instruction probe; REALM_TEMPLATE_N and REALM_TEMPLATE_TWO"]
+    fn realm_template_instruction_probe() {
+        let mut f=PolicyFixture::new();
+        let source="function templateTag(s){return s}globalThis.templateSite=Function('return templateTag`bench`');";
+        f.script(source);
+        let two=std::env::var_os("REALM_TEMPLATE_TWO").is_some();
+        if two {
+            let child=f.prepared_child(222);
+            let previous=f.enter(child);
+            f.script(source);
+            f.call("func/fs_realm_restore",&[previous]);
+            f.expose("other",child);
+        }
+        let n=std::env::var("REALM_TEMPLATE_N").unwrap_or_else(|_|"200000".into());
+        let foreign=if two {"other.templateSite();"}else{""};
+        f.script(&format!("function templateLoop(n){{for(var i=0;i<n;i++){{templateSite();{foreign}}}}}templateLoop({n});"));
+    }
+
+    #[test]
+    fn realm_template_browser_identity_and_promotion() {
+        let mut f=PolicyFixture::new();
+        f.script(POLICY_PROBES);
+        let root=f.global();
+        let source=r#"function templateTag(s){if(s[0]==='inner')globalThis.nestedInner=s;return s}
+          globalThis.templateSite=Function('return templateTag`site${42}tail`');
+          globalThis.nestedTemplate=Function('return templateTag`outer${templateTag`inner`}`');
+          globalThis.readTemplate=function(fn){return fn()};
+          globalThis.firstTemplate=templateSite();
+          globalThis.firstNested=nestedTemplate();globalThis.firstInner=nestedInner;
+          globalThis.literalIslandFactory=Function('seed','return eval("() => ((tag) => tag`island${seed}`)")');
+          globalThis.literalIsland=literalIslandFactory(42)();globalThis.firstIsland=literalIsland(templateTag);"#;
+        f.script(source);
+        let many_body=format!("return [{}]",(0..24).map(|i|format!("templateTag`site{i}`")).collect::<Vec<_>>().join(","));
+        let many=format!("globalThis.manyTemplate=Function({});globalThis.firstMany=manyTemplate();",serde_json::to_string(&many_body).unwrap());
+        f.script(&many);
+        f.script("globalThis.prototypeKeys=new Map([[Array.prototype,11],[Object.prototype,12]]);");
+        f.call("func/fs_template_leave_single_realm",&[]);
+        f.script("check(templateSite()===firstTemplate,'native cache repopulation');check(nestedTemplate()===firstNested,'nested cache repopulation');");
+        let child=f.prepared_child(222);
+        let previous=f.enter(child);
+        f.script(source);
+        f.script(&many);
+        f.expose("other",root);
+        f.script("check(readTemplate(other.templateSite)===other.firstTemplate,'foreign callee template realm');");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.expose("other",child);
+        f.script("check(prototypeKeys.get(Array.prototype)===11 && prototypeKeys.get(Object.prototype)===12,'prototype identity hash survives marking');");
+        f.script(r#"check(firstTemplate!==other.firstTemplate,'distinct arrays per realm');
+          check(firstTemplate.raw!==other.firstTemplate.raw,'distinct raw arrays');
+          check(firstIsland!==other.firstIsland && Object.getPrototypeOf(other.firstIsland)===other.Array.prototype,'literal island realm');
+          check(firstInner!==other.firstInner && Object.getPrototypeOf(other.firstInner)===other.Array.prototype,'inner nested realm');
+          check(Object.getPrototypeOf(firstTemplate)===Array.prototype,'root prototype');
+          check(Object.getPrototypeOf(firstTemplate.raw)===Array.prototype,'root raw prototype');
+          check(Object.getPrototypeOf(other.firstTemplate)===other.Array.prototype,'child prototype');
+          check(Object.getPrototypeOf(other.firstTemplate.raw)===other.Array.prototype,'child raw prototype');
+          for(var i=0;i<20;i++) {
+            check(templateSite()===firstTemplate,'root identity across tier-up');
+            check(other.templateSite()===other.firstTemplate,'child identity across tier-up');
+            check(literalIsland(templateTag)===firstIsland && other.literalIsland(other.templateTag)===other.firstIsland,'literal islands across tiers');
+            check(readTemplate(other.templateSite)===other.firstTemplate,'foreign function keeps its realm');
+            check(nestedTemplate()===firstNested,'nested root identity');
+            check(other.nestedTemplate()===other.firstNested,'nested child identity');
+            check(nestedInner===firstInner && other.nestedInner===other.firstInner,'inner nested identities');
+            var ownMany=manyTemplate(),foreignMany=other.manyTemplate();
+            for(var k=0;k<24;k++) {
+              check(ownMany[k]===firstMany[k] && foreignMany[k]===other.firstMany[k],'identity after map growth/tier-up');
+              check(ownMany[k]!==foreignMany[k],'separate grown maps');
+            }
+          }
+          check(Object.isFrozen(firstTemplate)&&Object.isFrozen(firstTemplate.raw),'frozen root');
+          check(Object.isFrozen(other.firstTemplate)&&Object.isFrozen(other.firstTemplate.raw),'frozen child');
+          other.Array.prototype[0]=17;
+          var holes=new other.Array(2);
+          check(Array.prototype.map.call(holes,function(x){return x+1})[0]===18,'foreign Array prototype invalidation');
+          Object.defineProperty(other.Object.prototype,'1',{value:25,writable:true,configurable:true});
+          check(Array.prototype.map.call(holes,function(x){return x+1})[1]===26,'foreign Object prototype invalidation');
+          delete other.Array.prototype[0];delete other.Object.prototype[1];"#);
+        let totals=f.store.data_mut().embedded.take_lazy_totals();
+        if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+            assert!(totals.bytecode_requests>0,"interpreter execution was exercised");
+            if threshold=="2" {assert!(totals.heat_promotions>0,"tier-up was exercised");}
+            if threshold=="inf" {assert_eq!(totals.heat_promotions,0);}
+        }
+    }
+
+    #[test]
+    fn realm_template_browser_allocates_only_for_evaluated_sites() {
+        let mut f=PolicyFixture::new();
+        f.script(POLICY_PROBES);
+        let map_global=f.runtime.get_global(&mut f.store,"global/fs_templates").unwrap();
+        let ty=map_global.ty(&f.store);
+        let map_id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        let source=format!("function dormantTemplateSites(tag){{{}}}function evaluatedTemplateSite(tag){{return tag`used`}}",
+            (0..100).map(|i|format!("tag`unused{i}`;")).collect::<String>());
+        f.script(&source);
+        assert!(map_global.get(&mut f.store).unwrap_anyref().is_none(),"linking dormant sites must not allocate a map");
+        let child=f.prepared_child(222);
+        let previous=f.enter(child);
+        f.script(&source);
+        assert!(map_global.get(&mut f.store).unwrap_anyref().is_none(),"realm creation must not allocate a map");
+        f.call("func/fs_realm_restore",&[previous]);
+        f.store.gc(None).unwrap();
+        assert_eq!(f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==map_id).map_or(0,|r|r.1),0);
+        for foreign in [false,true] {
+            let previous=foreign.then(||f.enter(child));
+            f.script("for(var i=0;i<10;i++)globalThis.evaluatedTemplate=evaluatedTemplateSite(function(s){return s});");
+            let map=map_global.get(&mut f.store).unwrap_anyref().unwrap().as_struct(&f.store).unwrap().unwrap();
+            assert_eq!(map.field(&mut f.store,1).unwrap().unwrap_i32(),1,"one evaluated site, regardless of dormant sites or tier-up");
+            let entries=map.field(&mut f.store,0).unwrap().unwrap_anyref().unwrap().as_array(&f.store).unwrap().unwrap();
+            assert_eq!(entries.len(&f.store).unwrap(),16,"initial capacity must not depend on the program's site count");
+            if let Some(previous)=previous {f.call("func/fs_realm_restore",&[previous]);}
+        }
+        f.store.gc(None).unwrap();
+        assert_eq!(f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==map_id).map_or(0,|r|r.1),2,"one map per used realm, not per linked module");
+    }
+
+    #[test]
+    fn realm_template_browser_collectability() {
+        use wasmtime::{RootScope, Val};
+        let mut f=PolicyFixture::new();
+        let runtime=f.runtime;
+        let key=f.text("Object");
+        let realm_type=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+        let realm_id=f.store.gc_heap_type_id(realm_type.content().as_ref().unwrap().heap_type()).unwrap();
+        let map_type=runtime.get_global(&mut f.store,"global/fs_templates").unwrap().ty(&f.store);
+        let map_id=f.store.gc_heap_type_id(map_type.content().as_ref().unwrap().heap_type()).unwrap();
+        for templates in [false,true,true,true] {
+            {
+                let mut scope=RootScope::new(&mut f.store);
+                let child=crate::embedding::create_realm(&mut scope,runtime,222).unwrap();
+                let mut object=[Val::null_any_ref()];
+                runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
+                let mut previous=[Val::null_any_ref()];
+                runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                if templates {
+                    // A local tag avoids the independent native global-property read
+                    // cache: this oracle isolates template-map ownership.
+                    let source="(function(tag){function site(){return tag`collected`}for(var i=0;i<10;i++)site()})(function(s){return s});";
+                    let entry=if let Ok(threshold)=std::env::var("FERROSCRIPT_TIER_THRESHOLD") {
+                        let threshold=if threshold=="inf"{u32::MAX}else{threshold.parse().unwrap()};
+                        let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+                        let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,source,0,&policy).unwrap();
+                        let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                        crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap()
+                    }else {
+                        let unit=crate::dynamic::compile_script_unit(&mut scope,source).unwrap();
+                        let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+                        crate::dynamic::link_script_unit(&mut scope,&unit,&module).unwrap()
+                    };
+                    entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+                    let value=runtime.get_global(&mut scope,"global/fs_templates").unwrap().get(&mut scope);
+                    assert!(value.unwrap_anyref().is_some(),"realm evaluated its template map");
+                }
+                runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            }
+            f.store.gc(None).unwrap();
+            let rows=f.store.gc_heap_object_statistics().unwrap();
+            let count=|id|rows.iter().find(|row|row.0==id).map_or(0,|row|row.1);
+            assert_eq!(count(realm_id),1,"only the current parent Realm survives, templates={templates}");
+            assert_eq!(count(map_id),0,"dead realm's template map must be reclaimed");
+        }
+    }
+
+    #[test]
+    fn realm_template_browser_modules() {
+        let mut f=PolicyFixture::new();
+        f.script(POLICY_PROBES);
+        let source="function moduleTag(s){return s}globalThis.moduleTemplateSite=function(){return moduleTag`module`};globalThis.moduleTemplate=moduleTemplateSite();export const n=0;";
+        f.store.data_mut().module_loader=Some(Box::new(move |_,_,_|crate::embedding::ModuleAnswer::Ready {
+            key:"realm-template-module".into(),url:"https://example.test/template.js".into(),source:source.into(),
+        }));
+        assert!(matches!(crate::embedding::import_module(&mut f.store,f.runtime,"template").unwrap(),crate::embedding::ModuleEntry::Evaluated));
+        let child=f.prepared_child(222);
+        let previous=f.enter(child);
+        assert!(matches!(crate::embedding::import_module(&mut f.store,f.runtime,"template").unwrap(),crate::embedding::ModuleEntry::Evaluated));
+        f.call("func/fs_realm_restore",&[previous]);
+        f.expose("other",child);
+        f.script("check(moduleTemplate!==other.moduleTemplate,'module sites per realm');check(Object.getPrototypeOf(moduleTemplate)===Array.prototype,'root module prototype');check(Object.getPrototypeOf(other.moduleTemplate)===other.Array.prototype,'child module prototype');check(Object.getPrototypeOf(other.moduleTemplate.raw)===other.Array.prototype,'child module raw prototype');for(var i=0;i<10;i++){check(moduleTemplateSite()===moduleTemplate,'root module identity');check(other.moduleTemplateSite()===other.moduleTemplate,'child module identity')}");
+    }
+
+    #[test]
+    fn realm_template_browser_reused_unit_data() {
+        let mut f=PolicyFixture::new();
+        let marker=f.call("page_alloc",&[wasmtime::Val::I32(8)])[0];
+        let memory=f.runtime.get_memory(&mut f.store,"memory").unwrap();
+        let at=marker.unwrap_i32() as usize;
+        memory.write(&mut f.store,at,&[0;8]).unwrap();
+        let array=f.call("func/create_array",&[wasmtime::Val::I32(1)])[0];
+        f.call("func/fs_template_native_put",&[marker,array]);
+        assert!(f.call("func/fs_template_native_get",&[marker])[0].unwrap_anyref().is_some());
+        // Linking a new native unit resets its marker even if the allocator
+        // reuses exactly the old unit's address. Its Parse Node must be new.
+        memory.write(&mut f.store,at,&[0;8]).unwrap();
+        assert!(f.call("func/fs_template_native_get",&[marker])[0].unwrap_anyref().is_none());
+        let record=memory.data_size(&f.store);
+        memory.grow(&mut f.store,1).unwrap();
+        let literal_record=|site:u32| [123,site,0,1,0,u32::MAX,0,u32::MAX,0].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+        memory.write(&mut f.store,record,&literal_record(456)).unwrap();
+        let first=f.call("func/fs_tier0_template_literal",&[wasmtime::Val::I32(record as i32)])[0];
+        // Reuse the exact descriptor address with a fresh zero token and a
+        // different Parse Node. A pointer-only cache would return first.
+        memory.write(&mut f.store,record,&literal_record(457)).unwrap();
+        let second=f.call("func/fs_tier0_template_literal",&[wasmtime::Val::I32(record as i32)])[0];
+        assert!(!wasmtime::Rooted::ref_eq(&f.store,first.unwrap_anyref().unwrap(),second.unwrap_anyref().unwrap()).unwrap());
+    }
+
+    #[test]
+    fn realm_template_browser_interrupted_transition() {
+        use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+        let mut f=PolicyFixture::new();
+        let attempts=Arc::new(AtomicUsize::new(0));
+        let observed=attempts.clone();
+        // Fault injection models a fuel/epoch trap in a clearing callback.
+        // The actual callbacks are pure guest setters with the same ABI.
+        let clear=wasmtime::Func::wrap(&mut f.store,move || -> wasmtime::Result<()> {
+            if observed.fetch_add(1,Ordering::SeqCst)==0 {wasmtime::bail!("interrupted template clear");}
+            Ok(())
+        });
+        f.call("func/fs_template_register_cache",&[wasmtime::Val::FuncRef(Some(clear))]);
+        let drain=f.runtime.get_typed_func::<(),()>(&mut f.store,"func/fs_template_leave_single_realm").unwrap();
+        assert!(drain.call(&mut f.store,()).is_err());
+        let head=f.runtime.get_global(&mut f.store,"global/fs_template_first_caches").unwrap();
+        assert!(head.get(&mut f.store).unwrap_anyref().is_some(),"unfinished clear must remain registered");
+        drain.call(&mut f.store,()).unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst),2);
+        assert!(head.get(&mut f.store).unwrap_anyref().is_none());
+    }
 
     const POLICY_PROBES: &str = r#"
         function check(x, message) { if (!x) throw Error(message); }

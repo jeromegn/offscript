@@ -164,7 +164,7 @@ CSP; it is necessarily shared by documents using that runtime.
 | JAWSM performance clock and origin | **Agent-wide by design; made explicit.** Intrinsic Performance objects remain per realm. Any exposed realm can read effects or replace clock configuration. |
 | JAWSM user agent | **Agent-wide by design; made explicit.** Navigator objects remain per realm; the configured product string is shared. Any exposed realm can replace it. |
 | JAWSM timer scheduler and timer registry | **Agent-wide by design; made explicit.** Scheduler, ID allocation and cancellation agree. Timers keep callbacks' realms through ordinary invocation. A realm with JAWSM/timer access can replace scheduling or cancel a known agent timer ID. String timer handlers remain disabled. |
-| Template site objects | **Agent-wide and wrong; remains.** The existing per-site native globals and tier-zero namespace cache can share a frozen template array across realms when code is reused. Its identity/prototype can expose the first realm. This is the known `docs/realms.md` gap, not cached compilation permission. A correct per-realm site cache must span lazy/native promotions and avoid retaining dead realms; it is outside this contained policy repair. |
+| Template site objects | **Per realm; fixed.** A GC map owned by the Realm Record supplies cooked/raw objects to native code, interpreter sites and promotions. First-realm native cache roots are cleared before another realm exists; later native and recipe paths use the owning map. See [realm-templates.md](realm-templates.md) for lifetime, specialization, tests and measurements. |
 | RegExp literal site records | **Agent-wide by design.** Cached pattern records have immutable source/flags and lazily materialized internal matcher metadata; each evaluation creates a fresh RegExp using the executing realm's prototype. No mutable lastIndex is shared. |
 | Script-source text registry | **Process-wide by design.** Bounded at 64 MiB (including expected UTF-16 copies and line tables); dynamic artifacts hold transient registrations. Churn in one realm can evict another realm's `Function.prototype.toString` text, which then reports a native-function form. Browser hosts may implement `script_source` with their own retained document source instead. No permission decisions are cached here. |
 | Stack-trace script URL names | **Process-wide and wrong for document attribution; remains.** `script_sources::set_name` keys its bounded (4,096-name) process registry by source-text identity, and overwrites a previous URL for identical text. Another document loading that text under another URL can change later stack labels. Compilation admission still passes the realm gate. Correct attribution needs a module/link-context frame identity, including same-text modules under different URLs in one realm; changing only the realm-policy cache key would not fix it. |
@@ -182,7 +182,7 @@ metadata for retired realms is not pruned. Evicting a still-live realm's loaded-
 would be needed to reclaim it safely. Stack URL attribution likewise needs
 module/link-context identities rather than the existing source-only registry;
 the overwriting behavior above is direct source evidence for that follow-up. The scratch staging buffers keep their
-high-water capacity, subject to existing quotas. Template-object per-site sharing is a broader realm issue documented in `realms.md`, not a compilation-policy decision; it is not repaired here. Load-module and
+high-water capacity, subject to existing quotas. Template-object sharing has since been repaired; see [realm-templates.md](realm-templates.md). Load-module and
 other service hooks retain their existing signatures; the permission hooks
 supply the new identity, and a host doing reentrant document service work must
 keep the corresponding document context correctly scoped.
@@ -384,3 +384,50 @@ reproducer in the existing realm test module. It is not a policy bypass.
 The earlier Browser `import.meta.url` probe failed similarly; the policy
 regression therefore tests the underlying host URL map directly. The merged
 upstream ordinary-runtime Wasm import/realm regressions remain enabled.
+
+## Stack URL attribution: remaining follow-up
+
+This is still unfixed. `script_sources::set_name` is a process-wide map from
+`(FNV-1a hash of UTF-16 source, UTF-16 length)` to a single display name.
+`dynamic::module_unit` calls it with the host's canonical module key after
+linking, including reuse from compiled caches. Other registration paths also
+name text this way. It is not keyed by Store, Realm, module record or link.
+A new registration overwrites the previous name for identical text. At 4,096
+distinct named sources the registry can clear all names, affecting other
+documents' subsequent lookup too.
+
+For example, document A loads source S as `/victim/library.js`. An
+attacker-controlled document B in the same engine process serves exactly S
+under `/attacker/copy.js` and loads it. Later, an unformatted frame of A's
+copy can display `/attacker/copy.js:line:column` in Error.stack. Public/common
+bundle text suffices; no hash collision or access to A's private variables is
+needed. B can choose names only insofar as the embedding loader accepts those
+canonical module keys or source display names. This changes attribution, not
+which code executes, its line/column offsets, its realm, or compilation
+permission. Stack URLs must not be treated as a policy principal. The scope is
+the shared process registry, including separate Stores in that process.
+
+Timing matters: `stack_traces::Entry::format` consults that map, while
+`Entry::line` and the per-callsite line cache retain formatted UTF-16 lines.
+Already formatted lines can retain their earlier name; not-yet-formatted
+frames/callsites can pick up B's name. Transient eval/Function frames format
+while captured, whereas ordinary source frames can be formatted later. A
+wrong name, once cached, need not revert when the registry is overwritten
+again. `Frames::by_function` deduplicates by source hash, length and function start;
+`pcs` maps code addresses to those entries, and `site_lines` keys on entry/site.
+Those keys also omit the link context and can conflate linked instances.
+
+A repair needs an immutable **link-context identity**, separate from source
+text identity. Each script/module instantiation would bind its accepted
+origin/display name to that context, and frame capture/format caches would key
+on context plus source/site. A RealmId alone is insufficient: one realm can
+load identical text at two URLs. Reusable native artifacts should remain
+context-independent; binding supplies the context. Stack capture must recover
+the executing Wasm instance/link context even when instances share code PCs
+(for example through frame/instance metadata or private generated context
+metadata). This requires auditing `stack_traces::Frames`' function/PC/site keys and
+persisted/native-cache metadata, not merely changing `set_name`'s HashMap key.
+Captured stack handles should retain the required immutable name snapshot
+without retaining a dead document; context registrations need an explicit
+artifact/Store lifecycle and cache invalidation. No stack-URL code is changed
+by the template repair.

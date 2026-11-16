@@ -147,8 +147,8 @@ impl WasmTranslator {
     }
 
     // Literal helpers do not observe the borrowed frame. Their ABI still
-    // matches every other interpreter island; globals cache immutable regexp
-    // records and template objects, never a mutable RegExp instance.
+    // matches every other interpreter island; regexp globals cache immutable
+    // records, while template values follow the running realm's map.
     #[inline(never)]
     fn outline_oxc_literal(&mut self, owner: u32, literal: Literal<'_, '_>, site: (u8, u32)) {
         let helper = self.gen_function_name(Some("tier0_literal".into()));
@@ -166,8 +166,8 @@ impl WasmTranslator {
         let code = match literal {
             Literal::RegExp(literal) => self.emit_regexp_literal(&super::regexp(literal)),
             Literal::Template(template) => {
-                let (global, mut code) = self.oxc_template_object(template);
-                code.push(W::global_get(global));
+                let (value, mut code) = self.oxc_template_object(template);
+                code.push(W::local_get(value));
                 code
             }
         };

@@ -1440,7 +1440,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            local.get $object struct.get $Object $own_prototype
            br_on_cast $first_case anyref (ref $Object)
            drop br $miss)
-         struct.get $PropertyMap $identity i32.const 1073741823 i32.and
+         struct.get $PropertyMap $identity i32.const 536870911 i32.and
          local.get $key i32.load offset=8 i32.ne br_if $miss
          global.get $fs_holder_refs local.get $entry array.get $FSObjectArray
          br_on_null $miss struct.get $PropertyMap $values

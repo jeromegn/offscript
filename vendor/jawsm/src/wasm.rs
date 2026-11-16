@@ -1014,11 +1014,6 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
-        // Once a program has several realms, the intrinsic Array.prototype and
-        // Object.prototype of each (agent state, src/realms.rs): code of any
-        // realm can add an indexed property to another realm's, which must
-        // clear the agent-wide flag above as the running realm's do.
-        static mut fs_watched_prototypes: AnyrefArray = [];
         // Weak collection slots: each live collection with entries owns a slot,
         // whose generation changes when the collection dies. Dead slots wait on
         // a stack of free slots. fs_weak_epoch changes whenever slots die.
@@ -1169,9 +1164,11 @@ pub fn generate_module() -> WatModule {
         // (fs_shape_index_slot) instead of a scan.
         static FS_SHAPE_INDEX_MIN: i32 = 4;
         // PropertyMap.identity: bit 31 is non-extensibility, bit 30 marks a
-        // watched map, bits 0-29 hold its identity number (0 until assigned).
+        // watched map, bit 29 marks intrinsic prototypes, and bits 0-28
+        // hold its identity number (0 until assigned).
         static FS_MAP_WATCHED: i32 = 1073741824;
-        static FS_MAP_ID_MASK: i32 = 1073741823;
+        static FS_MAP_INTRINSIC: i32 = 536870912;
+        static FS_MAP_ID_MASK: i32 = 536870911;
         // The receiver word (site + 8) of a read site's record for a
         // dictionary receiver that lacks the name (fs_read_dictionary_at);
         // compact receivers record their shape id + 1, primitives -2 to -5.
@@ -25353,6 +25350,129 @@ pub fn generate_module() -> WatModule {
             return new_number(code as f64);
         }
 
+        // The Realm Record owns this map through fs_realm_save/load. No
+        // unit-local cache or agent table may retain its arrays.
+        struct TemplateEntry { base: i32, site: i64, value: anyref }
+        type TemplateEntries = [mut Nullable<TemplateEntry>];
+        struct TemplateMap {
+            entries: mut TemplateEntries,
+            size: mut i32,
+            last: mut Nullable<TemplateEntry>,
+            record: mut i32,
+            record_value: mut anyref,
+        }
+        static mut fs_templates: Nullable<TemplateMap> = null;
+
+        // Before a second realm exists, native sites keep their original
+        // one-guard global cache. Pure Wasm setters clear every such root once
+        // on the first realm creation; subsequent sites use only the realm map.
+        type TemplateCacheSetter = fn();
+        struct TemplateCacheLink { clear: TemplateCacheSetter, next: Nullable<TemplateCacheLink> }
+        static mut fs_template_first_caches: Nullable<TemplateCacheLink> = null;
+        fn fs_template_register_cache(clear: TemplateCacheSetter) {
+            fs_template_first_caches = TemplateCacheLink { clear: clear, next: fs_template_first_caches };
+        }
+        fn fs_template_leave_single_realm() {
+            // Publish progress only after a successful clear. Fuel/epoch or
+            // allocation traps must leave every unfinished setter retryable.
+            while !ref_test!(fs_template_first_caches, null) {
+                let current: TemplateCacheLink = fs_template_first_caches as TemplateCacheLink;
+                let clear: TemplateCacheSetter = current.clear;
+                clear();
+                fs_template_first_caches = current.next;
+            }
+        }
+
+        // A compiler marker, specialized before either whole or unit passes.
+        fn fs_template_realm_cache() -> i32 { return fs_realm_supported(); }
+        fn fs_template_native_cache() -> i32 { return 1; }
+        fn fs_template_hash(base: i32, site: i64) -> i32 {
+            let hash: i32 = base ^ (site as i32) ^ ((site >> (32 as i64)) as i32);
+            hash = (hash ^ (hash >> 16)) * -2048144789;
+            return hash ^ (hash >> 13);
+        }
+        fn fs_template_get(base: i32, site: i64) -> anyref {
+            if ref_test!(fs_templates, null) { return null; }
+            let map: TemplateMap = fs_templates as TemplateMap;
+            let previous: Nullable<TemplateEntry> = map.last;
+            if !ref_test!(previous, null) {
+                let last: TemplateEntry = previous as TemplateEntry;
+                if last.base == base && last.site == site { return last.value; }
+            }
+            let entries: TemplateEntries = map.entries;
+            let mask: i32 = len!(entries) - 1;
+            let slot: i32 = fs_template_hash(base, site) & mask;
+            while 1 {
+                let raw: Nullable<TemplateEntry> = entries[slot];
+                if ref_test!(raw, null) { return null; }
+                let entry: TemplateEntry = raw as TemplateEntry;
+                if entry.base == base && entry.site == site {
+                    map.last = entry;
+                    return entry.value;
+                }
+                slot = (slot + 1) & mask;
+            }
+            return null;
+        }
+        fn fs_template_put(base: i32, site: i64, value: anyref) {
+            if ref_test!(fs_templates, null) {
+                // Tokens are positive; -1 cannot match an uninitialized descriptor.
+                // The hit path needs no separate zero-token guard.
+                fs_templates = TemplateMap { entries: [null; 16], size: 0, last: null, record: -1, record_value: null };
+            }
+            let map: TemplateMap = fs_templates as TemplateMap;
+            let entries: TemplateEntries = map.entries;
+            let capacity: i32 = len!(entries);
+            if (map.size + 1) * 4 > capacity * 3 {
+                if capacity >= 268435456 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Template map limit")));
+                }
+                let grown: TemplateEntries = [null; capacity * 2];
+                let mask: i32 = len!(grown) - 1;
+                let i: i32 = 0;
+                while i < capacity {
+                    let raw: Nullable<TemplateEntry> = entries[i];
+                    if !ref_test!(raw, null) {
+                        let entry: TemplateEntry = raw as TemplateEntry;
+                        let slot: i32 = fs_template_hash(entry.base, entry.site) & mask;
+                        while !ref_test!(grown[slot], null) { slot = (slot + 1) & mask; }
+                        grown[slot] = entry;
+                    }
+                    i += 1;
+                }
+                entries = grown;
+                map.entries = entries;
+            }
+            let mask: i32 = len!(entries) - 1;
+            let slot: i32 = fs_template_hash(base, site) & mask;
+            while !ref_test!(entries[slot], null) {
+                let existing: TemplateEntry = entries[slot] as TemplateEntry;
+                if existing.base == base && existing.site == site { return; }
+                slot = (slot + 1) & mask;
+            }
+            let entry: TemplateEntry = TemplateEntry { base: base, site: site, value: value };
+            entries[slot] = entry;
+            map.last = entry;
+            map.size = map.size + 1;
+        }
+        // Native unit data can be reclaimed and reused. Its zero-initialized
+        // marker receives a monotonic identity, not its recyclable address.
+        static mut fs_template_native_serial: i32 = 0;
+        fn fs_template_native_id(marker: i32) -> i64 {
+            let id: i32 = memory::<i32>[marker];
+            if id == 0 {
+                if fs_template_native_serial == 2147483647 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Template site limit")));
+                }
+                fs_template_native_serial += 1;
+                id = fs_template_native_serial;
+                memory::<i32>[marker] = id;
+            }
+            return id as i64;
+        }
+        fn fs_template_native_get(marker: i32) -> anyref { return fs_template_get(-1, fs_template_native_id(marker)); }
+        fn fs_template_native_put(marker: i32, value: anyref) { fs_template_put(-1, fs_template_native_id(marker), value); }
+
         // Tagged-template arrays are constructed internally, not through
         // user-overridable Array/Object globals or inherited indexed setters.
         fn fs_template_set(array: Array, index: i32, value: anyref) {
@@ -35988,7 +36108,7 @@ pub fn generate_module() -> WatModule {
             }
         }
 
-        // Identity numbers are no longer unique (more than 2^30 were
+        // Identity numbers are no longer unique (more than 2^29 were
         // assigned): never trust a recorded chain again.
         fn fs_watch_disable() {
             fs_watch_epoch = -1;
@@ -37928,29 +38048,19 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
-        // Whether `object` is the running realm's intrinsic Array.prototype or
-        // Object.prototype, or another realm's (fs_watched_prototypes).
+        // Other realms' intrinsic prototypes carry a private bit, not an
+        // agent-owned strong-reference list that keeps every realm alive.
         fn fs_is_intrinsic_prototype(object: Object) -> i32 {
             if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { return 1; } }
             if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { return 1; } }
-            let watched: AnyrefArray = fs_watched_prototypes;
-            let i: i32 = 0;
-            while i < len!(watched) {
-                if ref_test!(watched[i], Object) { if (watched[i] as Object) == object { return 1; } }
-                i += 1;
-            }
-            return 0;
+            return (object.identity & FS_MAP_INTRINSIC) != 0;
         }
 
-        // Adds the running realm's intrinsic prototypes to fs_watched_prototypes.
         fn fs_watch_realm_prototypes() {
-            let previous: AnyrefArray = fs_watched_prototypes;
-            let length: i32 = len!(previous);
-            let next: AnyrefArray = [null; length + 2];
-            array_copy(AnyrefArray, AnyrefArray, next, 0, previous, 0, length);
-            next[length] = global_array_prototype;
-            next[length + 1] = global_object_prototype;
-            fs_watched_prototypes = next;
+            let array: Object = global_array_prototype as Object;
+            let object: Object = global_object_prototype as Object;
+            array.identity = array.identity | FS_MAP_INTRINSIC;
+            object.identity = object.identity | FS_MAP_INTRINSIC;
         }
 
         fn fs_invalidate_array_indexed_prototype(target: anyref, name: i32) {
@@ -40964,6 +41074,7 @@ pub fn generate_module() -> WatModule {
             if fs_realm_count >= 16777214 {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many realms")));
             }
+            if fs_realm_count == 0 { fs_template_leave_single_realm(); }
             if ref_test!(fs_realm, null) {
                 // The first realm's record exists only once a second one does.
                 let first: Realm = fs_realm_allocate(0);

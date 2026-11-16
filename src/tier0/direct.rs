@@ -1570,7 +1570,7 @@ pub(crate) fn emit_showing(
         rows.extend(positions[&site.start].to_le_bytes());
         rows.extend(script_index.to_le_bytes());
         rows.extend((site.quasis.len() as u32).to_le_bytes());
-        rows.extend(0u32.to_le_bytes()); // evaluated-site cache slot + 1
+        rows.extend(0u32.to_le_bytes()); // nonreused evaluated-site cache token
         let mut relocations = Vec::new();
         for (raw, cooked) in site.quasis {
             for units in [Some(raw), cooked] {

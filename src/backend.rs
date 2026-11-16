@@ -1003,6 +1003,7 @@ fn finish_partition(
     }
     // Encoded from the syntax trees, unless that fails (`encode`) or text
     // is wanted anyway.
+    crate::realms::specialize_native_templates(&module);
     let encoded = if text_hook.is_none() && crate::encode::enabled() {
         match time("encode module", || crate::encode::module(&module)) {
             Ok(wasm) => Some(wasm),
