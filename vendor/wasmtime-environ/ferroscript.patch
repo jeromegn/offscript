@@ -545,16 +545,16 @@
  #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
  pub struct FunctionLoc {
      /// The byte offset from the start of the text section where this
-@@ -23,6 +24,9 @@
-     /// The byte length of this function's function body.
+@@ -24,6 +25,9 @@
      pub length: u32,
  }
-+
+
 +const _: () = assert!(core::mem::size_of::<FunctionLoc>() == 8);
 +const _: () = assert!(core::mem::align_of::<FunctionLoc>() == 4);
-
++
  impl FunctionLoc {
      /// Is this an empty function location?
+     #[inline]
 @@ -84,6 +88,7 @@
                  src_loc_starts: TryPrimaryMap::new(),
                  sparse_indices: TryPrimaryMap::new(),
@@ -674,7 +674,29 @@
          start..end
      }
 
-@@ -427,7 +504,7 @@
+@@ -403,6 +480,21 @@
+     /// the given `key`, if any.
+     #[inline]
+     fn func_loc_index(&self, key: FuncKey) -> Option<FuncLocIndex> {
++        // Core modules overwhelmingly query their dense defined-function
++        // namespace. Avoid decomposing a general key and searching the
++        // namespace table for every runtime ref.func/lazy function wrapper.
++        // The builder sorts namespaces and starts the first range at zero;
++        // components/other namespaces retain the general indexed lookup.
++        if let FuncKey::DefinedWasmFunction(module, index) = key {
++            if module.as_u32() == 0
++                && self.namespaces.as_values_slice().first().is_some_and(|n| n.into_raw() == 0)
++            {
++                debug_assert_eq!(self.func_loc_starts[NamespaceIndex::from_u32(0)].as_u32(), 0);
++                let end = self.func_loc_starts.as_values_slice().get(1)
++                    .map_or_else(|| self.function_locations().len(), |i| i.index());
++                return (index.index() < end).then(|| FuncLocIndex::new(index.index()));
++            }
++        }
+         let (key_ns, key_index) = key.into_parts();
+         let ns_idx = self.namespace_index(key_ns)?;
+         let Range { start, end } = self.func_loc_range(ns_idx);
+@@ -427,7 +519,7 @@
      #[inline]
      pub fn func_loc(&self, key: FuncKey) -> Option<&FunctionLoc> {
          let index = self.func_loc_index(key)?;
@@ -683,7 +705,7 @@
          if loc.is_empty() { None } else { Some(loc) }
      }
 
-@@ -461,7 +538,7 @@
+@@ -461,7 +553,7 @@
      /// Given an offset into the text section, get the key for its associated
      /// function and its offset within that function.
      pub fn func_by_text_offset(&self, text_offset: u32) -> Option<FuncKey> {
@@ -692,7 +714,7 @@
              if loc.is_empty() {
                  loc.start
                      .cmp(&text_offset)
-@@ -493,7 +570,7 @@
+@@ -493,7 +585,7 @@
          // offset within a function but not exactly at its inclusive end, or
          // because the text offset is not within any of our functions. We filter
          // that latter case out with this check.
@@ -701,7 +723,7 @@
          let start = loc.start;
          let end = start + loc.length;
          if text_offset < start || end < text_offset {
-@@ -603,7 +680,7 @@
+@@ -603,7 +695,7 @@
 
  /// The name of a function stored in the
  /// [`ELF_NAME_DATA`](crate::obj::ELF_NAME_DATA) section.
@@ -710,7 +732,7 @@
  pub struct FunctionName {
      /// The Wasm function index of this function.
      pub idx: FuncIndex,
-@@ -614,6 +691,70 @@
+@@ -614,6 +706,70 @@
      pub len: u32,
  }
 
@@ -781,7 +803,7 @@
  /// Metadata associated with a compiled ELF artifact.
  #[derive(Serialize, Deserialize)]
  pub struct Metadata {
-@@ -637,7 +778,7 @@
+@@ -637,7 +793,7 @@
  }
 
  /// Value of a configured setting for a [`Compiler`](crate::Compiler)
@@ -790,295 +812,33 @@
  pub enum FlagValue<'a> {
      /// Name of the value that has been configured for this setting.
      Enum(&'a str),
---- /dev/null
-+++ b/src/module_exports.rs
-@@ -0,0 +1,143 @@
-+//! Ordered exports with compact lookup for deserialized, immutable modules.
-+use crate::{Atom, EntityIndex, prelude::*};
-+use core::{fmt, ops::Index};
+@@ -756,6 +912,9 @@
+             (def_func_key(0, 3), None),
+             (def_func_key(0, 4), None),
+             (def_func_key(0, 5), Some(30)),
++            (def_func_key(0, 6), None),
++            (def_func_key(0, u32::MAX), None),
++            (def_func_key(1, 0), None),
+             (array_to_wasm_tramp_key(0, 0), None),
+             (array_to_wasm_tramp_key(0, 1), Some(100)),
+             (array_to_wasm_tramp_key(0, 2), Some(110)),
+@@ -778,6 +937,16 @@
+     }
+
+     #[test]
++    fn dense_location_without_module_zero_uses_general_lookup() {
++        let mut builder=CompiledFunctionsTableBuilder::new();
++        builder.push_func(def_func_key(1,0),func_loc(0..10),FilePos::none());
++        let table=builder.finish();
++        assert!(table.func_loc(def_func_key(0,0)).is_none());
++        assert_eq!(table.func_loc(def_func_key(1,0)).unwrap().start,0);
++        assert!(table.func_loc(def_func_key(1,1)).is_none());
++    }
 +
-+/// Module exports in declaration order. Compilation retains the ordinary hash
-+/// map; cached native modules need only packed entries and a u32 lookup index.
-+#[derive(Debug)]
-+pub struct ModuleExports(Storage);
-+#[derive(Debug)]
-+enum Storage {
-+    Mutable(TryIndexMap<Atom, EntityIndex>),
-+    Compact {
-+        entries: TryVec<(Atom, EntityIndex)>,
-+        sorted: TryVec<u32>,
-+    },
-+}
-+impl Default for ModuleExports {
-+    fn default() -> Self {
-+        Self(Storage::Mutable(TryIndexMap::new()))
-+    }
-+}
-+impl ModuleExports {
-+    /// Number of exports.
-+    pub fn len(&self) -> usize {
-+        match &self.0 {
-+            Storage::Mutable(map) => map.len(),
-+            Storage::Compact { entries, .. } => entries.len(),
-+        }
-+    }
-+    /// Whether this module has no exports.
-+    pub fn is_empty(&self) -> bool {
-+        self.len() == 0
-+    }
-+    /// Iterate in declaration order.
-+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Atom, &EntityIndex)> {
-+        (0..self.len()).map(move |i| match &self.0 {
-+            Storage::Mutable(map) => map.get_index(i).unwrap(),
-+            Storage::Compact { entries, .. } => (&entries[i].0, &entries[i].1),
-+        })
-+    }
-+    /// Iterate over exported entities in declaration order.
-+    pub fn values(&self) -> impl ExactSizeIterator<Item = &EntityIndex> {
-+        self.iter().map(|(_, entity)| entity)
-+    }
-+    /// Look up an interned export name.
-+    pub fn get(&self, atom: &Atom) -> Option<&EntityIndex> {
-+        match &self.0 {
-+            Storage::Mutable(map) => map.get(atom),
-+            Storage::Compact { entries, sorted } => sorted
-+                .binary_search_by_key(atom, |i| entries[*i as usize].0)
-+                .ok()
-+                .map(|i| &entries[sorted[i] as usize].1),
-+        }
-+    }
-+    fn mutable(&mut self) -> Result<&mut TryIndexMap<Atom, EntityIndex>, OutOfMemory> {
-+        if let Storage::Compact { entries, .. } = &self.0 {
-+            let mut map = TryIndexMap::with_capacity(entries.len())?;
-+            for &(name, entity) in entries.iter() {
-+                map.insert(name, entity)?;
-+            }
-+            self.0 = Storage::Mutable(map);
-+        }
-+        match &mut self.0 {
-+            Storage::Mutable(map) => Ok(map),
-+            _ => unreachable!(),
-+        }
-+    }
-+    /// Reserve space before compilation adds exports.
-+    pub fn reserve(&mut self, additional: usize) -> Result<(), OutOfMemory> {
-+        self.mutable()?.reserve(additional)
-+    }
-+    /// Insert or replace an export, preserving its original position.
-+    pub fn insert(
-+        &mut self,
-+        atom: Atom,
-+        entity: EntityIndex,
-+    ) -> Result<Option<EntityIndex>, OutOfMemory> {
-+        self.mutable()?.insert(atom, entity)
-+    }
-+}
-+impl Index<&Atom> for ModuleExports {
-+    type Output = EntityIndex;
-+    fn index(&self, atom: &Atom) -> &Self::Output {
-+        self.get(atom).unwrap()
-+    }
-+}
-+impl serde::Serialize for ModuleExports {
-+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-+        use serde::ser::SerializeMap;
-+        let mut map = serializer.serialize_map(Some(self.len()))?;
-+        for (name, entity) in self.iter() {
-+            map.serialize_entry(name, entity)?;
-+        }
-+        map.end()
-+    }
-+}
-+impl<'de> serde::Deserialize<'de> for ModuleExports {
-+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-+        struct Visitor;
-+        impl<'de> serde::de::Visitor<'de> for Visitor {
-+            type Value = ModuleExports;
-+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-+                f.write_str("a module export map")
-+            }
-+            fn visit_map<A: serde::de::MapAccess<'de>>(
-+                self,
-+                mut map: A,
-+            ) -> Result<Self::Value, A::Error> {
-+                use serde::de::Error;
-+                let mut entries = TryVec::new();
-+                if let Some(len) = map.size_hint() {
-+                    entries.reserve(len).map_err(A::Error::custom)?;
-+                }
-+                while let Some(entry) = map.next_entry::<Atom, EntityIndex>()? {
-+                    entries.push(entry).map_err(A::Error::custom)?;
-+                }
-+                let mut sorted = TryVec::new();
-+                sorted.reserve(entries.len()).map_err(A::Error::custom)?;
-+                for i in 0..entries.len() {
-+                    sorted
-+                        .push(u32::try_from(i).map_err(A::Error::custom)?)
-+                        .map_err(A::Error::custom)?;
-+                }
-+                sorted.sort_unstable_by_key(|i| entries[*i as usize].0);
-+                if sorted
-+                    .windows(2)
-+                    .any(|w| entries[w[0] as usize].0 == entries[w[1] as usize].0)
-+                {
-+                    // Match IndexMap's last-value/first-position behavior for
-+                    // duplicate keys, even though valid artifacts have none.
-+                    let mut result = ModuleExports::default();
-+                    result.reserve(entries.len()).map_err(A::Error::custom)?;
-+                    for (name, entity) in entries {
-+                        result.insert(name, entity).map_err(A::Error::custom)?;
-+                    }
-+                    return Ok(result);
-+                }
-+                Ok(ModuleExports(Storage::Compact { entries, sorted }))
-+            }
-+        }
-+        deserializer.deserialize_map(Visitor)
-+    }
-+}
---- /dev/null
-+++ b/src/non_collecting.rs
-@@ -0,0 +1,140 @@
-+//! Conservative, bounded non-collecting call graphs for Ferroscript.
-+//!
-+//! Import annotations are *requirements*, checked against the actual linked
-+//! function before instantiation. They are not trusted assertions about host
-+//! functions. Definitions are inferred from their operators. Only finite,
-+//! acyclic graphs qualify, so their entry epoch checks can be omitted without
-+//! making loops or recursive cycles uninterruptible. Fuel/debug instrumentation
-+//! and collectors with reentrant drop barriers must disable this optimization.
-+use crate::prelude::*;
-+use wasmparser::{Operator as O, Parser, Payload, TypeRef};
-+
-+const MAX_WORK: usize = 1024;
-+
-+/// Custom section: packed little-endian u32 function-import indices.
-+pub const NON_COLLECTING_IMPORTS: &str = "ferroscript.non-collecting-imports.v1";
-+
-+fn simple(op: &O<'_>) -> bool {
-+    // All MVP arithmetic, loads/stores and structured forward branches are
-+    // non-collecting. Explicitly exclude every MVP call/grow/backedge below.
-+    macro_rules! classify {
-+        ($( @$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident ($($ann:tt)*))*) => {
-+            match op {
-+                $( O::$op $( { $($arg: _),* } )? => classify!(@$proposal), )*
-+                _ => false,
-+            }
-+        };
-+        (@mvp) => { true };
-+        (@sign_extension) => { true };
-+        (@saturating_float_to_int) => { true };
-+        (@$other:ident) => { false };
-+    }
-+    match op {
-+        O::Loop { .. } | O::Call { .. } | O::CallIndirect { .. } | O::MemoryGrow { .. } => false,
-+        O::RefNull { .. } | O::RefIsNull | O::RefEq | O::RefAsNonNull
-+        | O::RefTestNonNull { .. } | O::RefTestNullable { .. }
-+        | O::RefCastNonNull { .. } | O::RefCastNullable { .. }
-+        | O::BrOnNull { .. } | O::BrOnNonNull { .. }
-+        | O::BrOnCast { .. } | O::BrOnCastFail { .. }
-+        | O::RefI31 | O::I31GetS | O::I31GetU
-+        | O::StructGet { .. } | O::StructGetS { .. } | O::StructGetU { .. } | O::StructSet { .. }
-+        | O::ArrayGet { .. } | O::ArrayGetS { .. } | O::ArrayGetU { .. } | O::ArraySet { .. } | O::ArrayLen
-+        | O::TypedSelect { .. } => true,
-+        _ => wasmparser::for_each_operator!(classify),
-+    }
-+}
-+
-+/// Infer non-collecting functions, indexed by module-wide function index.
-+///
-+/// The caller must still validate the entire binary before executing generated
-+/// code: this analysis is not a Wasm validator. Unknown operators and unknown imports fail
-+/// closed. Recursion is deliberately excluded, even allocation-free recursion.
-+pub fn non_collecting_functions(wasm: &[u8]) -> Result<Vec<bool>> {
-+    let mut imports = 0;
-+    let mut bodies = Vec::new();
-+    let mut requested = Vec::new();
-+    let mut malformed = false;
-+    for payload in Parser::new(0).parse_all(wasm) {
-+        match payload? {
-+            Payload::ImportSection(reader) => {
-+                for import in reader.into_imports() {
-+                    if matches!(import?.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) { imports += 1; }
-+                }
-+            }
-+            Payload::CustomSection(section) if section.name() == NON_COLLECTING_IMPORTS => {
-+                if section.data().len() % 4 != 0 { malformed = true; }
-+                for bytes in section.data().chunks_exact(4) {
-+                    requested.push(u32::from_le_bytes(bytes.try_into().unwrap()) as usize);
-+                }
-+            }
-+            Payload::CodeSectionEntry(body) => bodies.push(body),
-+            _ => {}
-+        }
-+    }
-+    // UNKNOWN, ACTIVE and UNSAFE are separate from proven upper bounds. An
-+    // imported requirement promises at most MAX_WORK, checked at linking.
-+    const UNKNOWN: u16 = 0;
-+    const ACTIVE: u16 = 1;
-+    const UNSAFE: u16 = 2;
-+    const SAFE: u16 = 3;
-+    let mut state = vec![UNKNOWN; imports + bodies.len()];
-+    state[..imports].fill(UNSAFE);
-+    if requested.iter().any(|&index| index >= imports) { malformed = true; }
-+    if !malformed { for index in requested { state[index] = SAFE + MAX_WORK as u16; } }
-+
-+    struct Frame<'a> {
-+        index: usize,
-+        ops: wasmparser::OperatorsReader<'a>,
-+        work: usize,
-+        pending: Option<usize>,
-+    }
-+    let mut stack: Vec<Frame<'_>> = Vec::new();
-+    // Demand-driven, iterative DFS. A JavaScript body's budget helper cannot
-+    // be proved safe, so stop at that first call instead of decoding the rest
-+    // of every body. Each prefix is decoded once; there are no per-edge maps
-+    // or vectors. Bound the explicit stack as well as the proven work.
-+    for root in imports..state.len() {
-+        if state[root] != UNKNOWN { continue; }
-+        state[root] = ACTIVE;
-+        stack.push(Frame { index: root, ops: bodies[root - imports].get_operators_reader()?, work: 0, pending: None });
-+        while let Some(frame) = stack.last_mut() {
-+            let index = frame.index;
-+            let callee = if let Some(callee) = frame.pending.take() {
-+                Some(callee)
-+            } else if frame.ops.eof() {
-+                state[index] = SAFE + frame.work as u16;
-+                stack.pop();
-+                continue;
-+            } else {
-+                frame.work += 1;
-+                if frame.work > MAX_WORK {
-+                    state[index] = UNSAFE;
-+                    stack.pop();
-+                    continue;
-+                }
-+                match frame.ops.read()? {
-+                    O::Call { function_index } | O::ReturnCall { function_index } => Some(function_index as usize),
-+                    op if simple(&op) => None,
-+                    _ => { state[index] = UNSAFE; stack.pop(); continue; }
-+                }
-+            };
-+            if let Some(callee) = callee {
-+                let Some(&effect) = state.get(callee) else { bail!("non-collecting call index out of bounds"); };
-+                if effect == UNKNOWN && stack.len() < MAX_WORK {
-+                    stack.last_mut().unwrap().pending = Some(callee);
-+                    state[callee] = ACTIVE;
-+                    stack.push(Frame { index: callee, ops: bodies[callee - imports].get_operators_reader()?, work: 0, pending: None });
-+                } else if effect >= SAFE {
-+                    let frame = stack.last_mut().unwrap();
-+                    frame.work += usize::from(effect - SAFE);
-+                    if frame.work > MAX_WORK { state[index] = UNSAFE; stack.pop(); }
-+                } else {
-+                    // Includes recursive cycles and a bounded-stack refusal.
-+                    state[index] = UNSAFE;
-+                    stack.pop();
-+                }
-+            }
-+        }
-+    }
-+    Ok(state.into_iter().map(|effect| effect >= SAFE).collect())
-+}
++    #[test]
+     fn reverse_func_locs() {
+         let table = make_test_table();
+
 --- a/src/obj.rs
 +++ b/src/obj.rs
 @@ -179,3 +179,9 @@
@@ -1802,3 +1562,23 @@
  }
 
  impl TypeTrace for ModuleTypes {
+--- a/src/collections/secondary_map.rs
++++ b/src/collections/secondary_map.rs
+@@ -248,8 +248,15 @@
+                         Some(val) => val,
+                     };
+
+-                    map.insert(key, val)
+-                        .map_err(|oom| serde::de::Error::custom(oom))?;
++                    if let Some(slot) = map.get_mut(key) {
++                        // The sequence hint already initialized this slot.
++                        // Avoid the grow/replace/result protocol per entry.
++                        *slot = val;
++                    } else {
++                        // Deserializers may omit or underestimate the hint.
++                        map.insert(key, val)
++                            .map_err(|oom| serde::de::Error::custom(oom))?;
++                    }
+
+                     idx += 1;
+                 }

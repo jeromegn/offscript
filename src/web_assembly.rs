@@ -436,6 +436,7 @@ fn configure_inner(
             "fs_web_asm_fail",
             "fs_web_asm_string",
             "fs_web_asm_buffer",
+            "fs_web_asm_shared_buffer",
             "fs_web_asm_function_handle",
             "fs_web_asm_invoke_ii_i",
             "fs_web_asm_list",
@@ -1209,6 +1210,7 @@ pub(crate) struct State {
     // JS-visible memories track the logical buffer realm, even before the
     // lazy ArrayBuffer wrapper is exposed. Growth checks run only when dirty.
     memories: Vec<Arc<MemoryData>>,
+    shared_memories:Option<Box<Vec<Arc<SharedMemoryData>>>>,
 }
 #[derive(Default)]
 struct EsmState {
@@ -1225,27 +1227,24 @@ fn state<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut St
     s.data_mut().ferroscript_mut().web_assembly_mut()
 }
 
-fn allocation_quota<T: Host>(
+pub(crate) fn allocation_quota<T: Host>(
     s: &mut wasmtime::StoreContextMut<'_, T>,
 ) -> Arc<wasmtime::FerroscriptResourceQuota> {
-    if let Some(quota) = state(s).quota.as_ref() {
-        return quota.clone();
-    }
-    let quota = wasmtime::FerroscriptResourceQuota::new(
+    let quota=state(s).quota.clone().unwrap_or_else(||wasmtime::FerroscriptResourceQuota::new(
         8192 * 65536,
         MAX_PAGES as usize * 65536,
         MAX_MEMORIES,
         MAX_TABLE as usize,
         MAX_TABLE as usize,
         MAX_TABLES,
-    );
-    let signal = state(s).runtime.as_ref().unwrap().memory_views;
+    ));
+    let signal = state(s).runtime.as_ref().map(|r|r.memory_views);
     // SAFETY: this quota is private to this Store and scopes only author
     // allocations. The VM definition outlives every such non-shared resource.
     unsafe {
-        signal
-            .ferroscript_growth_signal(&*s, &quota)
-            .expect("private growth signal");
+        if let Some(signal)=signal {
+            signal.ferroscript_growth_signal(&*s,&quota).expect("private growth signal");
+        }
     }
     state(s).quota = Some(quota.clone());
     quota
@@ -1267,6 +1266,8 @@ struct Runtime {
     gc_unwrap:TypedFunc<Js,Js>,
     string_units:TypedFunc<(i32,Js,i32),Js>,
     make_buffer: TypedFunc<Rooted<ArrayRef>, Js>,
+    // No shared helper lookup, type root or globals until shared Wasm use.
+    shared: std::sync::OnceLock<Box<SharedRuntime>>,
     args_pre: ArrayRefPre,
     bytes_pre: ArrayRefPre,
     own_memory: Memory,
@@ -1363,6 +1364,7 @@ impl Runtime {
             gc_unwrap:f(c,"fs_web_asm_gc_unwrap")?.typed(&*c)?,
             string_units:f(c,"fs_web_asm_string_units")?.typed(&*c)?,
             make_buffer: f(c, "fs_web_asm_buffer")?.typed(&*c)?,
+            shared: std::sync::OnceLock::new(),
             args_pre: ArrayRefPre::new(&mut *c, array_ty),
             bytes_pre: ArrayRefPre::new(&mut *c, bytes_ty),
             own_memory: c
@@ -1558,6 +1560,7 @@ enum Native {
     Instance(Arc<InstanceData>),
     Function(Arc<Function>),
     Memory(Arc<MemoryData>),
+    SharedMemory(Arc<SharedMemoryData>),
     Global(Global),
     Table(Arc<TableData>),
     Tag(Tag),
@@ -1566,6 +1569,7 @@ impl Native {
     fn identity(&self, s: &impl AsContext) -> Option<(u8, usize)> {
         match self {
             Self::Memory(m) => Some((2, m.memory.ferroscript_identity(s))),
+            Self::SharedMemory(m)=>Some((2,m.memory.ferroscript_identity())),
             Self::Table(t) => Some((3, t.table.ferroscript_identity(s))),
             Self::Global(g) => Some((4, g.ferroscript_identity(s))),
             Self::Tag(t) => Some((8, t.ferroscript_identity(s))),
@@ -1831,6 +1835,7 @@ struct Compiled {
     builtin_imports: Vec<Option<BuiltinImport>>,
     exports: Vec<Export>,
     function_exports: Vec<(u32, String)>,
+    shared_exports:Vec<String>,
     function_count: usize,
     start: Option<u32>,
     globals: usize,
@@ -1871,6 +1876,17 @@ struct Function {
 }
 struct TableData {
     table: Table,
+}
+struct SharedMemoryData {
+    memory:wasmtime::SharedMemory,
+    view:Mutex<SharedMemoryView>,
+}
+#[derive(Default)]
+struct SharedMemoryView {
+    buffer:Option<OwnedRooted<AnyRef>>,
+    prototype:Option<OwnedRooted<AnyRef>>,
+    resizable:bool,
+    generation:u64,
 }
 struct MemoryData {
     memory: Memory,
@@ -2571,6 +2587,7 @@ fn operation<T: Host>(
                     }
                     wasmtime::ExternType::Memory(_) => match import_native(s, value)? {
                         Native::Memory(m) => Extern::Memory(m.memory),
+                        Native::SharedMemory(m)=>Extern::SharedMemory(m.memory.clone()),
                         _ => return Err(api(1, "Memory import mismatch")),
                     },
                     wasmtime::ExternType::Global(ty) => {
@@ -2636,6 +2653,13 @@ fn operation<T: Host>(
                 state(s).reserved_globals += m.globals;
             }
             let instance = outcome.map_err(|e| mapped(e, 1))?;
+            if !m.shared_exports.is_empty() {
+                enable_shared_runtime(r,s)?;
+                for name in &m.shared_exports {
+                    let memory=instance.get_shared_memory(&mut *s,name).ok_or_else(||api(1,"Missing native shared memory"))?;
+                    crate::shared_memory::prepare_native(s,&memory).map_err(|e|api(1,e.to_string()))?;
+                }
+            }
             for (index, name) in &m.function_exports {
                 let f = instance
                     .get_func(&mut *s, name)
@@ -2697,6 +2721,7 @@ fn operation<T: Host>(
                     memory: m,
                     view: Mutex::new(MemoryView::default()),
                 })),
+                Extern::SharedMemory(memory)=>Native::SharedMemory(Arc::new(SharedMemoryData{memory,view:Mutex::default()})),
                 Extern::Global(g) => Native::Global(g),
                 Extern::Table(t) => Native::Table(Arc::new(TableData { table: t })),
                 Extern::Tag(t) => Native::Tag(t),
@@ -2713,6 +2738,7 @@ fn operation<T: Host>(
             }}
             let n = canonical(s, n);
             if let Native::Memory(m) = &n { track_memory(r,s,m.clone())?; }
+            if let Native::SharedMemory(m)=&n {track_shared_memory(r,s,m.clone())?;}
             handle(s, n)
         }
         5 => {
@@ -2831,8 +2857,12 @@ fn operation<T: Host>(
             Ok(Some(out.to_anyref()))
         }
         10 | 57 => {
-            let Native::Memory(m)=native(s,v)? else {return Err(api(3,"Expected Memory"));};
-            memory_buffer(r,s,m,if op==57 {Some(a.is_some())}else{None})
+            let mode=if op==57 {Some(a.is_some())}else{None};
+            match native(s,v)? {
+                Native::Memory(m)=>memory_buffer(r,s,m,mode),
+                Native::SharedMemory(m)=>shared_memory_buffer(r,s,&m,mode),
+                _=>Err(api(3,"Expected Memory")),
+            }
         }
         11 => {
             let args = js_array(s, a)?;
@@ -2846,6 +2876,18 @@ fn operation<T: Host>(
             };
             if minimum > 65536 || maximum.is_some_and(|n| n > 65536 || minimum > n) {
                 return Err(api(4, "Invalid memory limits"));
+            }
+            let shared=arg(s,args,2)?;
+            if shared.is_some() && index(r,s,shared)?!=0 {
+                let realm=r.realm_id(s)?;if !s.data().allow_web_assembly(realm){return Err(api(4,"Wasm allocation is disabled by this host"));}
+                let maximum=maximum.ok_or_else(||api(3,"Shared memory requires maximum"))?;
+                let quota=allocation_quota(s);
+                let memory={let _allocation=quota.enter();wasmtime::SharedMemory::ferroscript_new_in_store(&mut *s,wasmtime::MemoryType::shared(minimum as u32,maximum as u32)).map_err(|e|mapped(e,4))?};
+                enable_shared_runtime(r,s)?;
+                crate::shared_memory::prepare_native(s,&memory).map_err(|e|api(4,e.to_string()))?;
+                let m=Arc::new(SharedMemoryData{memory,view:Mutex::default()});
+                track_shared_memory(r,s,m.clone())?;
+                return handle(s,Native::SharedMemory(m));
             }
             let quota = allocation_quota(s);
             let memory = {
@@ -2861,7 +2903,14 @@ fn operation<T: Host>(
             handle(s,Native::Memory(m))
         }
         12 => {
-            let Native::Memory(m) = native(s, v)? else {
+            let memory=native(s,v)?;
+            if let Native::SharedMemory(m)=&memory {
+                let delta=index(r,s,a)?;
+                let old=m.memory.ferroscript_grow_in_store(&mut *s,delta).map_err(|e|mapped(e,4))?.ok_or_else(||api(4,"Shared memory growth refused"))?;
+                sync_memories(r,s)?;
+                return r.number(s,old as f64);
+            }
+            let Native::Memory(m) = memory else {
                 return Err(api(3, "Expected Memory"));
             };
             let delta = index(r, s, a)?;
@@ -3255,6 +3304,7 @@ fn operation<T: Host>(
             let value_name=|t:&ValType|reflected_value_type(t,module.as_ref());
             let info=match resource {
                 Native::Memory(m)=>{let ty=m.memory.ty(&*s);serde_json::json!({"minimum":m.memory.size(&*s),"maximum":ty.maximum(),"shared":false})},
+                Native::SharedMemory(m)=>serde_json::json!({"minimum":m.memory.size(),"maximum":m.memory.ty().maximum(),"shared":true}),
                 Native::Table(t)=>{let ty=t.table.ty(&*s);serde_json::json!({"minimum":t.table.size(&*s),"maximum":ty.maximum(),"element":value_name(&ValType::Ref(ty.element().clone()))})},
                 Native::Global(g)=>{let ty=g.ty(&*s);serde_json::json!({"mutable":ty.mutability()==wasmtime::Mutability::Var,"value":value_name(ty.content())})},
                 Native::Function(f)=>serde_json::json!({"parameters":f.params.iter().map(value_name).collect::<Vec<_>>(),"results":f.results.iter().map(value_name).collect::<Vec<_>>()}),
@@ -3601,6 +3651,76 @@ fn track_memory<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:Arc<
     state(s).memories.push(m);Ok(())
 }
 
+struct SharedRuntime {
+    buffer: TypedFunc<(Js,Js),Js>,
+    globals: [Global;4],
+}
+fn shared_runtime<'a,T:Host>(r:&'a Runtime,s:&mut impl AsContextMut<Data=T>)->Result<&'a SharedRuntime> {
+    if let Some(shared)=r.shared.get() {return Ok(shared);}
+    // Native feature kernels own cloned helpers, but their backing globals
+    // belong to the agent's core runtime. Whole programs own both. Locate
+    // these only now, without an extra cold instance/root in Runtime.
+    let defining=r.make_buffer.func().ferroscript_defining_instance(&mut *s)
+        .ok_or_else(||api(4,"Missing defining runtime instance"))?;
+    let instance=s.as_context().data().ferroscript().dynamic.as_ref().map(|d|d.runtime()).unwrap_or(defining);
+    let globals=[crate::shared_memory::ALLOC_EXPORT,crate::shared_memory::HOST_EXPORT,crate::shared_memory::MEMORY_EXPORT,crate::shared_memory::COPY_EXPORT]
+        .map(|name|instance.get_global(&mut *s,name));
+    let [Some(a),Some(h),Some(m),Some(c)]=globals else{return Err(api(4,"Runtime lacks shared backing support"));};
+    let buffer=defining.get_typed_func(&mut *s,"func/fs_web_asm_shared_buffer")?;
+    // Metadata lookup runs no guest code, so it cannot reenter this Store.
+    let _=r.shared.set(Box::new(SharedRuntime{buffer,globals:[a,h,m,c]}));
+    Ok(r.shared.get().unwrap())
+}
+fn enable_shared_runtime<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>)->Result<()> {
+    let globals=shared_runtime(r,s)?.globals;
+    crate::shared_memory::enable_globals(s,globals).map_err(|e|api(4,e.to_string()))
+}
+fn current_shared_prototype<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>)->Result<OwnedRooted<AnyRef>> {
+    Ok(shared_runtime(r,s)?.buffer.call(&mut *s,(None,None))?.ok_or_else(||api(4,"Missing shared buffer prototype"))?.to_owned_rooted(s)?)
+}
+fn track_shared_memory<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:Arc<SharedMemoryData>)->Result<()> {
+    if m.view.lock().unwrap().prototype.is_some(){return Ok(());}
+    // Private memories keep their existing quota signal; the shared-growth
+    // record is needed only after a shared Memory becomes observable in JS.
+    unsafe{r.memory_views.ferroscript_shared_growth_signal(&mut *s).expect("private shared growth signal");}
+    let prototype=current_shared_prototype(r,s)?;
+    {let mut view=m.view.lock().unwrap();view.prototype=Some(prototype);view.generation=m.memory.ferroscript_growth_generation();}
+    let flags=r.memory_views.get(&mut *s).unwrap_i32();r.memory_views.set(&mut *s,Val::I32(flags|1))?;
+    state(s).shared_memories.get_or_insert_with(Default::default).push(m);Ok(())
+}
+fn sync_shared_memory<T:Host>(r:&Runtime,s:&mut impl AsContextMut<Data=T>,m:&SharedMemoryData)->Result<()> {
+    let generation=m.memory.ferroscript_growth_generation();
+    let (changed,growable)={let view=m.view.lock().unwrap();(view.prototype.is_some()&&generation!=view.generation,view.resizable)};
+    if changed {
+        let prototype=if growable {None}else{Some(current_shared_prototype(r,s)?)};
+        let mut view=m.view.lock().unwrap();
+        if !growable {view.prototype=prototype;view.buffer=None;}
+        view.generation=generation;
+    }
+    Ok(())
+}
+fn shared_memory_buffer<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,m:&SharedMemoryData,mode:Option<bool>)->Result<Js> {
+    sync_shared_memory(r,s,m)?;
+    let generation=m.memory.ferroscript_growth_generation();
+    let mut view=m.view.lock().unwrap();
+    let growable=mode.unwrap_or(view.resizable);
+    if mode.is_none_or(|v|v==view.resizable) && (view.resizable || generation==view.generation) {
+        if let Some(buffer)=&view.buffer{return Ok(Some(buffer.to_rooted(s)));}
+    }
+    let switching=mode.is_some_and(|v|v!=view.resizable);
+    let prototype=view.prototype.clone();
+    drop(view);
+    let prototype=if switching {current_shared_prototype(r,s)?}else{prototype.ok_or_else(||api(4,"Missing shared buffer realm"))?};
+    if growable && m.memory.ty().maximum().unwrap()*65536>i32::MAX as u64 {return Err(api(4,"Shared buffer maximum exceeds implementation limit"));}
+    enable_shared_runtime(r,s)?;
+    let (native,generation)=crate::shared_memory::native_buffer(s,&m.memory,growable).map_err(|e|api(4,e.to_string()))?;
+    let proto=Some(prototype.to_rooted(&mut *s));
+    let buffer=shared_runtime(r,s)?.buffer.call(&mut *s,(native,proto))?.ok_or_else(||api(4,"Shared memory buffer allocation failed"))?;
+    let owned=buffer.to_owned_rooted(&mut *s)?;
+    view=m.view.lock().unwrap();view.buffer=Some(owned);view.prototype=Some(prototype);view.resizable=growable;view.generation=generation;
+    Ok(Some(buffer))
+}
+
 fn memory_buffer<T: Host>(
     r: &Arc<Runtime>,
     s: &mut wasmtime::StoreContextMut<'_, T>,
@@ -3747,18 +3867,22 @@ fn sync_memories<T: Host>(r: &Runtime, s: &mut wasmtime::StoreContextMut<'_, T>)
     if flags & 2 == 0 {
         return Ok(());
     }
-    if state(s).memories.is_empty() {
+    if state(s).memories.is_empty() && state(s).shared_memories.as_ref().is_none_or(|v|v.is_empty()) {
         r.memory_views.set(&mut *s, Val::I32(flags & !2))?;
         return Ok(());
     }
     let memories = std::mem::take(&mut state(s).memories);
-    let result = memories.iter().try_for_each(|m| sync_memory(r, s, m));
+    let shared=state(s).shared_memories.take();
+    let result = memories.iter().try_for_each(|m| sync_memory(r,s,m)).and_then(|()| {
+        shared.as_ref().into_iter().flat_map(|v|v.iter()).try_for_each(|m|sync_shared_memory(r,s,m))
+    });
     let mut memories = memories;
     if result.is_ok() {
         memories.retain(|m| m.view.lock().unwrap().prototype.is_some());
     }
-    let views = !memories.is_empty();
+    let views = !memories.is_empty() || shared.as_ref().is_some_and(|v|!v.is_empty());
     state(s).memories = memories;
+    state(s).shared_memories=shared;
     if result.is_ok() {
         r.memory_views.set(&mut *s, Val::I32(i32::from(views)))?;
     }
@@ -3792,7 +3916,7 @@ fn js_compatible(ty:&ValType)->bool {
 }
 
 fn limits(memory: wasmparser::MemoryType) -> Result<u64> {
-    if memory.memory64 || memory.shared || memory.page_size_log2.is_some() {
+    if memory.memory64 || memory.page_size_log2.is_some() {
         return Err(api(0, "Unsupported WebAssembly memory kind"));
     }
     if memory.initial > MAX_PAGES {
@@ -3830,6 +3954,7 @@ struct Parsed {
     pages: u64,
     table: u64,
     memories: usize,
+    shared_memories:Vec<u32>,
     tables: usize,
     globals: usize,
 }
@@ -3853,7 +3978,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
     let mut features = engine.get_wasm_features();
     features.set(wasmparser_runtime::WasmFeatures::GC, author_gc(engine));
     features.set(wasmparser_runtime::WasmFeatures::MEMORY64, false);
-    features.set(wasmparser_runtime::WasmFeatures::THREADS, false);
+    // Threads follow the embedding Engine configuration, including explicit denial.
     // Validate the old encoding before bounded, type-checked lowering. The
     // running Engine still compiles only current try_table/exnref instructions.
     features.set(wasmparser_runtime::WasmFeatures::LEGACY_EXCEPTIONS, true);
@@ -3881,6 +4006,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
         pages: 0,
         table: 0,
         memories: 0,
+        shared_memories:Vec::new(),
         tables: 0,
         globals: 0,
     };
@@ -3895,6 +4021,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
                         TypeRef::Func(_) | TypeRef::FuncExact(_) => parsed.functions += 1,
                         TypeRef::Memory(m) => {
                             parsed.pages += limits(m)?;
+                            if m.shared {parsed.shared_memories.push(parsed.memories as u32);}
                             parsed.memories += 1;
                         }
                         TypeRef::Table(t) => {
@@ -3944,9 +4071,11 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
                 }
             }
             Payload::MemorySection(r) => {
-                parsed.memories += r.count() as usize;
                 for m in r {
-                    parsed.pages += limits(m.map_err(|e| api(0, e.to_string()))?)?;
+                    let m=m.map_err(|e|api(0,e.to_string()))?;
+                    parsed.pages += limits(m)?;
+                    if m.shared {parsed.shared_memories.push(parsed.memories as u32);}
+                    parsed.memories+=1;
                 }
             }
             Payload::TableSection(r) => {
@@ -4120,6 +4249,11 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
         exports.export(&name, ExportKind::Func, *index);
         callable.insert(*index, name);
     }
+    let mut shared_exports=Vec::new();
+    for index in &parsed.shared_memories {
+        let name=loop {let name=format!("\0ferroscript.shared.{next}");next+=1;if !names.contains(name.as_str()){break name;}};
+        exports.export(&name,ExportKind::Memory,*index);shared_exports.push(name);
+    }
     let function_exports: Vec<_> = callable.into_iter().collect();
     let reachable=reachable_functions(&parsed);
     let imports=parsed.functions-parsed.defined_functions;
@@ -4229,6 +4363,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
         builtin_imports,
         exports: parsed.exports,
         function_exports,
+        shared_exports,
         function_count: parsed.defined_functions as usize,
         start: parsed.start,
         globals: parsed.defined_globals,

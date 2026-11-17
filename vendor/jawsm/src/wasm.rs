@@ -686,7 +686,8 @@ pub fn generate_module() -> WatModule {
         // tracks length; bit 1 selects signed interpretation; bit 2 selects
         // clamped writes; bits 4 and 5 select two- and four-byte elements.
         // Bit 3 remains the DataView record discriminator. Reusing the flags
-        // avoids growing every view's GC object.
+        // avoids growing every view's GC object. Bits 12-13 cache log2(width),
+        // and bits 20+ the shared backing selector (recomputed for each view).
         struct Uint8ArrayRecord {
             buffer: Object,
             byte_offset: i32,
@@ -12532,12 +12533,7 @@ pub fn generate_module() -> WatModule {
         // kinds and bit 10 binary16 (Float16Array is 16 | 1024); low bits
         // retain tracking, signedness, clamped-byte behavior, and DataView kind.
         fn fs_uint8array_element_size(view: Uint8ArrayRecord) -> i32 {
-            if view.length_tracking & 768 != 0 { return 8; }
-            if view.length_tracking & 128 != 0 { return 8; }
-            if view.length_tracking & 64 != 0 { return 4; }
-            if view.length_tracking & 32 != 0 { return 4; }
-            if view.length_tracking & 16 != 0 { return 2; }
-            return 1;
+            return 1 << ((view.length_tracking >> 12) & 3);
         }
         fn fs_typedarray_element_size(kind: i32) -> i32 {
             if kind & 768 != 0 { return 8; }
@@ -12560,10 +12556,7 @@ pub fn generate_module() -> WatModule {
             // are nonnegative after the offset check, so shifts give the same
             // quotient without a variable integer division.
             let flags: i32 = view.length_tracking;
-            let shift: i32 = 0;
-            if flags & 896 != 0 { shift = 3; }
-            else if flags & 96 != 0 { shift = 2; }
-            else if flags & 16 != 0 { shift = 1; }
+            let shift: i32 = (flags >> 12) & 3;
             // Construction validates fixed-buffer views once. Their extent
             // cannot change while attached, even if storage is reinterpreted.
             if buffer.resizable == 0 { return view.byte_length >> shift; }
@@ -13243,7 +13236,7 @@ pub fn generate_module() -> WatModule {
                     if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
                         let k: i32 = index as i32;
                         if (k as f64) == index {
-                            return f64_from_bits!(fs_shared_op(3, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), 0 as i64, 0 as i64));
+                            return f64_from_bits!(fs_shared_op(fs_shared_width(view.length_tracking), (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), 0 as i64, 0 as i64));
                         }
                     }
                 }
@@ -13401,7 +13394,7 @@ pub fn generate_module() -> WatModule {
                     if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
                         let k: i32 = index as i32;
                         if (k as f64) == index {
-                            fs_shared_op(7, (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), f64_to_bits!(value), 0 as i64);
+                            fs_shared_op(4 + fs_shared_width(view.length_tracking), (owner as SharedArrayBufferRecord).base + view.byte_offset + (k << 3), f64_to_bits!(value), 0 as i64);
                             return;
                         }
                     }
@@ -13628,7 +13621,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(inner, Uint8ArrayRecord) { return 0; }
             let from: Uint8ArrayRecord = inner as Uint8ArrayRecord;
             // Same kind, neither a DataView (bit 8) nor length-tracking (bit 1).
-            if (from.length_tracking | 9) != (target.length_tracking | 9) || ((from.length_tracking | target.length_tracking) & 9) != 0 { return 0; }
+            if (from.length_tracking & 2038) != (target.length_tracking & 2038) || ((from.length_tracking | target.length_tracking) & 9) != 0 { return 0; }
             let target_owner: Nullable<ArrayBufferRecord> = target.owner;
             let source_owner: Nullable<ArrayBufferRecord> = from.owner;
             if ref_test!(target_owner, null) || ref_test!(source_owner, null) { return 0; }
@@ -13703,6 +13696,16 @@ pub fn generate_module() -> WatModule {
         fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
             let owner: Nullable<ArrayBufferRecord> = null;
             if ref_test!(buffer.value, ArrayBufferRecord) { owner = buffer.value as ArrayBufferRecord; }
+            // The upper bits cache the shared opcode's width and backing. A
+            // view's element kind and backing never change, including on grow.
+            // Recompute when cloning/subarray/species supplies another buffer.
+            tracking = tracking & 2047;
+            let access: i32 = 0;
+            if tracking & 896 != 0 { access = 3; }
+            else if tracking & 96 != 0 { access = 2; }
+            else if tracking & 1040 != 0 { access = 1; }
+            if ref_test!(buffer.value, SharedArrayBufferRecord) { access = access | ((buffer.value as SharedArrayBufferRecord).growable & -256); }
+            tracking = tracking | (access << 12);
             return fs_new_object(prototype, Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking, owner: owner });
         }
         // A typed array of `kind` from an Array of Numbers, or null when the
@@ -14815,7 +14818,7 @@ pub fn generate_module() -> WatModule {
             let mut byte_count: i32 = count * size;
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             if fs_uint8array_length_for(view, current_buffer) < 0 {
-                if current_buffer.detached == 2 { fs_shared_op(44, fs_shared_address(view, 0) + destination - view.byte_offset, (fs_shared_address(view, 0) + source - view.byte_offset) as i64, byte_count as i64); return this; }
+                if current_buffer.detached == 2 { fs_shared_op(44 | (fs_shared_record(view.buffer).growable & -256), fs_shared_address(view, 0) + destination - view.byte_offset, (fs_shared_address(view, 0) + source - view.byte_offset) as i64, byte_count as i64); return this; }
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
             }
             // The coercions may have shrunk the view. The specification then
@@ -15024,7 +15027,7 @@ pub fn generate_module() -> WatModule {
             let copied_bytes: i32 = available * size;
             if copied_bytes > 0 {
                 // A shared source copies into the new buffer's bytes.
-                if current_buffer.detached == 2 { fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(result_buffer)), 0, fs_shared_address(source, 0), copied_bytes); }
+                if current_buffer.detached == 2 { fs_shared_copy((fs_shared_record(source.buffer).growable & -256), fs_buffer_bytes(fs_arraybuffer_record(result_buffer)), 0, fs_shared_address(source, 0), copied_bytes); }
                 else { fs_storage_copy(result_bytes, 0, fs_view_storage(source, current_buffer), source.byte_offset, copied_bytes, size); }
                 result_bytes = fs_arraybuffer_record(result_buffer).storage;
             }
@@ -46137,7 +46140,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(value, Object) {
                 let shared: anyref = (value as Object).value;
                 if ref_test!(shared, SharedArrayBufferRecord) {
-                    if (shared as SharedArrayBufferRecord).growable != 0 { return fs_shared_detached_growable as ArrayBufferRecord; }
+                    if ((shared as SharedArrayBufferRecord).growable & 1) != 0 { return fs_shared_detached_growable as ArrayBufferRecord; }
                     return fs_shared_detached as ArrayBufferRecord;
                 }
             }
@@ -46157,19 +46160,23 @@ pub fn generate_module() -> WatModule {
         // ArrayBufferByteLength(buffer, seq-cst): a growable buffer's length
         // is the header word before its data (atomic 32-bit load).
         fn fs_shared_byte_length(record: SharedArrayBufferRecord) -> i32 {
-            if record.growable == 0 { return record.byte_length; }
+            if (record.growable & 1) == 0 { return record.byte_length; }
+            if (record.growable & -256) != 0 {return fs_shared_op((record.growable & -256) | 52,0,0 as i64,0 as i64) as i32;}
             return fs_shared_op(10, record.base - 16, 0 as i64, 0 as i64) as i32;
         }
         // A buffer object of this agent for a block handle.
         fn fs_shared_wrap(handle: anyref, prototype: anyref) -> Object {
-            let base: i32 = fs_shared_host_call(0, handle, 0 as i64, 0 as i64, 0 as f64) as i32;
+            let location: i64 = fs_shared_host_call(0, handle, 1 as i64, 0 as i64, 0 as f64);
+            let base:i32=location as i32;let backing:i32=(location >> (32 as i64)) as i32;
             let maximum: i32 = fs_shared_host_call(1, handle, 0 as i64, 0 as i64, 0 as f64) as i32;
-            let length: i32 = fs_shared_op(10, base - 16, 0 as i64, 0 as i64) as i32;
+            let length:i32=0;
+            if backing!=0 {length=fs_shared_host_call(10,handle,0 as i64,0 as i64,0.0) as i32;}
+            else {length=fs_shared_op(10, base - 16, 0 as i64, 0 as i64) as i32;}
             let growable: i32 = maximum >= 0;
             if !growable { maximum = length; }
             let result: Object = create_object();
             result.own_prototype = prototype;
-            result.value = SharedArrayBufferRecord { handle: handle, base: base, byte_length: length, max_byte_length: maximum, growable: growable };
+            result.value = SharedArrayBufferRecord { handle: handle, base: base, byte_length: length, max_byte_length: maximum, growable: growable | backing };
             return result;
         }
 
@@ -46203,7 +46210,7 @@ pub fn generate_module() -> WatModule {
         }
         fn SharedArrayBuffer_growable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_boolean(fs_shared_record(this).growable);
+            return new_boolean((fs_shared_record(this).growable & 1));
         }
         fn SharedArrayBuffer_maxByteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -46212,10 +46219,14 @@ pub fn generate_module() -> WatModule {
         fn SharedArrayBuffer_grow(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: SharedArrayBufferRecord = fs_shared_record(this);
-            if record.growable == 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(3), 33); }
+            if (record.growable & 1) == 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(3), 33); }
             let requested: f64 = fs_binary_index_value(first_argument_or_null(arguments));
             if requested > record.max_byte_length as f64 { fs_shared_throw(data!("RangeError"), fs_shared_text(4), 32); }
             let target: i64 = requested as i64;
+            if (record.growable & -256)!=0 {
+                if fs_shared_host_call(11,record.handle,target,0 as i64,0.0)<(0 as i64) {fs_shared_throw(data!("RangeError"),fs_shared_text(4),32);}
+                return null;
+            }
             // A compare-exchange loop orders racing grows; the block already
             // holds the maximum, zeroed.
             let current: i64 = fs_shared_op(10, record.base - 16, 0 as i64, 0 as i64);
@@ -46251,9 +46262,15 @@ pub fn generate_module() -> WatModule {
             let result: anyref = fs_array_from_construct(fs_shared_species(this), create_arguments_1(new_number(count as f64)));
             if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
             let target: SharedArrayBufferRecord = fs_shared_record(result);
-            if target.base == record.base { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
+            if target.base == record.base && (target.growable & -256)==(record.growable & -256) { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
             if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
-            if count > 0 { fs_shared_op(44, target.base, (record.base + first) as i64, count as i64); }
+            if count > 0 {
+                if (target.growable & -256)==(record.growable & -256) {fs_shared_op(44 | (target.growable & -256),target.base,(record.base+first) as i64,count as i64);}
+                else {let copied:i32=0;while copied<count {
+                    let octet:i64=fs_shared_op((record.growable & -256),record.base+first+copied,0 as i64,0 as i64);
+                    fs_shared_op(4 | (target.growable & -256),target.base+copied,octet,0 as i64);copied+=1;
+                }}
+            }
             return result;
         }
 
@@ -46304,12 +46321,10 @@ pub fn generate_module() -> WatModule {
             if length < 0 { return fs_typedarray_shared_length(view); }
             return length;
         }
-        // log2 of the element size: the width code of fs_shared_op.
+        // Cached log2(element size) and backing selector for fs_shared_op.
+        // Ordinary buffers also cache the width (Atomics.compareExchange).
         fn fs_shared_width(kind: i32) -> i32 {
-            if kind & 896 != 0 { return 3; }
-            if kind & 96 != 0 { return 2; }
-            if kind & 16 != 0 { return 1; }
-            return 0;
+            return kind >> 12;
         }
         fn fs_shared_address(view: Uint8ArrayRecord, index: i32) -> i32 {
             return fs_shared_record(view.buffer).base + view.byte_offset + index * fs_uint8array_element_size(view);
@@ -46335,10 +46350,12 @@ pub fn generate_module() -> WatModule {
             return fs_typedarray_number_bits(value, kind);
         }
         fn fs_shared_load_bits(view: Uint8ArrayRecord, index: i32) -> i64 {
-            return fs_shared_op(fs_shared_width(view.length_tracking), fs_shared_address(view, index), 0 as i64, 0 as i64);
+            let record:SharedArrayBufferRecord=fs_shared_record(view.buffer);
+            return fs_shared_op(fs_shared_width(view.length_tracking),record.base+view.byte_offset+index*fs_uint8array_element_size(view),0 as i64,0 as i64);
         }
         fn fs_shared_store_bits(view: Uint8ArrayRecord, index: i32, bits: i64) {
-            fs_shared_op(4 + fs_shared_width(view.length_tracking), fs_shared_address(view, index), bits, 0 as i64);
+            let record:SharedArrayBufferRecord=fs_shared_record(view.buffer);
+            fs_shared_op(4+fs_shared_width(view.length_tracking),record.base+view.byte_offset+index*fs_uint8array_element_size(view),bits,0 as i64);
         }
         // TypedArrayGetElement and TypedArraySetElement (bits already
         // converted) on a shared view; invalid indices read undefined and
@@ -46374,7 +46391,7 @@ pub fn generate_module() -> WatModule {
             let tracking: i32 = 0;
             if !explicit {
                 byte_length = size - offset;
-                tracking = record.growable;
+                tracking = (record.growable & 1);
                 if tracking == 0 && byte_length & mask != 0 { fs_shared_throw(data!("RangeError"), fs_shared_text(12), 25); }
             }
             return fs_uint8array_wrap(buffer, offset, byte_length, tracking | kind, prototype);
@@ -46388,7 +46405,7 @@ pub fn generate_module() -> WatModule {
             if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), fs_shared_text(14), 33); }
             let result: Object = fs_uint8array_wrap(buffer, 0, byte_length, kind, prototype);
             if kind & 768 != 0 || (source.length_tracking & 2038) == (kind & 2038) {
-                fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(buffer)), 0, fs_shared_address(source, 0), byte_length);
+                fs_shared_copy((fs_shared_record(source.buffer).growable & -256), fs_buffer_bytes(fs_arraybuffer_record(buffer)), 0, fs_shared_address(source, 0), byte_length);
             } else {
                 let target: Uint8ArrayRecord = result.value as Uint8ArrayRecord;
                 let i: i32 = 0;
@@ -46417,13 +46434,20 @@ pub fn generate_module() -> WatModule {
                 // Same element type: raw bytes (NaN payloads included); a
                 // shared-to-shared copy is a memmove, as the source clone is.
                 if target_shared && source_shared {
-                    fs_shared_op(44, fs_shared_address(target, offset), fs_shared_address(source, 0) as i64, byte_count as i64);
+                    let source_record:SharedArrayBufferRecord=fs_shared_record(source.buffer);
+                    let target_record:SharedArrayBufferRecord=fs_shared_record(target.buffer);
+                    if (source_record.growable & -256)==(target_record.growable & -256) {
+                        fs_shared_op(44 | (target_record.growable & -256),fs_shared_address(target,offset),fs_shared_address(source,0) as i64,byte_count as i64);
+                    }else {let copied:i32=0;while copied<byte_count {
+                        let octet:i64=fs_shared_op((source_record.growable & -256),fs_shared_address(source,0)+copied,0 as i64,0 as i64);
+                        fs_shared_op(4 | (target_record.growable & -256),fs_shared_address(target,offset)+copied,octet,0 as i64);copied+=1;
+                    }}
                 } else if target_shared {
-                    fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset, fs_shared_address(target, offset), byte_count);
+                    fs_shared_copy(1 | (fs_shared_record(target.buffer).growable & -256), fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset, fs_shared_address(target, offset), byte_count);
                 } else {
                     let set_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
                     let set_bytes: ArrayBufferBytes = fs_buffer_bytes(set_record);
-                    fs_shared_copy(0, set_bytes, target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                    fs_shared_copy((fs_shared_record(source.buffer).growable & -256), set_bytes, target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
                     fs_buffer_commit(set_record, set_bytes);
                 }
                 return;
@@ -46455,10 +46479,10 @@ pub fn generate_module() -> WatModule {
                 } else if source_shared {
                     let slice_record: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
                     let slice_bytes: ArrayBufferBytes = fs_buffer_bytes(slice_record);
-                    fs_shared_copy(0, slice_bytes, target.byte_offset, fs_shared_address(source, begin), byte_count);
+                    fs_shared_copy((fs_shared_record(source.buffer).growable & -256), slice_bytes, target.byte_offset, fs_shared_address(source, begin), byte_count);
                     fs_buffer_commit(slice_record, slice_bytes);
                 } else {
-                    fs_shared_copy(1, fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset + begin * fs_uint8array_element_size(source), fs_shared_address(target, 0), byte_count);
+                    fs_shared_copy(1 | (fs_shared_record(target.buffer).growable & -256), fs_buffer_bytes(fs_arraybuffer_record(source.buffer)), source.byte_offset + begin * fs_uint8array_element_size(source), fs_shared_address(target, 0), byte_count);
                 }
                 return result;
             }
@@ -46560,14 +46584,14 @@ pub fn generate_module() -> WatModule {
         }
         // The value fs_dataview_get_integer returns, from a shared view.
         fn fs_shared_dataview_get(view: DataViewRecord, index: i32, width: i32, little: i32) -> i64 {
-            let bits: i64 = fs_shared_op(fs_shared_width_code(width), fs_shared_dataview_address(view, index, width), 0 as i64, 0 as i64);
+            let bits: i64 = fs_shared_op(fs_shared_width_code(width) | (fs_shared_record(view.buffer).growable & -256), fs_shared_dataview_address(view, index, width), 0 as i64, 0 as i64);
             if little { return bits; }
             return fs_shared_swap(bits, width);
         }
         fn fs_shared_dataview_set(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
             let address: i32 = fs_shared_dataview_address(view, index, width);
             if !little { bits = fs_shared_swap(bits, width); }
-            fs_shared_op(4 + fs_shared_width_code(width), address, bits, 0 as i64);
+            fs_shared_op((4 + fs_shared_width_code(width)) | (fs_shared_record(view.buffer).growable & -256), address, bits, 0 as i64);
         }
         // `new DataView(sharedArrayBuffer, byteOffset, byteLength)`, after
         // ToIndex(byteOffset).
@@ -46576,7 +46600,7 @@ pub fn generate_module() -> WatModule {
             let length: i32 = fs_shared_byte_length(record);
             if offset > length { fs_shared_throw(data!("RangeError"), fs_shared_text(18), 23); }
             let view_length: i32 = length - offset;
-            let tracking: i32 = record.growable;
+            let tracking: i32 = (record.growable & 1);
             if !ref_test!(requested, null) {
                 view_length = fs_binary_to_index(requested);
                 tracking = 0;
@@ -46636,7 +46660,8 @@ pub fn generate_module() -> WatModule {
         fn fs_atomics_perform(view: Uint8ArrayRecord, index: i32, op: i32, a: i64, b: i64) -> anyref {
             let kind: i32 = view.length_tracking;
             if fs_is_shared_buffer(view.buffer) {
-                return fs_shared_decode(kind, fs_shared_op(op * 4 + fs_shared_width(kind), fs_shared_address(view, index), a, b));
+                let record:SharedArrayBufferRecord=fs_shared_record(view.buffer);
+                return fs_shared_decode(kind,fs_shared_op(op*4+fs_shared_width(kind),record.base+view.byte_offset+index*fs_uint8array_element_size(view),a,b));
             }
             // Only this agent can reach an ordinary buffer.
             let old: anyref = fs_uint8array_get_index(view, index as f64);
@@ -46765,7 +46790,8 @@ pub fn generate_module() -> WatModule {
             let wide: i32 = 0;
             if ref_test!(first_argument_or_null(arguments), Object) { wide = ((first_argument_or_null(arguments) as Object).value as Uint8ArrayRecord).length_tracking & 768 != 0; }
             // The host answers -1 when this agent cannot block ([[CanBlock]]).
-            let code: i64 = fs_shared_host_call(2 + wide, null, address as i64, expected, timeout);
+            let wait_view:Uint8ArrayRecord=(first_argument_or_null(arguments) as Object).value as Uint8ArrayRecord;
+            let code: i64 = fs_shared_host_call(2 + wide, fs_shared_record(wait_view.buffer).handle, address as i64, expected, timeout);
             if code < (0 as i64) { fs_shared_throw(data!("TypeError"), fs_shared_text(29), 36); }
             return fs_atomics_wait_result(code);
         }
@@ -46782,7 +46808,9 @@ pub fn generate_module() -> WatModule {
             if !fs_is_shared_buffer(view.buffer) { return new_number(0 as f64); }
             let limit: i64 = 2147483647 as i64;
             if count < 2147483647.0 { limit = count as i64; }
-            return new_number(fs_shared_host_call(4, null, fs_shared_address(view, index) as i64, limit, 0 as f64) as f64);
+            let record:SharedArrayBufferRecord=fs_shared_record(view.buffer);
+            let handle:anyref=null;if (record.growable & -256)!=0 {handle=record.handle;}
+            return new_number(fs_shared_host_call(4,handle,(record.base+view.byte_offset+index*fs_uint8array_element_size(view)) as i64,limit,0.0) as f64);
         }
 
         // Atomics.waitAsync: pending promises by the id the host knows them by.
@@ -46802,6 +46830,7 @@ pub fn generate_module() -> WatModule {
                 visited += 1;
             }
             i = len!(promises);
+            if i >= 4096 { fs_shared_throw(data!("RangeError"), fs_shared_text(2), 30); }
             fs_atomics_next_slot = i + 1;
             let grown: AnyrefArray = [null; i * 2];
             array_copy(AnyrefArray, AnyrefArray, grown, 0, promises, 0, i);
@@ -46816,7 +46845,7 @@ pub fn generate_module() -> WatModule {
             let timeout: f64 = fs_atomics_timeout(get_arguments_element(arguments, 3));
             let wide: i32 = ((target as Object).value as Uint8ArrayRecord).length_tracking & 768 != 0;
             let slot: i32 = fs_atomics_reserve();
-            let code: i64 = fs_shared_host_call(5 + wide, null, (address as i64) | ((slot as i64) << (32 as i64)), expected, timeout);
+            let code: i64 = fs_shared_host_call(5 + wide, fs_shared_record(((target as Object).value as Uint8ArrayRecord).buffer).handle, ((address as i64) & ((65536 as i64)*(65536 as i64)-(1 as i64))) | ((slot as i64) << (32 as i64)), expected, timeout);
             let result: Object = create_object();
             if code == (1 as i64) || code == (2 as i64) {
                 fs_define_literal_named(result, fs_shared_text(30), new_boolean(0));
@@ -46849,6 +46878,11 @@ pub fn generate_module() -> WatModule {
         // wake it; 0 when none can settle now.
         fn fs_atomics_poll() -> i32 {
             let code: i64 = fs_shared_host_call(7, null, 0 as i64, 0 as i64, 0 as f64);
+            if code == (-2 as i64) {
+                // Agent-cluster teardown cancels pending waits and timers.
+                fs_atomics_promises = null; fs_atomics_waiters = 0; fs_atomics_next_slot = 0;
+                return 0;
+            }
             if code < (0 as i64) { return 0; }
             let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
             let slot: i32 = (code >> (2 as i64)) as i32;
@@ -47924,7 +47958,7 @@ pub fn generate_module() -> WatModule {
                     written = counts as i32;
                     if scratch {
                         if record.detached == 2 {
-                            fs_shared_copy(1, storage as ArrayBufferBytes, 0, fs_shared_record(destination.buffer).base + destination.byte_offset, written);
+                            fs_shared_copy(1 | (fs_shared_record(destination.buffer).growable & -256), storage as ArrayBufferBytes, 0, fs_shared_record(destination.buffer).base + destination.byte_offset, written);
                         } else { fs_storage_copy_bytes(record.storage, destination.byte_offset, storage, 0, written); }
                     }
                 }
@@ -48508,7 +48542,7 @@ pub fn generate_module() -> WatModule {
                 if record.detached == 1 { length = 0; }
                 else if record.detached == 2 {
                     let bytes: ArrayBufferBytes = [0; length];
-                    fs_shared_copy(0, bytes, 0, fs_shared_record(buffer).base + offset, length);
+                    fs_shared_copy((fs_shared_record(buffer).growable & -256), bytes, 0, fs_shared_record(buffer).base + offset, length);
                     storage = bytes; offset = 0;
                 } else {
                     let available: i32 = fs_buffer_byte_length(record);
@@ -53737,6 +53771,11 @@ pub fn generate_module() -> WatModule {
             buffer.value=ArrayBufferRecord {storage:ExternalBytes {length:length,base:base,accessors:slot},max_byte_length:maximum,resizable:1,detached:0};
             return buffer;
         }
+        fn fs_web_asm_shared_buffer(handle:anyref,prototype:anyref)->anyref {
+            if ref_test!(handle,null) {return global_sharedarraybuffer_prototype;}
+            let result:Object=fs_shared_wrap(handle,prototype);
+            return fs_apply_integrity(result,1);
+        }
         fn fs_web_asm_buffer_refresh(buffer:anyref,length:i32)->i32 {
             let record:ArrayBufferRecord=fs_arraybuffer_this(buffer);
             if record.resizable!=0 {
@@ -53893,11 +53932,9 @@ pub fn generate_module() -> WatModule {
             let maximum:anyref=fs_web_asm_field(descriptor,44);
             if !ref_test!(maximum,null) { maximum=fs_web_asm_u32(maximum); }
             let shared:anyref=fs_web_asm_field(descriptor,45);
-            // Shared allocation budget is zero until ExternalBytes and Atomics
-            // share the same backing and length protocol. Missing maximum is
-            // still a descriptor error, before the allocation limit.
-            if (ToBoolean(shared) as i32)!=0 {if ref_test!(maximum,null) {fs_web_asm_fail(3);}fs_web_asm_fail(4);}
-            let pair:JSArgs=[initial,maximum];let handle:anyref=fs_web_asm_host(11,null,pair);
+            let is_shared:i32=ToBoolean(shared) as i32;
+            if is_shared!=0 && ref_test!(maximum,null) {fs_web_asm_fail(3);}
+            let pair:JSArgs=[initial,maximum,new_number(is_shared as f64)];let handle:anyref=fs_web_asm_host(11,null,pair);
             let result:Object=fs_web_asm_wrap(2,handle,null) as Object;
             result.own_prototype=fs_binary_prototype(meta,get_array_element(fs_web_asm_prototypes as Array,2));return result;
         }

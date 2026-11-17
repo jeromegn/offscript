@@ -90,11 +90,11 @@ fn element_paths(module: &mut WatModule) -> Result<()> {
         local.get $view struct.get $Uint8ArrayRecord $byte_offset local.set $offset
         local.get $view struct.get $Uint8ArrayRecord $byte_length local.set $length".replace("{shared}", shared);
     let get_prefix = prefix(
-        "i32.const 3 local.get $base local.get $i i32.const 3 i32.shl i32.add i64.const 0 i64.const 0
+        "local.get $flags i32.const 12 i32.shr_u local.get $base local.get $i i32.const 3 i32.shl i32.add i64.const 0 i64.const 0
          call $fs_shared_op f64.reinterpret_i64 return",
     );
     let set_prefix = prefix(
-        "i32.const 7 local.get $base local.get $i i32.const 3 i32.shl i32.add
+        "local.get $flags i32.const 12 i32.shr_u i32.const 4 i32.add local.get $base local.get $i i32.const 3 i32.shl i32.add
          local.get $value i64.reinterpret_f64 i64.const 0 call $fs_shared_op drop return",
     );
     // Dispatch GC storage by the view kind before testing its backing type.

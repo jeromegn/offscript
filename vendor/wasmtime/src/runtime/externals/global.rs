@@ -464,6 +464,22 @@ impl Global {
         Ok(())
     }
 
+    /// Bind this Store's shared-growth signal. A foreign grow never writes it.
+    ///
+    /// # Safety
+    /// The global is private to this protocol, mutable i32, and its definition
+    /// remains live until this Store is destroyed.
+    #[doc(hidden)]
+    pub unsafe fn ferroscript_shared_growth_signal(&self,mut store:impl AsContextMut)->Result<()> {
+        let context=store.as_context_mut();
+        ensure!(self.comes_from_same_store(context.0),"wrong store for shared growth signal");
+        let ty=self.ty(&context);
+        ensure!(matches!(ty.content(),ValType::I32)&&ty.mutability()==crate::Mutability::Var,"growth signal must be mutable i32");
+        let signal=self.definition(context.0).as_ptr();
+        context.0.ferroscript_set_shared_signal(signal);
+        Ok(())
+    }
+
     /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
     /// The key identifies the definition, including re-exported imports, and
     /// remains stable when a linear memory grows. Never expose it to JavaScript.

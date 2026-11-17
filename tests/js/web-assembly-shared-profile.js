@@ -7,14 +7,6 @@ function fails(C,fn){let error;try{fn()}catch(e){error=e}check(error instanceof 
 fails(TypeError,function(){new WebAssembly.Memory({initial:0,shared:true})});
 fails(RangeError,function(){new WebAssembly.Memory({initial:2,maximum:1,shared:true})});
 let order='';const descriptor={get initial(){order+='i';return 1},get maximum(){order+='m';return 2},get shared(){order+='s';return true}};
-if(typeof JAWSM!=='undefined'){
- // This engine explicitly reserves no shared Wasm allocations yet. A valid
- // descriptor is an allocation RangeError, not a malformed-descriptor error.
- fails(RangeError,function(){new WebAssembly.Memory(descriptor)});
- for(let i=0;i<20;i++)fails(RangeError,function(){new WebAssembly.Memory({initial:0,maximum:0,shared:true})});
- check(!WebAssembly.validate(bytes),'unsupported author threads validate false');
- fails(WebAssembly.CompileError,function(){new WebAssembly.Module(bytes)});
-}else{
  const memory=new WebAssembly.Memory(descriptor),old=memory.buffer;
  check(old instanceof SharedArrayBuffer&&old.byteLength===65536,'shared buffer');
  const view=new Int32Array(old);Atomics.store(view,0,9);
@@ -23,6 +15,5 @@ if(typeof JAWSM!=='undefined'){
  check(f()===9&&Atomics.load(view,0)===10,'atomic interoperation');
  check(memory.grow(1)===1&&old.byteLength===65536&&memory.buffer!==old&&memory.buffer.byteLength===131072,'fixed shared wrapper growth');
  check(Atomics.load(new Int32Array(memory.buffer),0)===10,'shared growth aliases');
-}
 check(order==='ims','descriptor order');
 console.log('Wasm shared profile explicit');

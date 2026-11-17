@@ -33,6 +33,7 @@ pub(crate) struct Host {
 impl crate::embedding::Host for Host {
     fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
     fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
+    fn shared_memory_state(&mut self) -> &mut crate::embedding::SharedMemoryState { &mut self.shared }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }

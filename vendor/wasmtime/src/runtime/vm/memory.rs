@@ -427,7 +427,12 @@ impl Memory {
     ) -> Result<Option<usize>, Error> {
         let result = match self {
             Memory::Local(mem) => mem.grow(delta_pages, limiter).await?,
-            Memory::Shared(mem) => mem.grow(delta_pages)?,
+            Memory::Shared(mem) => {
+                #[cfg(feature="threads")]
+                {mem.ferroscript_grow(delta_pages,limiter).await?}
+                #[cfg(not(feature="threads"))]
+                {mem.grow(delta_pages)?}
+            },
         };
         match result {
             Some((old, _new)) => Ok(Some(old)),
@@ -725,7 +730,7 @@ impl LocalMemory {
         // Wasm spec: when growing by 0 pages, always return the current size.
         if delta_pages == 0 {
             self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
+            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
             return Ok(Some((old_byte_size, old_byte_size)));
         }
 
@@ -837,7 +842,7 @@ impl LocalMemory {
 
                 if let Some(growth)=growth {self.ferroscript_quota.as_mut().unwrap().commit(growth);}
                 self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
+            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
                 Ok(Some((old_byte_size, new_byte_size)))
             }
             Err(e) => {

@@ -104,7 +104,7 @@ console.log('growth and start traps');
 var gcModule=wasm([sec(1,[1,95,1,127,1])]);
 assert(WebAssembly.validate(gcModule),'author GC profile');new WebAssembly.Module(gcModule);
 var memory64Module=wasm([sec(5,[1,5,0,1])]),sharedModule=wasm([sec(5,[1,3,1,1])]);
-if(typeof JAWSM!=='undefined'){assert(!WebAssembly.validate(memory64Module)&&!WebAssembly.validate(sharedModule),'memory64/shared profile is denied')}
+if(typeof JAWSM!=='undefined'){assert(!WebAssembly.validate(memory64Module)&&WebAssembly.validate(sharedModule),'memory64 denied; shared memory supported')}
 else assert(WebAssembly.validate(memory64Module)&&WebAssembly.validate(sharedModule),'Node supports memory64/shared');
 // Private compiler names are not ordinary exports in this vendored build:
 // a full interface needs a per-module trust flag. Never silently miscompile.

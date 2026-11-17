@@ -137,11 +137,15 @@ impl Instance {
         let mut store=store.as_context_mut();
         store.0.validate_sync_call()?;
         let imports=Self::typecheck_externs(store.0,module,imports)?;
-        let (instance,needs_startup)={
+        let counts=store.0.ferroscript_resource_count_snapshot();
+        let outcome={
             let (mut limiter,store)=store.0.resource_limiter_and_store_opaque();
             // SAFETY: typecheck_externs validated every same-Store import.
-            vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})?
+            vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})
         };
+        let (instance,needs_startup)=match outcome {Ok(value)=>value,Err(error)=>{
+            store.0.ferroscript_rollback_unallocated_counts(counts);return Err(error);
+        }};
         *allocated=true;
         if needs_startup {instance.start_raw(&mut store)?;}
         Ok(instance)

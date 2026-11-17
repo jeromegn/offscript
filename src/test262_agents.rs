@@ -333,7 +333,7 @@ pub(crate) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         caller.data().agent.as_ref().and_then(|role| role.received.as_ref()).map_or(0.0, |message| message.number)
     })?;
     linker.func_wrap(MODULE, "agent_can_block", |mut caller: Caller<'_, Host>, flag: i32| {
-        caller.data_mut().shared.can_block = flag != 0;
+        crate::embedding::set_shared_memory_can_block(&mut caller, flag != 0);
     })?;
     Ok(())
 }

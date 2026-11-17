@@ -95,6 +95,10 @@ impl ResourceCharge {
         #[cfg(not(feature = "std"))]
         let quota: Option<Arc<FerroscriptResourceQuota>> = None;
         let Some(quota) = quota else { return Ok(None) };
+        Self::allocate_for(quota,kind,amount).map(Some)
+    }
+    pub(crate) fn is_for(&self,quota:&Arc<FerroscriptResourceQuota>)->bool {Arc::ptr_eq(&self.quota,quota)}
+    pub(crate) fn allocate_for(quota:Arc<FerroscriptResourceQuota>,kind:usize,amount:usize)->Result<Self> {
         ensure!(
             amount <= quota.per_resource[kind],
             "author resource size quota exceeded"
@@ -108,11 +112,7 @@ impl ResourceCharge {
             quota.count[kind].fetch_sub(1, Ordering::AcqRel);
             return Err(e);
         }
-        Ok(Some(Self {
-            quota,
-            kind,
-            amount,
-        }))
+        Ok(Self { quota, kind, amount })
     }
     pub(crate) fn grew(&self) {
         if self.kind == 0 {

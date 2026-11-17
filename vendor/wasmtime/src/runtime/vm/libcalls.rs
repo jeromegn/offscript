@@ -257,12 +257,13 @@ fn memory_grow(
         let instance = store.instance_mut(instance);
         let module = instance.env_module();
         let page_size_log2 = module.memories[module.memory_index(memory_index)].page_size_log2;
+        let shared=module.memories[module.memory_index(memory_index)].shared;
 
         let result = instance
             .memory_grow(limiter, memory_index, delta)
             .await?
             .map(|size_in_bytes| AllocationSize(size_in_bytes >> page_size_log2));
-
+        if shared && result.is_some(){store.ferroscript_shared_memory_grew();}
         Ok(result)
     })?
 }
@@ -785,9 +786,20 @@ fn memory_atomic_wait32(
     addr_index: u64,
     expected: u32,
     timeout: u64,
-) -> Result<u32, Trap> {
+) -> Result<u32> {
     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
     let memory = DefinedMemoryIndex::from_u32(memory_index);
+    let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
+    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
+        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
+        let mut last = std::time::Instant::now();
+        return shared.ferroscript_wait(addr_index, expected as u64, false, timeout, &mut || {
+            let now = std::time::Instant::now();
+            let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
+            last = now;
+            ferroscript_poll_wait_budget(store, cost)
+        });
+    }
     Ok(store
         .instance_mut(instance)
         .get_defined_memory_mut(memory)
@@ -803,9 +815,20 @@ fn memory_atomic_wait64(
     addr_index: u64,
     expected: u64,
     timeout: u64,
-) -> Result<u32, Trap> {
+) -> Result<u32> {
     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
     let memory = DefinedMemoryIndex::from_u32(memory_index);
+    let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
+    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
+        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
+        let mut last = std::time::Instant::now();
+        return shared.ferroscript_wait(addr_index, expected as u64, true, timeout, &mut || {
+            let now = std::time::Instant::now();
+            let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
+            last = now;
+            ferroscript_poll_wait_budget(store, cost)
+        });
+    }
     Ok(store
         .instance_mut(instance)
         .get_defined_memory_mut(memory)
@@ -829,6 +852,11 @@ fn out_of_gas(store: &mut dyn VMStore, _instance: InstanceId) -> Result<()> {
 // Hook for when an instance observes that the epoch has changed.
 #[cfg(target_has_atomic = "64")]
 fn new_epoch(store: &mut dyn VMStore, _instance: InstanceId) -> Result<NextEpoch> {
+    ferroscript_new_epoch(store)
+}
+
+#[cfg(target_has_atomic = "64")]
+fn ferroscript_new_epoch(store: &mut dyn VMStore) -> Result<NextEpoch> {
     use crate::UpdateDeadline;
 
     #[cfg(feature = "debug")]
@@ -1308,5 +1336,20 @@ fn breakpoint(store: &mut dyn VMStore, _instance: InstanceId) -> Result<()> {
     }
     // Avoid unused-argument warning in no-debugger builds.
     let _ = store;
+    Ok(())
+}
+
+/// Native waits must not bypass execution budgets. One unit is charged per
+/// elapsed microsecond by the caller; fuel/epoch termination stays a host trap.
+pub(crate) fn ferroscript_poll_wait_budget(store: &mut dyn VMStore, cost: u64) -> Result<()> {
+    if store.engine().tunables().consume_fuel {
+        let left = store.get_fuel()?;
+        store.set_fuel(left.saturating_sub(cost))?;
+        if left <= cost { return Err(Trap::OutOfFuel.into()); }
+    }
+    #[cfg(target_has_atomic = "64")]
+    if store.engine().tunables().epoch_interruption && store.engine().current_epoch() >= store.get_epoch_deadline() {
+        ferroscript_new_epoch(store)?;
+    }
     Ok(())
 }

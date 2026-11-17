@@ -24,6 +24,7 @@ pub struct State {
 struct NativeServices {
     temporal: Option<Box<crate::temporal::Zones>>,
     web_assembly: Option<Box<crate::web_assembly::State>>,
+    shared_memory: Option<Box<crate::shared_memory::State>>,
 }
 
 /// Cost of an explicit between-turn memory-pressure action.
@@ -213,6 +214,15 @@ impl Default for State {
     fn default() -> Self { Self::with_weak_limit(usize::MAX) }
 }
 impl State {
+    fn shared_memory_mut(&mut self) -> &mut SharedMemoryState {
+        self.native.get_or_insert_with(Default::default).shared_memory.get_or_insert_with(|| {
+            let mut state = Box::<SharedMemoryState>::default();
+            // A custom host is non-blocking until it explicitly identifies a
+            // worker/server agent. In particular, window agents are safe by default.
+            state.can_block = false;
+            state
+        })
+    }
     pub(crate) fn temporal(&mut self)->&mut crate::temporal::Zones {
         self.native.get_or_insert_with(Default::default).temporal.get_or_insert_with(Default::default)
     }
@@ -362,6 +372,11 @@ pub(crate) fn realm_id_from_globals(
 pub trait Host: 'static {
     fn ferroscript(&self) -> &State;
     fn ferroscript_mut(&mut self) -> &mut State;
+    /// Shared-buffer state, initialized on demand. The default cannot block;
+    /// use `set_shared_memory_can_block` for a worker/server agent.
+    fn shared_memory_state(&mut self) -> &mut SharedMemoryState {
+        self.ferroscript_mut().shared_memory_mut()
+    }
     /// The embedding host accounts resources and checks interruption here.
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
     /// Deny author Wasm compilation even when the runtime includes the interface.
@@ -415,6 +430,22 @@ pub trait Host: 'static {
         }
     }
 
+}
+/// Opaque backing/wait state for one agent. Ordinary custom hosts use the
+/// default state in `Host`; existing hosts may override its storage.
+pub use crate::shared_memory::{State as SharedMemoryState,SharedBufferTransfer,SharedMemoryCluster};
+
+/// Opt a worker/server agent into blocking waits, or enforce window semantics.
+pub fn set_shared_memory_can_block<T: Host>(mut store: impl wasmtime::AsContextMut<Data=T>, value: bool) {
+    let mut store = store.as_context_mut();
+    store.data_mut().shared_memory_state().can_block = value;
+    store.ferroscript_set_can_block(value);
+}
+
+/// Install the existing SharedArrayBuffer/Atomics host contract in a custom
+/// Rust host. No shared allocation is made by this call.
+pub fn enable_shared_memory<T: Host>(store: &mut wasmtime::Store<T>, runtime: wasmtime::Instance) -> anyhow::Result<()> {
+    crate::shared_memory::enable(store, &runtime)
 }
 /// The kind of module an import asks for, from its import attributes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

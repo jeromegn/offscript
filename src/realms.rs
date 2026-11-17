@@ -1327,7 +1327,8 @@ mod tests {
 
     #[test]
     fn realm_cache_metadata_ownership_pairs() {
-        let module = jawsm::wasm::generate_module();
+        let mut module = jawsm::wasm::generate_module();
+        crate::shared_memory::install(&mut module).unwrap();
         let classes = super::classify(&module);
         let is_realm = |name: &str| {
             assert!(module.globals.contains_key(name), "inventory name disappeared: {name}");
@@ -1348,9 +1349,20 @@ mod tests {
             ("$fs_web_abort_registry", "$fs_web_abort_pending_watchers"), ("$fs_web_abort_registry", "$fs_web_abort_serial"),
             ("$fs_web_timer_registry", "$fs_web_timer_serial"),
             ("$fs_atomics_promises", "$fs_atomics_next_slot"),
+            ("$fs_atomics_promises", "$fs_atomics_waiters"),
+            ("$fs_web_asm_object_cache", "$fs_web_asm_memory_views"),
             ("$fs_json_nodes", "$fs_json_top"), ("$fs_json_stack", "$fs_json_frame"),
         ] {
             assert_eq!(is_realm(table), is_realm(metadata), "split cache ownership: {table} / {metadata}");
+        }
+        // These function slots address Store-owned accessors/queues. The
+        // selected per-backing table and its slot map are also Store-owned in
+        // shared_memory::State; a wrapper's selector never indexes realm data.
+        for slot in ["$fs_shared_alloc","$fs_shared_host","$fs_shared_memory","$fs_shared_copy"] {
+            assert!(!is_realm(slot),"shared backing slot must be agent-wide: {slot}");
+        }
+        for local in ["$global_sharedarraybuffer_prototype","$fs_shared_detached","$fs_shared_detached_growable"] {
+            assert!(is_realm(local),"shared buffer intrinsic/sentinel must follow its realm: {local}");
         }
     }
 

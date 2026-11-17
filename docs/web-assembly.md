@@ -1,5 +1,7 @@
 # WebAssembly JavaScript interface
 
+Current shared-memory support and embedding requirements: [shared Wasm memory](wasm-shared-memory.md).
+
 The engine-owned interface is implemented behind `web_assembly`, with the
 explicit profile and proposal limits in the final table below. The study began
 at `92860212` on `agent/web-wasm`; its earlier prototype receipts remain here

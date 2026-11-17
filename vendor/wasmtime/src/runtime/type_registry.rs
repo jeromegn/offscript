@@ -170,12 +170,34 @@ impl Engine {
         // resolution now means we don't need to do it on the function call hot
         // path.
         let mut trampolines = TrySecondaryMap::with_capacity(types.len())?;
-        for (module_ty, module_trampoline_ty) in module_types.trampoline_types() {
-            let shared_ty = types[module_ty];
-            let trampoline_shared_ty = registry.trampoline_type(shared_ty);
-            trampolines
-                .insert(trampoline_shared_ty, Some(module_trampoline_ty).into())
-                .expect("reserved space");
+        trampolines.resize(types.len())?;
+        {
+            // One immutable registry snapshot for the whole module, rather
+            // than taking a read lock and growing a sparse map per signature.
+            // Live rec_groups above keep every referenced type registered.
+            let inner = registry.0.read();
+            for (module_ty, module_trampoline_ty) in module_types.trampoline_types() {
+                let shared_ty = types[module_ty];
+                inner.debug_assert_registered(shared_ty);
+                let trampoline_shared_ty = inner.type_to_trampoline.get(shared_ty)
+                    .and_then(|x| x.expand()).unwrap_or(shared_ty);
+                // The builder also registers each trampoline as its own
+                // trampoline. Skip duplicates only when its Engine ID agrees:
+                // equal ABIs in different recursion groups or shared domains
+                // may have distinct IDs and still need the general mapping.
+                if module_ty != module_trampoline_ty && trampoline_shared_ty == types[module_trampoline_ty] {
+                    debug_assert_eq!(module_types.trampoline_type(module_trampoline_ty), module_trampoline_ty);
+                    continue;
+                }
+                let value = Some(module_trampoline_ty).into();
+                if let Some(slot) = trampolines.get_mut(trampoline_shared_ty) {
+                    *slot = value;
+                } else {
+                    // An Engine can already contain unrelated modules. Their
+                    // IDs may put this module's types beyond its own length.
+                    trampolines.insert(trampoline_shared_ty, value)?;
+                }
+            }
         }
 
         // Finally, to ensure that no matter which API from which layer

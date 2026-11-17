@@ -99,22 +99,23 @@
   ],
   "modified_files": [
     "src/builtin.rs",
+    "src/collections/secondary_map.rs",
     "src/compile/mod.rs",
     "src/compile/module_artifacts.rs",
     "src/compile/module_environ.rs",
-    "src/gc/copying.rs",
+    "src/compile/module_types.rs",
     "src/gc.rs",
+    "src/gc/copying.rs",
     "src/lib.rs",
     "src/module.rs",
     "src/module_artifacts.rs",
+    "src/module_types.rs",
     "src/obj.rs",
     "src/string_pool.rs",
     "src/tunables.rs",
-    "src/vmtypes.rs",
-    "src/compile/module_types.rs",
-    "src/module_types.rs"
+    "src/vmtypes.rs"
   ],
-  "patch_sha256": "1da44609cdd5da8d13b110baa6a36a8cf83fd345c15b6b60a5c6c5da83c60ffa",
+  "patch_sha256": "b8e889809a4eacb50aaf44bf2ce8e44f4040ad74f5e750f727c3ca6847b1d237",
   "patched_sha256": {
     "src/builtin.rs": "5540535c7847200e7984c6028c38d25892168940379e76e47bb45d818f1d4044",
     "src/compile/mod.rs": "170b3699d05861e68a6fe743784d4d071f3e9433c4cd16761a375c324d41a695",
@@ -124,7 +125,7 @@
     "src/gc.rs": "4c9515063d85550e3a65708c539be35eed9a3b3480cba124cada00ca3a20ec77",
     "src/lib.rs": "e349509aaa7745ad34ef29255e8a865ccb5090d3c3e155d388371d4d7df59538",
     "src/module.rs": "6e455166beb1f9434e2dbca1252bedbdce660b86f62509a161eccd237e3d11a8",
-    "src/module_artifacts.rs": "75f9583ee66db12380f85966ef78861a359169d88e76ac22d2534eb9df95e111",
+    "src/module_artifacts.rs": "faf9e82653e900d72babe38d7c79bd73fc8cc990328a302dc86f8b333ba65057",
     "src/module_exports.rs": "ed0adf57f423b4f394ad4699cfc7e7404ac95544b2755ac3c1a74691d162b4e4",
     "src/non_collecting.rs": "7c2a5575d219f3dbe7d68b32efc9d1a4fb7530f4413b863ceffa9e014d5493d0",
     "src/obj.rs": "91d8c1b4ed22015b49db17b644b704e7fd20b3b3260df185994689af3c8c7f0c",
@@ -132,7 +133,8 @@
     "src/tunables.rs": "11bfa4408c996db279f4431dd66c39d3928eeaa83dbfc20eb1262adb977cdbbf",
     "src/vmtypes.rs": "9f927e3e91ea5402b8692209b545ada2963f346d6dbf78e4360ceab61d4fc14a",
     "src/compile/module_types.rs": "043386a746eac7a9214b4fb2df2834094d16d93bb75437d10f2662f876d03b96",
-    "src/module_types.rs": "beac9c46ff13f17310fc7421ba1017f86f2a41380d7d167e023fc2c8db11624d"
+    "src/module_types.rs": "beac9c46ff13f17310fc7421ba1017f86f2a41380d7d167e023fc2c8db11624d",
+    "src/collections/secondary_map.rs": "b610e1b79f6802e50e6cd3a3b00a3cabfff446e00d3e8fdb53bdc6ab84626274"
   },
   "added_files": [
     "src/module_exports.rs",

@@ -480,6 +480,21 @@ impl CompiledFunctionsTable {
     /// the given `key`, if any.
     #[inline]
     fn func_loc_index(&self, key: FuncKey) -> Option<FuncLocIndex> {
+        // Core modules overwhelmingly query their dense defined-function
+        // namespace. Avoid decomposing a general key and searching the
+        // namespace table for every runtime ref.func/lazy function wrapper.
+        // The builder sorts namespaces and starts the first range at zero;
+        // components/other namespaces retain the general indexed lookup.
+        if let FuncKey::DefinedWasmFunction(module, index) = key {
+            if module.as_u32() == 0
+                && self.namespaces.as_values_slice().first().is_some_and(|n| n.into_raw() == 0)
+            {
+                debug_assert_eq!(self.func_loc_starts[NamespaceIndex::from_u32(0)].as_u32(), 0);
+                let end = self.func_loc_starts.as_values_slice().get(1)
+                    .map_or_else(|| self.function_locations().len(), |i| i.index());
+                return (index.index() < end).then(|| FuncLocIndex::new(index.index()));
+            }
+        }
         let (key_ns, key_index) = key.into_parts();
         let ns_idx = self.namespace_index(key_ns)?;
         let Range { start, end } = self.func_loc_range(ns_idx);
@@ -897,6 +912,9 @@ mod tests {
             (def_func_key(0, 3), None),
             (def_func_key(0, 4), None),
             (def_func_key(0, 5), Some(30)),
+            (def_func_key(0, 6), None),
+            (def_func_key(0, u32::MAX), None),
+            (def_func_key(1, 0), None),
             (array_to_wasm_tramp_key(0, 0), None),
             (array_to_wasm_tramp_key(0, 1), Some(100)),
             (array_to_wasm_tramp_key(0, 2), Some(110)),
@@ -916,6 +934,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dense_location_without_module_zero_uses_general_lookup() {
+        let mut builder=CompiledFunctionsTableBuilder::new();
+        builder.push_func(def_func_key(1,0),func_loc(0..10),FilePos::none());
+        let table=builder.finish();
+        assert!(table.func_loc(def_func_key(0,0)).is_none());
+        assert_eq!(table.func_loc(def_func_key(1,0)).unwrap().start,0);
+        assert!(table.func_loc(def_func_key(1,1)).is_none());
     }
 
     #[test]

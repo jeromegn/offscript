@@ -14,6 +14,24 @@ use wasmtime_environ::DefinedMemoryIndex;
 
 pub use crate::runtime::vm::WaitResult;
 
+/// One store's exposure reservation for a foreign shared allocation.
+#[cfg(feature = "threads")]
+#[doc(hidden)]
+pub struct FerroscriptSharedCharge(pub(crate) std::sync::Mutex<crate::runtime::ferroscript_quota::ResourceCharge>);
+
+/// Optional agent-cluster wait queue for a shared allocation. Installed before
+/// publication; loads and RMW operations never consult this hook.
+#[cfg(feature = "threads")]
+#[doc(hidden)]
+pub trait FerroscriptSharedWait: Send + Sync + 'static {
+    fn as_any(&self)->&dyn core::any::Any;
+    fn wait(&self, address: u64, expected: u64, wide: bool,
+        timeout: Option<Duration>, load: &mut dyn FnMut() -> u64,
+        poll: &mut dyn FnMut() -> Result<()>) -> Result<u32>;
+    fn notify(&self, address: u64, count: u32) -> u32;
+}
+
+
 /// Error for out of bounds [`Memory`] access.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -980,6 +998,71 @@ impl SharedMemory {
             vm: memory,
             engine: engine.clone(),
         })
+    }
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_attach_quota(&self,quota:alloc::sync::Arc<crate::FerroscriptResourceQuota>)
+        ->Result<Option<alloc::sync::Arc<FerroscriptSharedCharge>>> {self.vm.ferroscript_attach_quota(quota)}
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_growth_generation(&self)->u64 {self.vm.ferroscript_growth_generation()}
+
+    /// Coherent fixed-buffer length and generation, including concurrent growth.
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_buffer_snapshot(&self)->(usize,u64) {self.vm.ferroscript_buffer_snapshot()}
+
+    /// Store-counted allocation with the current resource limiter and quota.
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_new_in_store(mut context:impl AsContextMut, ty:MemoryType)->Result<Self> {
+        ensure!(ty.is_shared(),"expected a shared memory type");
+        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
+        let engine=store.engine().clone();
+        store.ferroscript_reserve_host_memory()?;
+        let memory=match vm::assert_ready(generate_memory_export(store,limiter.as_mut(),&ty,None)) {
+            Ok(export)=>export.shared().unwrap(),
+            Err(error)=>{store.ferroscript_rollback_host_memory();return Err(error);}
+        };
+        Ok(Self{vm:memory,engine})
+    }
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_grow_in_store(&self,mut context:impl AsContextMut,delta:u64)->Result<Option<u64>> {
+        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
+        ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
+        match vm::assert_ready(self.vm.ferroscript_grow(delta,limiter.as_mut()))? {
+            Some((old,_))=>{store.ferroscript_shared_memory_grew();Ok(Some(old as u64/self.page_size()))},
+            None=>Ok(None),
+        }
+    }
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_grow_to_in_store(&self,mut context:impl AsContextMut,target:usize)->Result<bool> {
+        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
+        ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
+        let grew=vm::assert_ready(self.vm.ferroscript_grow_to(target,limiter.as_mut()))?.is_some();
+        if grew {store.ferroscript_shared_memory_grew();}
+        Ok(grew)
+    }
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_identity(&self)->usize {self.vm.vmmemory_ptr().as_ptr().addr()}
+
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_wait_queue(&self)->Option<alloc::sync::Arc<dyn FerroscriptSharedWait>> {self.vm.ferroscript_wait_queue()}
+
+    /// Install a cluster queue exactly once, before this memory is published.
+    #[cfg(feature = "threads")]
+    #[doc(hidden)]
+    pub fn ferroscript_set_wait_queue(&self, queue: alloc::sync::Arc<dyn FerroscriptSharedWait>) -> Result<()> {
+        self.vm.ferroscript_set_wait_queue(queue)
     }
 
     /// Return the type of the shared memory.

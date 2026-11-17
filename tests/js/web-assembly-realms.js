@@ -68,6 +68,23 @@ if (other) {
     const fixed=foreign.Memory.prototype.toFixedLengthBuffer.call(lazyMemory);
     check(Object.getPrototypeOf(fixed)===other.ArrayBuffer.prototype,'fixed conversion realm');
   }
+  const sharedMemory=new foreign.Memory({initial:1,maximum:3,shared:true});
+  const sharedBuffer=localBufferGet.call(sharedMemory);
+  check(Object.getPrototypeOf(sharedBuffer)===other.SharedArrayBuffer.prototype,'shared buffer creation realm');
+  const sharedView=new Int32Array(sharedBuffer);Atomics.store(sharedView,0,17);
+  check(other.Atomics.load(new other.Int32Array(sharedBuffer),0)===17,'shared bytes across realms');
+  check(other.Atomics.wait(new other.Int32Array(sharedBuffer),0,17,0)==='timed-out','borrowed cross-realm wait');
+  const sharedWait=other.Atomics.waitAsync(new other.Int32Array(sharedBuffer),0,17);
+  check(sharedWait.async&&Atomics.notify(sharedView,0,1)===1,'cross-realm wait queue');
+  sharedWait.value.then(value=>check(value==='ok','foreign waitAsync settlement'));
+  WebAssembly.Memory.prototype.grow.call(sharedMemory,0);
+  check(Object.getPrototypeOf(foreignBufferGet.call(sharedMemory))===SharedArrayBuffer.prototype,'shared buffer reset realm');
+  const sharedUnexposed=new foreign.Memory({initial:0,maximum:3,shared:true});
+  // Same original memory.grow module as above, with the shared limits bit.
+  const sharedGrowBytes=new Uint8Array([0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,2,9,1,1,101,1,109,2,3,0,3,3,2,1,0,7,5,1,1,103,0,0,10,8,1,6,0,32,0,64,0,11]);
+  const sharedGrow=new WebAssembly.Instance(new WebAssembly.Module(sharedGrowBytes),{e:{m:sharedUnexposed}}).exports.g;
+  check(sharedGrow(0,0)===0,'shared native grow zero');
+  check(Object.getPrototypeOf(foreignBufferGet.call(sharedUnexposed))===SharedArrayBuffer.prototype,'native shared grow captures realm');
   const global = new foreign.Global({value:'i32',mutable:true}, 7);
   check(WebAssembly.Global.prototype.valueOf.call(global) === 7, 'borrowed global method');
   for (const name of ['CompileError','LinkError','RuntimeError']) {

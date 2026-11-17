@@ -1615,20 +1615,13 @@
      /// Obtain a frame-table parser on this module's frame state slot
 --- a/src/runtime/externals/global.rs
 +++ b/src/runtime/externals/global.rs
-@@ -308,16 +308,41 @@
+@@ -308,16 +308,67 @@
 
      #[cfg(feature = "gc")]
      pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
 -        if let Some(ref_ty) = self._ty(store).content().as_ref() {
 -            if !ref_ty.is_vmgcref_type_and_points_to_object() {
 -                return;
--            }
--
--            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
--                unsafe {
--                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
--                }
--            }
 +        // Ferroscript: decide from the module's Wasm type. Building the public
 +        // `GlobalType` (`_ty`) registers and roots the global's type, which
 +        // cost every collection that much per global. A global of a bottom
@@ -1643,10 +1636,40 @@
 +        if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
 +            unsafe {
 +                gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
-+            }
+             }
 +        }
 +    }
 +
++    #[cfg(feature="gc")]
++    pub(crate) fn ferroscript_clear_cache_array(&self, store:&mut StoreOpaque,
++        layout:&wasmtime_environ::GcArrayLayout)->Result<()> {
++        // Registration proves nullable GC elements; reading the handle does not
++        // create a host root. No guest allocation or collection occurs here.
++        // SAFETY: registration validated that this definition holds a GC array.
++        let Some(raw)=(unsafe{self.definition(store).as_ref().as_gc_ref().map(|r|r.unchecked_copy())})else{return Ok(())};
++        let mut store=AutoAssertNoGc::new(store);
++        let array=raw.as_arrayref(&*store.unwrap_gc_store().gc_heap).ok_or_else(||crate::format_err!("cache global is not an array"))?;
++        let length=store.unwrap_gc_store().gc_heap.array_len(array)?;
++        for index in 0..length {
++            array.write_elem(&mut store,layout,&crate::StorageType::ValType(ValType::ANYREF),index,Val::AnyRef(None))?;
++        }
++        Ok(())
++    }
++
++    #[cfg(feature="gc")]
++    pub(crate) fn ferroscript_bump_cache_epoch(&self,store:&mut StoreOpaque) {
++        // SAFETY: cache-array registration validated a mutable i32 global.
++        unsafe {
++            let word=self.definition(store).as_mut().as_i32_mut();
++            *word=word.wrapping_add(1);
++            if *word==0 {*word=1;} // zero is the native readers' invalid stamp
++        }
++    }
+
+-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+-                unsafe {
+-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+-                }
 +    /// Ferroscript: the address of the `VMFuncRef` a function-reference
 +    /// global holds, or `None` for a null or non-function global.
 +    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
@@ -1654,7 +1677,7 @@
 +            ValType::Ref(ref_ty) if ref_ty.heap_type().top() == crate::HeapTopType::Func => {
 +                let address = unsafe { self.definition(store).as_ref().as_func_ref() } as usize;
 +                (address != 0).then_some(address)
-+            }
+             }
 +            _ => None,
 +        }
 +    }
@@ -1667,12 +1690,10 @@
          }
      }
 
-@@ -395,6 +420,33 @@
-
-     pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
+@@ -397,6 +448,49 @@
          store.id() == self.store
-+    }
-+
+     }
+
 +    /// Bind a private growth signal to author resources in this Store.
 +    ///
 +    /// # Safety
@@ -1689,6 +1710,22 @@
 +        Ok(())
 +    }
 +
++    /// Bind this Store's shared-growth signal. A foreign grow never writes it.
++    ///
++    /// # Safety
++    /// The global is private to this protocol, mutable i32, and its definition
++    /// remains live until this Store is destroyed.
++    #[doc(hidden)]
++    pub unsafe fn ferroscript_shared_growth_signal(&self,mut store:impl AsContextMut)->Result<()> {
++        let context=store.as_context_mut();
++        ensure!(self.comes_from_same_store(context.0),"wrong store for shared growth signal");
++        let ty=self.ty(&context);
++        ensure!(matches!(ty.content(),ValType::I32)&&ty.mutability()==crate::Mutability::Var,"growth signal must be mutable i32");
++        let signal=self.definition(context.0).as_ptr();
++        context.0.ferroscript_set_shared_signal(signal);
++        Ok(())
++    }
++
 +    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
 +    /// The key identifies the definition, including re-exported imports, and
 +    /// remains stable when a linear memory grows. Never expose it to JavaScript.
@@ -1698,15 +1735,25 @@
 +        let store = context.0;
 +        assert!(self.comes_from_same_store(store));
 +        self.definition(store).as_ptr().addr()
-     }
-
++    }
++
      /// Returns a stable identifier for this global within its store.
+     ///
+     /// This allows distinguishing globals when introspecting them
 --- a/src/runtime/externals/table.rs
 +++ b/src/runtime/externals/table.rs
-@@ -515,6 +515,24 @@
+@@ -515,6 +515,32 @@
          }
      }
 
++    #[cfg(feature = "gc")]
++    pub(crate) fn ferroscript_gc_root_slots(&self, store: &mut StoreOpaque) -> Vec<(u32, String)> {
++        if !self.ty_(store).element().is_vmgcref_type_and_points_to_object() {return Vec::new()}
++        let (table,_) = self.wasmtime_table(store, iter::empty());
++        table.gc_refs_mut().iter().enumerate().filter_map(|(slot,value)|value.as_ref().map(|value|
++            (value.as_raw_u32(),format!("table {self:?}.slot[{slot}]")))).collect()
++    }
++
 +    /// Ferroscript: this function-reference table's elements, or `None` for
 +    /// a table of another element type. Elements that a lazily initialized
 +    /// table has not initialized yet are not materialized.
@@ -1728,12 +1775,10 @@
      pub(crate) fn from_raw(instance: StoreInstanceId, index: DefinedTableIndex) -> Table {
          Table { instance, index }
      }
-@@ -536,6 +554,17 @@
-
-     pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
+@@ -538,6 +564,17 @@
          store.id() == self.instance.store_id()
-+    }
-+
+     }
+
 +    /// Private identity key for Ferroscript's per-store WebAssembly wrapper cache.
 +    /// The key identifies the definition, including re-exported imports, and
 +    /// remains stable when a linear memory grows. Never expose it to JavaScript.
@@ -1743,9 +1788,11 @@
 +        let store = context.0;
 +        assert!(self.comes_from_same_store(store));
 +        store[self.instance].table_ptr(self.index).as_ptr().addr()
-     }
-
++    }
++
      /// Returns a stable identifier for this table within its store.
+     ///
+     /// This allows distinguishing tables when introspecting them
 --- a/src/runtime/externals/tag.rs
 +++ b/src/runtime/externals/tag.rs
 @@ -1,4 +1,4 @@
@@ -1790,12 +1837,12 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,126 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
 +use crate::{AsContext, AsContextMut, Instance, Result, StructType, Table};
-+use alloc::vec::Vec;
++use alloc::{vec::Vec,string::String};
 +
 +/// Call `visit` with the value of the `i32` field `field` of every object in
 +/// the GC heap's active space whose type is `ty` or one of its subtypes, and
@@ -1816,13 +1863,14 @@
 +/// first setting the elements of the `clear` tables that refer to it to null,
 +/// and return which were released. A released instance's code, vmctx and
 +/// registration are freed; its slot is reused by a later instance. Its
-+/// module's types stay registered in the store, since GC objects of those
++/// module registration stays until its last instance retires. Its types stay
++/// registered in the store, since GC objects of those
 +/// types can outlive it.
 +///
 +/// An instance is kept when a frame of its module's code is on this store's
 +/// Wasm stack, when a global, a table not in `clear`, the GC heap's
 +/// function-reference table or a host function's trampoline refers into it,
-+/// when another instance of its module exists, or when it defines a memory,
++/// or when it defines a memory,
 +/// table or tag.
 +///
 +/// # Safety
@@ -1855,6 +1903,66 @@
 +    ty: &StructType,
 +) -> Result<usize> {
 +    store.as_context_mut().0.ferroscript_clear_struct_globals(instance, ty)
++}
++
++/// Make explicitly disposable instance globals non-owning at collection points.
++/// Each entry is a Wasm global index: `None` clears a nullable GC reference;
++/// `Some(value)` resets an i32 validity word. Neither operation runs guest code.
++/// References loaded before collection are preserved by ordinary stack maps.
++/// The group belongs to the instance and is removed when it is released.
++/// Register only caches that recompute their values after these resets.
++pub fn register_gc_cache_globals(mut store: impl AsContextMut, instance: Instance,
++    globals: &[(u32, Option<i32>)]) -> Result<()> {
++    store.as_context_mut().0.ferroscript_register_gc_cache_globals(instance, globals)
++}
++
++/// Current retained native-instance payloads, for memory diagnostics. Counts
++/// image mappings once, and excludes allocator bookkeeping and engine types.
++#[derive(Clone, Debug, Default)]
++pub struct InstanceRetentionStatistics {
++    /// Real module instances, excluding host dummies and released slots.
++    pub instances: usize,
++    /// Instance header plus vmctx allocations; excludes allocator overhead.
++    pub instance_allocation_bytes: usize,
++    /// Host-created globals, including scalar unit-import contexts.
++    pub host_globals: usize,
++    /// Host global context payload bytes, excluding vector capacity/allocator overhead.
++    pub host_global_bytes: usize,
++    /// Distinct native image mapping sizes, including code and data.
++    pub native_image_bytes: usize,
++    /// Distinct native text section bytes.
++    pub native_text_bytes: usize,
++    /// Instances with registered disposable cache globals.
++    pub cache_groups: usize,
++    /// Registered cache globals and validity words.
++    pub cache_entries: usize,
++    /// Backing capacity of cache entry vectors; excludes map buckets.
++    pub cache_entry_capacity_bytes: usize,
++}
++/// Snapshot retained native-instance payloads without collecting or executing guest code.
++pub fn instance_retention_statistics(store: impl AsContext) -> InstanceRetentionStatistics {
++    store.as_context().0.ferroscript_instance_retention_statistics()
++}
++
++/// Clear a disposable cache array's nullable GC elements before collection.
++/// Named globals must be owned array exports of `instance`. Existing cache
++/// hits must treat an empty element as a miss, or supply an optional mutable
++/// i32 epoch export which is incremented (skipping zero). No guest code runs.
++pub fn register_gc_cache_arrays(mut store:impl AsContextMut,instance:Instance,names:&[(&str,Option<&str>)])->Result<()> {
++    store.as_context_mut().0.ferroscript_register_gc_cache_arrays(instance,names)
++}
++
++/// Snapshot shortest strong paths from collector roots to a concrete GC type.
++/// May be called from a host import to include that caller's Wasm stack roots.
++/// Module/global names are optional diagnostic labels; no guest code runs.
++pub fn gc_retaining_paths(mut store:impl AsContextMut,type_id:u32,names:&[(crate::Module,Vec<String>)])->Result<Vec<String>> {
++    store.as_context_mut().0.ferroscript_retaining_paths(type_id,names)
++}
++
++/// Register every mutable nullable global of `ty` owned by `instance` as a
++/// disposable GC cache. Only use types whose globals are entirely caches.
++pub fn register_struct_gc_caches(mut store:impl AsContextMut,instance:Instance,ty:&StructType)->Result<usize>{
++    store.as_context_mut().0.ferroscript_register_struct_gc_caches(instance,ty)
 +}
 --- /dev/null
 +++ b/src/runtime/ferroscript_quota.rs
@@ -1956,6 +2064,10 @@
 +        #[cfg(not(feature = "std"))]
 +        let quota: Option<Arc<FerroscriptResourceQuota>> = None;
 +        let Some(quota) = quota else { return Ok(None) };
++        Self::allocate_for(quota,kind,amount).map(Some)
++    }
++    pub(crate) fn is_for(&self,quota:&Arc<FerroscriptResourceQuota>)->bool {Arc::ptr_eq(&self.quota,quota)}
++    pub(crate) fn allocate_for(quota:Arc<FerroscriptResourceQuota>,kind:usize,amount:usize)->Result<Self> {
 +        ensure!(
 +            amount <= quota.per_resource[kind],
 +            "author resource size quota exceeded"
@@ -1969,11 +2081,7 @@
 +            quota.count[kind].fetch_sub(1, Ordering::AcqRel);
 +            return Err(e);
 +        }
-+        Ok(Some(Self {
-+            quota,
-+            kind,
-+            amount,
-+        }))
++        Ok(Self { quota, kind, amount })
 +    }
 +    pub(crate) fn grew(&self) {
 +        if self.kind == 0 {
@@ -2268,7 +2376,7 @@
      /// # Errors
 --- a/src/runtime/instance.rs
 +++ b/src/runtime/instance.rs
-@@ -128,6 +128,25 @@
+@@ -128,6 +128,29 @@
          })
      }
 
@@ -2281,11 +2389,15 @@
 +        let mut store=store.as_context_mut();
 +        store.0.validate_sync_call()?;
 +        let imports=Self::typecheck_externs(store.0,module,imports)?;
-+        let (instance,needs_startup)={
++        let counts=store.0.ferroscript_resource_count_snapshot();
++        let outcome={
 +            let (mut limiter,store)=store.0.resource_limiter_and_store_opaque();
 +            // SAFETY: typecheck_externs validated every same-Store import.
-+            vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})?
++            vm::assert_ready(unsafe {Self::new_raw(store,limiter.as_mut(),module,imports.as_ref())})
 +        };
++        let (instance,needs_startup)=match outcome {Ok(value)=>value,Err(error)=>{
++            store.0.ferroscript_rollback_unallocated_counts(counts);return Err(error);
++        }};
 +        *allocated=true;
 +        if needs_startup {instance.start_raw(&mut store)?;}
 +        Ok(instance)
@@ -2294,7 +2406,7 @@
      /// Same as [`Instance::new`], except for usage in [asynchronous stores].
      ///
      /// For more details about this function see the documentation on
-@@ -223,6 +242,14 @@
+@@ -223,6 +246,14 @@
              let item = DefinitionType::from(store, item);
              cx.definition(ty, &item)
          })?;
@@ -2309,7 +2421,7 @@
 
          // When pushing functions into `OwnedImports` it's required that their
          // `wasm_call` fields are all filled out. This `module` is guaranteed
-@@ -298,6 +325,16 @@
+@@ -298,6 +329,16 @@
      ) -> Result<(Instance, bool)> {
          if !Engine::same(store.engine(), module.engine()) {
              bail!("cross-`Engine` instantiation is not currently supported");
@@ -2326,7 +2438,7 @@
          }
          store.bump_resource_counts(module)?;
 
-@@ -969,6 +1006,27 @@
+@@ -969,6 +1010,27 @@
      func_refs: &Arc<TryVec<VMFuncRef>>,
      asyncness: Asyncness,
  ) -> Result<OwnedImports> {
@@ -2354,7 +2466,7 @@
      // Register this module and use it to fill out any funcref wasm_call holes
      // we can. For more comments on this see `typecheck_externs`.
      let (modules, engine, breakpoints) = store.modules_and_engine_and_breakpoints_mut();
-@@ -1101,3 +1159,15 @@
+@@ -1101,3 +1163,15 @@
      }
      Ok(())
  }
@@ -2390,7 +2502,32 @@
      /// Get the Wasm-to-array trampoline for the given signature, as a
 --- a/src/runtime/memory.rs
 +++ b/src/runtime/memory.rs
-@@ -483,6 +483,82 @@
+@@ -14,6 +14,24 @@
+
+ pub use crate::runtime::vm::WaitResult;
+
++/// One store's exposure reservation for a foreign shared allocation.
++#[cfg(feature = "threads")]
++#[doc(hidden)]
++pub struct FerroscriptSharedCharge(pub(crate) std::sync::Mutex<crate::runtime::ferroscript_quota::ResourceCharge>);
++
++/// Optional agent-cluster wait queue for a shared allocation. Installed before
++/// publication; loads and RMW operations never consult this hook.
++#[cfg(feature = "threads")]
++#[doc(hidden)]
++pub trait FerroscriptSharedWait: Send + Sync + 'static {
++    fn as_any(&self)->&dyn core::any::Any;
++    fn wait(&self, address: u64, expected: u64, wide: bool,
++        timeout: Option<Duration>, load: &mut dyn FnMut() -> u64,
++        poll: &mut dyn FnMut() -> Result<()>) -> Result<u32>;
++    fn notify(&self, address: u64, count: u32) -> u32;
++}
++
++
+ /// Error for out of bounds [`Memory`] access.
+ #[derive(Debug)]
+ #[non_exhaustive]
+@@ -483,6 +501,82 @@
              .as_ptr()
      }
 
@@ -2473,12 +2610,10 @@
      /// Returns the byte length of this memory.
      ///
      /// WebAssembly memories are made up of a whole number of pages, so the byte
-@@ -703,6 +779,25 @@
-
-     pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
+@@ -705,6 +799,25 @@
          store.id() == self.instance.store_id()
-+    }
-+
+     }
+
 +    /// Successful unshared growth, including grow(0), for buffer detachment.
 +    #[doc(hidden)]
 +    pub fn ferroscript_growth_generation(&self, store: impl AsContext) -> u64 {
@@ -2496,10 +2631,84 @@
 +        let store = context.0;
 +        assert!(self.comes_from_same_store(store));
 +        store[self.instance].memory_ptr(self.index).as_ptr().addr()
++    }
++
+     /// Returns a stable identifier for this memory within its store.
+     ///
+     /// This allows distinguishing memories when introspecting them
+@@ -887,6 +1000,71 @@
+         })
      }
 
-     /// Returns a stable identifier for this memory within its store.
-@@ -1164,3 +1259,64 @@
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_attach_quota(&self,quota:alloc::sync::Arc<crate::FerroscriptResourceQuota>)
++        ->Result<Option<alloc::sync::Arc<FerroscriptSharedCharge>>> {self.vm.ferroscript_attach_quota(quota)}
++
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_growth_generation(&self)->u64 {self.vm.ferroscript_growth_generation()}
++
++    /// Coherent fixed-buffer length and generation, including concurrent growth.
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_buffer_snapshot(&self)->(usize,u64) {self.vm.ferroscript_buffer_snapshot()}
++
++    /// Store-counted allocation with the current resource limiter and quota.
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_new_in_store(mut context:impl AsContextMut, ty:MemoryType)->Result<Self> {
++        ensure!(ty.is_shared(),"expected a shared memory type");
++        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
++        let engine=store.engine().clone();
++        store.ferroscript_reserve_host_memory()?;
++        let memory=match vm::assert_ready(generate_memory_export(store,limiter.as_mut(),&ty,None)) {
++            Ok(export)=>export.shared().unwrap(),
++            Err(error)=>{store.ferroscript_rollback_host_memory();return Err(error);}
++        };
++        Ok(Self{vm:memory,engine})
++    }
++
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_grow_in_store(&self,mut context:impl AsContextMut,delta:u64)->Result<Option<u64>> {
++        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
++        ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
++        match vm::assert_ready(self.vm.ferroscript_grow(delta,limiter.as_mut()))? {
++            Some((old,_))=>{store.ferroscript_shared_memory_grew();Ok(Some(old as u64/self.page_size()))},
++            None=>Ok(None),
++        }
++    }
++
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_grow_to_in_store(&self,mut context:impl AsContextMut,target:usize)->Result<bool> {
++        let (mut limiter,store)=context.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
++        ensure!(Engine::same(&self.engine,store.engine()),"shared memory belongs to a different engine");
++        let grew=vm::assert_ready(self.vm.ferroscript_grow_to(target,limiter.as_mut()))?.is_some();
++        if grew {store.ferroscript_shared_memory_grew();}
++        Ok(grew)
++    }
++
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_identity(&self)->usize {self.vm.vmmemory_ptr().as_ptr().addr()}
++
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_wait_queue(&self)->Option<alloc::sync::Arc<dyn FerroscriptSharedWait>> {self.vm.ferroscript_wait_queue()}
++
++    /// Install a cluster queue exactly once, before this memory is published.
++    #[cfg(feature = "threads")]
++    #[doc(hidden)]
++    pub fn ferroscript_set_wait_queue(&self, queue: alloc::sync::Arc<dyn FerroscriptSharedWait>) -> Result<()> {
++        self.vm.ferroscript_set_wait_queue(queue)
++    }
++
+     /// Return the type of the shared memory.
+     pub fn ty(&self) -> MemoryType {
+         MemoryType::from_wasmtime_memory(&self.vm.ty())
+@@ -1164,3 +1342,64 @@
          Ok(())
      }
  }
@@ -2745,15 +2954,19 @@
      Engine, ExnRef, GcHeapOutOfMemory, Result, Rooted, Store, StoreContextMut, Tag,
      ThrownException, bail,
  };
-+use alloc::vec::Vec;
++use alloc::{vec::Vec, string::String};
  use core::fmt;
  use core::mem::ManuallyDrop;
  use core::num::NonZeroU32;
-@@ -26,6 +27,13 @@
+@@ -26,6 +27,17 @@
 
  #[derive(Default)]
  pub(crate) struct StoreGcData {
 +    diagnostics: Option<GcDiagnostics>,
++    // Explicit non-owning cache groups. Handles/indices only, never GC roots.
++    // Instance removal unregisters its group before its slot can be reused.
++    cache_globals: HashMap<InstanceId, Vec<(wasmtime_environ::DefinedGlobalIndex, Option<i32>)>>,
++    cache_arrays: HashMap<InstanceId, Vec<(wasmtime_environ::DefinedGlobalIndex, wasmtime_environ::GcArrayLayout, Option<wasmtime_environ::DefinedGlobalIndex>)>>,
 +    target_utilization_percent: Option<u8>,
 +    target_utilization_min_capacity: usize,
 +    growth_target_percent: Option<u8>,
@@ -2763,7 +2976,7 @@
      gc_roots: RootSet,
      gc_roots_list: GcRootsList,
      // Types for which the embedder has created an allocator for.
-@@ -67,7 +75,170 @@
+@@ -67,7 +79,170 @@
      subtype_check_cache: HashMap<u64, bool, NopHasher>,
  }
 
@@ -2934,12 +3147,10 @@
      /// Perform garbage collection.
      ///
      /// Note that it is not required to actively call this function. GC will
-@@ -93,6 +264,103 @@
-     /// heap has not been initialized yet.
-     pub fn gc_heap_capacity(&self) -> usize {
+@@ -95,6 +270,112 @@
          self.inner.gc_heap_capacity()
-+    }
-+
+     }
+
 +    /// Base virtual address for diagnostic attribution of resident GC pages.
 +    /// This does not grant access to the memory. The address can change on growth.
 +    pub fn gc_heap_base_address(&self) -> usize {
@@ -2956,6 +3167,15 @@
 +            Some(gc) => gc.gc_heap.object_statistics(),
 +            None => Ok(Vec::new()),
 +        }
++    }
++
++    /// Diagnostic only: shortest strong root path to every object of `type_id`.
++    /// Stops the world on the calling thread; allocates only host bookkeeping.
++    /// `names` supplies optional Wasm global names (including imported indices).
++    /// No tracing or bookkeeping is performed unless this method is called.
++    pub fn gc_retaining_paths(&mut self, type_id: u32,
++        names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
++        self.inner.ferroscript_retaining_paths(type_id, names)
 +    }
 +
 +    /// Diagnostic engine-local id for a concrete GC type from this Store's engine.
@@ -3035,10 +3255,12 @@
 +    #[cfg(feature = "std")]
 +    pub fn set_gc_trace_context(&mut self, context: Option<(usize, usize)>) {
 +        self.inner.gc_data.trace_context = context;
-     }
-
++    }
++
      /// Manually grow the GC heap by at least `bytes` bytes.
-@@ -181,12 +449,37 @@
+     ///
+     /// This method will attempt to increase the size of the GC heap used for GC
+@@ -181,12 +462,37 @@
      }
  }
 
@@ -3076,7 +3298,7 @@
          vm::assert_ready(store.gc(
              limiter.as_mut(),
              None,
-@@ -293,7 +586,7 @@
+@@ -293,7 +599,7 @@
          if let Some(n) = bytes_needed
              && n > u64::try_from(self.gc_heap_capacity())?.saturating_sub(
                  self.gc_store.as_ref().map_or(0, |gc| {
@@ -3085,7 +3307,7 @@
                  }),
              )
          {
-@@ -323,6 +616,7 @@
+@@ -323,6 +629,7 @@
              return Ok(());
          }
 
@@ -3093,7 +3315,7 @@
          // If the GC heap needs a collection before growth (e.g. the copying
          // collector's active space is the second half), do a GC first.
          if self
-@@ -344,6 +638,31 @@
+@@ -344,6 +651,31 @@
          self.ensure_gc_store(limiter.as_deref_mut()).await?;
 
          let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
@@ -3125,7 +3347,7 @@
 
          // Take the GC heap's underlying memory out of the GC heap, attempt to
          // grow it, then replace it.
-@@ -355,7 +674,16 @@
+@@ -355,7 +687,16 @@
          // Aim to double the heap size, amortizing the cost of growth.
          let doubled_size_in_pages = current_size_in_pages.saturating_mul(2);
          assert!(doubled_size_in_pages >= current_size_in_pages);
@@ -3143,7 +3365,7 @@
 
          // When doubling our size, saturate at the maximum memory size in pages.
          //
-@@ -375,8 +703,19 @@
+@@ -375,8 +716,19 @@
          // their allocation.
          let pages_needed = bytes_needed.div_ceil(page_size);
          assert!(pages_needed > 0);
@@ -3164,7 +3386,7 @@
 
          // Safety: we pair growing the GC heap with updating its associated
          // `VMMemoryDefinition` in the `VMStoreContext` immediately
-@@ -403,6 +742,16 @@
+@@ -403,6 +755,16 @@
              "  -> grew GC heap by {:#x} bytes: new size is {new_size_in_bytes:#x} bytes",
              heap.delta_bytes_grown
          );
@@ -3181,7 +3403,7 @@
          return Ok(());
 
          struct TakenGcHeap<'a> {
-@@ -453,10 +802,12 @@
+@@ -453,10 +815,12 @@
      /// grow-or-collect heuristic and retry.
      ///
      /// The heuristic is:
@@ -3196,15 +3418,13 @@
      pub(crate) async fn retry_after_gc_async<T, U>(
          &mut self,
          mut limiter: Option<&mut StoreResourceLimiter<'_>>,
-@@ -484,18 +835,64 @@
+@@ -484,18 +848,64 @@
                          .gc_store
                          .as_ref()
                          .map_or(0, |gc_store| gc_store.gc_heap_capacity());
 -                    let last_gc_heap_usage = store.gc_store.as_ref().map_or(0, |gc_store| {
 -                        gc_store.last_post_gc_allocated_bytes.unwrap_or(0)
 -                    });
--
--                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
 +                    let mut last_gc_heap_usage = store
 +                        .gc_store
 +                        .as_ref()
@@ -3252,7 +3472,8 @@
 +                            .map_or(0, |gc| gc.last_post_gc_capacity_required());
 +                        store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
 +                    }
-+
+
+-                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
 +                    if collect_first(&store, last_gc_heap_usage) {
                          log::trace!(
                              "Collecting first, then retrying; growing GC heap if collecting didn't \
@@ -3269,7 +3490,7 @@
 
                          match alloc_func(&mut store, value) {
                              Ok(x) => Ok(x),
-@@ -659,11 +1056,50 @@
+@@ -659,11 +1069,50 @@
          }
      }
 
@@ -3320,7 +3541,46 @@
 
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -702,6 +1138,20 @@
+@@ -678,6 +1127,38 @@
+             );
+         }
+
++        // Caches are disposable, not owners. Clear their nullable references
++        // and validity words before roots are traced, including moving/minor GC.
++        // Locals already loaded from a cache remain ordinary stack-map roots.
++        if !self.gc_data.cache_globals.is_empty() {
++        let caches = core::mem::take(&mut self.gc_data.cache_globals);
++        let result = (|| -> Result<()> {
++            for (&id, globals) in &caches {
++                for &(index, reset) in globals {
++                    let value=reset.map_or(crate::Val::AnyRef(None),crate::Val::I32);
++                    // SAFETY: registration validated the mutable global's reset type;
++                    // instance release unregisters the group before slot reuse.
++                    unsafe {crate::Global::new_instance(self,id,index).set_unchecked(self,&value)?;}
++                }
++            }
++            Ok(())
++        })();
++        self.gc_data.cache_globals = caches;
++        result?;
++        }
++        if !self.gc_data.cache_arrays.is_empty() {
++        let arrays=core::mem::take(&mut self.gc_data.cache_arrays);
++        let result=(||->Result<()>{
++            for (&id,globals) in &arrays {for (index,layout,epoch) in globals {
++                crate::Global::new_instance(self,id,*index).ferroscript_clear_cache_array(self,layout)?;
++                if let Some(epoch)=epoch {crate::Global::new_instance(self,id,*epoch).ferroscript_bump_cache_epoch(self);}
++            }}
++            Ok(())
++        })();
++        self.gc_data.cache_arrays=arrays;
++        result?;
++        }
++
+         // Take the GC roots out of `self` so we can borrow it mutably but still
+         // call mutable methods on `self`.
+         let mut roots = core::mem::take(&mut self.gc_data.gc_roots_list);
+@@ -702,6 +1183,20 @@
          // Restore the GC roots for the next GC.
          roots.clear();
          self.gc_data.gc_roots_list = roots;
@@ -3341,7 +3601,7 @@
 
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -715,6 +1165,7 @@
+@@ -715,6 +1210,7 @@
                   \t  GC heap utilization = {utilization:.02}%",
              );
          }
@@ -3349,7 +3609,7 @@
          Ok(())
      }
 
-@@ -966,6 +1417,19 @@
+@@ -966,6 +1462,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
 
@@ -3369,7 +3629,7 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1617,7 @@
+@@ -1153,6 +1662,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -3377,7 +3637,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
 
-@@ -1194,14 +1659,57 @@
+@@ -1194,14 +1704,57 @@
 
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -3439,6 +3699,201 @@
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
 
      #[test]
+@@ -1254,3 +1807,194 @@
+         Ok(())
+     }
+ }
++
++impl StoreOpaque {
++    pub(crate) fn ferroscript_instance_retention_statistics(&self) -> crate::ferroscript::InstanceRetentionStatistics {
++        use alloc::collections::BTreeSet;
++        let mut result=crate::ferroscript::InstanceRetentionStatistics::default();
++        result.host_globals=self.host_globals.len();
++        result.host_global_bytes=result.host_globals*core::mem::size_of::<crate::trampoline::VMHostGlobalContext>();
++        let mut images=BTreeSet::new();
++        for (_,instance) in &self.instances {
++            let crate::store::StoreInstanceKind::Real{module_id}=instance.kind else {continue};
++            result.instances+=1;
++            result.instance_allocation_bytes+=instance.handle.get().ferroscript_allocation_bytes();
++            if let Some(module)=self.modules.module_by_id(module_id) {
++                let image=module.image_range();
++                if images.insert(image.start as usize) {
++                    result.native_image_bytes+=image.end as usize-image.start as usize;
++                    if let Some(code)=self.modules.store_code(module.engine_code()) {result.native_text_bytes+=code.text().len();}
++                }
++            }
++        }
++        result.cache_groups=self.gc_data.cache_globals.len();
++        for entries in self.gc_data.cache_globals.values() {
++            result.cache_entries+=entries.len();
++            result.cache_entry_capacity_bytes+=entries.capacity()*core::mem::size_of::<(wasmtime_environ::DefinedGlobalIndex,Option<i32>)>();
++        }
++        result
++    }
++
++    pub(crate) fn ferroscript_register_gc_cache_globals(&mut self, instance: crate::Instance,
++        globals: &[(u32, Option<i32>)]) -> Result<()> {
++        use wasmtime_environ::{DefinedGlobalIndex, GlobalIndex};
++        instance.id.assert_belongs_to(self.id());
++        let id=instance.id.instance();
++        let mut entries=Vec::with_capacity(globals.len());
++        for &(index, reset) in globals {
++            let index=self.instance(id).env_module().defined_global_index(GlobalIndex::from_u32(index))
++                .ok_or_else(||crate::format_err!("cache must be a defined global"))?;
++            let global=crate::Global::new_instance(self,id,index);
++            let ty=global._ty(self);
++            ensure!(ty.mutability().is_var(),"cache global must be mutable");
++            match reset {
++                None=>ensure!(matches!(ty.content(),crate::ValType::Ref(r) if r.is_nullable() && r.heap_type().top()==crate::HeapTopType::Any),"cache must be a nullable GC reference"),
++                Some(_)=>ensure!(matches!(ty.content(),crate::ValType::I32),"cache validity must be i32"),
++            }
++            entries.push((DefinedGlobalIndex::from_u32(index.as_u32()),reset));
++        }
++        if !entries.is_empty() {
++            let group=self.gc_data.cache_globals.entry(id).or_default();group.extend(entries);
++            group.sort_unstable_by_key(|(index,_)|index.as_u32());group.dedup_by_key(|(index,_)|index.as_u32());
++        }
++        Ok(())
++    }
++    pub(crate) fn ferroscript_register_struct_gc_caches(&mut self,instance:crate::Instance,ty:&crate::StructType)->Result<usize> {
++        use wasmtime_environ::DefinedGlobalIndex;
++        instance.id.assert_belongs_to(self.id());let id=instance.id.instance();let mut globals=Vec::new();
++        for index in 0..self.instance(id).env_module().num_defined_globals() {
++            let index=DefinedGlobalIndex::from_u32(index as u32);
++            let global=crate::Global::new_instance(self,id,index);let global_ty=global._ty(self);
++            if global_ty.mutability().is_var() && matches!(global_ty.content(),crate::ValType::Ref(r)if r.is_nullable() && matches!(r.heap_type(),crate::HeapType::ConcreteStruct(s)if crate::StructType::eq(s,ty))) {
++                globals.push((self.instance(id).env_module().global_index(index).as_u32(),None));
++            }
++        }
++        let count=globals.len();self.ferroscript_register_gc_cache_globals(instance,&globals)?;Ok(count)
++    }
++
++    pub(crate) fn ferroscript_register_gc_cache_arrays(&mut self,instance:crate::Instance,names:&[(&str,Option<&str>)])->Result<()> {
++        use wasmtime_environ::EntityIndex;
++        instance.id.assert_belongs_to(self.id());let id=instance.id.instance();
++        let mut entries=Vec::new();
++        for &(name,epoch_name) in names {
++            let env=self.instance(id).env_module();
++            let index=env.strings.get_atom(name).and_then(|name|env.exports.get(&name)).and_then(|entity|match entity {EntityIndex::Global(index)=>Some(*index),_=>None})
++                .and_then(|index|env.defined_global_index(index)).ok_or_else(||crate::format_err!("cache array must be an owned exported global"))?;
++            let ty=crate::Global::new_instance(self,id,index)._ty(self);
++            let crate::ValType::Ref(reference)=ty.content()else{crate::bail!("cache array global must be reference")};
++            let crate::HeapType::ConcreteArray(array)=reference.heap_type()else{crate::bail!("cache array global must have concrete array type")};
++            ensure!(array.mutability().is_var(),"cache array must be mutable");
++            ensure!(matches!(array.element_type(),crate::StorageType::ValType(crate::ValType::Ref(r))if r.is_nullable()&&r.heap_type().top()==crate::HeapTopType::Any),"cache array must contain nullable GC references");
++            let layout=self.engine().signatures().layout(array.type_index()).ok_or_else(||crate::format_err!("cache array layout"))?.unwrap_array().clone();
++            let epoch=if let Some(name)=epoch_name {
++                let env=self.instance(id).env_module();
++                let index=env.strings.get_atom(name).and_then(|name|env.exports.get(&name)).and_then(|entity|match entity{EntityIndex::Global(index)=>Some(*index),_=>None}).and_then(|index|env.defined_global_index(index)).ok_or_else(||crate::format_err!("cache epoch must be an owned exported global"))?;
++                let ty=crate::Global::new_instance(self,id,index)._ty(self);
++                ensure!(ty.mutability().is_var()&&matches!(ty.content(),crate::ValType::I32),"cache epoch must be mutable i32");Some(index)
++            }else{None};
++            entries.push((index,layout,epoch));
++        }
++        if !entries.is_empty(){let group=self.gc_data.cache_arrays.entry(id).or_default();for entry in entries {if !group.iter().any(|(index,_,_)|*index==entry.0){group.push(entry);}}}
++        Ok(())
++    }
++
++    pub(crate) fn ferroscript_unregister_gc_cache_globals(&mut self, id: InstanceId) {
++        self.gc_data.cache_globals.remove(&id);
++        self.gc_data.cache_arrays.remove(&id);
++    }
++
++    pub(crate) fn ferroscript_retaining_paths(&mut self, target: u32,
++        names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
++        use alloc::{collections::{BTreeMap, VecDeque}, format, string::String};
++        use wasmtime_environ::{DefinedGlobalIndex, EntityIndex, GcLayout};
++        self.trim_gc_liveness_flags(true);
++        // Snapshot exactly the collector's root sources without rooting anything
++        // new, executing guest code, allocating in its heap or moving objects.
++        let mut roots = Vec::<(u32, String)>::new();
++        let mut take = |list: &mut GcRootsList, label: &str| -> Result<()> {
++            for (i, root) in unsafe { list.iter() }.enumerate() {
++                roots.push((root.get()?.as_raw_u32(), format!("{label}[{i}]")));
++            }
++            list.clear(); Ok(())
++        };
++        let mut list = GcRootsList::default();
++        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack")?;
++        #[cfg(feature = "stack-switching")]
++        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
++        self.trace_user_roots(&mut list); take(&mut list,"host root")?;
++        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
++        for id in self.instances.keys() {
++            let env = self.instance(id).env_module();
++            let labels: Vec<_> = (0..env.num_defined_globals()).map(|i| {
++                let index = env.global_index(DefinedGlobalIndex::from_u32(i as u32));
++                let name = names.iter().find(|(module,_)|core::ptr::eq(module.env_module().as_ref(),env.as_ref()))
++                    .and_then(|(_,names)|names.get(index.as_u32() as usize)).cloned()
++                    .or_else(||env.exports.iter().find_map(|(name,entity)|
++                        matches!(entity,EntityIndex::Global(g) if *g==index).then(||format!("{}", &env.strings[*name]))))
++                    .unwrap_or_else(||format!("global[{}]",index.as_u32()));
++                format!("instance {id:?}.{name}")
++            }).collect();
++            for (i,label) in labels.iter().enumerate() {
++                crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);
++                take(&mut list,label)?;
++            }
++        }
++        // Host-created globals are not in an instance's defined-global range.
++        for id in self.host_globals.keys() {
++            let global=crate::Global::new_host(self,id);global.trace_root(self,&mut list);
++            take(&mut list,&format!("host global {global:?}"))?;
++        }
++        self.for_each_table(|store,table| {
++            roots.extend(table.ferroscript_gc_root_slots(store));
++        });
++        self.trace_instance_roots(&mut list);
++        for (i,root) in unsafe {list.iter()}.enumerate() {
++            roots.push((root.get()?.as_raw_u32(),format!("passive element segment root[{i}]")));
++        }
++        let Some(gc)=self.gc_store.as_ref() else {return Ok(Vec::new())};
++        let heap=gc.gc_heap.heap_slice();
++        let mut types=BTreeMap::new();
++        ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
++        let mut parents=BTreeMap::<u32,(u32,String)>::new();let mut queue=VecDeque::new();
++        for (raw,label) in roots {
++            if types.contains_key(&raw) && !parents.contains_key(&raw) {
++                parents.insert(raw,(0,label));queue.push_back(raw);
++            }
++        }
++        let mut paths=Vec::new();
++        while let Some(at)=queue.pop_front() {
++            let ty=types[&at];
++            if ty.is_some_and(|ty|ty.bits()==target) {
++                let mut path=Vec::new();let mut node=at;
++                while node!=0 {let (parent,label)=&parents[&node];path.push(label.clone());node=*parent;}
++                path.reverse();paths.push(format!("{} -> type {target} @ {at:#x}",path.join(" -> ")));
++            }
++            let word=|offset:u32|->Result<u32>{
++                let i=at as usize+offset as usize;
++                Ok(u32::from_le_bytes(heap.get(i..i+4).ok_or_else(||crate::format_err!("diagnostic edge outside heap"))?.try_into().unwrap()))
++            };
++            let mut edges=Vec::new();
++            if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
++                match layout {
++                    GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
++                        if field.is_gc_ref {edges.push((word(field.offset)?,format!("type {}.field[{i}]",ty.unwrap().bits())));}
++                    },
++                    GcLayout::Array(layout)=>{
++                        if layout.ferroscript_wrapper {edges.push((word(16)?,"private array wrapper".into()));}
++                        if layout.elems_are_gc_refs {
++                            let raw=VMGcRef::from_raw_u32(at).unwrap();
++                            let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
++                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,format!("type {}.element[{i}]",ty.unwrap().bits())));}
++                        }
++                    }
++                }
++            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
++                edges.push((word(16)?,"private JS box payload".into()));
++            }
++            for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
++                parents.insert(raw,(at,label));queue.push_back(raw);
++            }}
++        }
++        Ok(paths)
++    }
++}
 --- /dev/null
 +++ b/src/runtime/store/gc.rs.orig
 @@ -0,0 +1,1256 @@
@@ -4700,7 +5155,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/store/release.rs
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,326 @@
 +//! Ferroscript: releasing instances before their store is dropped, and the
 +//! GC heap census an embedder uses to decide which instances nothing refers
 +//! to any more.
@@ -4863,6 +5318,7 @@
 +        for instance in instances {
 +            instance.id.assert_belongs_to(self.id());
 +            let id = instance.id.instance();
++            ensure!(!candidates.iter().any(|c:&Candidate|c.id==id),"duplicate release instance");
 +            let StoreInstanceKind::Real { module_id: module } = self.instances[id].kind else {
 +                candidates.push(Candidate { id, module: None, vmctx: 0..0, text: 0..0, keep: true });
 +                continue;
@@ -4894,16 +5350,8 @@
 +                keep: owns_more,
 +            });
 +        }
-+        // Another instance of the same module keeps its code.
-+        for (id, instance) in self.instances.iter() {
-+            if let StoreInstanceKind::Real { module_id } = instance.kind {
-+                for candidate in candidates.iter_mut() {
-+                    if candidate.module == Some(module_id) && candidate.id != id {
-+                        candidate.keep = true;
-+                    }
-+                }
-+            }
-+        }
++        // Instance roots and module/code ownership are separate: an unused
++        // copy may retire while another instance of its module remains alive.
 +        // A frame of the module's code on the stack.
 +        Backtrace::trace(self, |frame| {
 +            let pc = frame.pc();
@@ -5002,6 +5450,7 @@
 +        let ondemand = OnDemandInstanceAllocator::default();
 +        let ondemand: &dyn InstanceAllocator = &ondemand;
 +        let empty = engine.empty_module_runtime_info();
++        let mut retired_modules=Vec::new();
 +        for candidate in candidates.iter().filter(|c| !c.keep) {
 +            // Objects of the module's GC types can outlive it: keep the types
 +            // registered, with their tracing information.
@@ -5015,6 +5464,7 @@
 +            let placeholder = unsafe {
 +                crate::vm::assert_ready(self.allocate_placeholder(ondemand, candidate.id, empty))?
 +            };
++            self.ferroscript_unregister_gc_cache_globals(candidate.id);
 +            let mut released = core::mem::replace(&mut self.instances[candidate.id], placeholder);
 +            unsafe { allocator.deallocate_module(&mut released.handle) };
 +            drop(released);
@@ -5022,8 +5472,12 @@
 +            self.released_instances
 +                .push(candidate.id)
 +                .expect("capacity was reserved above");
-+            self.modules.unregister_module(module_id);
++            if !retired_modules.contains(&module_id){retired_modules.push(module_id);}
 +            drop(module);
++        }
++        for module in retired_modules {
++            let still_instantiated=self.instances.iter().any(|(_,instance)|matches!(instance.kind,StoreInstanceKind::Real{module_id}if module_id==module));
++            if !still_instantiated {self.modules.unregister_module(module);}
 +        }
 +        Ok(candidates.iter().map(|c| !c.keep).collect())
 +    }
@@ -5048,7 +5502,30 @@
 
      signal_handler: Option<SignalHandler>,
      modules: ModuleRegistry,
-@@ -693,6 +697,11 @@
+@@ -551,6 +555,22 @@
+     frame_data_cache: FrameDataCache,
+ }
+
++struct FerroscriptSharedStore {
++    can_block: bool,
++    signal: core::sync::atomic::AtomicPtr<crate::runtime::vm::VMGlobalDefinition>,
++}
++
++// No feature field in the hot Store/GC layout. One record per live configured
++// Store, initialized only on shared use and removed before that Store's globals
++// are freed. No GC roots or pointers into a different Store are kept here.
++static FERROSCRIPT_SHARED_STORES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<StoreId,FerroscriptSharedStore>>> = std::sync::OnceLock::new();
++fn ferroscript_shared_stores()->&'static std::sync::Mutex<std::collections::HashMap<StoreId,FerroscriptSharedStore>> {
++    FERROSCRIPT_SHARED_STORES.get_or_init(||std::sync::Mutex::new(std::collections::HashMap::new()))
++}
++impl Default for FerroscriptSharedStore {
++    fn default()->Self{Self{can_block:true,signal:core::sync::atomic::AtomicPtr::new(core::ptr::null_mut())}}
++}
++
+ /// Self-pointer to `StoreInner<T>` from within a `StoreOpaque` which is chiefly
+ /// used to copy into instances during instantiation.
+ ///
+@@ -693,6 +713,11 @@
      /// Regardless of the configured instance allocator for the engine, dummy
      /// instances always use the on-demand allocator to deallocate the instance.
      Dummy,
@@ -5060,7 +5537,7 @@
  }
 
  impl<T> Store<T> {
-@@ -731,6 +740,7 @@
+@@ -731,6 +756,7 @@
              #[cfg(feature = "stack-switching")]
              continuations: Vec::new(),
              instances: TryPrimaryMap::new(),
@@ -5068,7 +5545,75 @@
              signal_handler: None,
              gc_store: None,
              #[cfg(feature = "gc")]
-@@ -1622,7 +1632,7 @@
+@@ -1285,6 +1311,17 @@
+ }
+
+ impl<'a, T> StoreContextMut<'a, T> {
++    /// Engine-owned shared-wait agent policy; no memory or callbacks are allocated.
++    #[doc(hidden)]
++    pub fn ferroscript_set_can_block(&mut self, value: bool) {
++        self.0.inner.ferroscript_set_can_block(value);
++    }
++    /// Charge native blocking time and honor the same epoch callback as Wasm.
++    #[doc(hidden)]
++    pub fn ferroscript_poll_wait_budget(&mut self, fuel: u64) -> Result<()> {
++        crate::runtime::vm::libcalls::ferroscript_poll_wait_budget(self.0, fuel)
++    }
++
+     /// Access the underlying data owned by this `Store`.
+     ///
+     /// Same as [`Store::data`].
+@@ -1522,6 +1559,49 @@
+         self.store_data.id()
+     }
+
++    pub(crate) fn ferroscript_resource_count_snapshot(&self)->[usize;3] {
++        [self.memory_count,self.table_count,self.instances.len()-self.released_instances.len()]
++    }
++    pub(crate) fn ferroscript_rollback_unallocated_counts(&mut self,snapshot:[usize;3]) {
++        // Failed initialization may leave a Store-owned instance. Keep those
++        // counts; refund only attempts that never installed an instance. The
++        // synchronous author path runs no start/import callback before here.
++        // Keep the cumulative instance-attempt count: failed registration can
++        // retain compiled-module metadata even without an allocated instance.
++        if self.instances.len()-self.released_instances.len()==snapshot[2] {
++            self.memory_count=snapshot[0];self.table_count=snapshot[1];
++        }
++    }
++
++    pub(crate) fn ferroscript_reserve_host_memory(&mut self)->Result<()> {
++        ensure!(self.memory_count<self.memory_limit,"resource limit exceeded: memory count");
++        self.memory_count+=1;Ok(())
++    }
++    pub(crate) fn ferroscript_rollback_host_memory(&mut self){self.memory_count-=1;}
++    pub(crate) fn ferroscript_can_block(&self)->bool {
++        let Some(states)=FERROSCRIPT_SHARED_STORES.get() else{return true};
++        states.lock().unwrap_or_else(|e|e.into_inner()).get(&self.id()).is_none_or(|s|s.can_block)
++    }
++    fn ferroscript_set_can_block(&mut self,value:bool) {
++        if value {
++            if let Some(states)=FERROSCRIPT_SHARED_STORES.get() {
++                if let Some(state)=states.lock().unwrap_or_else(|e|e.into_inner()).get_mut(&self.id()) {state.can_block=true;}
++            }
++        }else{ferroscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().can_block=false;}
++    }
++    pub(crate) fn ferroscript_set_shared_signal(&mut self,signal:*mut crate::runtime::vm::VMGlobalDefinition) {
++        ferroscript_shared_stores().lock().unwrap_or_else(|e|e.into_inner()).entry(self.id()).or_default().signal.store(signal,core::sync::atomic::Ordering::Relaxed);
++    }
++    pub(crate) fn ferroscript_shared_memory_grew(&self) {
++        let Some(states)=FERROSCRIPT_SHARED_STORES.get() else{return};
++        let signal=states.lock().unwrap_or_else(|e|e.into_inner()).get(&self.id()).map_or(core::ptr::null_mut(),|s|s.signal.load(core::sync::atomic::Ordering::Relaxed));
++        if !signal.is_null() {
++            // The lock is released before accessing the currently borrowed
++            // Store. No other thread can destroy that Store during this call.
++            unsafe {let flags=(*signal).as_i32_mut();if *flags&1!=0 {*flags|=2;}}
++        }
++    }
++
+     pub fn bump_resource_counts(&mut self, module: &Module) -> Result<()> {
+         fn bump(slot: &mut usize, max: usize, amt: usize, desc: &str) -> Result<()> {
+             let new = slot.saturating_add(amt);
+@@ -1622,7 +1702,7 @@
      pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
          instance.store_id().assert_belongs_to(self.id());
          match self.instances[instance.instance()].kind {
@@ -5077,7 +5622,7 @@
              StoreInstanceKind::Real { module_id } => {
                  let module = self
                      .modules()
-@@ -1730,7 +1740,7 @@
+@@ -1730,7 +1810,7 @@
              .instances
              .iter()
              .filter_map(|(id, inst)| {
@@ -5086,7 +5631,7 @@
                      None
                  } else {
                      Some(id)
-@@ -2196,7 +2206,10 @@
+@@ -2196,7 +2276,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
 
@@ -5098,7 +5643,7 @@
 
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
-@@ -2216,31 +2229,47 @@
+@@ -2216,33 +2299,49 @@
                  .await?
          };
 
@@ -5136,8 +5681,8 @@
 +                    kind: StoreInstanceKind::Dummy,
 +                }
              }
-+        };
-+
+         };
+
 +        let actual = match reuse {
 +            Some(reused) => {
 +                self.released_instances.pop();
@@ -5156,15 +5701,15 @@
 +                .instances
 +                .push(instance)
 +                .expect("capacity was reserved above"),
-         };
-
-         // double-check we didn't accidentally allocate two instances and our
-@@ -2248,6 +2277,33 @@
-         assert_eq!(id, actual);
-
-         Ok(id)
-+    }
++        };
 +
+         // double-check we didn't accidentally allocate two instances and our
+         // prediction of what the id would be is indeed the id it should be.
+         assert_eq!(id, actual);
+@@ -2250,6 +2349,33 @@
+         Ok(id)
+     }
+
 +    /// Ferroscript: an instance of the empty module for slot `id`, which
 +    /// `release_instances` puts in place of a released instance.
 +    #[cfg(feature = "gc")]
@@ -5190,10 +5735,25 @@
 +            handle,
 +            kind: StoreInstanceKind::Released,
 +        })
-     }
-
++    }
++
      #[cfg(target_has_atomic = "64")]
-@@ -2478,7 +2534,7 @@
+     pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
+         // Set a new deadline based on the "epoch deadline delta".
+@@ -2456,6 +2582,12 @@
+
+ impl Drop for StoreOpaque {
+     fn drop(&mut self) {
++        if let Some(states)=FERROSCRIPT_SHARED_STORES.get() {
++            let mut states=states.lock().unwrap_or_else(|e|e.into_inner());
++            states.remove(&self.id());
++            if states.is_empty(){states.shrink_to_fit();}
++            else if states.capacity()>64 && states.len()<states.capacity()/8 {let len=states.len();states.shrink_to(len.max(16));}
++        }
+         // NB it's important that this destructor does not access `self.data`.
+         // That is deallocated by `Drop for Store<T>` above.
+
+@@ -2478,7 +2610,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
                  let allocator = match instance.kind {
@@ -5351,11 +5911,10 @@
 
          // Wrap rec_groups in an Undo guard so that if any of the
          // following fallible operations fail before we construct the
-@@ -160,15 +163,6 @@
-                 }
+@@ -161,27 +164,40 @@
              }
          });
--
+
 -        // Build up the map of vm indices to module indices for when types have
 -        // trace info associated with them.
 -        let mut types_with_trace_info = TryHashMap::new();
@@ -5364,10 +5923,51 @@
 -                types_with_trace_info.insert(types[module_ty], module_ty)?;
 -            }
 -        }
-
+-
          // Then build our map from each function type's engine index to the
          // module-index of its trampoline. Trampoline functions are queried by
-@@ -202,8 +196,7 @@
+         // module-index in a compiled module, and doing this engine-to-module
+         // resolution now means we don't need to do it on the function call hot
+         // path.
+         let mut trampolines = TrySecondaryMap::with_capacity(types.len())?;
+-        for (module_ty, module_trampoline_ty) in module_types.trampoline_types() {
+-            let shared_ty = types[module_ty];
+-            let trampoline_shared_ty = registry.trampoline_type(shared_ty);
+-            trampolines
+-                .insert(trampoline_shared_ty, Some(module_trampoline_ty).into())
+-                .expect("reserved space");
++        trampolines.resize(types.len())?;
++        {
++            // One immutable registry snapshot for the whole module, rather
++            // than taking a read lock and growing a sparse map per signature.
++            // Live rec_groups above keep every referenced type registered.
++            let inner = registry.0.read();
++            for (module_ty, module_trampoline_ty) in module_types.trampoline_types() {
++                let shared_ty = types[module_ty];
++                inner.debug_assert_registered(shared_ty);
++                let trampoline_shared_ty = inner.type_to_trampoline.get(shared_ty)
++                    .and_then(|x| x.expand()).unwrap_or(shared_ty);
++                // The builder also registers each trampoline as its own
++                // trampoline. Skip duplicates only when its Engine ID agrees:
++                // equal ABIs in different recursion groups or shared domains
++                // may have distinct IDs and still need the general mapping.
++                if module_ty != module_trampoline_ty && trampoline_shared_ty == types[module_trampoline_ty] {
++                    debug_assert_eq!(module_types.trampoline_type(module_trampoline_ty), module_trampoline_ty);
++                    continue;
++                }
++                let value = Some(module_trampoline_ty).into();
++                if let Some(slot) = trampolines.get_mut(trampoline_shared_ty) {
++                    *slot = value;
++                } else {
++                    // An Engine can already contain unrelated modules. Their
++                    // IDs may put this module's types beyond its own length.
++                    trampolines.insert(trampoline_shared_ty, value)?;
++                }
++            }
+         }
+
+         // Finally, to ensure that no matter which API from which layer
+@@ -202,8 +218,7 @@
              rec_groups,
              types,
              trampolines,
@@ -5377,7 +5977,7 @@
          })
      }
  }
-@@ -244,8 +237,8 @@
+@@ -244,8 +259,8 @@
      /// Returns the `TraceInfo`, if any, for the `index` provided.
      #[inline]
      #[cfg(feature = "gc")]
@@ -5388,7 +5988,7 @@
      }
 
      /// If `index` has `TraceInfo` associated with it then the corresponding
-@@ -254,8 +247,37 @@
+@@ -254,8 +269,37 @@
      pub fn shared_type_with_trace_info(
          &self,
          index: VMSharedTypeIndex,
@@ -5428,7 +6028,7 @@
      }
  }
 
-@@ -395,6 +417,11 @@
+@@ -395,6 +439,11 @@
  }
 
  impl RegisteredType {
@@ -5440,7 +6040,7 @@
      /// Constructs a new `RegisteredType`, registering the given type with the
      /// engine's `TypeRegistry`.
      pub fn new(engine: &Engine, ty: WasmSubType) -> Result<RegisteredType, OutOfMemory> {
-@@ -547,6 +574,7 @@
+@@ -547,6 +596,7 @@
  struct RecGroupEntryInner {
      /// The Wasm rec group, canonicalized for hash consing.
      hash_consing_key: WasmRecGroup,
@@ -5448,7 +6048,7 @@
 
      /// The shared type indices for each type in this rec group.
      shared_type_indices: Box<[VMSharedTypeIndex]>,
-@@ -589,6 +617,15 @@
+@@ -589,6 +639,15 @@
      }
  }
 
@@ -5464,7 +6064,7 @@
  impl RecGroupEntry {
      /// Allocate a new, default `RecGroupEntryInner`.
      ///
-@@ -596,6 +633,7 @@
+@@ -596,6 +655,7 @@
      fn new_inner() -> Result<Arc<RecGroupEntryInner>, OutOfMemory> {
          try_new(RecGroupEntryInner {
              hash_consing_key: Default::default(),
@@ -5472,7 +6072,7 @@
              shared_type_indices: Default::default(),
              registrations: AtomicUsize::new(0),
              unregistered: AtomicBool::new(false),
-@@ -608,11 +646,13 @@
+@@ -608,11 +668,13 @@
          mut inner: Arc<RecGroupEntryInner>,
          key: WasmRecGroup,
          shared_types: Box<[VMSharedTypeIndex]>,
@@ -5486,7 +6086,7 @@
              shared_type_indices,
              registrations: _,
              unregistered: _,
-@@ -623,6 +663,7 @@
+@@ -623,6 +685,7 @@
 
          debug_assert!(hash_consing_key.types.is_empty());
          *hash_consing_key = key;
@@ -5494,7 +6094,7 @@
 
          RecGroupEntry(inner)
      }
-@@ -653,7 +694,13 @@
+@@ -653,7 +716,13 @@
      // registered. Before registering new rec groups, we first check this map to
      // see if we've already registered an identical rec group that we should
      // reuse instead.
@@ -5509,7 +6109,7 @@
 
      // A map from `VMSharedTypeIndex::bits()` to the type index's associated
      // Wasm type.
-@@ -710,6 +757,14 @@
+@@ -710,6 +779,14 @@
  }
 
  impl TypeRegistryInner {
@@ -5524,7 +6124,7 @@
      #[inline]
      #[track_caller]
      fn debug_assert_registered(&self, index: VMSharedTypeIndex) {
-@@ -745,15 +800,18 @@
+@@ -745,15 +822,18 @@
          &mut self,
          gc_runtime: Option<&dyn GcRuntime>,
          types: &ModuleTypes,
@@ -5544,7 +6144,7 @@
 
          // The engine's type registry entries for these module types.
          let mut entries = TryVec::new();
-@@ -761,14 +819,12 @@
+@@ -761,14 +841,12 @@
          // The map from a module type index to an engine type index for these
          // module types.
          let mut map = TryPrimaryMap::<ModuleInternedTypeIndex, VMSharedTypeIndex>::new();
@@ -5560,7 +6160,7 @@
          ) {
              for entry in entries {
                  if entry.decref("register_module_types cleanup") {
-@@ -780,27 +836,35 @@
+@@ -780,27 +858,35 @@
 
          log::trace!("End registering module types");
 
@@ -5599,7 +6199,7 @@
              )?;
 
              // Update the module-to-engine map with this rec group's
-@@ -810,14 +874,6 @@
+@@ -810,14 +896,6 @@
              {
                  let module_ty2 = map.push(*engine_ty).expect("reserved capacity");
                  assert_eq!(module_ty, module_ty2);
@@ -5614,7 +6214,7 @@
              }
 
              entries.push(entry).expect("reserved capacity");
-@@ -847,57 +903,88 @@
+@@ -847,57 +925,88 @@
      ///   group. This is used to determine which type references inside this rec
      ///   group are inter- vs intra-group.
      ///
@@ -5728,7 +6328,7 @@
              log::trace!("hash-consing map hit: reusing {entry:?}");
              assert_eq!(entry.0.unregistered.load(Acquire), false);
              self.debug_assert_all_registered(entry);
-@@ -905,7 +992,19 @@
+@@ -905,7 +1014,19 @@
              Ok(entry.clone())
          } else {
              log::trace!("hash-consing map miss: making new registration");
@@ -5749,7 +6349,7 @@
          }
      }
 
-@@ -913,13 +1012,14 @@
+@@ -913,13 +1034,14 @@
      fn register_new_rec_group(
          &mut self,
          gc_runtime: Option<&(dyn GcRuntime + 'static)>,
@@ -5765,7 +6365,7 @@
 
          // XXX: Do not write new entries to `self` or its arenas in this block
          // of code, as we will not rollback those changes on OOM.
-@@ -927,7 +1027,7 @@
+@@ -927,7 +1049,7 @@
              // First, pre-allocate capacity in our arenas for this rec group, as
              // much as possible.
              let num_types = non_canon_types.len();
@@ -5774,7 +6374,7 @@
              let mut shared_type_indices = TryVec::new();
              shared_type_indices.reserve_exact(num_types)?;
              let entry_inner = RecGroupEntry::new_inner()?;
-@@ -937,7 +1037,7 @@
+@@ -937,7 +1059,7 @@
                  self.assign_shared_type_indices(&non_canon_types, shared_type_indices);
 
              // Initialize the rec group entry, now that we have all its parts.
@@ -5783,7 +6383,7 @@
          };
 
          // XXX: From the creation of the `Undo` and afterwards, we can write to
-@@ -970,7 +1070,7 @@
+@@ -970,7 +1092,7 @@
          registry.insert_entry_trampolines(gc_runtime, &entry)?;
          registry.insert_entry_gc_layouts(gc_runtime, &entry)?;
 
@@ -5792,7 +6392,7 @@
          debug_assert!(is_new_entry);
 
          // We successfully registered the rec group! Commit our changes,
-@@ -1001,7 +1101,7 @@
+@@ -1001,7 +1123,7 @@
 
          // Perform the removals in the opposite order as the insertions in
          // `register_new_rec_group`.
@@ -5801,7 +6401,7 @@
          self.remove_entry_gc_layouts(&entry);
          self.remove_entry_trampolines(&entry);
          self.remove_entry_supertypes(&entry);
-@@ -1219,7 +1319,7 @@
+@@ -1219,7 +1341,7 @@
              let sub_ty = self.types[id].as_ref().unwrap();
              assert!(!sub_ty.composite_type.shared);
 
@@ -5810,16 +6410,16 @@
                  wasmtime_environ::WasmCompositeInnerType::Func(_) => continue,
                  wasmtime_environ::WasmCompositeInnerType::Array(a) => {
                      gc_runtime.layouts().array_layout(a).into()
-@@ -1232,6 +1332,8 @@
-                 }
+@@ -1233,6 +1355,8 @@
                  wasmtime_environ::WasmCompositeInnerType::Cont(_) => continue, // FIXME: #10248 stack switching support.
              };
-+
-+            if entry.0.author_gc {gc_layout=gc_layout.ferroscript_author_wrapper()?;}
 
++            if entry.0.author_gc {gc_layout=gc_layout.ferroscript_author_wrapper()?;}
++
              debug_assert!(self.type_to_gc_layout.capacity() <= self.types.capacity());
              if self.type_to_gc_layout.capacity() < self.types.capacity() {
-@@ -1325,13 +1427,14 @@
+                 log::trace!("type_to_gc_layout.resize({})", self.types.capacity());
+@@ -1325,13 +1449,14 @@
 
      /// Pre-allocate capacity for a rec group of size `num_types` in our various
      /// arenas.
@@ -5835,7 +6435,7 @@
              types,
              type_to_rec_group,
              drop_stack,
-@@ -1349,7 +1452,7 @@
+@@ -1349,7 +1474,7 @@
          // This map contains rec groups, not types, so only reserve space for
          // one additional entry.
          log::trace!("    hash_consing_map.reserve(1)");
@@ -5844,7 +6444,7 @@
 
          log::trace!("    types.reserve({num_types})");
          types.reserve(num_types)?;
-@@ -1465,7 +1568,9 @@
+@@ -1465,7 +1590,9 @@
          let range = ModuleInternedTypeIndex::from_bits(u32::MAX - 1)
              ..ModuleInternedTypeIndex::from_bits(u32::MAX);
 
@@ -5855,7 +6455,7 @@
      }
 
      /// Unregister all of a type collection's rec groups.
-@@ -1658,6 +1763,7 @@
+@@ -1658,6 +1785,7 @@
      fn drop(&mut self) {
          let TypeRegistryInner {
              hash_consing_map,
@@ -5863,7 +6463,7 @@
              types,
              type_to_rec_group,
              type_to_supertypes,
-@@ -1667,7 +1773,7 @@
+@@ -1667,7 +1795,7 @@
              draining_drop_stack: _,
          } = self;
          assert!(
@@ -14060,7 +14660,7 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -416,6 +417,13 @@
+@@ -416,6 +417,17 @@
          self.runtime_info.offsets()
      }
 
@@ -14071,10 +14671,14 @@
 +        start..start + self.offsets().size_of_vmctx() as usize
 +    }
 +
++    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
++        Self::alloc_layout(self.runtime_info.offsets()).size()
++    }
++
      /// Return the indexed `VMFunctionImport`.
      fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
          unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
-@@ -946,15 +954,24 @@
+@@ -946,15 +958,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
 
@@ -14102,7 +14706,7 @@
 
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -967,6 +984,13 @@
+@@ -967,6 +988,13 @@
              .unwrap(),
          ));
 
@@ -14116,7 +14720,7 @@
          let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
 
          // SAFETY: the offset calculated here should be correct with
-@@ -981,6 +1005,7 @@
+@@ -981,6 +1009,7 @@
                  wasm_call,
                  vmctx,
                  type_index,
@@ -14124,7 +14728,7 @@
              });
          }
 
-@@ -1887,3 +1912,18 @@
+@@ -1887,3 +1916,18 @@
          &mut self.elements
      }
  }
@@ -14145,7 +14749,22 @@
 +}
 --- a/src/runtime/vm/libcalls.rs
 +++ b/src/runtime/vm/libcalls.rs
-@@ -394,6 +394,80 @@
+@@ -257,12 +257,13 @@
+         let instance = store.instance_mut(instance);
+         let module = instance.env_module();
+         let page_size_log2 = module.memories[module.memory_index(memory_index)].page_size_log2;
++        let shared=module.memories[module.memory_index(memory_index)].shared;
+
+         let result = instance
+             .memory_grow(limiter, memory_index, delta)
+             .await?
+             .map(|size_in_bytes| AllocationSize(size_in_bytes >> page_size_log2));
+-
++        if shared && result.is_some(){store.ferroscript_shared_memory_grew();}
+         Ok(result)
+     })?
+ }
+@@ -394,6 +395,80 @@
      }
  }
 
@@ -14226,7 +14845,7 @@
  // Implementation of `ref.func`.
  fn ref_func(store: &mut dyn VMStore, instance: InstanceId, func_index: u32) -> NonNull<u8> {
      let (instance, registry) = store.instance_and_module_registry_mut(instance);
-@@ -524,7 +598,11 @@
+@@ -524,7 +599,11 @@
      // Fast path: when the GC store already exists, try to allocate directly to
      // skip the async/fiber machinery.
      let opaque = store.store_opaque_mut();
@@ -14239,7 +14858,7 @@
          if let Ok(gc_ref) = gc_store.alloc_raw(header, layout)? {
              let raw = gc_store.expose_gc_ref_to_wasm(gc_ref)?;
              return Ok(raw);
-@@ -533,6 +611,9 @@
+@@ -533,6 +612,9 @@
 
      let (mut limiter, store) = store.resource_limiter_and_store_opaque();
      block_on!(store, async |store, asyncness| {
@@ -14249,9 +14868,107 @@
          let gc_ref = store
              .retry_after_gc_async(limiter.as_mut(), (), asyncness, |store, ()| {
                  store
+@@ -704,9 +786,20 @@
+     addr_index: u64,
+     expected: u32,
+     timeout: u64,
+-) -> Result<u32, Trap> {
++) -> Result<u32> {
+     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
+     let memory = DefinedMemoryIndex::from_u32(memory_index);
++    let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
++    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
++        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
++        let mut last = std::time::Instant::now();
++        return shared.ferroscript_wait(addr_index, expected as u64, false, timeout, &mut || {
++            let now = std::time::Instant::now();
++            let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
++            last = now;
++            ferroscript_poll_wait_budget(store, cost)
++        });
++    }
+     Ok(store
+         .instance_mut(instance)
+         .get_defined_memory_mut(memory)
+@@ -722,9 +815,20 @@
+     addr_index: u64,
+     expected: u64,
+     timeout: u64,
+-) -> Result<u32, Trap> {
++) -> Result<u32> {
+     let timeout = (timeout as i64 >= 0).then(|| Duration::from_nanos(timeout));
+     let memory = DefinedMemoryIndex::from_u32(memory_index);
++    let shared = store.instance_mut(instance).get_defined_memory_mut(memory).as_shared_memory().cloned();
++    if let Some(shared) = shared.filter(|m| m.ferroscript_has_wait_queue()) {
++        if !store.ferroscript_can_block() { bail!("atomic wait cannot block this agent"); }
++        let mut last = std::time::Instant::now();
++        return shared.ferroscript_wait(addr_index, expected as u64, true, timeout, &mut || {
++            let now = std::time::Instant::now();
++            let cost = now.duration_since(last).as_micros().min(u64::MAX as u128) as u64;
++            last = now;
++            ferroscript_poll_wait_budget(store, cost)
++        });
++    }
+     Ok(store
+         .instance_mut(instance)
+         .get_defined_memory_mut(memory)
+@@ -748,6 +852,11 @@
+ // Hook for when an instance observes that the epoch has changed.
+ #[cfg(target_has_atomic = "64")]
+ fn new_epoch(store: &mut dyn VMStore, _instance: InstanceId) -> Result<NextEpoch> {
++    ferroscript_new_epoch(store)
++}
++
++#[cfg(target_has_atomic = "64")]
++fn ferroscript_new_epoch(store: &mut dyn VMStore) -> Result<NextEpoch> {
+     use crate::UpdateDeadline;
+
+     #[cfg(feature = "debug")]
+@@ -1229,3 +1338,18 @@
+     let _ = store;
+     Ok(())
+ }
++
++/// Native waits must not bypass execution budgets. One unit is charged per
++/// elapsed microsecond by the caller; fuel/epoch termination stays a host trap.
++pub(crate) fn ferroscript_poll_wait_budget(store: &mut dyn VMStore, cost: u64) -> Result<()> {
++    if store.engine().tunables().consume_fuel {
++        let left = store.get_fuel()?;
++        store.set_fuel(left.saturating_sub(cost))?;
++        if left <= cost { return Err(Trap::OutOfFuel.into()); }
++    }
++    #[cfg(target_has_atomic = "64")]
++    if store.engine().tunables().epoch_interruption && store.engine().current_epoch() >= store.get_epoch_deadline() {
++        ferroscript_new_epoch(store)?;
++    }
++    Ok(())
++}
 --- a/src/runtime/vm/memory/shared_memory.rs
 +++ b/src/runtime/vm/memory/shared_memory.rs
-@@ -46,7 +46,7 @@
+@@ -6,8 +6,8 @@
+ use std::cell::RefCell;
+ use std::ops::Range;
+ use std::ptr::NonNull;
+-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+-use std::sync::{Arc, RwLock};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
++use std::sync::{Arc, RwLock, OnceLock, Mutex, Weak};
+ use std::time::{Duration, Instant};
+ use wasmtime_environ::Trap;
+
+@@ -24,7 +24,11 @@
+
+ struct SharedMemoryInner {
+     memory: RwLock<LocalMemory>,
++    growing: AtomicBool,
++    generation: AtomicU64,
++    attachments: Mutex<Vec<Weak<crate::FerroscriptSharedCharge>>>,
+     spot: ParkingSpot,
++    queue: OnceLock<Arc<dyn crate::FerroscriptSharedWait>>,
+     ty: wasmtime_environ::Memory,
+     def: LongTermVMMemoryDefinition,
+ }
+@@ -46,7 +50,7 @@
          Self::wrap(
              engine,
              ty,
@@ -14260,6 +14977,175 @@
          )
      }
 
+@@ -67,11 +71,58 @@
+         Ok(Self(try_new::<Arc<_>>(SharedMemoryInner {
+             ty: *ty,
+             spot: ParkingSpot::default(),
++            queue: OnceLock::new(),
+             def: LongTermVMMemoryDefinition(memory.vmmemory()),
+             memory: RwLock::new(memory),
++            growing: AtomicBool::new(false),
++            generation: AtomicU64::new(0),
++            attachments: Mutex::new(Vec::new()),
+         })?))
+     }
+
++    pub fn ferroscript_growth_generation(&self)->u64 {self.0.generation.load(Ordering::Acquire)}
++    pub fn ferroscript_buffer_snapshot(&self)->(usize,u64) {
++        let memory=self.0.memory.read().unwrap();
++        (memory.byte_size(),self.0.generation.load(Ordering::Acquire))
++    }
++
++    pub fn ferroscript_attach_quota(&self,quota:Arc<crate::FerroscriptResourceQuota>)->Result<Option<Arc<crate::FerroscriptSharedCharge>>> {
++        use crate::runtime::ferroscript_quota::ResourceCharge;
++        // Same lock order as grow: allocation, then attachment list/charges.
++        let memory=self.0.memory.read().unwrap();
++        if memory.ferroscript_quota.as_ref().is_some_and(|c|c.is_for(&quota)) {return Ok(None);}
++        let mut attachments=self.0.attachments.lock().unwrap();
++        attachments.retain(|w|w.strong_count()!=0);
++        for charge in attachments.iter().filter_map(Weak::upgrade) {
++            if charge.0.lock().unwrap().is_for(&quota) {return Ok(Some(charge));}
++        }
++        ensure!(attachments.len()<256,"shared store attachment quota exceeded");
++        let charge=Arc::new(crate::FerroscriptSharedCharge(Mutex::new(ResourceCharge::allocate_for(quota,0,memory.byte_size())?)));
++        attachments.push(Arc::downgrade(&charge));
++        Ok(Some(charge))
++    }
++
++    pub fn ferroscript_set_wait_queue(&self, queue: Arc<dyn crate::FerroscriptSharedWait>) -> Result<()> {
++        self.0.queue.set(queue).map_err(|_| crate::format_err!("shared wait queue already installed"))
++    }
++
++    pub fn ferroscript_wait_queue(&self)->Option<Arc<dyn crate::FerroscriptSharedWait>> {self.0.queue.get().cloned()}
++
++    pub fn ferroscript_has_wait_queue(&self) -> bool { self.0.queue.get().is_some() }
++
++    pub fn ferroscript_wait(&self, address: u64, expected: u64, wide: bool,
++        timeout: Option<Duration>, poll: &mut dyn FnMut() -> Result<()>) -> Result<u32> {
++        let width = if wide { 8 } else { 4 };
++        let ptr = validate_atomic_addr(&self.0.def.0, address, width, width)?;
++        let queue = self.0.queue.get().expect("installed shared wait queue");
++        // Validation supplies alignment and bounds. Growth never moves the base.
++        let mut load = || unsafe {
++            if wide { u64::from_le(AtomicU64::from_ptr(ptr.cast()).load(Ordering::SeqCst)) }
++            else { u32::from_le(AtomicU32::from_ptr(ptr.cast()).load(Ordering::SeqCst)) as u64 }
++        };
++        queue.wait(address, expected, wide, timeout, &mut load, poll)
++    }
++
+     /// Return the memory type for this [`SharedMemory`].
+     pub fn ty(&self) -> &wasmtime_environ::Memory {
+         &self.0.ty
+@@ -89,11 +140,57 @@
+
+     /// Same as `RuntimeLinearMemory::grow`, except with `&self`.
+     pub fn grow(&self, delta_pages: u64) -> Result<Option<(usize, usize)>, Error> {
++        vm::assert_ready(self.ferroscript_grow(delta_pages, None))
++    }
++
++    /// A callback may re-enter the Store: never hold the memory lock while
++    /// consulting its limiter. A concurrent/re-entrant grow may fail, as for
++    /// any unavailable allocation. The permit is released on every exit.
++    pub async fn ferroscript_grow(&self,delta:u64,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
++        self.ferroscript_grow_inner(delta,limiter,None).await
++    }
++    pub async fn ferroscript_grow_to(&self,target:usize,limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>)->Result<Option<(usize,usize)>> {
++        self.ferroscript_grow_inner(0,limiter,Some(target)).await
++    }
++    async fn ferroscript_grow_inner(&self, mut delta_pages:u64,
++        mut limiter:Option<&mut crate::store::StoreResourceLimiter<'_>>,target:Option<usize>) -> Result<Option<(usize,usize)>> {
++        if delta_pages==0 && target.is_none() {
++            let size=self.0.def.0.current_length.load(Ordering::SeqCst);
++            self.0.generation.fetch_add(1,Ordering::AcqRel);
++            return Ok(Some((size,size)));
++        }
++        if self.0.growing.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {return Ok(None);}
++        struct Permit<'a>(&'a AtomicBool);
++        impl Drop for Permit<'_> {fn drop(&mut self){self.0.store(false,Ordering::Release);}}
++        let _permit=Permit(&self.0.growing);
++        let old=self.0.def.0.current_length.load(Ordering::SeqCst);
++        if let Some(target)=target {
++            let page=self.0.ty.page_size() as usize;
++            if target<old || target%page!=0 {return Ok(None);}
++            delta_pages=((target-old)/page) as u64;
++        }
++        if delta_pages!=0 {
++            let desired=usize::try_from(delta_pages).ok().and_then(|n|n.checked_mul(self.0.ty.page_size() as usize)).and_then(|n|n.checked_add(old));
++            let Some(desired)=desired else{return Ok(None)};
++            let maximum=self.0.ty.maximum_byte_size().ok().and_then(|n|usize::try_from(n).ok());
++            if let Some(limiter)=limiter.as_mut() {
++                if !limiter.memory_growing(old,desired,maximum).await? {return Ok(None);}
++            }
++        }
+         let mut memory = self.0.memory.write().unwrap();
+-        // Without a limiter being passed in this shouldn't have an await point,
+-        // so it should be safe to assert that it's ready.
++        let mut reservations=Vec::new();
++        if delta_pages!=0 {
++            let desired=old.checked_add((delta_pages as usize).checked_mul(self.0.ty.page_size() as usize).ok_or_else(||crate::format_err!("shared growth overflow"))?).ok_or_else(||crate::format_err!("shared growth overflow"))?;
++            let mut attachments=self.0.attachments.lock().unwrap();
++            attachments.retain(|w|w.strong_count()!=0);
++            for charge in attachments.iter().filter_map(Weak::upgrade) {
++                let growth=match charge.0.lock().unwrap().grow(desired) {Ok(g)=>g,Err(_)=>return Ok(None)};
++                reservations.push((charge,growth));
++            }
++        }
+         let result = vm::assert_ready(memory.grow(delta_pages, None))?;
+         if let Some((_old_size_in_bytes, new_size_in_bytes)) = result {
++            for (charge,growth) in reservations {charge.0.lock().unwrap().commit(growth);}
+             // Store the new size to the `VMMemoryDefinition` for JIT-generated
+             // code (and runtime functions) to access. No other code can be
+             // growing this memory due to the write lock, but code in other
+@@ -118,6 +215,17 @@
+                 .0
+                 .current_length
+                 .store(new_size_in_bytes, Ordering::SeqCst);
++            // A wrapper that observes this generation must also observe the
++            // new length, or it could cache an old fixed-length buffer forever.
++            self.0.generation.fetch_add(1,Ordering::AcqRel);
++        } else {
++            drop(reservations);
++        }
++        drop(memory);
++        if result.is_none() {
++            if let Some(limiter)=limiter {
++                limiter.memory_grow_failed(crate::format_err!("shared memory growth failed"))?;
++            }
+         }
+         Ok(result)
+     }
+@@ -125,6 +233,7 @@
+     /// Implementation of `memory.atomic.notify` for this shared memory.
+     pub fn atomic_notify(&self, addr_index: u64, count: u32) -> Result<u32, Trap> {
+         let ptr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
++        if let Some(queue) = self.0.queue.get() { return Ok(queue.notify(addr_index,count)); }
+         log::trace!("memory.atomic.notify(addr={addr_index:#x}, count={count})");
+         let ptr = unsafe { &*ptr };
+         Ok(self.0.spot.notify(ptr, count))
+@@ -137,6 +246,11 @@
+         expected: u32,
+         timeout: Option<Duration>,
+     ) -> Result<WaitResult, Trap> {
++        if self.ferroscript_has_wait_queue() {
++            let value=self.ferroscript_wait(addr_index,expected as u64,false,timeout,&mut ||Ok(()))
++                .map_err(|e|e.downcast_ref::<Trap>().copied().unwrap_or(Trap::Interrupt))?;
++            return Ok(match value {0=>WaitResult::Ok,1=>WaitResult::Mismatch,_=>WaitResult::TimedOut});
++        }
+         let addr = validate_atomic_addr(&self.0.def.0, addr_index, 4, 4)?;
+         log::trace!(
+             "memory.atomic.wait32(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
+@@ -169,6 +283,11 @@
+         expected: u64,
+         timeout: Option<Duration>,
+     ) -> Result<WaitResult, Trap> {
++        if self.ferroscript_has_wait_queue() {
++            let value=self.ferroscript_wait(addr_index,expected as u64,true,timeout,&mut ||Ok(()))
++                .map_err(|e|e.downcast_ref::<Trap>().copied().unwrap_or(Trap::Interrupt))?;
++            return Ok(match value {0=>WaitResult::Ok,1=>WaitResult::Mismatch,_=>WaitResult::TimedOut});
++        }
+         let addr = validate_atomic_addr(&self.0.def.0, addr_index, 8, 8)?;
+         log::trace!(
+             "memory.atomic.wait64(addr={addr_index:#x}, expected={expected}, timeout={timeout:?})"
 --- a/src/runtime/vm/memory.rs
 +++ b/src/runtime/vm/memory.rs
 @@ -75,6 +75,7 @@
@@ -14314,10 +15200,24 @@
 
          Ok(if ty.shared {
              // FIXME(#4244): not supported with the pooling allocator (which
-@@ -427,6 +435,63 @@
-         }
-     }
-
+@@ -419,11 +427,73 @@
+     ) -> Result<Option<usize>, Error> {
+         let result = match self {
+             Memory::Local(mem) => mem.grow(delta_pages, limiter).await?,
+-            Memory::Shared(mem) => mem.grow(delta_pages)?,
++            Memory::Shared(mem) => {
++                #[cfg(feature="threads")]
++                {mem.ferroscript_grow(delta_pages,limiter).await?}
++                #[cfg(not(feature="threads"))]
++                {mem.grow(delta_pages)?}
++            },
+         };
+         match result {
+             Some((old, _new)) => Ok(Some(old)),
+             None => Ok(None),
++        }
++    }
++
 +    /// Discard whole unused pages without changing the mapping or logical size.
 +    /// Returns bytes submitted for discard, not a measurement of resident pages.
 +    /// Raw/custom allocations and unsupported platforms are left untouched.
@@ -14372,13 +15272,10 @@
 +        {
 +            let _ = range;
 +            Ok(0)
-+        }
-+    }
-+
-     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
-     pub fn vmmemory(&self) -> VMMemoryDefinition {
-         match self {
-@@ -447,6 +512,37 @@
+         }
+     }
+
+@@ -447,6 +517,37 @@
          match self {
              Memory::Local(mem) => mem.unwrap_static_image(),
              Memory::Shared(_) => panic!("expected a local memory"),
@@ -14416,7 +15313,7 @@
          }
      }
 
-@@ -534,6 +630,16 @@
+@@ -534,6 +635,16 @@
  /// the implementation basis for a `SharedMemory` behind an `RwLock` for
  /// example.
  pub struct LocalMemory {
@@ -14433,7 +15330,7 @@
      alloc: Box<dyn RuntimeLinearMemory>,
      ty: wasmtime_environ::Memory,
      memory_may_move: bool,
-@@ -551,6 +657,7 @@
+@@ -551,6 +662,7 @@
          memory_tunables: &MemoryTunables<'_>,
          alloc: Box<dyn RuntimeLinearMemory>,
          memory_image: Option<&Arc<MemoryImage>>,
@@ -14441,7 +15338,7 @@
      ) -> Result<LocalMemory> {
          // If a memory image was specified, try to create the MemoryImageSlot on
          // top of our mmap.
-@@ -585,6 +692,10 @@
+@@ -585,6 +697,10 @@
              None => None,
          };
          Ok(LocalMemory {
@@ -14452,16 +15349,16 @@
              ty: *ty,
              alloc,
              memory_may_move: ty.memory_may_move(memory_tunables),
-@@ -613,6 +724,8 @@
+@@ -613,6 +729,8 @@
 
          // Wasm spec: when growing by 0 pages, always return the current size.
          if delta_pages == 0 {
 +            self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-+            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
++            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
              return Ok(Some((old_byte_size, old_byte_size)));
          }
 
-@@ -657,6 +770,11 @@
+@@ -657,6 +775,11 @@
                  return Ok(None);
              }
          }
@@ -14473,7 +15370,7 @@
 
          // Save the original base pointer to assert the invariant that growth up
          // to the byte capacity never relocates the base pointer.
-@@ -711,7 +829,15 @@
+@@ -711,7 +834,15 @@
                  if required_to_not_move_memory {
                      assert_eq!(base_ptr_before, self.alloc.base().as_mut_ptr());
                  }
@@ -14486,11 +15383,11 @@
 +
 +                if let Some(growth)=growth {self.ferroscript_quota.as_mut().unwrap().commit(growth);}
 +                self.ferroscript_growth_generation = self.ferroscript_growth_generation.wrapping_add(1);
-+            if let Some(charge)=&self.ferroscript_quota {charge.grew();}
++            if !self.ty.shared {if let Some(charge)=&self.ferroscript_quota {charge.grew();}}
                  Ok(Some((old_byte_size, new_byte_size)))
              }
              Err(e) => {
-@@ -762,6 +888,122 @@
+@@ -762,6 +893,122 @@
      pub fn unwrap_static_image(self) -> MemoryImageSlot {
          self.memory_image.unwrap()
      }
