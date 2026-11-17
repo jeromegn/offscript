@@ -439,7 +439,7 @@ fn tier0_browser_linked_page() {
 
 #[test]
 fn script_metadata_bulk_decode_capacity_and_legacy_wire() {
-    let unit = super::ScriptUnit { wasm: Vec::new(), data: vec![0x83; 9_555_284], names: Vec::new(),
+    let unit = super::ScriptUnit { cache_ownership:None, wasm: Vec::new(), data: vec![0x83; 9_555_284], names: Vec::new(),
         data_start: 65536, table_length: 123, names_digest: [0;32], dependencies: Vec::new(), position_independent: true };
     let metadata = unit.link_metadata().unwrap();
     let (legacy, _, _, _, _, _, _): (Vec<u8>, Vec<(u32, Vec<u8>)>, u32, u32, [u8;32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(&metadata).unwrap();

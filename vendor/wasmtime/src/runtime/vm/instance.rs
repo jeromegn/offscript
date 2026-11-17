@@ -424,6 +424,10 @@ impl Instance {
         start..start + self.offsets().size_of_vmctx() as usize
     }
 
+    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
+        Self::alloc_layout(self.runtime_info.offsets()).size()
+    }
+
     /// Return the indexed `VMFunctionImport`.
     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }

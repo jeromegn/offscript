@@ -2006,6 +2006,56 @@ mod mark_compact_collector {
         collect_with(Collector::Generational)
     }
 
+    #[test]
+    fn retire_unused_same_module_copies_and_unregister_after_last() -> wasmtime::Result<()> {
+        let engine=Engine::default();
+        let module=Module::new(&engine,"(module (func (export \"n\") (result i32) i32.const 42))")?;
+        let mut store=Store::new(&engine,());
+        let a=Instance::new(&mut store,&module,&[])?;
+        let b=Instance::new(&mut store,&module,&[])?;
+        let c=Instance::new(&mut store,&module,&[])?;
+        // No exported handles or guest functions escaped these instances.
+        unsafe {
+            assert!(wasmtime::ferroscript::release_instances(&mut store,&[a,a],&[]).is_err());
+            assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[a,b],&[])?,[true,true]);
+        }
+        assert_eq!(c.get_typed_func::<(),i32>(&mut store,"n")?.call(&mut store,())?,42);
+        unsafe {
+            assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[c],&[])?,[true]);
+        }
+        assert_eq!(wasmtime::ferroscript::instance_retention_statistics(&store).instances,0);
+        let fresh=Instance::new(&mut store,&module,&[])?;
+        assert_eq!(fresh.get_typed_func::<(),i32>(&mut store,"n")?.call(&mut store,())?,42);
+        Ok(())
+    }
+
+    #[test]
+    fn full_live_heap_fails_promptly() -> wasmtime::Result<()> {
+        struct Limit(usize);
+        impl wasmtime::ResourceLimiter for Limit {
+            fn memory_growing(&mut self,_:usize,desired:usize,_:Option<usize>)->wasmtime::Result<bool>{Ok(desired<=self.0)}
+            fn table_growing(&mut self,_:usize,_:usize,_:Option<usize>)->wasmtime::Result<bool>{Ok(true)}
+        }
+        for bytes in [2<<20,512<<20] {for collector in [Collector::Copying,Collector::MarkCompact,Collector::Generational] {
+            let mut config=Config::new();config.wasm_gc(true).wasm_function_references(true).collector(collector).gc_heap_initial_size(bytes as u64);
+            let engine=Engine::new(&config)?;
+            let module=Module::new(&engine,r#"(module
+              (type $Bytes (array (mut i8)))
+              (rec (type $Node (struct (field (ref $Bytes)) (field (ref null $Node)))))
+              (global $head (mut (ref null $Node)) (ref.null $Node))
+              (func (export "fill") (loop $again
+                i32.const 16384 array.new_default $Bytes global.get $head struct.new $Node global.set $head br $again)))"#)?;
+            let mut store=Store::new(&engine,Limit(bytes));store.limiter(|limit|limit);store.enable_gc_diagnostics();
+            let instance=Instance::new(&mut store,&module,&[])?;
+            let fill=instance.get_typed_func::<(),()>(&mut store,"fill")?;
+            let started=std::time::Instant::now();let error=fill.call(&mut store,()).unwrap_err();
+            eprintln!("heap-limit {collector:?} bytes={bytes}: elapsed={:?} error={error:#} diagnostics={:?}",started.elapsed(),store.gc_heap_diagnostics());
+            assert!(started.elapsed()<std::time::Duration::from_secs(5),"allocation retried too long");
+            assert!(error.chain().any(|e|e.to_string().to_lowercase().contains("memory")),"missing host-visible OOM: {error:#}");
+        }}
+        Ok(())
+    }
+
     fn collect_with(collector: Collector) -> wasmtime::Result<()> {
         let mut config = Config::new();
         config

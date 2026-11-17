@@ -160,6 +160,7 @@ impl StoreOpaque {
         for instance in instances {
             instance.id.assert_belongs_to(self.id());
             let id = instance.id.instance();
+            ensure!(!candidates.iter().any(|c:&Candidate|c.id==id),"duplicate release instance");
             let StoreInstanceKind::Real { module_id: module } = self.instances[id].kind else {
                 candidates.push(Candidate { id, module: None, vmctx: 0..0, text: 0..0, keep: true });
                 continue;
@@ -191,16 +192,8 @@ impl StoreOpaque {
                 keep: owns_more,
             });
         }
-        // Another instance of the same module keeps its code.
-        for (id, instance) in self.instances.iter() {
-            if let StoreInstanceKind::Real { module_id } = instance.kind {
-                for candidate in candidates.iter_mut() {
-                    if candidate.module == Some(module_id) && candidate.id != id {
-                        candidate.keep = true;
-                    }
-                }
-            }
-        }
+        // Instance roots and module/code ownership are separate: an unused
+        // copy may retire while another instance of its module remains alive.
         // A frame of the module's code on the stack.
         Backtrace::trace(self, |frame| {
             let pc = frame.pc();
@@ -299,6 +292,7 @@ impl StoreOpaque {
         let ondemand = OnDemandInstanceAllocator::default();
         let ondemand: &dyn InstanceAllocator = &ondemand;
         let empty = engine.empty_module_runtime_info();
+        let mut retired_modules=Vec::new();
         for candidate in candidates.iter().filter(|c| !c.keep) {
             // Objects of the module's GC types can outlive it: keep the types
             // registered, with their tracing information.
@@ -312,6 +306,7 @@ impl StoreOpaque {
             let placeholder = unsafe {
                 crate::vm::assert_ready(self.allocate_placeholder(ondemand, candidate.id, empty))?
             };
+            self.ferroscript_unregister_gc_cache_globals(candidate.id);
             let mut released = core::mem::replace(&mut self.instances[candidate.id], placeholder);
             unsafe { allocator.deallocate_module(&mut released.handle) };
             drop(released);
@@ -319,8 +314,12 @@ impl StoreOpaque {
             self.released_instances
                 .push(candidate.id)
                 .expect("capacity was reserved above");
-            self.modules.unregister_module(module_id);
+            if !retired_modules.contains(&module_id){retired_modules.push(module_id);}
             drop(module);
+        }
+        for module in retired_modules {
+            let still_instantiated=self.instances.iter().any(|(_,instance)|matches!(instance.kind,StoreInstanceKind::Real{module_id}if module_id==module));
+            if !still_instantiated {self.modules.unregister_module(module);}
         }
         Ok(candidates.iter().map(|c| !c.keep).collect())
     }

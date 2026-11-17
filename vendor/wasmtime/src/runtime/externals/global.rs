@@ -326,6 +326,32 @@ impl Global {
         }
     }
 
+    #[cfg(feature="gc")]
+    pub(crate) fn ferroscript_clear_cache_array(&self, store:&mut StoreOpaque,
+        layout:&wasmtime_environ::GcArrayLayout)->Result<()> {
+        // Registration proves nullable GC elements; reading the handle does not
+        // create a host root. No guest allocation or collection occurs here.
+        // SAFETY: registration validated that this definition holds a GC array.
+        let Some(raw)=(unsafe{self.definition(store).as_ref().as_gc_ref().map(|r|r.unchecked_copy())})else{return Ok(())};
+        let mut store=AutoAssertNoGc::new(store);
+        let array=raw.as_arrayref(&*store.unwrap_gc_store().gc_heap).ok_or_else(||crate::format_err!("cache global is not an array"))?;
+        let length=store.unwrap_gc_store().gc_heap.array_len(array)?;
+        for index in 0..length {
+            array.write_elem(&mut store,layout,&crate::StorageType::ValType(ValType::ANYREF),index,Val::AnyRef(None))?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature="gc")]
+    pub(crate) fn ferroscript_bump_cache_epoch(&self,store:&mut StoreOpaque) {
+        // SAFETY: cache-array registration validated a mutable i32 global.
+        unsafe {
+            let word=self.definition(store).as_mut().as_i32_mut();
+            *word=word.wrapping_add(1);
+            if *word==0 {*word=1;} // zero is the native readers' invalid stamp
+        }
+    }
+
     /// Ferroscript: the address of the `VMFuncRef` a function-reference
     /// global holds, or `None` for a null or non-function global.
     pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {

@@ -101,12 +101,10 @@ without a strong list or an O(number of realms) scan. Object layouts do not grow
 The collector oracle uses local tag bindings and scoped host references. It
 checks that three discarded children return the live Realm count to the one
 current parent and leave no TemplateMap alive, in native, tiered and interpreter
-modes. Native global-property read caches can independently retain their last
-Property record (even after its epoch becomes stale); global tag lookup exposed
-that existing retention during development. That broader cache lifetime issue
-is not repaired here and is excluded from this template-ownership oracle.
-A follow-up should investigate non-owning cache references or clearing dead
-Property records, preserving epoch checks and measuring native cache-hit cost.
+modes. The later [realm-retention repair](realm-retention.md) makes native constructor
+and global-property caches non-owning at collection points, including stale
+Property records after an epoch change. Its Browser churn oracle covers these
+roots independently of template-map ownership.
 
 ## Tests and measurements
 

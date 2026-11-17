@@ -235,7 +235,7 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
     Arc::get_mut(&mut program).context("shared lazy script preparation")?.source_lifetime = sources;
     let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
     Ok(LazyScriptUnit {
-        unit: ScriptUnit { position_independent: snapshot.snapshot.position_independent,
+        unit: ScriptUnit { cache_ownership:Some(super::script_unit_ownership(&unit.wasm)?), position_independent: snapshot.snapshot.position_independent,
             wasm: unit.wasm, data: unit.data, names: unit.names, data_start,
             table_length: table_length as u32, names_digest: snapshot.snapshot.names_digest,
             dependencies: compiled.dependencies },
@@ -660,10 +660,10 @@ mod source_ownership_tests {
         let restored = LazyScriptUnit::restore(unit.unit.wasm.clone(), &metadata, source).unwrap();
         assert_eq!(restored.unit.data, unit.unit.data);
         assert_eq!(restored.link_metadata().unwrap(), metadata);
-        // The ScriptUnit's own record keeps its format.
+        // The ScriptUnit record includes optional source-free cache ownership.
         let legacy_unit = postcard::to_allocvec(&(&unit.unit.data, &unit.unit.names,
             unit.unit.data_start, unit.unit.table_length, unit.unit.names_digest,
-            &unit.unit.dependencies, unit.unit.position_independent)).unwrap();
+            &unit.unit.dependencies, unit.unit.position_independent, &unit.unit.cache_ownership)).unwrap();
         assert_eq!(unit.unit.link_metadata().unwrap(), legacy_unit);
         // Cross the header's varint boundaries and a large bulk data payload.
         // Names, dependencies and policy remain nonempty.

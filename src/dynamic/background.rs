@@ -221,6 +221,7 @@ impl TierUpRequest {
     ) -> Result<CompiledTierUp> {
         let module = native(engine, &unit.wasm, true)?;
         let unit = ScriptUnit {
+            cache_ownership: None,
             position_independent: true,
             wasm: unit.wasm,
             data: unit.data,
@@ -728,6 +729,19 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
         }
     }
     true
+}
+
+/// An immutable artifact cache is not an instantiated namespace owner. Cancel
+/// ordinary namespaces with no live Function/frame; stale worker results already
+/// return false from install. No guest callback is executed.
+pub(super) fn retire_namespaces<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,dead:&std::collections::HashSet<u32>) {
+    if dead.is_empty(){return;}
+    let tickets:Vec<_>=store.as_context().data().ferroscript().dynamic.as_ref().and_then(|s|s.background.as_ref())
+        .map(|q|q.pending.iter().filter(|p|dead.contains(&p.base)).map(|p|p.ticket).collect()).unwrap_or_default();
+    for ticket in tickets {cancel_tier_up(store,ticket);}
+    if let Some(queue)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().and_then(|s|s.background.as_mut()) {
+        queue.caches.retain(|base,_|!dead.contains(base));
+    }
 }
 
 /// Install at a host safe point on the Store's owning thread. Returns false for

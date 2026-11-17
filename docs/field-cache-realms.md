@@ -107,7 +107,10 @@ three children under RootScopes, collecting after each. Exactly the parent Realm
 survives despite the retained field-cache records. The exhausted-cache test
 measures **180,240 live GC bytes** for 4,096 records and the table, without slot
 arrays. With all 4,096 records holding the maximum 64-slot array (272 bytes each),
-the bound is **1,294,352 bytes (1.235 MiB)**, excluding structural shapes already
+the original bound was **1,294,352 bytes (1.235 MiB)**. The later
+[realm-retention repair](realm-retention.md) adds scalar source-site identity and
+reuses records across linked copies, raising the bound to **1,327,120 bytes**,
+excluding structural shapes already
 covered by the existing shape budget and the existing eight-byte bytecode cells.
 Old growth arrays become garbage, rather than retained capacity. Allocation is
 still on first recording only; the installed hit/miss path is unchanged.
@@ -155,7 +158,7 @@ the enumerated paths after these fixes.
 | `fs_holder_refs` | A holder IDs in read cells, watch epoch | Already A after the previous audit. |
 | `fs_global_slot_table` | R slot count/filter and R global scope | Matched R. |
 | `fs_global_property_table`, `fs_global_property_map` | R property hints | Matched R. |
-| `fs_global_read_properties` | A linear read records and read epoch | Intentional R cache: every hit requires the epoch; **every realm switch increments it**. Record indices are fixed 512-entry hash slots, not allocated IDs. |
+| `fs_global_read_properties` | A linear read records and read epoch | Now A and disposable at GC; clearing Property slots advances the epoch. Every hit requires the epoch; realm switches also increment it. Fixed 512-entry hash slots, not allocated IDs. See [retention repair](realm-retention.md). |
 | `fs_regexp_pinned_{cells,values,getters,indices}` and `fs_regexp_symbol_*` | R index arrays; A protector flags | Fixed-size pins, all indices stored with the pin arrays. Flags merely enable validation, which checks bounds and exact cell/value/getter identities. |
 | `fs_regexp_constructor_cell` | A constructor-index hint | Bounds and exact pinned-cell identity checked before use; mismatch is a miss. |
 | `fs_promise_{constructor,then,species}_cell` and species entry/accessor/getter | A index hints and protector flag | Bounds and exact pinned-cell/entry/function identities checked before use. No unchecked slot access. |
@@ -174,7 +177,7 @@ the enumerated paths after these fixes.
 | `fs_templates` | Agent Parse Node keys in bytecode/unit cells | Intentional R identity map. Map indices/count/free state are inside `TemplateMap`; cells hold keys, **not R table indices**. |
 | `fs_template_first_caches`, generated template-site globals | A first-realm mode and native marker serial | First-realm fast entries cleared before a second realm exists; writes thereafter disabled. |
 | Generated regexp-site caches | A function/code source sites | A immutable regexp records; each evaluation creates its realm's fresh JS object. |
-| Generated `fs_new_site_module_*` | Constructor identity, shape, scope and slots inside each R `NewSite` | No external numeric index/count; exact live-constructor guard. |
+| Generated `fs_new_site_module_*` | Constructor identity, shape, scope and slots inside each A disposable `NewSite` | Exact live-constructor guard; GC clears the root. No copies in dormant realm banks. See [retention repair](realm-retention.md). |
 | `fs_js_intrinsics` | Constructor/prototype pairs; initialization-ready flag | R registry grows from its own array length; lookup scans that length. The A ready flag gates identity caching and is cleared during child installation, not used as an array index. |
 | `fs_finalization_poll` / its closed-over registry tables | Host weak notifications | **Partitioned by realm**: notification kind is `1 + (fs_realm_tag >> 8)`. Unlike Abort's kind -2, another realm's poll cannot consume these IDs. |
 | Indexed `fs_lazy_bodies` | A lazy IDs, code/strict bits, host lazy registry | A indexed publication. Non-indexed fallback stores live Functions and intentionally stays R. |

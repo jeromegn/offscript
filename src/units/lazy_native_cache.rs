@@ -5,7 +5,7 @@ use super::{DynamicUnit, FileStore, NATIVE_LIMIT, Variant};
 use sha2::{Digest, Sha256};
 
 const RECORD_LIMIT: u64 = 64 << 20;
-const MAGIC: &[u8; 8] = b"fslazyN2";
+const MAGIC: &[u8; 8] = b"fslazyN3";
 
 pub(crate) struct Cache {
     files: FileStore,
@@ -113,7 +113,9 @@ fn hex(bytes: &[u8; 32]) -> String {
 }
 
 fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32], dependencies: &[(u32, Vec<u8>)]) -> Option<Vec<u8>> {
-    let mut capacity = 96_usize.checked_add(unit.data.len())?
+    let caches=crate::dynamic::unit_gc_caches(&unit.wasm).ok()?;
+    let code_count=crate::dynamic::code_count(&unit.wasm)?;
+    let mut capacity = 104_usize.checked_add(caches.len().checked_mul(9)?)?.checked_add(unit.data.len())?
         .checked_add(unit.names.len().checked_mul(8)?)?.checked_add(values.len().checked_mul(4)?)?;
     for (_, text) in dependencies { capacity = capacity.checked_add(8)?.checked_add(text.len())?; }
     if capacity as u64 > RECORD_LIMIT { return None; }
@@ -136,6 +138,11 @@ fn encode(unit: &DynamicUnit, values: &[u32], data_start: u32, native: [u8; 32],
         out.extend(u32::try_from(text.len()).ok()?.to_le_bytes());
         out.extend(text);
     }
+    out.extend(code_count.to_le_bytes());
+    out.extend(u32::try_from(caches.len()).ok()?.to_le_bytes());
+    for (index,reset) in caches {
+        out.extend(index.to_le_bytes());out.push(u8::from(reset.is_some()));out.extend(reset.unwrap_or(0).to_le_bytes());
+    }
     let check: [u8; 32] = Sha256::digest(&out).into();
     out.extend(check);
     Some(out)
@@ -154,12 +161,21 @@ pub(crate) struct Record {
     dependency_count: usize,
     native: [u8; 32],
     pub wasm_bytes: usize,
+    pub code_count: u32,
+    gc_caches: std::ops::Range<usize>,
     /// Computed from these validated bytes, never trusted from disk. Reused
     /// during validation/filtering/index insertion, then freed with this record.
     name_hashes: std::sync::OnceLock<Box<[u32]>>,
 }
 
 impl Record {
+    pub(crate) fn gc_caches(&self)->impl ExactSizeIterator<Item=(u32,Option<i32>)>+'_ {
+        self.bytes[self.gc_caches.clone()].chunks_exact(9).map(|entry| {
+            let index=u32::from_le_bytes(entry[..4].try_into().unwrap());
+            let reset=(entry[4]==1).then(||i32::from_le_bytes(entry[5..].try_into().unwrap()));
+            (index,reset)
+        })
+    }
     pub(crate) fn data(&self) -> &[u8] { &self.bytes[self.data.clone()] }
 
     pub(crate) fn names(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
@@ -261,6 +277,13 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
         take(&mut remaining, length)?;
         previous = Some(offset);
     }
+    let dependencies_end=payload.len()-remaining.len();
+    let code_count=word(&mut remaining)?;
+    let cache_count=word(&mut remaining)? as usize;
+    let cache_start=payload.len()-remaining.len();
+    let cache_bytes=take(&mut remaining,cache_count.checked_mul(9)?)?;
+    for entry in cache_bytes.chunks_exact(9) { if entry[4]>1 || entry[4]==0 && entry[5..]!=[0;4] {return None;} }
+    let gc_caches=cache_start..cache_start+cache_bytes.len();
     if !remaining.is_empty() { return None; }
     // Keep non-overlapping name ranges even though views cannot amplify copied
     // storage: these are the same emitted-segment invariants as owned units.
@@ -287,8 +310,8 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
     let ranges = 64..64 + ranges.len();
     let values = ranges.end..ranges.end + values.len();
     let data = values.end..values.end + data.len();
-    let dependencies = dependencies_start..payload.len();
-    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes,
+    let dependencies = dependencies_start..dependencies_end;
+    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes, code_count,gc_caches,
         name_hashes: Default::default() })
 }
 
@@ -296,7 +319,7 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
 mod tests {
     #[test]
     fn record_roundtrip_and_corruption_are_bounded() {
-        let unit = super::DynamicUnit { sources: Vec::new(), wasm: vec![0; 29], data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
+        let unit = super::DynamicUnit { sources: Vec::new(), wasm: b"\0asm\x01\0\0\0".to_vec(), data: vec![65, 0, 66, 0, 0, 0, 0, 0], names: vec![(100, vec![65, 0]), (102, vec![66, 0])] };
         let record = super::encode(&unit, &[102], 100, [17; 32], &[(4, vec![67, 0])]).unwrap();
         let restored = super::decode(record.clone(), 100).unwrap();
         assert_eq!(restored.data(), unit.data);
@@ -305,7 +328,7 @@ mod tests {
         assert!(!restored.is_value(100));
         assert!(!restored.is_value(104));
         assert_eq!(restored.native, [17; 32]);
-        assert_eq!(restored.wasm_bytes, 29);
+        assert_eq!(restored.wasm_bytes, 8);
         assert_eq!(restored.dependencies().collect::<Vec<_>>(), [(4, &[67, 0][..])]);
         assert!(super::decode(record.clone(), 104).is_none());
         for end in 0..record.len() { assert!(super::decode(record[..end].to_vec(), 100).is_none()); }
@@ -315,9 +338,9 @@ mod tests {
             assert!(super::decode(corrupt, 100).is_none());
         }
         // These carry valid checksums, so range validation is exercised.
-        let overlap = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
+        let overlap = super::DynamicUnit { sources: Vec::new(), wasm: b"\0asm\x01\0\0\0".to_vec(), data: vec![0; 16], names: vec![(100, vec![0; 12]), (102, vec![0; 12])] };
         assert!(super::decode(super::encode(&overlap, &[], 100, [0; 32], &[]).unwrap(), 100).is_none());
-        let empty = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
+        let empty = super::DynamicUnit { sources: Vec::new(), wasm: b"\0asm\x01\0\0\0".to_vec(), data: vec![65, 0], names: vec![(100, vec![]), (100, vec![65, 0])] };
         assert_eq!(super::decode(super::encode(&empty, &[], 100, [0; 32], &[]).unwrap(), 100).unwrap().names().collect::<Vec<_>>(), empty.names.iter().map(|(o, t)| (*o, t.as_slice())).collect::<Vec<_>>());
         for dependencies in [vec![(100, vec![65, 0])], vec![(4, vec![65])],
             vec![(4, vec![65, 0]), (4, vec![66, 0])], vec![(8, vec![65, 0]), (4, vec![66, 0])]] {
@@ -326,9 +349,28 @@ mod tests {
         }
     }
     #[test]
+    fn native_only_record_keeps_gc_cache_ownership_without_wasm() {
+        use sha2::{Digest,Sha256};
+        let wasm=wat::parse_str(r#"(module
+          (global $fs_global_record_42 (mut anyref) (ref.null any))
+          (global $fs_global_record_42_epoch (mut i32) (i32.const 0))
+          (global $fs_global_record_42_hit (mut i32) (i32.const 0)))"#).unwrap();
+        let unit=super::DynamicUnit{sources:Vec::new(),wasm,data:Vec::new(),names:Vec::new()};
+        let record=super::decode(super::encode(&unit,&[],100,[0;32],&[]).unwrap(),100).unwrap();
+        assert_eq!(record.gc_caches().collect::<Vec<_>>(),[(0,None),(1,Some(0)),(2,Some(0))]);
+        assert_eq!(record.code_count,0);
+        for (at,value) in [(record.gc_caches.start-4,u32::MAX),(record.gc_caches.start+4,2)] {
+            let mut invalid=record.bytes.clone();
+            invalid[at..at+4].copy_from_slice(&value.to_le_bytes());
+            let end=invalid.len()-32;let hash=Sha256::digest(&invalid[..end]);invalid[end..].copy_from_slice(&hash);
+            assert!(super::decode(invalid,100).is_none());
+        }
+    }
+
+    #[test]
     fn record_views_share_the_buffer_and_reject_invalid_value_ranges() {
         use sha2::{Digest, Sha256};
-        let unit = super::DynamicUnit { sources: Vec::new(), wasm: vec![], data: (65..71).flat_map(|x: u16| x.to_le_bytes()).collect(),
+        let unit = super::DynamicUnit { sources: Vec::new(), wasm: b"\0asm\x01\0\0\0".to_vec(), data: (65..71).flat_map(|x: u16| x.to_le_bytes()).collect(),
             names: (0..6).map(|i| (100 + 2 * i, (65 + i as u16).to_le_bytes().to_vec())).collect() };
         let bytes = super::encode(&unit, &[100, 104, 110], 100, [0; 32], &[(4, vec![0, 0]), (8, vec![])]).unwrap();
         let pointer = bytes.as_ptr();

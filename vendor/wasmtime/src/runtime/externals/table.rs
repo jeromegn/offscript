@@ -515,6 +515,14 @@ impl Table {
         }
     }
 
+    #[cfg(feature = "gc")]
+    pub(crate) fn ferroscript_gc_root_slots(&self, store: &mut StoreOpaque) -> Vec<(u32, String)> {
+        if !self.ty_(store).element().is_vmgcref_type_and_points_to_object() {return Vec::new()}
+        let (table,_) = self.wasmtime_table(store, iter::empty());
+        table.gc_refs_mut().iter().enumerate().filter_map(|(slot,value)|value.as_ref().map(|value|
+            (value.as_raw_u32(),format!("table {self:?}.slot[{slot}]")))).collect()
+    }
+
     /// Ferroscript: this function-reference table's elements, or `None` for
     /// a table of another element type. Elements that a lazily initialized
     /// table has not initialized yet are not materialized.

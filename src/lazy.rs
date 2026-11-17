@@ -1614,6 +1614,47 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
                 plain = crate::call_protocol::PLAIN | crate::call_protocol::AGNOSTIC | SCALAR_ENTRY,
             ),
         );
+        crate::ecmascript::raw(module,"fs_lazy_clear_range",&[("$base",T::I32),("$count",T::I32)],None,
+            &[("$directory",T::ref_null("$JSArgs")),("$page",T::ref_null("$fs_LazyBodies")),("$id",T::I32),("$index",T::I32),("$i",T::I32),("$last",T::I32),("$any",T::I32),("$grown",T::ref_null("$JSArgs"))],
+            &format!("block $done
+              global.get $fs_lazy_bodies ref.cast (ref null $JSArgs) local.tee $directory ref.is_null br_if $done
+              local.get $base local.set $id
+              block $end loop $next
+                local.get $id local.get $base local.get $count i32.add i32.ge_u br_if $end
+                local.get $id i32.const {page_shift} i32.shr_u local.tee $index
+                local.get $directory array.len i32.ge_u br_if $end
+                local.get $directory local.get $index array.get $JSArgs ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null
+                if else
+                  local.get $id i32.const {page_mask} i32.and local.get $page array.len i32.lt_u
+                  if local.get $page local.get $id i32.const {page_mask} i32.and i64.const 0 array.set $fs_LazyBodies end
+                end
+                local.get $id i32.const 1 i32.add local.set $id br $next
+              end end
+              local.get $count br_if $done
+              i32.const 0 local.set $index i32.const 0 local.set $last
+              block $scan_end loop $scan
+                local.get $index local.get $directory array.len i32.ge_u br_if $scan_end
+                local.get $directory local.get $index array.get $JSArgs ref.cast (ref null $fs_LazyBodies) local.tee $page ref.is_null
+                if else
+                  i32.const 0 local.set $i i32.const 0 local.set $any
+                  block $words_end loop $words
+                    local.get $i local.get $page array.len i32.ge_u br_if $words_end
+                    local.get $page local.get $i array.get $fs_LazyBodies i64.eqz i32.eqz
+                    if i32.const 1 local.set $any br $words_end end
+                    local.get $i i32.const 1 i32.add local.set $i br $words
+                  end end
+                  local.get $any if local.get $index i32.const 1 i32.add local.set $last
+                  else local.get $directory local.get $index ref.null any array.set $JSArgs end
+                end
+                local.get $index i32.const 1 i32.add local.set $index br $scan
+              end end
+              local.get $last i32.eqz if ref.null any global.set $fs_lazy_bodies br $done end
+              local.get $last local.get $directory array.len i32.lt_u if
+                ref.null any local.get $last array.new $JSArgs local.set $grown
+                local.get $grown i32.const 0 local.get $directory i32.const 0 local.get $last array.copy $JSArgs $JSArgs
+                local.get $grown global.set $fs_lazy_bodies
+              end
+            end"));
         // Creation sequences must remain ordinary until call_protocol::mark
         // classifies each body. Preserve their three-argument ABI through
         // earlier typed passes; the final lowering calls install_code directly.

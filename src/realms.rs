@@ -56,6 +56,9 @@ const AGENT_GLOBALS: &[&str] = &[
     // The holder keys and watch epoch are agent-wide; their GC roots must
     // follow the same lifetime when code reads an object across realms.
     "$fs_holder_refs",
+    // Epoch-guarded rows index shared linear memory. GC clears the shared
+    // records/holders and bumps the epoch; Realm banks must not pin old rows.
+    "$fs_global_read_properties",
     "$fs_empty_function_name",
     "$fs_error_data_marker",
     // Platform brands follow objects across realms; keys remain weak.
@@ -161,6 +164,9 @@ pub(crate) fn classify(module: &WatModule) -> Classification {
             _ => false,
         };
         if !reference
+            // A NewSite validates its exact constructor. Keep a single
+            // disposable agent cache, without copies in Realm value banks.
+            || matches!(&global.ty,T::Ref(name,_)if name=="$NewSite")
             || AGENT_GLOBALS.contains(&name)
             || (indexed_lazy && name == "$fs_lazy_bodies")
             || AGENT_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
@@ -1117,9 +1123,10 @@ mod tests {
         let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
         let second = f.call("func/fs_field_cache", &[Val::I32(cell)])[0];
         assert!(wasmtime::Rooted::ref_eq(&f.store, first.unwrap_anyref().unwrap(), second.unwrap_anyref().unwrap()).unwrap());
-        // Fill the cold record path; a failed shape proof still consumes one
-        // record, so this needs neither thousands of functions nor JS objects.
-        for index in 1..4200 {
+        // Fill actual records directly. Failed proofs now allocate no record;
+        // once full, attempted recording must mark the general fallback.
+        for index in 1..4096 { f.call("func/fs_field_cache", &[Val::I32(cell + index * 8)]); }
+        for index in 4096..4200 {
             f.call("func/fs_field_cache_record", &[Val::null_any_ref(), Val::I32(cell + index * 8), Val::null_any_ref(), Val::I32(0), Val::I32(0)]);
         }
         let count = f.runtime.get_global(&mut f.store, "global/fs_field_cache_count").unwrap();
@@ -1560,6 +1567,322 @@ mod tests {
         }
         f.store.gc(None).unwrap();
         assert_eq!(f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==map_id).map_or(0,|r|r.1),2,"one map per used realm, not per linked module");
+    }
+
+    #[test]
+    fn realm_retention_linked_ingredients() {
+        use wasmtime::{RootScope, Val};
+        let cases = [
+            ("empty", ""),
+            ("object", "globalThis.retirePayload={value:1};"),
+            ("declaration", "function RetiredFunction(){return 1;}"),
+            ("closure", "var captured=1;globalThis.retirePayload=function(){return captured;};"),
+            ("called-function", "function RetiredFunction(){return 1;}for(var i=0;i<3;i++)RetiredFunction();"),
+            ("global-const", "const retiredObject={value:1};function getRetired(){return retiredObject;}for(var i=0;i<3;i++)getRetired();"),
+            ("constructor", "function RetiredConstructor(x){this.field=x;}new RetiredConstructor(1);new RetiredConstructor(2);"),
+            ("accessor", "var captured=1;Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured;}});"),
+            ("combined", "var captured=1;function RetiredConstructor(x){this.field=x;}new RetiredConstructor(1);new RetiredConstructor(2);globalThis.retirePayload=function(){return captured;};Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured;}});"),
+        ];
+        let mut failures=Vec::new();
+        for (pass,threshold) in [None,None,None,Some(u32::MAX),Some(2)].into_iter().enumerate() {
+            for (label,source) in cases {
+                let mut f=PolicyFixture::new();let runtime=f.runtime;let key=f.text("Object");
+                let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+                let realm_id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+                let mut diagnostic_names=Vec::new();
+                {
+                    let mut scope=RootScope::new(&mut f.store);
+                    let child=crate::embedding::create_realm(&mut scope,runtime,777).unwrap();
+                    let mut object=[Val::null_any_ref()];
+                    runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
+                    let mut previous=[Val::null_any_ref()];
+                    runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                    if !source.is_empty() {
+                        let entry=if let Some(threshold)=threshold {
+                            let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+                            let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,source,0,&policy).unwrap();
+                            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                            crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap()
+                        } else {
+                            let mut unit=crate::dynamic::compile_script_unit(&mut scope,source).unwrap();
+                            if pass==2 {unit.wasm=crate::wasm_names::without_names(unit.wasm).unwrap();}
+                            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+                            let mut names=Vec::new();
+                            for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
+                                if let wasmparser::Payload::CustomSection(section)=payload.unwrap() {
+                                    if let wasmparser::KnownCustom::Name(reader)=section.as_known() {
+                                        for part in reader {if let wasmparser::Name::Global(map)=part.unwrap() {for entry in map {
+                                            let entry=entry.unwrap(); names.resize(names.len().max(entry.index as usize+1),String::new());names[entry.index as usize]=entry.name.into();
+                                        }}}
+                                    }
+                                }
+                            }
+                            diagnostic_names.push((module.clone(),names));
+                            let restored=(pass==1).then(||crate::dynamic::decode_script_unit(&crate::dynamic::encode_script_unit(&unit)).unwrap());
+                            crate::dynamic::link_script_unit(&mut scope,restored.as_ref().unwrap_or(&unit),&module).unwrap()
+                        };
+                        entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+                    }
+                    runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+                }
+                crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+                
+                f.store.gc(None).unwrap();
+                let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==realm_id).map_or(0,|r|r.1);
+                eprintln!("retention {threshold:?} {label}: realms={count} bytes={}",f.store.gc_heap_allocated_bytes());
+                if count!=1 {
+                    for path in f.store.gc_retaining_paths(realm_id,&diagnostic_names).unwrap(){eprintln!("  {path}");}
+                    failures.push((threshold,label,count));
+                }
+            }
+        }
+        assert!(failures.is_empty(),"retained realms: {failures:?}");
+    }
+
+    #[test]
+    fn realm_retention_release_preserves_escaped_functions_and_generators() {
+        use wasmtime::{RootScope,Val};
+        for threshold in [None,Some(u32::MAX),Some(2)] {
+            let mut f=PolicyFixture::new();let runtime=f.runtime;let parent=f.global();let object_key=f.text("Object");
+            let function_key=f.text("retentionEscaped");let generator_key=f.text("retentionGenerator");
+            let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);let id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+            let mut retained_artifacts=Vec::new();
+            if threshold==Some(2) {crate::embedding::enable_background_tier_up(&mut f.store,32).unwrap();}
+            {
+                let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,123).unwrap();
+                let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+                let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                for source in ["var captured=40;globalThis.retentionEscaped=function(x){return captured+x};for(var i=0;i<8;i++)retentionEscaped(i);", "globalThis.retentionGenerator=(function*(){yield captured;return captured+2})();retentionGenerator.next();"] {
+                let entry=if let Some(threshold)=threshold {
+                    let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+                    let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,source,0,&policy).unwrap();let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                    let entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();
+                    retained_artifacts.push(unit);entry
+                } else {
+                    let unit=crate::dynamic::compile_script_unit(&mut scope,source).unwrap();let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+                    crate::dynamic::link_script_unit(&mut scope,&unit,&module).unwrap()
+                };
+                entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+                }
+                for key in [function_key,generator_key] {
+                    let mut value=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut value).unwrap();
+                    runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[parent,key,value[0]],&mut[]).unwrap();
+                }
+                runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            }
+            crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+            let pending=crate::embedding::take_tier_up_requests(&mut f.store).unwrap();
+            if threshold==Some(2) {assert!(!pending.is_empty(),"a pending request must pin compiler input, not the realm");}
+
+            // SAFETY: no public script-entry handles escape the RootScope.
+            unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+            f.script("if(retentionEscaped(2)!==42)throw Error('escaped function');var result=retentionGenerator.next();if(result.value!==42||!result.done)throw Error('suspended generator');result=null;");
+            f.store.gc(None).unwrap();assert_eq!(f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==id).map_or(0,|r|r.1),2);
+            f.script("delete globalThis.retentionEscaped;delete globalThis.retentionGenerator;");
+            unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+            f.store.gc(None).unwrap();let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==id).map_or(0,|r|r.1);
+            if count!=1 {for path in f.store.gc_retaining_paths(id,&[]).unwrap(){eprintln!("escaped path {threshold:?}: {path}");}}
+            assert_eq!(count,1,"last escaped reference dropped, {threshold:?}");
+            assert_eq!(crate::dynamic::retention_host_counts(&f.store).0,0,"cached artifacts must not pin instantiated namespaces");
+            for request in pending {assert!(!crate::embedding::cancel_tier_up(&mut f.store,request.ticket()),"maintenance must cancel dead tickets");}
+            drop(retained_artifacts);
+
+        }
+    }
+
+    #[test]
+    fn realm_retention_shared_feedback_preserves_installed_modes() {
+        let mut f=PolicyFixture::new();f.script("var feedbackOverwrite=false;");
+        let source="function FeedbackCtor(a,b,c){this.x=a;this.y=b;this.z=c} FeedbackCtor.call(feedbackOverwrite?{x:0,y:0,z:0}:{},1,2,3);";
+        let policy=crate::lazy::LazyOptions{tier_threshold:Some(u32::MAX),batch_bytes:1,..Default::default()};
+        for second in [false,true] {
+            if second {f.script("globalThis.savedFeedbackCtor=FeedbackCtor;feedbackOverwrite=true;");}
+            let unit=crate::dynamic::compile_lazy_script_unit(&mut f.store,source,0,&policy).unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+            crate::dynamic::link_lazy_script_unit(&mut f.store,&unit,&module).unwrap().call(&mut f.store,&[],&mut[wasmtime::Val::null_any_ref()]).unwrap();
+        }
+        f.script("for(var i=0;i<3;i++){var o={x:0,y:0,z:0};savedFeedbackCtor.call(o,7,8,9);if(o.x!==7||o.y!==8||o.z!==9)throw Error('shared feedback mode');}");
+    }
+
+    #[test]
+    fn realm_retention_host_module_partitions() {
+        use wasmtime::{RootScope,Val};
+        let mut f=PolicyFixture::new();let runtime=f.runtime;let key=f.text("Object");
+        f.store.data_mut().module_loader=Some(Box::new(|_,_,_,_|crate::embedding::ModuleAnswer::Ready {
+            key:"retention-module".into(),url:"https://example.test/module.js".into(),source:"export const n=42".into(),
+        }));
+        assert!(matches!(crate::embedding::import_module(&mut f.store,runtime,"m").unwrap(),crate::embedding::ModuleEntry::Evaluated));
+        for _ in 0..5 {
+            {
+                let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,555).unwrap();
+                let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
+                let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                assert!(matches!(crate::embedding::import_module(&mut scope,runtime,"m").unwrap(),crate::embedding::ModuleEntry::Evaluated));
+                runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            }
+            // No public script-link handles remain; retain the parent's module.
+            unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+            assert_eq!(crate::dynamic::retention_host_counts(&f.store).2,1);
+            assert_eq!(crate::dynamic::retention_host_counts(&f.store).7,1);
+        }
+    }
+
+    #[test]
+    fn realm_retention_runtime_constructor_cache() {
+        use wasmtime::{RootScope,Val};
+        let mut f=PolicyFixture::new();let runtime=f.runtime;let parent=f.global();let promise=f.get(parent,"Promise");let resolve=f.get(promise,"resolve");let object_key=f.text("Object");let key=f.text("ForeignPromise");
+        let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);let id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        {
+            let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,999).unwrap();
+            let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+            let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+            let unit=crate::dynamic::compile_script_unit(&mut scope,"function ForeignPromise(executor){executor(function(){},function(){})};globalThis.ForeignPromise=ForeignPromise;").unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+            crate::dynamic::link_script_unit(&mut scope,&unit,&module).unwrap().call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+            let mut constructor=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut constructor).unwrap();
+            runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            let mut args=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/create_arguments_1").unwrap().call(&mut scope,&[Val::null_any_ref()],&mut args).unwrap();
+            for _ in 0..3 {runtime.get_func(&mut scope,"func/call_function").unwrap().call(&mut scope,&[resolve,constructor[0],args[0],Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();}
+            runtime.get_func(&mut scope,"func/fs_promise_drain").unwrap().call(&mut scope,&[],&mut[]).unwrap();
+        }
+        f.store.gc(None).unwrap();let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==id).map_or(0,|r|r.1);
+        if count!=1 {for path in f.store.gc_retaining_paths(id,&[]).unwrap(){eprintln!("runtime-constructor path: {path}");}}
+        assert_eq!(count,1,"a runtime constructor site must not own a foreign constructor's realm");
+    }
+
+    #[test]
+    fn realm_retention_foreign_holder_cache() {
+        use wasmtime::{RootScope,Val};
+        let mut f=PolicyFixture::new();f.script("function retentionRead(o){if(o.deepField!==42)throw Error('cache refill');return o.deepField}");
+        let runtime=f.runtime;let parent=f.global();let read=f.get(parent,"retentionRead");let object_key=f.text("Object");let key=f.text("foreignChain");
+        let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+        let id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        {
+            let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,999).unwrap();
+            let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+            let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+            let unit=crate::dynamic::compile_script_unit(&mut scope,"globalThis.foreignChain=Object.create(Object.create(Object.create(Object.create(Object.create(Object.create({deepField:42}))))));").unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+            crate::dynamic::link_script_unit(&mut scope,&unit,&module).unwrap().call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+            let mut chain=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut chain).unwrap();
+            runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            let mut args=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/create_arguments_1").unwrap().call(&mut scope,&chain,&mut args).unwrap();
+            for i in 0..20 {
+                if i==10 {wasmtime::AsContextMut::as_context_mut(&mut scope).gc(None).unwrap();}
+                runtime.get_func(&mut scope,"func/call_function").unwrap().call(&mut scope,&[read,Val::null_any_ref(),args[0],Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();
+            }
+        }
+        f.store.gc(None).unwrap();let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==id).map_or(0,|r|r.1);
+        if count!=1 {for path in f.store.gc_retaining_paths(id,&[]).unwrap(){eprintln!("foreign-holder path: {path}");}}
+        assert_eq!(count,1,"a deep-holder cache must not own a foreign prototype chain");
+    }
+
+    #[test]
+    fn realm_retention_deleted_global_property() {
+        use wasmtime::{RootScope,Val};
+        let mut f=PolicyFixture::new();let runtime=f.runtime;let parent=f.global();let object_key=f.text("Object");let key=f.text("retiredForeign");
+        let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+        let id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        {
+            let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,999).unwrap();
+            let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+            runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[parent,key,object[0]],&mut[]).unwrap();
+            let unit=crate::dynamic::compile_script_unit(&mut scope,"for(var i=0;i<4;i++){if(typeof retiredForeign!=='function')throw Error('binding')}delete globalThis.retiredForeign;").unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+            crate::dynamic::link_script_unit(&mut scope,&unit,&module).unwrap().call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();
+        }
+        f.store.gc(None).unwrap();let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==id).map_or(0,|r|r.1);
+        if count!=1 {for path in f.store.gc_retaining_paths(id,&[]).unwrap(){eprintln!("deleted-global path: {path}");}}
+        assert_eq!(count,1,"a deleted global's read-cache entry must not own its old value");
+    }
+
+    #[test]
+    fn realm_retention_browser_churn() {
+        use wasmtime::{RootScope,Val};
+        fn run(store: &mut impl wasmtime::AsContextMut<Data=crate::host::Host>, source:&str, threshold:Option<u32>) {
+            let entry=if let Some(threshold)=threshold {
+                let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+                let unit=crate::dynamic::compile_lazy_script_unit(store,source,0,&policy).unwrap();
+                let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                crate::dynamic::link_lazy_script_unit(store,&unit,&module).unwrap()
+            } else {
+                let unit=crate::dynamic::compile_script_unit(store,source).unwrap();
+                if std::env::var_os("FERROSCRIPT_RETENTION_DEBUG").is_some() {
+                    for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
+                        if let wasmparser::Payload::CustomSection(section)=payload.unwrap() {if let wasmparser::KnownCustom::Name(parts)=section.as_known() {
+                            for part in parts {if let wasmparser::Name::Global(names)=part.unwrap() {for name in names {let name=name.unwrap();eprintln!("unit-global {} {}",name.index,name.name);}}}
+                        }}
+                    }
+                }
+                let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+                crate::dynamic::link_script_unit(store,&unit,&module).unwrap()
+            };
+            entry.call(store,&[],&mut[Val::null_any_ref()]).unwrap();
+        }
+        let sources=[
+            "var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}",
+            "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
+            "for(var i=0;i<12;i++){realmClosure();childReentry()}globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
+        ];
+        for threshold in [None,Some(u32::MAX),Some(2),Some(2)] {
+            let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_events:Some(true),web_timers:Some(true),..Default::default()});
+            f.script("function retentionParent(fn){return fn()}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function retentionTick(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
+            let runtime=f.runtime;let key=f.text("Object");let parent=f.global();let callback=f.get(parent,"retentionParent");let callback_key=f.text("retentionParent");let tick=f.get(parent,"retentionTick");let empty_args=f.call("func/create_arguments_0",&[])[0];
+            let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+            let realm_id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+            let mut counts=Vec::new();let mut bytes=Vec::new();let mut initial_types=std::collections::BTreeMap::new();let mut native_warm=None;
+            for round in 0..100 {
+                {
+                    let mut scope=RootScope::new(&mut f.store);
+                    let child=crate::embedding::create_realm(&mut scope,runtime,1000+round).unwrap();
+                    let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
+                    let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                    runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),callback_key,callback],&mut[]).unwrap();
+                    for source in sources {run(&mut scope,source,threshold);}
+                    runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+                }
+                crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+                {let mut scope=RootScope::new(&mut f.store);runtime.get_func(&mut scope,"func/call_function").unwrap().call(&mut scope,&[tick,Val::null_any_ref(),empty_args,Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();}
+                // SAFETY: root entry handles were discarded above; JS Function
+                // objects are the remaining supported reachability channel.
+                if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+                    unsafe {crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+                }
+                f.store.gc(None).unwrap();
+                let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==realm_id).map_or(0,|r|r.1);
+                counts.push(count);bytes.push(f.store.gc_heap_allocated_bytes());
+                if round==0 {initial_types=f.store.gc_heap_object_statistics().unwrap().into_iter().map(|(id,count,bytes)|(id,(count,bytes))).collect();}
+                if round==99 {for (id,count,bytes) in f.store.gc_heap_object_statistics().unwrap() {
+                    let initial=initial_types.get(&id).copied().unwrap_or((0,0));
+                    if initial!=(count,bytes) {eprintln!("churn-type {threshold:?} type={id} {:?} -> {:?}",initial,(count,bytes)); if threshold.is_none() {for path in f.store.gc_retaining_paths(id,&[]).unwrap().into_iter().rev().take(6){eprintln!("growth-path {path}");}}}
+                }}
+                if round==0 || round==9 || round==49 || round==99 {
+                    let host_counts=crate::dynamic::retention_host_counts(&f.store);
+                    let linear=runtime.get_memory(&mut f.store,"memory").unwrap().data_size(&f.store);
+                    let outside=wasmtime::ferroscript::instance_retention_statistics(&f.store);
+                    let native=(outside.instances,outside.instance_allocation_bytes,outside.native_image_bytes,outside.native_text_bytes);
+                    if round==9 {native_warm=Some(native);}
+                    if round==99 && std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none(){assert_eq!(Some(native),native_warm,"native instance retention: {threshold:?}");}
+
+                    eprintln!("churn {threshold:?} round={} realms={count} heap={} linear={linear} outside={outside:?}",round+1,bytes.last().unwrap());
+                    let memory=runtime.get_memory(&mut f.store,"memory").unwrap();
+                    let resident=crate::embedding::resident_pages(memory.data_ptr(&f.store) as usize,linear);
+                    let tables:u64=["table/fs_js_code_table","table/fs_scalar_code_table","table/fs_typed_code_table","table/fs_wide_code_table"].iter().filter_map(|name|runtime.get_table(&mut f.store,name).map(|t|t.size(&f.store)*8)).sum();
+                    if std::env::var_os("FERROSCRIPT_RETENTION_SETTLED").is_some() {
+                        crate::preparation_memory::release();
+                        crate::native_allocator::purge_unused_memory();
+                    }
+                    let anon=std::fs::read_to_string("/proc/self/status").ok().and_then(|s|s.lines().find(|l|l.starts_with("RssAnon:")).map(str::to_owned));
+                    eprintln!("churn-host {threshold:?} lazy={} linked={} module_realms={} names={:?} lazy_bytes={} names_bytes={} linear_resident={resident:?} code_table_bytes={tables} native_hits={} {anon:?}",host_counts.0,host_counts.1,host_counts.2,host_counts.3,host_counts.4,host_counts.5,host_counts.6);
+                }
+                if count!=1 && round==0 {for path in f.store.gc_retaining_paths(realm_id,&[]).unwrap(){eprintln!("churn-path {threshold:?}: {path}");}}
+            }
+            eprintln!("churn {threshold:?} counts={counts:?} bytes={bytes:?}");
+            if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+                assert!(counts.iter().all(|&n|n==1),"churn retains realms: {threshold:?} {counts:?}");
+                assert!(bytes[99].abs_diff(bytes[9])<128,"unbounded live heap: {threshold:?} {bytes:?}");
+            }
+        }
     }
 
     #[test]

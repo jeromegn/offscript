@@ -141,6 +141,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::Identifier("ref.null func".into()),
     );
     global(module, "$fs_dynamic_error", T::I32, true, W::I32Const(0));
+    module.get_function_mut("fs_realm_prepare_caches").context("realm cache hook")?.set_body(vec![W::Identifier(
+        "global.get $fs_dynamic_compiler ref.is_null if return end
+         i32.const -2 i32.const 0 i32.const 0 i32.const 0
+         global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+         call_ref $fs_dynamic_compile_type drop".into())]);
     // The end of the scratch area at `free_memory_offset`, which a program
     // unit sets when it links (0: unknown). Units' data and the dynamic arena
     // lie above it, so larger staging goes to the end of memory.
@@ -1554,6 +1559,10 @@ pub(crate) struct State {
     /// Eval and `Function` units that `release_units` may free, in the
     /// order they were linked (so by increasing code-table base).
     releasable: Vec<Releasable>,
+    // Public script entries are reusable host handles. Only the explicit unsafe
+    // between-turn release API can retire their instances.
+    script_instances: Vec<(wasmtime::Instance, std::ops::Range<u32>, Option<u32>)>,
+    realm_caches_ready: bool,
     /// Weight (`link_unit`) of the units linked since the last release pass,
     /// and of those the last pass kept.
     release_pending: usize,
@@ -1666,6 +1675,8 @@ impl State {
             expressions: None,
             eval_entry: None,
             releasable: Vec::new(),
+            script_instances: Vec::new(),
+            realm_caches_ready: false,
             release_pending: 0,
             release_kept: 0,
             release_min_weight: release_min_weight(),
@@ -1964,7 +1975,7 @@ struct Releasable {
 /// How many functions a unit appends to the code tables: the length of its
 /// longest passive element segment (`units::table_link`), which precede its
 /// code. `None` when the Wasm cannot be read.
-fn code_count(wasm: &[u8]) -> Option<u32> {
+pub(crate) fn code_count(wasm: &[u8]) -> Option<u32> {
     let mut count = 0;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         match payload.ok()? {
@@ -2316,6 +2327,10 @@ fn compile<T: crate::embedding::Host>(
         (state.runtime, state.variant, state.options)
     };
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    if kind == -2 {
+        prepare_realm_gc_caches(caller,runtime)?;
+        return runtime.get_func(&mut *caller,"func/fs_realm_supported").context("realm cache hook result").map_err(Failure::Trap);
+    }
     background::poll_tier_up(caller)?;
     let kind_and_flags = kind;
     let flags = kind >> 8;
@@ -3406,8 +3421,11 @@ fn compile_lazy<T: crate::embedding::Host>(
             { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_native_hits += 1; }
             let linking = std::time::Instant::now();
             let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
-            let (entry, _) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
+            let (entry, instance) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
                 Some(&cached.module), |offset| cached.record.is_value(offset), None, None, None)?;
+            let caches:Vec<_>=cached.record.gc_caches().collect();
+            wasmtime::ferroscript::register_gc_cache_globals(&mut *caller,instance,&caches).map_err(|e|Failure::Trap(anyhow::anyhow!("cached unit globals: {e:#}")))?;
+            track_script_instance_count(caller,instance,table_length as u32,cached.record.code_count,Some(id_base))?;
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
@@ -3487,6 +3505,8 @@ fn compile_lazy<T: crate::embedding::Host>(
     if dynamic_eval {
         let count = code_count(&unit.wasm).context("lazy code count")?;
         retain_eval_promotion(caller, id_base, instance, table_length as u32..table_length as u32 + count, &module);
+    } else {
+        track_script_instance(caller,instance,table_length as u32,&unit.wasm,Some(id_base))?;
     }
     let link_time = linking.elapsed();
     if profiling {
@@ -3716,6 +3736,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports));
     recycle_runtime_imports(caller, runtime, imports);
     let instance = instance.map_err(convert)?;
+    if let Some(wasm)=wasm {register_unit_gc_caches(caller,instance,wasm).map_err(Failure::Trap)?;}
     if record.is_some() {
         instance.get_typed_func::<(), ()>(&mut *caller, "ferroscript.dynamic.link").map_err(convert)?
             .call(&mut *caller, ()).map_err(convert)?;
@@ -3727,6 +3748,187 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     Ok((entry, instance))
 }
 
+/// Cold first-realm setup; no cache-hit or single-realm startup work.
+pub(crate) fn prepare_realm_gc_caches<T:crate::embedding::Host>(
+    store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance)->Result<()> {
+    if store.as_context().data().ferroscript().dynamic.as_ref().is_some_and(|s|s.realm_caches_ready){return Ok(())}
+    if let Some(make)=runtime.get_func(&mut *store,"func/fs_new_site") {
+        if let Some(wasmtime::ValType::Ref(reference))=make.ty(&*store).results().next() {
+            if let wasmtime::HeapType::ConcreteStruct(ty)=reference.heap_type() {
+                wasmtime::ferroscript::register_struct_gc_caches(&mut *store,runtime,ty).map_err(|e|anyhow::anyhow!("runtime NewSite cache: {e:#}"))?;
+            }
+        }
+    }
+    if runtime.get_global(&mut *store,"global/fs_holder_refs").is_some() {
+        wasmtime::ferroscript::register_gc_cache_arrays(&mut *store,runtime,&[("global/fs_holder_refs",None),("global/fs_global_read_properties",Some("global/fs_global_read_epoch"))]).map_err(|e|anyhow::anyhow!("lookup caches: {e:#}"))?;
+    }
+    if let Some(state)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut(){state.realm_caches_ready=true;}
+    Ok(())
+}
+
+fn track_script_instance<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,
+    instance:wasmtime::Instance,base:u32,wasm:&[u8],namespace:Option<u32>)->Result<()> {
+    track_script_instance_count(store,instance,base,code_count(wasm).context("script code count")?,namespace)
+}
+fn track_script_instance_count<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,instance:wasmtime::Instance,base:u32,count:u32,namespace:Option<u32>)->Result<()> {
+    store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+        .script_instances.push((instance,base..base.checked_add(count).context("script code range")?,namespace));
+    Ok(())
+}
+
+/// Retire ordinary script instances with no live JavaScript function pointing
+/// into their code. This does not reclaim canonical linear data or lazy metadata.
+///
+/// # Safety
+/// The host must have discarded every entry Func and other Wasmtime handle
+/// obtained from public script-unit links. Units, ownership metadata and native
+/// modules must be matching, unmodified compiler output. It must never use a handle after
+/// this call, including exports imported by foreign Wasm instances. Retained
+/// JavaScript Function objects remain supported and keep code.
+/// Call only between guest turns. Pending worker installation may add new units
+/// for a later pass; callers may finish tier-up first for a stable census.
+pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
+    store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<usize> {
+    ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),"script release is only allowed between guest turns");
+    let mut context=store.as_context_mut();let store=&mut context;
+    let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
+    let runtime=state.runtime;
+    let has_units=!state.script_instances.is_empty();
+    store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    // Scalar module keys/URLs need not accumulate after their realm dies.
+    // The current tag also covers the pre-record singleton state.
+    let current_tag=runtime.get_global(&mut *store,"global/fs_realm_tag").and_then(|g|g.get(&mut *store).i32()).unwrap_or(0);
+    if let Some(global)=runtime.get_global(&mut *store,"global/fs_realm") {
+        if let wasmtime::ValType::Ref(reference)=global.ty(&*store).content() {
+            if let wasmtime::HeapType::ConcreteStruct(realm)=reference.heap_type() {
+                if matches!(realm.field(0).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {
+                    let mut tags=std::collections::HashSet::from([current_tag]);
+                    if wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,realm,0,|tag|{tags.insert(tag);}).map_err(|e|anyhow::anyhow!("{e:#}"))? {
+                        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.retain(|tag,_|tags.contains(tag));
+                        store.data_mut().ferroscript_mut().module_urls.retain(|tag,_|tags.contains(tag));
+                    }
+                }
+            }
+        }
+    }
+    if !has_units{return Ok(0)}
+    let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function type")?
+        .ty(&*store).params().next().context("Function parameter")?;
+    let wasmtime::ValType::Ref(reference)=function else {return Ok(0)};
+    let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(0)};
+    if !matches!(function.field(FUNCTION_CODE_FIELD).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(0)}
+    let mut live=std::collections::BTreeSet::new();
+    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|index|{if let Ok(index)=u32::try_from(index){live.insert(index);}}).map_err(|e|anyhow::anyhow!("{e:#}"))? {return Ok(0)}
+    // A lazy Function's code field can still name the shared trampoline.
+    // Its source descriptor, not that code index, protects installed bodies.
+    let frame=runtime.get_func(&mut *store,"func/fs_tier0_new_frame").and_then(|make|make.ty(&*store).results().next()).and_then(|value|match value {wasmtime::ValType::Ref(reference)=>match reference.heap_type(){wasmtime::HeapType::ConcreteStruct(frame)=>Some(frame.clone()),_=>None},_=>None});
+    let memory=runtime.get_memory(&mut *store,"memory").context("runtime memory")?;
+    let data=memory.data(&*store);let mut source_live=std::collections::HashSet::new();
+    let mut record_source=|source:i32| {
+        let Some(at)=usize::try_from(source).ok().filter(|&at|at!=0)else{return};
+        let Some(descriptor)=data.get(at..at.saturating_add(16))else{return};
+        let back=u32::from_le_bytes(descriptor[8..12].try_into().unwrap())as usize;
+        let Some(header)=at.checked_sub(back).and_then(|at|data.get(at..at+12))else{return};
+        source_live.insert((u64::from_le_bytes(header[..8].try_into().unwrap()),u32::from_le_bytes(header[8..].try_into().unwrap())));
+    };
+    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(0)}
+    // Suspended anonymous activations can outlive their original Function.
+    // Their descriptor protects the namespace's installed bodies too.
+    if let Some(frame)=frame {
+        if !matches!(frame.field(7).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(0)}
+        if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,&frame,7,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(0)}
+    }
+    let dead:std::collections::HashSet<_>=store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.iter()
+        .filter(|script|script.dynamic_key.is_none() && !script.program.scripts.iter().any(|s|source_live.contains(&s.identity))).map(|script|script.base).collect();
+    background::retire_namespaces(store,&dead);
+    let state=store.data().ferroscript().dynamic.as_ref().unwrap();
+    let mut protected=std::collections::HashSet::new();let mut clear_ranges=Vec::new();
+    for script in &state.lazy_scripts {
+        if script.program.scripts.iter().any(|s|source_live.contains(&s.identity)) || script.dynamic_key.is_some() && std::sync::Arc::strong_count(&script.program)>1 {
+            protected.insert(script.base);
+        } else {clear_ranges.push((script.base,script.program.functions() as u32));}
+    }
+    if !clear_ranges.is_empty() {
+        if let Some(clear)=runtime.get_func(&mut *store,"func/fs_lazy_clear_range") {
+            let clear=clear.typed::<(i32,i32),()>(&*store).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+            for (base,count) in clear_ranges {clear.call(&mut *store,(base as i32,count as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;}
+            clear.call(&mut *store,(0,0)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+        }
+    }
+    // Ordinary public links no longer have an executable owner once neither a
+    // Function, suspended frame nor worker protects their namespace. IDs stay
+    // monotonic; sparse namespace lookup already supports retired eval units.
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_scripts
+        .retain(|script|script.dynamic_key.is_some() || protected.contains(&script.base));
+    let units=&store.data().ferroscript().dynamic.as_ref().unwrap().script_instances;
+    let instances:Vec<_>=units.iter().filter(|(_,code,namespace)|!namespace.is_some_and(|base|protected.contains(&base))&&live.range(code.clone()).next().is_none()).map(|(instance,_,_)|*instance).collect();
+    let clear:Vec<_>=CODE_TABLES.iter().filter_map(|name|runtime.get_table(&mut *store,name)).collect();
+    // SAFETY: host-owned script handles were discarded by the caller; JS code
+    // indices are absent from Function objects. Wasmtime checks stack/other refs.
+    let released=unsafe{wasmtime::ferroscript::release_instances(&mut *store,&instances,&clear)}.map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    let gone:Vec<_>=instances.into_iter().zip(released).filter_map(|(instance,gone)|gone.then_some(instance)).collect();
+    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().script_instances.retain(|(instance,_,_)|!gone.contains(instance));
+    // Immutable primitive constants belonged to the released instances too.
+    store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    Ok(gone.len())
+}
+
+/// Native cache globals are non-owning at collection points. Their ordinary
+/// hit paths stay unchanged; only nullable roots and their validity words reset.
+/// Compiler global names are preserved in the portable unit/cache artifact.
+fn register_unit_gc_caches<T>(store: &mut impl wasmtime::AsContextMut<Data=T>,
+    instance: wasmtime::Instance, wasm: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_some(){return Ok(())}
+    let caches=unit_gc_caches(wasm)?;
+    if !caches.is_empty() {wasmtime::ferroscript::register_gc_cache_globals(store,instance,&caches).map_err(|e|anyhow::anyhow!("unit cache globals: {e:#}"))?;}
+    Ok(())
+}
+
+pub(crate) fn script_unit_ownership(wasm:&[u8])->Result<ScriptUnitOwnership> {
+    Ok(ScriptUnitOwnership{cache_globals:unit_gc_caches(wasm)?,code_count:code_count(wasm).context("script code count")?})
+}
+fn script_code_count(unit:&ScriptUnit)->Result<u32> {
+    unit.cache_ownership.as_ref().map(|o|o.code_count).or_else(||code_count(&unit.wasm)).context("script code count")
+}
+fn register_script_gc_caches<T>(store:&mut impl wasmtime::AsContextMut<Data=T>,instance:wasmtime::Instance,unit:&ScriptUnit)->Result<()> {
+    if let Some(ownership)=&unit.cache_ownership {
+        wasmtime::ferroscript::register_gc_cache_globals(store,instance,&ownership.cache_globals).map_err(|e|anyhow::anyhow!("script cache globals: {e:#}"))
+    } else {register_unit_gc_caches(store,instance,&unit.wasm)}
+}
+
+/// Portable scalar cache ownership metadata. Native-only cache hits retain this
+/// list even when they deliberately omit their original Wasm and debug names.
+pub(crate) fn unit_gc_caches(wasm:&[u8])->Result<Vec<(u32,Option<i32>)>> {
+    use wasmparser::{Parser,Payload,KnownCustom,Name};
+    let mut caches=Vec::new();
+    for payload in Parser::new(0).parse_all(wasm) {
+        if let Payload::CustomSection(section)=payload? {
+            if let KnownCustom::Name(names)=section.as_known() {
+                for name in names {if let Name::Global(globals)=name? {for entry in globals {
+                    let entry=entry?;let name=entry.name.trim_start_matches('$');
+                    let reset=if name.starts_with("fs_new_site_") || name.starts_with("fs_global_const_") {
+                        Some(None)
+                    } else if name.starts_with("fs_global_record_") {
+                        Some(if name.ends_with("_epoch") || name.ends_with("_hit") {Some(0)}else{None})
+                    } else {None};
+                    if let Some(reset)=reset {caches.push((entry.index,reset));}
+                }}}
+            }
+        }
+    }
+    Ok(caches)
+}
+
+/// Scalar root ownership retained by source-free script link records.
+#[derive(Clone,Debug,serde::Serialize,serde::Deserialize)]
+pub struct ScriptUnitOwnership {
+    /// Disposable Wasm global indices and optional i32 reset values.
+    pub cache_globals: Vec<(u32,Option<i32>)>,
+    /// Functions appended to each native code table.
+    pub code_count: u32,
+}
+
 /// A script compiled to be linked into a store at the link state the store
 /// had when it was compiled (docs/lazy-compilation.md, "Linked script
 /// units"): its data goes at `data_start`, its functions after the code
@@ -3735,6 +3937,8 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
 /// embeds all three, so it links only into a store in that state; its native
 /// code can be cached for any such store.
 pub struct ScriptUnit {
+    /// None derives ownership from `wasm`; decoded native-only records carry Some.
+    pub cache_ownership: Option<ScriptUnitOwnership>,
     pub position_independent:bool,
     pub wasm: Vec<u8>,
     pub data: Vec<u8>,
@@ -3854,7 +4058,7 @@ impl ScriptSnapshot {
 /// `ScriptUnit::fields_without_data`, decoded. Names borrow the record:
 /// postcard writes a `Vec<u8>` as its length and bytes, so they decode as
 /// slices without a visitor call per byte.
-pub(crate) type UnitFields<'a> = (Vec<(u32, &'a [u8])>, u32, u32, [u8; 32], Vec<(u32, &'a [u8])>, bool);
+pub(crate) type UnitFields<'a> = (Vec<(u32, &'a [u8])>, u32, u32, [u8; 32], Vec<(u32, &'a [u8])>, bool, Option<ScriptUnitOwnership>);
 
 /// Postcard encodes a byte sequence and serialize_bytes identically. Use its
 /// bulk path for multi-megabyte script data and borrow it while decoding.
@@ -3868,25 +4072,25 @@ impl serde::Serialize for MetadataBytes<'_> {
 impl ScriptUnit {
     fn metadata_fields(&self) -> impl serde::Serialize + '_ {
         (MetadataBytes(&self.data), &self.names, self.data_start, self.table_length,
-            self.names_digest, &self.dependencies, self.position_independent)
+            self.names_digest, &self.dependencies, self.position_independent, &self.cache_ownership)
     }
     pub fn link_metadata(&self) -> Result<Vec<u8>> {
         Ok(postcard::to_allocvec(&self.metadata_fields())?)
     }
     pub fn restore(wasm: Vec<u8>, metadata: &[u8]) -> Result<Self> {
-        let (data, names, data_start, table_length, names_digest, dependencies, position_independent):
-            (&[u8], Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool) = postcard::from_bytes(metadata)?;
-        Ok(Self { wasm, data: data.to_vec(), names, data_start, table_length, names_digest, dependencies, position_independent })
+        let (data, names, data_start, table_length, names_digest, dependencies, position_independent, cache_ownership):
+            (&[u8], Vec<(u32, Vec<u8>)>, u32, u32, [u8; 32], Vec<(u32, Vec<u8>)>, bool, Option<ScriptUnitOwnership>) = postcard::from_bytes(metadata)?;
+        Ok(Self { cache_ownership, wasm, data: data.to_vec(), names, data_start, table_length, names_digest, dependencies, position_independent })
     }
     /// The link record's fields other than the data, which a lazy script's
     /// record stores apart (lazy_script `LINK_MAGIC`).
     pub(crate) fn fields_without_data(&self) -> impl serde::Serialize + '_ {
-        (&self.names, self.data_start, self.table_length, self.names_digest, &self.dependencies, self.position_independent)
+        (&self.names, self.data_start, self.table_length, self.names_digest, &self.dependencies, self.position_independent, &self.cache_ownership)
     }
     pub(crate) fn with_fields(wasm: Vec<u8>, data: Vec<u8>, fields: UnitFields<'_>) -> Self {
-        let (names, data_start, table_length, names_digest, dependencies, position_independent) = fields;
+        let (names, data_start, table_length, names_digest, dependencies, position_independent,cache_ownership) = fields;
         let owned = |names: Vec<(u32, &[u8])>| names.into_iter().map(|(offset, name)| (offset, name.to_vec())).collect();
-        Self { wasm, data, names: owned(names), data_start, table_length, names_digest, dependencies: owned(dependencies), position_independent }
+        Self { cache_ownership, wasm, data, names: owned(names), data_start, table_length, names_digest, dependencies: owned(dependencies), position_independent }
     }
 }
 
@@ -3981,7 +4185,8 @@ pub fn compile_script_snapshot(snapshot: &ScriptSnapshot) -> Result<ScriptUnit> 
         Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
     };
     let unit=compiled.unit;
-    Ok(ScriptUnit { position_independent:snapshot.position_independent,wasm: unit.wasm, data: unit.data, names: unit.names,
+    let cache_ownership=Some(script_unit_ownership(&unit.wasm)?);
+    Ok(ScriptUnit { cache_ownership, position_independent:snapshot.position_independent,wasm: unit.wasm, data: unit.data, names: unit.names,
         data_start: placement.0, table_length: placement.1 as u32, names_digest: snapshot.names_digest, dependencies:compiled.dependencies })
 }
 
@@ -4002,6 +4207,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     lazy: Option<(&LazyScriptUnit, u32)>,
 ) -> Result<wasmtime::Func> {
     let _link_phase = crate::timings::phase("script link");
+    ensure!(!unit.wasm.is_empty() || unit.cache_ownership.is_some(),"script unit lacks cache ownership metadata");
     if unit.position_independent {
         let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
         let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
@@ -4063,6 +4269,8 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     }
     let instance =
         wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    register_script_gc_caches(store,instance,unit)?;
+    track_script_instance_count(store,instance,table_length as u32,script_code_count(unit)?,lazy.map(|(_,base)|base))?;
     // Its functions join the code tables now, before the next unit links.
     instance
         .get_typed_func::<(), ()>(&mut *store, "ferroscript.dynamic.link")
@@ -4245,6 +4453,8 @@ fn link_independent_script<T:crate::embedding::Host>(
     let instance=wasmtime::Instance::new(&mut *store,module,&imports);
     recycle_runtime_imports(store,runtime,imports);
     let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    register_script_gc_caches(store,instance,unit)?;
+    if promotion.is_none() {track_script_instance_count(store,instance,table_length,script_code_count(unit)?,lazy.map(|(_,base)|base))?;}
     instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
@@ -4271,13 +4481,15 @@ fn link_tier_up_unit<T: crate::embedding::Host>(
     let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
     let data_start = u32::try_from(memory.data_size(&*store))?;
     let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
-    link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion)
+    let entry=link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion)?;
+    if promotion.is_none() {if let Some(unit)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().script_instances.last_mut(){unit.2=Some(base);}}
+    Ok(entry)
 }
 
-/// A script unit's link record for the cache: everything but its Wasm.
+/// A script unit's link record, including scalar cache ownership but no Wasm.
 pub fn encode_script_unit(unit: &ScriptUnit) -> Vec<u8> {
     let mut out = Vec::with_capacity(32 + unit.data.len());
-    out.extend(b"fslink2\0");
+    out.extend(b"fslink3\0");
     out.extend(unit.names_digest);
     for value in [unit.data_start, unit.table_length, unit.names.len() as u32] {
         out.extend(value.to_le_bytes());
@@ -4289,10 +4501,17 @@ pub fn encode_script_unit(unit: &ScriptUnit) -> Vec<u8> {
     }
     out.extend((unit.data.len() as u32).to_le_bytes());
     out.extend(&unit.data);
+    let derived;
+    let ownership=if let Some(ownership)=&unit.cache_ownership {ownership} else {
+        derived=ScriptUnitOwnership {cache_globals:unit_gc_caches(&unit.wasm).expect("valid script Wasm"),code_count:code_count(&unit.wasm).expect("valid script Wasm")};
+        &derived
+    };
+    out.extend(ownership.code_count.to_le_bytes());out.extend((ownership.cache_globals.len() as u32).to_le_bytes());
+    for &(index,reset) in &ownership.cache_globals {out.extend(index.to_le_bytes());out.push(u8::from(reset.is_some()));out.extend(reset.unwrap_or(0).to_le_bytes());}
     out
 }
 
-/// The inverse of `encode_script_unit`, with an empty `wasm`.
+/// The inverse of `encode_script_unit`, with an empty `wasm` and explicit ownership.
 pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
     let mut at = 8;
     let mut word = |at: &mut usize| -> Option<u32> {
@@ -4300,12 +4519,13 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
         *at += 4;
         Some(value)
     };
-    if bytes.get(..8)? != b"fslink2\0" {
+    if bytes.get(..8)? != b"fslink3\0" {
         return None;
     }
     let names_digest: [u8; 32] = bytes.get(8..40)?.try_into().ok()?;
     at = 40;
     let (data_start, table_length, count) = (word(&mut at)?, word(&mut at)?, word(&mut at)?);
+    if count as usize > bytes.len().saturating_sub(at)/8 {return None;}
     let mut names = Vec::with_capacity(count as usize);
     for _ in 0..count {
         let offset = word(&mut at)?;
@@ -4315,7 +4535,16 @@ pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
     }
     let length = word(&mut at)? as usize;
     let data = bytes.get(at..at + length)?.to_vec();
-    (at + length == bytes.len()).then_some(ScriptUnit {position_independent:false, wasm: Vec::new(), data, names, data_start, table_length, names_digest, dependencies:Vec::new() })
+    at=at.checked_add(length)?;
+    let code_count=word(&mut at)?;let count=word(&mut at)? as usize;
+    let cache_bytes=bytes.get(at..at.checked_add(count.checked_mul(9)?)?)?;
+    if at+cache_bytes.len()!=bytes.len(){return None;}
+    let mut cache_globals=Vec::with_capacity(count);
+    for entry in cache_bytes.chunks_exact(9) {
+        if entry[4]>1 || entry[4]==0 && entry[5..]!=[0;4] {return None;}
+        cache_globals.push((u32::from_le_bytes(entry[..4].try_into().ok()?),(entry[4]==1).then(||i32::from_le_bytes(entry[5..].try_into().unwrap()))));
+    }
+    Some(ScriptUnit {cache_ownership:Some(ScriptUnitOwnership{cache_globals,code_count}),position_independent:false, wasm: Vec::new(), data, names, data_start, table_length, names_digest, dependencies:Vec::new() })
 }
 
 /// The host key of the module `specifier` names from the module keyed
@@ -4516,7 +4745,7 @@ fn module_unit<T: crate::embedding::Host>(
                 }
             };
             let crate::units::CompiledLazyUnit { unit, dependencies, .. } = compiled;
-            let unit = ScriptUnit { position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
+            let unit = ScriptUnit { cache_ownership:None, position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
                 data_start, table_length: table_length as u32, names_digest: [0; 32], dependencies };
             let module = crate::timings::time("module unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, true))
                 .map_err(Failure::Trap)?;
@@ -6740,4 +6969,12 @@ pub(crate) fn direct_call_counts<T: crate::embedding::Host>(store: &mut wasmtime
         }
     }
     serde_json::Value::Object(counts)
+}
+
+#[cfg(test)]
+pub(crate) fn retention_host_counts(store:&wasmtime::Store<crate::host::Host>)->(usize,usize,usize,Option<usize>,usize,usize,usize,usize) {
+    let d=store.data().embedded.dynamic.as_ref().unwrap();
+    let lazy_bytes=d.lazy_scripts.iter().map(|s|s.program.retained_bytes()).sum();
+    let names_bytes=d.names.as_ref().map_or(0,|(_,_,names)|names.capacity()*std::mem::size_of::<(u32,Vec<u8>)>()+names.iter().map(|(_,bytes)|bytes.capacity()).sum::<usize>());
+    (d.lazy_scripts.len(),d.linked.len(),d.modules.len(),d.names.as_ref().map(|(_,_,n)|n.len()),lazy_bytes,names_bytes,d.lazy_native_hits,store.data().embedded.module_urls.len())
 }

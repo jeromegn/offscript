@@ -145,7 +145,7 @@ fn store_resident(store: &mut impl wasmtime::AsContextMut, runtime: wasmtime::In
 
 /// Bounded scratch even for very large mappings. mincore observes residency
 /// without faulting pages in, unlike reading them; unsupported OSes return None.
-fn resident_pages(address: usize, size: usize) -> Option<u64> {
+pub(crate) fn resident_pages(address: usize, size: usize) -> Option<u64> {
     if size == 0 { return Some(0); }
     #[cfg(target_os = "linux")]
     {
@@ -325,6 +325,7 @@ pub fn set_realm_id<T: Host>(
 pub fn create_realm<T: Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, id: RealmId,
 ) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
+    crate::dynamic::prepare_realm_gc_caches(store,runtime)?;
     runtime.get_typed_func::<i64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
         &mut *store, "func/fs_realm_create_with_host_id").map_err(|e| anyhow::anyhow!("{e:#}"))?
         .call(store, id as i64).map_err(|e| anyhow::anyhow!("{e:#}"))
@@ -722,7 +723,7 @@ pub use crate::dynamic::{compile_lazy_script_snapshot_layout, compile_lazy_scrip
     snapshot_independent_lazy_script_unit, link_lazy_script_unit, LazyScriptUnit, LazyScriptSnapshot};
 /// ArrayBuffers over another module's memory, for a host's `WebAssembly.Memory`.
 pub use crate::external_buffers::{ExternalMemory, detach_external_buffer};
-pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptSnapshot, ScriptCacheIdentity};
+pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity};
 
 #[cfg(test)]
 mod module_host_tests;
@@ -754,3 +755,16 @@ pub use crate::dynamic::{enable_background_tier_up, take_tier_up_requests, insta
 
 /// Enable Web Crypto for a standalone artifact before its run entry.
 pub use crate::web_crypto::enable as enable_crypto;
+
+/// Release ordinary script-unit instances after discarding their host handles.
+/// See [`crate::dynamic::release_unused_script_units`] for the safety contract.
+///
+/// # Safety
+/// Units, ownership metadata and native modules must be matching compiler output.
+/// Every entry Func and other Wasmtime handle obtained from script-unit links
+/// must have been discarded and must not be used after this call. Foreign Wasm
+/// instances must not retain imports from these script units. Call between
+/// guest turns. JavaScript Function objects remain usable and keep their code.
+pub unsafe fn release_unused_script_units<T:Host>(store:&mut impl wasmtime::AsContextMut<Data=T>)->anyhow::Result<usize> {
+    unsafe{crate::dynamic::release_unused_script_units(store)}
+}

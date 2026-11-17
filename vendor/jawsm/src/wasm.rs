@@ -41013,6 +41013,7 @@ pub fn generate_module() -> WatModule {
         // src/realms.rs replaces these stubs in the separately compiled
         // runtime and in whole modules with a host hook that creates realms.
         fn fs_realm_supported() -> i32 { return 0; }
+        fn fs_realm_prepare_caches() { }
         fn fs_realm_prelude() { }
         fn fs_realm_allocate(tag: i32) -> Realm {
             return Realm { tag: tag, values: null, host_id: 0 as i64 };
@@ -41074,7 +41075,7 @@ pub fn generate_module() -> WatModule {
             if fs_realm_count >= 16777214 {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many realms")));
             }
-            if fs_realm_count == 0 { fs_template_leave_single_realm(); }
+            if fs_realm_count == 0 { fs_realm_prepare_caches(); fs_template_leave_single_realm(); }
             if ref_test!(fs_realm, null) {
                 // The first realm's record exists only once a second one does.
                 let first: Realm = fs_realm_allocate(0);
@@ -47284,6 +47285,9 @@ pub fn generate_module() -> WatModule {
         // reads inline (0 to record, 1 recorded, 2 recorded with slots, -1
         // given up).
         struct FieldRunCache {
+            origin_low: mut i32,
+            origin_high: mut i32,
+            start: mut i32,
             initial: mut Nullable<PropertyShape>,
             final_shape: mut Nullable<PropertyShape>,
             slots: mut Nullable<I32Array>,
@@ -47313,7 +47317,7 @@ pub fn generate_module() -> WatModule {
                 fs_field_caches = grown;
                 caches = grown;
             }
-            let cache: FieldRunCache = FieldRunCache { initial: null, final_shape: null, slots: null, prototype: 0, epoch: 0, misses: 0 };
+            let cache: FieldRunCache = FieldRunCache { origin_low: 0, origin_high: 0, start: 0, initial: null, final_shape: null, slots: null, prototype: 0, epoch: 0, misses: 0 };
             caches[fs_field_cache_count] = cache;
             fs_field_cache_count += 1;
             memory::<i32>[cell] = fs_field_cache_count;
@@ -47338,23 +47342,56 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // Reuse the immutable structural keys already in the proof, instead
+        // of retaining a second copy of the run's names. Exact comparison is
+        // required: source identity is a cache hint, never a store proof.
+        fn fs_field_cache_same_names(cache: FieldRunCache, keys: I32Array) -> i32 {
+            if ref_test!(cache.initial, null) || ref_test!(cache.final_shape, null) { return 0; }
+            let initial: PropertyShape = cache.initial as PropertyShape;
+            let final_shape: PropertyShape = cache.final_shape as PropertyShape;
+            let count: i32 = len!(keys);
+            let begin: i32 = initial.count & 127;
+            let final_count: i32 = final_shape.count & 127;
+            let final_keys: I32Array = final_shape.keys;
+            if ref_test!(cache.slots, null) {
+                if final_count - begin != count { return 0; }
+            } else { let recorded_slots: I32Array = cache.slots as I32Array; if len!(recorded_slots) != count { return 0; } }
+            let i: i32 = 0;
+            while i < count {
+                let slot: i32 = begin + i;
+                if !ref_test!(cache.slots, null) { let known_slots: I32Array = cache.slots as I32Array; slot = known_slots[i]; }
+                if slot < 0 || slot >= final_count { return 0; }
+                if final_keys[slot] != keys[i] { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
         // After the run's stores, the first time: record the cache, or give
         // up. The run's `count` names are the words at `names`.
         fn fs_field_cache_record(target: anyref, cell: i32, before: anyref, names: i32, count: i32) {
             if memory::<i32>[cell + 4] != 0 { return; }
-            if memory::<i32>[cell] == 0 && fs_field_cache_count >= FS_FIELD_CACHE_LIMIT {
-                memory::<i32>[cell + 4] = -1;
-                return;
-            }
-            let cache: FieldRunCache = fs_field_cache(cell);
-            let initial: Nullable<PropertyShape> = null;
-            if ref_test!(before, PropertyShape) { initial = before as PropertyShape; }
             let keys: I32Array = [0; count];
             let step: i32 = 0;
             while step < count {
                 keys[step] = memory::<i32>[names + step * 4];
                 step += 1;
             }
+            let origin_low: i32 = cell;
+            let origin_high: i32 = 0;
+            let start: i32 = -1;
+            if !ref_test!(current_function, null) {
+                let function: Function = current_function as Function;
+                if function.strict & 16 != 0 {
+                    let descriptor: i32 = function.source;
+                    let header: i32 = descriptor - memory::<i32>[descriptor + 8];
+                    origin_low = memory::<i32>[header];
+                    origin_high = memory::<i32>[header + 4];
+                    start = memory::<i32>[descriptor];
+                }
+            }
+            let initial: Nullable<PropertyShape> = null;
+            if ref_test!(before, PropertyShape) { initial = before as PropertyShape; }
             // Runs of only stores to own properties need three: the
             // interpreter's own stores are about 90 instructions each (b3
             // rows), a run's install 270 (tests/js richards' one-store
@@ -47363,8 +47400,34 @@ pub fn generate_module() -> WatModule {
             if count >= 3 { overwrites = 2; }
             let word: i32 = fs_ctor_proof(target, initial, keys, overwrites);
             if word == 0 { memory::<i32>[cell + 4] = -1; return; }
+            let slots: Nullable<I32Array> = fs_ctor_slots(target, initial as PropertyShape, keys);
+            // One record per source function and exact ordered names, rather than per
+            // relocated copy of a site. Nothing here retains a realm. The
+            // installed hit path and each cell's state remain unchanged.
+            if memory::<i32>[cell] == 0 && !ref_test!(fs_field_caches, null) {
+                let caches: AnyrefArray = fs_field_caches as AnyrefArray;
+                let candidate: i32 = 0;
+                while candidate < fs_field_cache_count {
+                    let cached: FieldRunCache = caches[candidate] as FieldRunCache;
+                    if cached.origin_low == origin_low && cached.origin_high == origin_high && cached.start == start {
+                        // Bytecode cells retain their installed mode. Never
+                        // replace an append proof with an overwrite proof (or
+                        // vice versa) through another cell's shared record.
+                        if ref_test!(cached.slots, null) == ref_test!(slots, null) {
+                            if fs_field_cache_same_names(cached, keys) { memory::<i32>[cell] = candidate + 1; break; }
+                        }
+                    }
+                    candidate += 1;
+                }
+            }
+            if memory::<i32>[cell] == 0 && fs_field_cache_count >= FS_FIELD_CACHE_LIMIT {
+                memory::<i32>[cell + 4] = -1;
+                return;
+            }
+            let cache: FieldRunCache = fs_field_cache(cell);
+            cache.origin_low = origin_low; cache.origin_high = origin_high; cache.start = start;
             cache.initial = initial;
-            cache.slots = fs_ctor_slots(target, initial as PropertyShape, keys);
+            cache.slots = slots;
             cache.final_shape = fs_ctor_shape(target);
             cache.prototype = word;
             cache.epoch = fs_watch_epoch;

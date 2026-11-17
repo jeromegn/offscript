@@ -16,7 +16,7 @@ use crate::{
     Engine, ExnRef, GcHeapOutOfMemory, Result, Rooted, Store, StoreContextMut, Tag,
     ThrownException, bail,
 };
-use alloc::vec::Vec;
+use alloc::{vec::Vec, string::String};
 use core::fmt;
 use core::mem::ManuallyDrop;
 use core::num::NonZeroU32;
@@ -28,6 +28,10 @@ use wasmtime_environ::packed_option::ReservedValue;
 #[derive(Default)]
 pub(crate) struct StoreGcData {
     diagnostics: Option<GcDiagnostics>,
+    // Explicit non-owning cache groups. Handles/indices only, never GC roots.
+    // Instance removal unregisters its group before its slot can be reused.
+    cache_globals: HashMap<InstanceId, Vec<(wasmtime_environ::DefinedGlobalIndex, Option<i32>)>>,
+    cache_arrays: HashMap<InstanceId, Vec<(wasmtime_environ::DefinedGlobalIndex, wasmtime_environ::GcArrayLayout, Option<wasmtime_environ::DefinedGlobalIndex>)>>,
     target_utilization_percent: Option<u8>,
     target_utilization_min_capacity: usize,
     growth_target_percent: Option<u8>,
@@ -282,6 +286,15 @@ impl<T> Store<T> {
             Some(gc) => gc.gc_heap.object_statistics(),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Diagnostic only: shortest strong root path to every object of `type_id`.
+    /// Stops the world on the calling thread; allocates only host bookkeeping.
+    /// `names` supplies optional Wasm global names (including imported indices).
+    /// No tracing or bookkeeping is performed unless this method is called.
+    pub fn gc_retaining_paths(&mut self, type_id: u32,
+        names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
+        self.inner.ferroscript_retaining_paths(type_id, names)
     }
 
     /// Diagnostic engine-local id for a concrete GC type from this Store's engine.
@@ -1114,6 +1127,38 @@ impl StoreOpaque {
             );
         }
 
+        // Caches are disposable, not owners. Clear their nullable references
+        // and validity words before roots are traced, including moving/minor GC.
+        // Locals already loaded from a cache remain ordinary stack-map roots.
+        if !self.gc_data.cache_globals.is_empty() {
+        let caches = core::mem::take(&mut self.gc_data.cache_globals);
+        let result = (|| -> Result<()> {
+            for (&id, globals) in &caches {
+                for &(index, reset) in globals {
+                    let value=reset.map_or(crate::Val::AnyRef(None),crate::Val::I32);
+                    // SAFETY: registration validated the mutable global's reset type;
+                    // instance release unregisters the group before slot reuse.
+                    unsafe {crate::Global::new_instance(self,id,index).set_unchecked(self,&value)?;}
+                }
+            }
+            Ok(())
+        })();
+        self.gc_data.cache_globals = caches;
+        result?;
+        }
+        if !self.gc_data.cache_arrays.is_empty() {
+        let arrays=core::mem::take(&mut self.gc_data.cache_arrays);
+        let result=(||->Result<()>{
+            for (&id,globals) in &arrays {for (index,layout,epoch) in globals {
+                crate::Global::new_instance(self,id,*index).ferroscript_clear_cache_array(self,layout)?;
+                if let Some(epoch)=epoch {crate::Global::new_instance(self,id,*epoch).ferroscript_bump_cache_epoch(self);}
+            }}
+            Ok(())
+        })();
+        self.gc_data.cache_arrays=arrays;
+        result?;
+        }
+
         // Take the GC roots out of `self` so we can borrow it mutably but still
         // call mutable methods on `self`.
         let mut roots = core::mem::take(&mut self.gc_data.gc_roots_list);
@@ -1760,5 +1805,196 @@ mod tests {
         let gc_store = store.as_context_mut().0.unwrap_gc_store();
         assert_eq!(gc_store.gc_heap_capacity(), 1 << 20);
         Ok(())
+    }
+}
+
+impl StoreOpaque {
+    pub(crate) fn ferroscript_instance_retention_statistics(&self) -> crate::ferroscript::InstanceRetentionStatistics {
+        use alloc::collections::BTreeSet;
+        let mut result=crate::ferroscript::InstanceRetentionStatistics::default();
+        result.host_globals=self.host_globals.len();
+        result.host_global_bytes=result.host_globals*core::mem::size_of::<crate::trampoline::VMHostGlobalContext>();
+        let mut images=BTreeSet::new();
+        for (_,instance) in &self.instances {
+            let crate::store::StoreInstanceKind::Real{module_id}=instance.kind else {continue};
+            result.instances+=1;
+            result.instance_allocation_bytes+=instance.handle.get().ferroscript_allocation_bytes();
+            if let Some(module)=self.modules.module_by_id(module_id) {
+                let image=module.image_range();
+                if images.insert(image.start as usize) {
+                    result.native_image_bytes+=image.end as usize-image.start as usize;
+                    if let Some(code)=self.modules.store_code(module.engine_code()) {result.native_text_bytes+=code.text().len();}
+                }
+            }
+        }
+        result.cache_groups=self.gc_data.cache_globals.len();
+        for entries in self.gc_data.cache_globals.values() {
+            result.cache_entries+=entries.len();
+            result.cache_entry_capacity_bytes+=entries.capacity()*core::mem::size_of::<(wasmtime_environ::DefinedGlobalIndex,Option<i32>)>();
+        }
+        result
+    }
+
+    pub(crate) fn ferroscript_register_gc_cache_globals(&mut self, instance: crate::Instance,
+        globals: &[(u32, Option<i32>)]) -> Result<()> {
+        use wasmtime_environ::{DefinedGlobalIndex, GlobalIndex};
+        instance.id.assert_belongs_to(self.id());
+        let id=instance.id.instance();
+        let mut entries=Vec::with_capacity(globals.len());
+        for &(index, reset) in globals {
+            let index=self.instance(id).env_module().defined_global_index(GlobalIndex::from_u32(index))
+                .ok_or_else(||crate::format_err!("cache must be a defined global"))?;
+            let global=crate::Global::new_instance(self,id,index);
+            let ty=global._ty(self);
+            ensure!(ty.mutability().is_var(),"cache global must be mutable");
+            match reset {
+                None=>ensure!(matches!(ty.content(),crate::ValType::Ref(r) if r.is_nullable() && r.heap_type().top()==crate::HeapTopType::Any),"cache must be a nullable GC reference"),
+                Some(_)=>ensure!(matches!(ty.content(),crate::ValType::I32),"cache validity must be i32"),
+            }
+            entries.push((DefinedGlobalIndex::from_u32(index.as_u32()),reset));
+        }
+        if !entries.is_empty() {
+            let group=self.gc_data.cache_globals.entry(id).or_default();group.extend(entries);
+            group.sort_unstable_by_key(|(index,_)|index.as_u32());group.dedup_by_key(|(index,_)|index.as_u32());
+        }
+        Ok(())
+    }
+    pub(crate) fn ferroscript_register_struct_gc_caches(&mut self,instance:crate::Instance,ty:&crate::StructType)->Result<usize> {
+        use wasmtime_environ::DefinedGlobalIndex;
+        instance.id.assert_belongs_to(self.id());let id=instance.id.instance();let mut globals=Vec::new();
+        for index in 0..self.instance(id).env_module().num_defined_globals() {
+            let index=DefinedGlobalIndex::from_u32(index as u32);
+            let global=crate::Global::new_instance(self,id,index);let global_ty=global._ty(self);
+            if global_ty.mutability().is_var() && matches!(global_ty.content(),crate::ValType::Ref(r)if r.is_nullable() && matches!(r.heap_type(),crate::HeapType::ConcreteStruct(s)if crate::StructType::eq(s,ty))) {
+                globals.push((self.instance(id).env_module().global_index(index).as_u32(),None));
+            }
+        }
+        let count=globals.len();self.ferroscript_register_gc_cache_globals(instance,&globals)?;Ok(count)
+    }
+
+    pub(crate) fn ferroscript_register_gc_cache_arrays(&mut self,instance:crate::Instance,names:&[(&str,Option<&str>)])->Result<()> {
+        use wasmtime_environ::EntityIndex;
+        instance.id.assert_belongs_to(self.id());let id=instance.id.instance();
+        let mut entries=Vec::new();
+        for &(name,epoch_name) in names {
+            let env=self.instance(id).env_module();
+            let index=env.strings.get_atom(name).and_then(|name|env.exports.get(&name)).and_then(|entity|match entity {EntityIndex::Global(index)=>Some(*index),_=>None})
+                .and_then(|index|env.defined_global_index(index)).ok_or_else(||crate::format_err!("cache array must be an owned exported global"))?;
+            let ty=crate::Global::new_instance(self,id,index)._ty(self);
+            let crate::ValType::Ref(reference)=ty.content()else{crate::bail!("cache array global must be reference")};
+            let crate::HeapType::ConcreteArray(array)=reference.heap_type()else{crate::bail!("cache array global must have concrete array type")};
+            ensure!(array.mutability().is_var(),"cache array must be mutable");
+            ensure!(matches!(array.element_type(),crate::StorageType::ValType(crate::ValType::Ref(r))if r.is_nullable()&&r.heap_type().top()==crate::HeapTopType::Any),"cache array must contain nullable GC references");
+            let layout=self.engine().signatures().layout(array.type_index()).ok_or_else(||crate::format_err!("cache array layout"))?.unwrap_array().clone();
+            let epoch=if let Some(name)=epoch_name {
+                let env=self.instance(id).env_module();
+                let index=env.strings.get_atom(name).and_then(|name|env.exports.get(&name)).and_then(|entity|match entity{EntityIndex::Global(index)=>Some(*index),_=>None}).and_then(|index|env.defined_global_index(index)).ok_or_else(||crate::format_err!("cache epoch must be an owned exported global"))?;
+                let ty=crate::Global::new_instance(self,id,index)._ty(self);
+                ensure!(ty.mutability().is_var()&&matches!(ty.content(),crate::ValType::I32),"cache epoch must be mutable i32");Some(index)
+            }else{None};
+            entries.push((index,layout,epoch));
+        }
+        if !entries.is_empty(){let group=self.gc_data.cache_arrays.entry(id).or_default();for entry in entries {if !group.iter().any(|(index,_,_)|*index==entry.0){group.push(entry);}}}
+        Ok(())
+    }
+
+    pub(crate) fn ferroscript_unregister_gc_cache_globals(&mut self, id: InstanceId) {
+        self.gc_data.cache_globals.remove(&id);
+        self.gc_data.cache_arrays.remove(&id);
+    }
+
+    pub(crate) fn ferroscript_retaining_paths(&mut self, target: u32,
+        names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
+        use alloc::{collections::{BTreeMap, VecDeque}, format, string::String};
+        use wasmtime_environ::{DefinedGlobalIndex, EntityIndex, GcLayout};
+        self.trim_gc_liveness_flags(true);
+        // Snapshot exactly the collector's root sources without rooting anything
+        // new, executing guest code, allocating in its heap or moving objects.
+        let mut roots = Vec::<(u32, String)>::new();
+        let mut take = |list: &mut GcRootsList, label: &str| -> Result<()> {
+            for (i, root) in unsafe { list.iter() }.enumerate() {
+                roots.push((root.get()?.as_raw_u32(), format!("{label}[{i}]")));
+            }
+            list.clear(); Ok(())
+        };
+        let mut list = GcRootsList::default();
+        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack")?;
+        #[cfg(feature = "stack-switching")]
+        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
+        self.trace_user_roots(&mut list); take(&mut list,"host root")?;
+        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
+        for id in self.instances.keys() {
+            let env = self.instance(id).env_module();
+            let labels: Vec<_> = (0..env.num_defined_globals()).map(|i| {
+                let index = env.global_index(DefinedGlobalIndex::from_u32(i as u32));
+                let name = names.iter().find(|(module,_)|core::ptr::eq(module.env_module().as_ref(),env.as_ref()))
+                    .and_then(|(_,names)|names.get(index.as_u32() as usize)).cloned()
+                    .or_else(||env.exports.iter().find_map(|(name,entity)|
+                        matches!(entity,EntityIndex::Global(g) if *g==index).then(||format!("{}", &env.strings[*name]))))
+                    .unwrap_or_else(||format!("global[{}]",index.as_u32()));
+                format!("instance {id:?}.{name}")
+            }).collect();
+            for (i,label) in labels.iter().enumerate() {
+                crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);
+                take(&mut list,label)?;
+            }
+        }
+        // Host-created globals are not in an instance's defined-global range.
+        for id in self.host_globals.keys() {
+            let global=crate::Global::new_host(self,id);global.trace_root(self,&mut list);
+            take(&mut list,&format!("host global {global:?}"))?;
+        }
+        self.for_each_table(|store,table| {
+            roots.extend(table.ferroscript_gc_root_slots(store));
+        });
+        self.trace_instance_roots(&mut list);
+        for (i,root) in unsafe {list.iter()}.enumerate() {
+            roots.push((root.get()?.as_raw_u32(),format!("passive element segment root[{i}]")));
+        }
+        let Some(gc)=self.gc_store.as_ref() else {return Ok(Vec::new())};
+        let heap=gc.gc_heap.heap_slice();
+        let mut types=BTreeMap::new();
+        ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
+        let mut parents=BTreeMap::<u32,(u32,String)>::new();let mut queue=VecDeque::new();
+        for (raw,label) in roots {
+            if types.contains_key(&raw) && !parents.contains_key(&raw) {
+                parents.insert(raw,(0,label));queue.push_back(raw);
+            }
+        }
+        let mut paths=Vec::new();
+        while let Some(at)=queue.pop_front() {
+            let ty=types[&at];
+            if ty.is_some_and(|ty|ty.bits()==target) {
+                let mut path=Vec::new();let mut node=at;
+                while node!=0 {let (parent,label)=&parents[&node];path.push(label.clone());node=*parent;}
+                path.reverse();paths.push(format!("{} -> type {target} @ {at:#x}",path.join(" -> ")));
+            }
+            let word=|offset:u32|->Result<u32>{
+                let i=at as usize+offset as usize;
+                Ok(u32::from_le_bytes(heap.get(i..i+4).ok_or_else(||crate::format_err!("diagnostic edge outside heap"))?.try_into().unwrap()))
+            };
+            let mut edges=Vec::new();
+            if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
+                match layout {
+                    GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
+                        if field.is_gc_ref {edges.push((word(field.offset)?,format!("type {}.field[{i}]",ty.unwrap().bits())));}
+                    },
+                    GcLayout::Array(layout)=>{
+                        if layout.ferroscript_wrapper {edges.push((word(16)?,"private array wrapper".into()));}
+                        if layout.elems_are_gc_refs {
+                            let raw=VMGcRef::from_raw_u32(at).unwrap();
+                            let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
+                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,format!("type {}.element[{i}]",ty.unwrap().bits())));}
+                        }
+                    }
+                }
+            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
+                edges.push((word(16)?,"private JS box payload".into()));
+            }
+            for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
+                parents.insert(raw,(at,label));queue.push_back(raw);
+            }}
+        }
+        Ok(paths)
     }
 }
