@@ -1,0 +1,5 @@
+[["en-t-abcde-us"],"en-t-abcde-us","en","en-Latn-US-t-abcde-us","en-t-abcde-us",["gregory"],["h12"],["latn"]]
+[["abcdef-US-t-abcdefg-latn-de-h0-hybrid"],"abcdef-US-t-abcdefg-latn-de-h0-hybrid","abcdef-US","abcdef-US-t-abcdefg-latn-de-h0-hybrid","abcdef-US-t-abcdefg-latn-de-h0-hybrid",["gregory"],["h12"],["latn"]]
+[["de-t-abcde-1901-h0-foobar-u-nu-thai-x-t-und"],"de-t-abcde-1901-h0-foobar-u-nu-thai-x-t-und","de","de-Latn-DE-t-abcde-1901-h0-foobar-u-nu-thai-x-t-und","de-t-abcde-1901-h0-foobar-u-nu-thai-x-t-und",["gregory"],["h23"],["thai"]]
+[["abcde-t-abcde"],"abcde-t-abcde","abcde","abcde-t-abcde","abcde-t-abcde",["gregory"],["h23"],["latn"]]
+[["en-a-foo-t-abcdefg-us-h0-hybrid-x-private"],"en-a-foo-t-abcdefg-us-h0-hybrid-x-private","en","en-Latn-US-a-foo-t-abcdefg-us-h0-hybrid-x-private","en-a-foo-t-abcdefg-us-h0-hybrid-x-private",["gregory"],["h12"],["latn"]]

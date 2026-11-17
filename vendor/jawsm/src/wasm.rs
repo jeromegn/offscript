@@ -2898,7 +2898,16 @@ pub fn generate_module() -> WatModule {
                 let current: Nullable<PropertyShape> = fs_empty_property_shape;
                 let i: i32 = 0;
                 while i < map.size {
-                    let flags: i32 = fs_shape_flags(old, i) & -5;
+                    let original_flags: i32 = fs_shape_flags(old, i);
+                    // A lazy data descriptor must publish its value before
+                    // integrity flags are applied. Compact maps hold values,
+                    // not live Property records; use the descriptor path.
+                    if original_flags & 64 != 0 {
+                        fs_materialize_propertymap(map);
+                        current = null;
+                        break;
+                    }
+                    let flags: i32 = original_flags & -5;
                     if frozen && (flags & 24) == 0 { flags = flags & -2; }
                     current = fs_property_transition_flags(current as PropertyShape, keys[i], flags);
                     if ref_test!(current, null) { break; }
@@ -53269,21 +53278,21 @@ pub fn generate_module() -> WatModule {
 
         // Fetch native membrane: no byte conversion or mutable intrinsic lookup
         // occurs in the prelude. All records and hook roots are per realm.
-        fn fs_web_asm_patch_fs_freeze_descriptor(property: Property) -> Property {
+        fn fs_lazy_data_patch_fs_freeze_descriptor(property: Property) -> Property {
             if fs_is_frozen_descriptor(property) { return property; }
             let flags: i32 = property.flags & -5;
             if !ref_test!(property.value, AccessorMethod) {flags = flags & -2;}
-            else {if property.flags & 64 != 0 {fs_call_getter((property.value as AccessorMethod).get as Function,global_this);return fs_freeze_descriptor(property);}}
+            else {if property.flags & 64 != 0 {let resolved:anyref=fs_call_getter((property.value as AccessorMethod).get as Function,global_this);return Property {value:resolved,flags:property.flags&2,key:property.key};}}
             // Descriptors can be shared by internal property-map operations.
             // Replace rather than mutate a possibly shared record.
             return Property { value: property.value, flags: flags, key: property.key };
         }
-        fn fs_web_asm_patch_fs_seal_descriptor(property: Property) -> Property {
-            if property.flags & 64 != 0 {fs_call_getter((property.value as AccessorMethod).get as Function,global_this);}
+        fn fs_lazy_data_patch_fs_seal_descriptor(property: Property) -> Property {
+            if property.flags & 64 != 0 {let resolved:anyref=fs_call_getter((property.value as AccessorMethod).get as Function,global_this);let sealed:i32=1|(property.flags&2);if property.flags&128!=0 {sealed=property.flags&2;}return Property {value:resolved,flags:sealed,key:property.key};}
             if property.flags & PROPERTY_CONFIGURABLE == 0 { return property; }
             return Property { value: property.value, flags: property.flags & -5, key: property.key };
         }
-        fn fs_web_asm_patch_fs_descriptor_object(value: anyref, flags: i32) -> Object {
+        fn fs_lazy_data_patch_fs_descriptor_object(value: anyref, flags: i32) -> Object {
             let accessor:i32=ref_test!(value,AccessorMethod);
             if accessor {if flags & 64 != 0 {let data_flags:i32=5|(flags&2);if flags&128!=0 {data_flags=4|(flags&2);}return fs_descriptor_object(fs_call_getter((value as AccessorMethod).get as Function,global_this),data_flags);}}
             let result: Object = create_object();
@@ -53298,7 +53307,7 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_named(result, data!("configurable"), new_boolean((flags & PROPERTY_CONFIGURABLE) != 0));
             return result;
         }
-        fn fs_web_asm_patch_fs_apply_property_descriptor(
+        fn fs_lazy_data_patch_fs_apply_property_descriptor(
             target: anyref, key: anyref,
             has_enumerable: i32, enumerable: i32,
             has_configurable: i32, configurable: i32,
@@ -53398,7 +53407,7 @@ pub fn generate_module() -> WatModule {
                 flags = old.flags;
                 result_value = old.value;
                 was_accessor = ref_test!(old.value, AccessorMethod);
-                if was_accessor {if flags & 64 != 0 {result_value=fs_call_getter((old.value as AccessorMethod).get as Function,target);flags=old.flags;was_accessor=0;}}
+                if was_accessor {if flags & 64 != 0 {result_value=fs_call_getter((old.value as AccessorMethod).get as Function,target);flags=5|(old.flags&2);if old.flags&128!=0 {flags=4|(old.flags&2);}was_accessor=0;}}
                 if flags & PROPERTY_CONFIGURABLE == 0 {
                     if has_configurable && configurable { return 0; }
                     if has_enumerable && enumerable != ((flags & PROPERTY_ENUMERABLE) != 0) { return 0; }
@@ -53472,7 +53481,7 @@ pub fn generate_module() -> WatModule {
             }
             return 1;
         }
-        fn fs_web_asm_patch_fs_object_lookup_legacy_accessor(this: anyref, key_argument: anyref, is_getter: i32) -> anyref {
+        fn fs_lazy_data_patch_fs_object_lookup_legacy_accessor(this: anyref, key_argument: anyref, is_getter: i32) -> anyref {
             let object: anyref = ToObject(this);
             let key: anyref = ToPropertyKey(key_argument);
             let current: anyref = object;
@@ -53520,7 +53529,7 @@ pub fn generate_module() -> WatModule {
             }
             return null;
         }
-        fn fs_web_asm_patch_fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
+        fn fs_lazy_data_patch_fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
             let lookup: Nullable<String> = current_string_lookup;
             let current: anyref = get_own_prototype(target);
             let inherited: Nullable<Property> = null;
@@ -53580,7 +53589,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(inherited, null) {
                 let inherited_value: anyref = (inherited as Property).value;
                 if ref_test!(inherited_value, AccessorMethod) {
-                    if inherited.flags & 64 != 0 {fs_call_getter((inherited_value as AccessorMethod).get as Function,current);current_string_lookup=lookup;}
+                    if inherited.flags & 64 != 0 {fs_call_getter((inherited_value as AccessorMethod).get as Function,current);current_string_lookup=lookup;inherited=get_own_property(current,name);}
                     else {
                         let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
                         if !ref_test!(setter, null) {call_function(setter as Function, target, create_arguments_1(value), null);}
@@ -53610,7 +53619,7 @@ pub fn generate_module() -> WatModule {
             }
             set_property(target, name, create_property(value));
         }
-        fn fs_web_asm_patch_set_property_value(target: anyref, name: i32, value: anyref) {
+        fn fs_lazy_data_patch_set_property_value(target: anyref, name: i32, value: anyref) {
             // An Object is never nullish and is a Proxy only through its
             // internal value; test that directly before the generic checks.
             let object_target: i32 = ref_test!(target, Object);
@@ -53665,7 +53674,7 @@ pub fn generate_module() -> WatModule {
             } else {
                 value_property = property as Property;
                 if ref_test!(value_property.value, AccessorMethod) {
-                    if value_property.flags & 64 != 0 {if value_property.flags&128!=0 {fs_assignment_rejected();return;}value_property.value=value;value_property.flags=5|(value_property.flags&2);fs_global_read_epoch+=1;return;}
+                    if value_property.flags & 64 != 0 {if value_property.flags&128!=0 {fs_assignment_rejected();return;}set_property(target,name,Property {value:value,flags:5|(value_property.flags&2),key:name});fs_global_read_epoch+=1;return;}
                     let accessor: AccessorMethod = value_property.value as AccessorMethod;
                     if !ref_test!(accessor.set, null) {
                         let function: Function = accessor.set as Function;

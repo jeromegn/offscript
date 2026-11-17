@@ -53,14 +53,79 @@ def blob(records):
     out+=struct.pack('<II',0,0);assert len(out)==header
     return bytes(out)+keys+b''.join(payloads)
 
+def parts_blob(z):
+    """Locale information missing from the carried preferred-calendar marker."""
+    preferences=json.loads(z.read('cldr-core/supplemental/calendarPreferenceData.json'))['supplemental']['calendarPreferenceData']
+    territories=json.loads(z.read('cldr-core/supplemental/territoryInfo.json'))['supplemental']['territoryInfo']
+    hours=json.loads(z.read('cldr-core/supplemental/timeData.json'))['supplemental']['timeData']
+    canonical={'gregorian':'gregory','ethiopic-amete-alem':'ethioaa'}
+    records={}
+    for region in sorted(set(territories)|set(preferences)):
+        names=[canonical.get(name,name) for name in preferences.get(region,preferences['001'])]
+        records[0x46534e10,'und-'+region]=fields([region,','.join(names)])
+    records[0x46534e10,'und']=fields(['001',','.join(canonical.get(n,n) for n in preferences['001'])])
+    for key,entry in hours.items():
+        locale=('und-'+key) if re.fullmatch(r'[A-Z0-9]+',key) else key.replace('_','-')
+        records[0x46534e11,locale]=fields([locale,{'h':'h12','H':'h23','K':'h11','k':'h24'}[entry['_preferred']]])
+    records[0x46534e11,'und']=fields(['und',{'h':'h12','H':'h23','K':'h11','k':'h24'}[hours['001']['_preferred']]])
+    # Calendar/field names and composition glue missing from ICU4X markers.
+    calendar_codes=['buddhist','chinese','coptic','core','dangi','ethiopic','ethiopic-amete-alem','gregorian','hebrew','indian','islamic','islamic-civil','islamic-rgsa','islamic-tbla','islamic-umalqura','iso8601','japanese','persian','roc']
+    date_fields=['era','year','quarter','month','week','weekday','day','dayperiod','hour','minute','second','zone']
+    paths=set(z.namelist())
+    for path in sorted(paths):
+        if not path.startswith('cldr-localenames-full/main/') or not path.endswith('/localeDisplayNames.json'):continue
+        locale=path.split('/')[2];names=json.loads(z.read(path))['main'][locale]['localeDisplayNames']
+        calendars=names.get('types',{}).get('calendar',{})
+        date_path=f'cldr-dates-full/main/{locale}/dateFields.json'
+        if not calendars or date_path not in paths:continue
+        dates=json.loads(z.read(date_path))['main'][locale]['dates']['fields']
+        values=[names['localeDisplayPattern']['localePattern'],names['localeDisplayPattern']['localeSeparator']]
+        for code in calendar_codes:values.extend(calendars.get(code+suffix,calendars.get(code,'')) for suffix in ('','-alt-short','-alt-narrow'))
+        for code in date_fields:values.extend(dates.get(code+suffix,dates.get(code,{})).get('displayName','') for suffix in ('','-short','-narrow'))
+        territories=json.loads(z.read(f'cldr-localenames-full/main/{locale}/territories.json'))['main'][locale]['localeDisplayNames']['territories']
+        values.append(','.join(sorted(code for code in territories if '-alt-' not in code and territories.get(code+'-alt-short')==code)))
+        records[0x46534e12,locale]=fields(values)
+    currencies=json.loads(z.read('cldr-core/supplemental/currencyData.json'))['supplemental']['currencyData']['region']
+    codes=sorted({code for rows in currencies.values() for row in rows for code,entry in row.items() if '_to' not in entry and entry.get('_tender')!='false'})
+    records[0x46534e13,'und']=fields([','.join(codes)])
+    return blob(records)
+
+def locale_aliases(z):
+    """BCP47 type aliases not yet exposed by ICU4X's canonicalizer."""
+    rows={}
+    for path in sorted(z.namelist()):
+        if '/bcp47/' not in path or not path.endswith('.json'):continue
+        for extension,keys in json.loads(z.read(path)).get('keyword',{}).items():
+            for key,types in keys.items():
+                if key.startswith('_'):continue
+                def preferred(value):
+                    seen=set()
+                    while value in types and '_preferred' in types[value]:
+                        assert value not in seen;seen.add(value);value=types[value]['_preferred']
+                    return value
+                for value,data in types.items():
+                    if value.startswith('_'):continue
+                    target=preferred(value)
+                    aliases=[value] if value!=target else []
+                    aliases+=data.get('_alias','').lower().split()
+                    for alias in aliases:
+                        if alias!=target and re.fullmatch('[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*',alias):rows[extension,key,alias]=target
+    return ''.join(' '.join((*key,value))+'\n' for key,value in sorted(rows.items())).encode()
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=pathlib.Path,default=pathlib.Path.home()/'.cache/ferroscript'/f'cldr-{VERSION}-json-full.zip');p.add_argument('--fetch',action='store_true');p.add_argument('--output',type=pathlib.Path,default=ROOT/'crates/intl-host/data/number-supplement.bin');a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--archive',type=pathlib.Path,default=pathlib.Path.home()/'.cache/ferroscript'/f'cldr-{VERSION}-json-full.zip');p.add_argument('--fetch',action='store_true');p.add_argument('--parts-output',type=pathlib.Path);p.add_argument('--aliases-output',type=pathlib.Path);p.add_argument('--output',type=pathlib.Path,default=ROOT/'crates/intl-host/data/number-supplement.bin');a=p.parse_args()
     if a.fetch and not a.archive.exists():
         a.archive.parent.mkdir(parents=True,exist_ok=True)
         with urllib.request.urlopen(URL) as r,a.archive.open('wb') as f:
             while data:=r.read(1048576):f.write(data)
     assert hashlib.sha256(a.archive.read_bytes()).hexdigest()==SHA256,'CLDR archive checksum mismatch'
     z=zipfile.ZipFile(a.archive)
+    if a.aliases_output:
+        aliases=locale_aliases(z);a.aliases_output.parent.mkdir(parents=True,exist_ok=True);a.aliases_output.write_bytes(aliases)
+        print(json.dumps({'locale_alias_bytes':len(aliases)}))
+    if a.parts_output:
+        part_data=parts_blob(z);a.parts_output.parent.mkdir(parents=True,exist_ok=True);a.parts_output.write_bytes(part_data)
+        print(json.dumps({'parts_bytes':len(part_data)}))
     parents=json.loads(z.read('cldr-core/supplemental/parentLocales.json'))['supplemental']['parentLocales']['parentLocale']
     plural_ranges=json.loads(z.read('cldr-core/supplemental/pluralRanges.json'))['supplemental']['plurals']
     def range_matrix(locale):

@@ -58,7 +58,16 @@ fn tables() -> &'static Tables {
         let checksum_count = u32_at(checksums - 4) as usize;
         let available = checksums + checksum_count * 12 + 4;
         let available_count = u32_at(available - 4) as usize;
-        Tables { markers, marker_count, entries, payloads, checksums, checksum_count, available, available_count }
+        Tables {
+            markers,
+            marker_count,
+            entries,
+            payloads,
+            checksums,
+            checksum_count,
+            available,
+            available_count,
+        }
     })
 }
 
@@ -89,9 +98,17 @@ fn marker(hash: u32) -> Option<Marker> {
         let found = u32_at(t.markers + mid * 16);
         if found == hash {
             let at = t.markers + mid * 16;
-            return Some(Marker { priority: u32_at(at + 4), first: u32_at(at + 8) as usize, count: u32_at(at + 12) as usize });
+            return Some(Marker {
+                priority: u32_at(at + 4),
+                first: u32_at(at + 8) as usize,
+                count: u32_at(at + 12) as usize,
+            });
         }
-        if found < hash { low = mid + 1 } else { high = mid }
+        if found < hash {
+            low = mid + 1
+        } else {
+            high = mid
+        }
     }
     None
 }
@@ -118,7 +135,11 @@ fn payload(entry: usize) -> Payload {
             checksum = Some(u64::from(u32_at(at + 4)) | (u64::from(u32_at(at + 8)) << 32));
             break;
         }
-        if found < index { low = mid + 1 } else { high = mid }
+        if found < index {
+            low = mid + 1
+        } else {
+            high = mid
+        }
     }
     Payload { bytes, checksum }
 }
@@ -129,7 +150,11 @@ fn find(marker: &Marker, wanted: &[u8], prefix: bool) -> Option<usize> {
     let (mut low, mut high) = (marker.first, marker.first + marker.count);
     while low < high {
         let mid = (low + high) / 2;
-        if key(mid) < wanted { low = mid + 1 } else { high = mid }
+        if key(mid) < wanted {
+            low = mid + 1
+        } else {
+            high = mid
+        }
     }
     if low < marker.first + marker.count {
         let found = key(low);
@@ -165,7 +190,10 @@ fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
     let siblings = unit_marker_group(hash).map(|hashes| hashes.map(marker));
     let find_here = |wanted: &[u8]| {
         if let Some(siblings) = &siblings {
-            siblings.iter().flatten().find_map(|marker| find(marker, wanted, prefix))
+            siblings
+                .iter()
+                .flatten()
+                .find_map(|marker| find(marker, wanted, prefix))
         } else {
             find(&requested_marker, wanted, prefix)
         }
@@ -193,7 +221,9 @@ fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
         2 => LocaleFallbackPriority::Region,
         _ => LocaleFallbackPriority::Language,
     };
-    let mut chain = LocaleFallbacker::new().for_config(config).fallback_for(locale);
+    let mut chain = LocaleFallbacker::new()
+        .for_config(config)
+        .fallback_for(locale);
     loop {
         if let Some(entry) = find_here(with(&chain.get().to_string()).as_bytes()) {
             return Ok(payload(entry));
@@ -244,6 +274,119 @@ fn structurally_valid(tag: &str) -> bool {
     true
 }
 
+/// Parse the full Unicode language grammar while ICU4X stores registered
+/// 2/3-letter languages. Unregistered 5–8-letter IDs have no alias entries.
+#[derive(Default)]
+struct LongLanguages {
+    base: Option<String>,
+    transform: Option<String>,
+}
+fn parse_locale(tag: &str) -> Option<(Locale, LongLanguages)> {
+    let long = |s: &str| (5..=8).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    let first = tag.split('-').next()?;
+    let base = long(first).then_some((0, first.len()));
+    let mut transform = None;
+    let mut offset = first.len() + 1;
+    let mut subtags = tag.split('-').skip(1);
+    while let Some(subtag) = subtags.next() {
+        if subtag.eq_ignore_ascii_case("x") {
+            break;
+        }
+        if subtag.eq_ignore_ascii_case("t") {
+            if let Some(language) = subtags.next() {
+                if long(language) {
+                    transform = Some((offset + 2, offset + 2 + language.len()));
+                }
+            }
+            break;
+        }
+        offset += subtag.len() + 1;
+    }
+    if base.is_none() && transform.is_none() {
+        return Some((Locale::try_from_str(tag).ok()?, LongLanguages::default()));
+    }
+    let mut normalized = String::with_capacity(tag.len());
+    let mut from = 0;
+    let mut names = LongLanguages::default();
+    for (index, range) in [base, transform].into_iter().enumerate() {
+        if let Some((start, end)) = range {
+            normalized.push_str(&tag[from..start]);
+            normalized.push_str("und");
+            let value = Some(tag[start..end].to_ascii_lowercase());
+            if index == 0 {
+                names.base = value;
+            } else {
+                names.transform = value;
+            }
+            from = end;
+        }
+    }
+    normalized.push_str(&tag[from..]);
+    Some((Locale::try_from_str(&normalized).ok()?, names))
+}
+fn restore_language(locale: Locale, names: LongLanguages) -> String {
+    let mut tag = locale.to_string();
+    if let Some(language) = names.base {
+        tag = format!("{language}{}", &tag[tag.find('-').unwrap_or(tag.len())..]);
+    }
+    if let Some(language) = names.transform {
+        if let Some(at) = tag.find("-t-und") {
+            tag.replace_range(at + 3..at + 6, &language);
+        }
+    }
+    tag
+}
+
+/// ICU4X 2.3 explicitly omits the BCP47 type alias data (issue 746).
+/// These generated, pinned rows stay in read-only storage; no decoded map is
+/// retained. Ordinary tags without extension fields do not read the table.
+fn canonicalize_extension_aliases(locale: &mut Locale) {
+    use icu_locale_core::extensions::{transform, unicode};
+    if locale.extensions.unicode.keywords.is_empty()
+        && locale.extensions.transform.fields.is_empty()
+    {
+        return;
+    }
+    for row in include_str!("data/locale-aliases.txt").lines() {
+        let mut fields = row.split(' ');
+        let extension = fields.next().unwrap();
+        let key = fields.next().unwrap();
+        let alias = fields.next().unwrap();
+        let preferred = fields.next().unwrap();
+        if extension == "u" {
+            let key = unicode::Key::try_from_str(key).unwrap();
+            if locale
+                .extensions
+                .unicode
+                .keywords
+                .get(&key)
+                .is_some_and(|value| value == &alias)
+            {
+                locale
+                    .extensions
+                    .unicode
+                    .keywords
+                    .set(key, unicode::Value::try_from_str(preferred).unwrap());
+            }
+        } else {
+            let key = transform::Key::try_from_str(key).unwrap();
+            if locale
+                .extensions
+                .transform
+                .fields
+                .get(&key)
+                .is_some_and(|value| value == &transform::Value::try_from_str(alias).unwrap())
+            {
+                locale
+                    .extensions
+                    .transform
+                    .fields
+                    .set(key, transform::Value::try_from_str(preferred).unwrap());
+            }
+        }
+    }
+}
+
 /// CanonicalizeUnicodeLocaleId of a structurally valid tag, or `None`.
 pub fn canonicalize(tag: &str) -> Option<String> {
     // Exact, build-validated canonical tags need neither parsing nor ICU alias
@@ -256,9 +399,10 @@ pub fn canonicalize(tag: &str) -> Option<String> {
     if !tag.is_ascii() || !structurally_valid(tag) {
         return None;
     }
-    let mut locale = Locale::try_from_str(tag).ok()?;
+    let (mut locale, long) = parse_locale(tag)?;
     canonicalizer().canonicalize(&mut locale);
-    Some(locale.to_string())
+    canonicalize_extension_aliases(&mut locale);
+    Some(restore_language(locale, long))
 }
 
 /// The locales the host has data for (build.rs lists them), each also with
@@ -319,7 +463,15 @@ pub fn default_locale() -> &'static str {
             .filter(|_| SYSTEM_LOCALE.load(std::sync::atomic::Ordering::Relaxed))
             .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()));
         explicit
-            .or_else(|| posix.map(|value| value.split(['.', '@']).next().unwrap_or("").replace('_', "-")))
+            .or_else(|| {
+                posix.map(|value| {
+                    value
+                        .split(['.', '@'])
+                        .next()
+                        .unwrap_or("")
+                        .replace('_', "-")
+                })
+            })
             .and_then(|tag| canonicalize(&tag))
             .filter(|tag| best_available(tag).as_deref() == Some(tag.as_str()))
             .unwrap_or_else(|| "en-US".into())
@@ -333,16 +485,202 @@ pub fn is_available(tag: &str) -> bool {
 
 /// Add likely subtags (Intl.Locale.prototype.maximize).
 pub fn maximize(tag: &str) -> Option<String> {
-    let mut locale = Locale::try_from_str(tag).ok()?;
-    expander().maximize(&mut locale.id);
-    Some(locale.to_string())
+    let (mut locale, long) = parse_locale(tag)?;
+    if long.base.is_none() {
+        expander().maximize(&mut locale.id);
+        // ICU4X intentionally leaves bare und unmodified; ECMA-402 applies
+        // CLDR's final und fallback, carried in the same likely-subtags data.
+        if locale.id.language.is_unknown()
+            && locale.id.script.is_none()
+            && locale.id.region.is_none()
+        {
+            let data =
+                DataProvider::<icu_locale_fallback::provider::LocaleLikelySubtagsLanguageV1>::load(
+                    &icu_locale_fallback::provider::Baked,
+                    Default::default(),
+                )
+                .ok()?;
+            let (language, script, region) = data.payload.get().und;
+            locale.id.language = language;
+            locale.id.script = Some(script);
+            locale.id.region = Some(region);
+        }
+    }
+    Some(restore_language(locale, long))
 }
 
 /// Remove likely subtags (Intl.Locale.prototype.minimize).
 pub fn minimize(tag: &str) -> Option<String> {
-    let mut locale = Locale::try_from_str(tag).ok()?;
-    expander().minimize(&mut locale.id);
-    Some(locale.to_string())
+    let (mut locale, long) = parse_locale(tag)?;
+    if long.base.is_none() {
+        locale = parse_locale(&maximize(tag)?)?.0;
+        expander().minimize(&mut locale.id);
+    }
+    Some(restore_language(locale, long))
+}
+
+/// The carried collation identifiers, without decoding any tailoring.
+pub fn collations(tag: &str) -> Option<String> {
+    static TYPES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    let types = TYPES.get_or_init(|| {
+        marker_attributes(COLLATION_MARKER)
+            .into_iter()
+            .filter(|s| !matches!(*s, "search" | "standard"))
+            .collect()
+    });
+    let (locale, _) = parse_locale(tag)?;
+    let base = locale.id.to_string();
+    let found = best_available(&base).unwrap_or_else(|| default_locale().into());
+    Some(
+        types
+            .iter()
+            .filter(|co| serve(COLLATION_MARKER, &format!("{found}\x1e{co}"), false).is_ok())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+fn marker_attributes(hash: u32) -> Vec<&'static str> {
+    let mut values = BTreeSet::new();
+    if let Some(marker) = marker(hash) {
+        for i in marker.first..marker.first + marker.count {
+            if let Ok(key) = std::str::from_utf8(key(i)) {
+                if let Some((_, attr)) = key.split_once('\x1e') {
+                    if !attr.is_empty() {
+                        values.insert(attr);
+                    }
+                }
+            }
+        }
+    }
+    values.into_iter().collect()
+}
+/// Script direction uses the same compiled metadata already carried by Intl.
+pub fn text_direction(tag: &str) -> Option<String> {
+    static DIRECTIONS: OnceLock<icu_locale::LocaleDirectionality> = OnceLock::new();
+    let (mut locale, long) = parse_locale(tag)?;
+    if long.base.is_some() && locale.id.script.is_none() {
+        return None;
+    }
+    if long.base.is_none()
+        && locale.id.language.is_unknown()
+        && locale.id.script.is_none()
+        && locale.id.region.is_none()
+    {
+        locale = parse_locale(&maximize(tag)?)?.0;
+    }
+    DIRECTIONS
+        .get_or_init(icu_locale::LocaleDirectionality::new_extended)
+        .get(&locale.id)
+        .map(|d| {
+            match d {
+                icu_locale::Direction::LeftToRight => "ltr",
+                icu_locale::Direction::RightToLeft => "rtl",
+                _ => "ltr",
+            }
+            .into()
+        })
+}
+/// Zone territories come from the host's IANA zone.tab, as do its offsets.
+/// This immutable system catalogue is loaded only by the information query.
+pub fn region_time_zones(tag: &str) -> Option<String> {
+    let (locale, _) = parse_locale(tag)?;
+    let region = locale.id.region?;
+    Some(
+        zone_regions()
+            .get(region.as_str())
+            .map_or_else(String::new, |v| v.join(",")),
+    )
+}
+fn zone_regions() -> &'static std::collections::BTreeMap<String, Vec<String>> {
+    static REGIONS: OnceLock<std::collections::BTreeMap<String, Vec<String>>> = OnceLock::new();
+    REGIONS.get_or_init(|| {
+        let mut result = std::collections::BTreeMap::<String, Vec<String>>::new();
+        let mut paths = Vec::new();
+        if let Ok(p) = std::env::var("TZDIR") {
+            paths.push(std::path::PathBuf::from(p).join("zone.tab"));
+        }
+        paths.extend(
+            [
+                "/usr/share/zoneinfo/zone.tab",
+                "/usr/share/lib/zoneinfo/zone.tab",
+                "/etc/zoneinfo/zone.tab",
+            ]
+            .map(std::path::PathBuf::from),
+        );
+        let available = jiff::tz::db()
+            .available()
+            .map(|v| v.as_str().to_owned())
+            .collect::<BTreeSet<_>>();
+        for path in paths {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if text.len() > 1024 * 1024 {
+                    continue;
+                }
+                for line in text.lines().filter(|l| !l.starts_with('#')) {
+                    let mut fields = line.split('\t');
+                    if let (Some(regions), Some(_), Some(zone)) =
+                        (fields.next(), fields.next(), fields.next())
+                    {
+                        if !available.contains(zone) {
+                            continue;
+                        }
+                        for region in regions.split(',') {
+                            result.entry(region.into()).or_default().push(zone.into());
+                        }
+                    }
+                }
+                for zones in result.values_mut() {
+                    zones.sort();
+                    zones.dedup();
+                }
+                break;
+            }
+        }
+        result
+    })
+}
+/// zone.tab entries are primary even when zic links them across countries.
+/// tzdata.zi additionally supplies non-location Zones (Etc/GMT offsets,
+/// Factory). Reading Zone records avoids treating arbitrary aliases as primary.
+fn primary_time_zones() -> String {
+    let mut zones=zone_regions().values().flatten().cloned().collect::<BTreeSet<_>>();
+    let available=jiff::tz::db().available().map(|v|v.as_str().to_owned()).collect::<BTreeSet<_>>();
+    let mut paths=Vec::new();
+    if let Ok(path)=std::env::var("TZDIR") {paths.push(std::path::PathBuf::from(path).join("tzdata.zi"));}
+    paths.extend(["/usr/share/zoneinfo/tzdata.zi","/usr/share/lib/zoneinfo/tzdata.zi","/etc/zoneinfo/tzdata.zi"].map(std::path::PathBuf::from));
+    for path in paths {
+        if let Ok(text)=std::fs::read_to_string(path) {
+            if text.len()>1024*1024 {continue;}
+            for line in text.lines() {
+                let mut fields=line.split_whitespace();
+                if matches!(fields.next(),Some("Z"|"Zone")) {
+                    if let Some(name)=fields.next() {
+                        if !matches!(name,"Etc/UTC"|"Etc/GMT"|"GMT") && available.contains(name) {zones.insert(name.into());}
+                    }
+                }
+            }
+            break;
+        }
+    }
+    zones.insert("UTC".into());
+    zones.into_iter().collect::<Vec<_>>().join(",")
+}
+
+/// Catalogues enumerate immutable marker keys; no formatter is constructed.
+pub fn supported_values(key: &str) -> Option<String> {
+    match key {
+        "numberingSystem" => Some(marker_attributes(DIGITS_MARKER).join(",")),
+        "collation" => Some(
+            marker_attributes(COLLATION_MARKER)
+                .into_iter()
+                .filter(|s| !matches!(*s, "standard" | "search"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        "timeZone" => Some(primary_time_zones()),
+        _ => None,
+    }
 }
 
 // ==== Time zones (the system's IANA database, through jiff) ====
@@ -369,14 +707,21 @@ pub fn time_zone(name: &str) -> Option<String> {
 
 /// The UTC offset in seconds of time zone `name` at `epoch_ms`.
 pub fn time_zone_offset(name: &str, epoch_ms: f64) -> Option<i32> {
-    let zone = if name == "UTC" { jiff::tz::TimeZone::UTC } else { jiff::tz::db().get(name).ok()? };
+    let zone = if name == "UTC" {
+        jiff::tz::TimeZone::UTC
+    } else {
+        jiff::tz::db().get(name).ok()?
+    };
     let timestamp = jiff::Timestamp::from_millisecond(epoch_ms as i64).ok()?;
     Some(zone.to_offset(timestamp).seconds())
 }
 
 /// The primary identifiers of the host's named time zones, sorted.
 pub fn time_zones() -> Vec<String> {
-    let mut names: Vec<String> = jiff::tz::db().available().map(|name| name.as_str().to_string()).collect();
+    let mut names: Vec<String> = jiff::tz::db()
+        .available()
+        .map(|name| name.as_str().to_string())
+        .collect();
     names.sort();
     names
 }
@@ -396,4 +741,9 @@ mod tests {
         assert!(best_available("en-US").is_some());
         assert!(is_available("zh-TW"));
     }
+}
+
+/// Whether this host carries complex-script word dictionaries.
+pub fn segmenter_dictionaries() -> bool {
+    cfg!(feature = "segmenter-dictionaries")
 }

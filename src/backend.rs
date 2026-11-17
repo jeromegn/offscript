@@ -173,6 +173,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
 /// the list above is retained by every program (the minimal program's output
 /// size shows it).
 pub(crate) fn is_runtime_source(source: &str) -> bool {
+    if crate::intl::is_source(source) { return true; }
     crate::web_platform::is_runtime_source(source) || RUNTIME_SOURCES.iter().any(|runtime| {
         runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || *runtime == source)
     })
@@ -400,7 +401,7 @@ fn start_scripts_options(
     // program, so that realms (src/realms.rs) get it too.
     let mut intl_prelude = may_use_intl
         .then(|| {
-            frontend::runtime(&arena, crate::intl::SOURCE)
+            frontend::runtime(&arena, crate::intl::source(runtime))
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;

@@ -28,6 +28,7 @@ use core::cell::UnsafeCell;
 
 mod collator;
 mod datetime;
+mod displaynames;
 mod host;
 mod list;
 mod locale;
@@ -35,6 +36,7 @@ mod number;
 mod parts;
 mod provider;
 mod relative;
+mod segmenter;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -193,6 +195,8 @@ pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
         300..=399 => collator::call(op, &args),
         400..=499 => list::call(op, &args),
         500..=599 => relative::call(op, &args),
+        600..=699 => displaynames::call(op, &args),
+        700..=799 => segmenter::call(op, &args),
         _ => Err(Error::Type("unknown Intl operation")),
     };
     match result {

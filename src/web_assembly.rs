@@ -82,9 +82,10 @@ fn configure_inner(
         m.retain_functions(|f| !matches!(f.name.as_str(),"fs_web_asm_view_begin"|"fs_web_asm_view_end"));
     }
 
-    // Native lazy-data descriptors are needed only with this group. The
-    // registry prunes these private templates when the group is absent.
-    if allowed && !extension {
+    // Lazy data descriptors are a shared runtime protocol: Intl constructor
+    // units also use them when the web facade is disabled. Keep this in the
+    // core, since a lazy Intl unit cannot replace imported core functions.
+    if !extension {
         for name in [
             "fs_freeze_descriptor",
             "fs_seal_descriptor",
@@ -94,7 +95,7 @@ fn configure_inner(
             "fs_set_named_after_own_miss",
             "set_property_value",
         ] {
-            let patch = format!("fs_web_asm_patch_{name}");
+            let patch = format!("fs_lazy_data_patch_{name}");
             if let Some(mut function) = m.get_function(&patch).cloned() {
                 function.name = name.into();
                 if let Some(original) = m.get_function_mut(name) {
@@ -104,7 +105,7 @@ fn configure_inner(
         }
     }
     if !extension {
-        m.retain_functions(|f| !f.name.starts_with("fs_web_asm_patch_"));
+        m.retain_functions(|f| !f.name.starts_with("fs_lazy_data_patch_"));
     }
 
     if !allowed && !extension {
@@ -1133,7 +1134,7 @@ pub(crate) fn inject(
         jawsm::wasm::generate_module,
     );
     for f in native.functions() {
-        if f.name.starts_with("fs_web_asm_") && !f.name.starts_with("fs_web_asm_patch_")
+        if f.name.starts_with("fs_web_asm_") && !f.name.starts_with("fs_lazy_data_patch_")
             && !matches!(f.name.as_str(),"fs_web_asm_view_begin"|"fs_web_asm_view_end") {
             m.add_function(f.clone());
         }

@@ -1,0 +1,173 @@
+{
+  "base": {
+    "revision": "756a8bd8801ac70bdd069fd7fb9919af74f12107",
+    "default": {
+      "data": 6267491,
+      "baked_direction": 0,
+      "blob": 6267491,
+      "auxiliary": 0,
+      "binary": 130404688,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 15837731,
+      "baked_direction": 0,
+      "blob": 15837731,
+      "auxiliary": 0,
+      "binary": 139990856,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "locale": {
+    "revision": "41428702a0c4a094ad6d1a4af0c5996a2897d2df",
+    "default": {
+      "data": 6293383,
+      "baked_direction": 756,
+      "blob": 6292627,
+      "auxiliary": 0,
+      "binary": 130569952,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 15864139,
+      "baked_direction": 756,
+      "blob": 15863383,
+      "auxiliary": 0,
+      "binary": 140157592,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "values": {
+    "revision": "7f389842d8420e0e7e699935ed92bd04d346df20",
+    "default": {
+      "data": 6294040,
+      "baked_direction": 756,
+      "blob": 6293284,
+      "auxiliary": 0,
+      "binary": 130588040,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 15864796,
+      "baked_direction": 756,
+      "blob": 15864040,
+      "auxiliary": 0,
+      "binary": 140174656,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "displayNames": {
+    "revision": "9325d0f8b51260a44fcf05251721b50bbea46037",
+    "default": {
+      "data": 6347762,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 0,
+      "binary": 130672408,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16030846,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 0,
+      "binary": 140371272,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "segmenter": {
+    "revision": "43770113338c2778765d45e4c3ca790debf59fb7",
+    "default": {
+      "data": 6347762,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 0,
+      "binary": 130702136,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16030846,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 0,
+      "binary": 140400904,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "duration": {
+    "revision": "b2719fda8b840cb9debbac17665b7ef45f62e400",
+    "default": {
+      "data": 6347762,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 0,
+      "binary": 130724152,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16030846,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 0,
+      "binary": 140422864,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "region": {
+    "revision": "e8f40ffd6361e77b6388586f0a7bd1995ac075d0",
+    "default": {
+      "data": 6347762,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 0,
+      "binary": 130724808,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16030846,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 0,
+      "binary": 140423672,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "lazy": {
+    "revision": "bb996f98ef7c37fea2a56ec2f1761fb660b787e4",
+    "default": {
+      "data": 6347762,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 0,
+      "binary": 130723440,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16030846,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 0,
+      "binary": 140426032,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  },
+  "review": {
+    "revision": "7a828c957fc5b0afe218b264f548f571cc75cf44",
+    "default": {
+      "data": 6348920,
+      "baked_direction": 756,
+      "blob": 6347006,
+      "auxiliary": 1158,
+      "binary": 131194728,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+    },
+    "all": {
+      "data": 16032004,
+      "baked_direction": 756,
+      "blob": 16030090,
+      "auxiliary": 1158,
+      "binary": 140895464,
+      "blob_path": "/data/ferro-agents/agents/intl-parts-costs/target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+    }
+  }
+}

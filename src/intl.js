@@ -17,7 +17,7 @@
 // This prelude must not name RegExp's entry points or use a regular
 // expression literal (src/feature_use.rs checks the preludes).
 (function (es, ObjectCtor, SymbolCtor, NumberPrototype, BigIntPrototype, TypeErrorCtor, RangeErrorCtor,
-  StringPrototype, MathObject, FunctionPrototype, DatePrototype, DateNow) {
+  StringPrototype, MathObject, FunctionPrototype, DatePrototype, DateNow, BigIntCtor) {
   'use strict';
   var call = es.intl_call;
   var builtin = es.intl_builtin;
@@ -35,10 +35,26 @@
   var stringIndexOf = StringPrototype.indexOf;
   var toLowerCase = StringPrototype.toLowerCase;
   var toUpperCase = StringPrototype.toUpperCase;
-  var stringSplit = StringPrototype.split;
+  var nativeSplit = StringPrototype.split;
+  var splitSeparators;
+  // String separators inherit @@split from mutable String.prototype. Use
+  // private null-prototype separator objects so internal parsing cannot call
+  // that public hook. Retain at most eight immutable delimiter wrappers.
+  function stringSplit(separator) {
+    if(splitSeparators===undefined)splitSeparators=[];
+    var wrapper;
+    for(var i=0;i<splitSeparators.length;i+=2)if(splitSeparators[i]===separator){wrapper=splitSeparators[i+1];break;}
+    if(wrapper===undefined){
+      wrapper=create(null);
+      defineProperty(wrapper,'toString',{value:function(){return separator;}});
+      if(splitSeparators.length<16){append(splitSeparators,separator);append(splitSeparators,wrapper);}
+    }
+    return invoke(nativeSplit,this,wrapper);
+  }
   var numberValueOf = NumberPrototype.valueOf;
   var bigintValueOf = BigIntPrototype.valueOf;
   var objectIs = ObjectCtor.is;
+  var FunctionCtor = FunctionPrototype.constructor;
   var dateValueOf = DatePrototype.valueOf;
   var getTime = DatePrototype.getTime;
 
@@ -130,11 +146,7 @@
 
   // An Array created by the specification (CreateArrayFromList).
   function arrayFromList(list) {
-    var array = [];
-    for (var i = 0; i < list.length; i++) {
-      defineProperty(array, i, { value: list[i], writable: true, enumerable: true, configurable: true });
-    }
-    return array;
+    return init(list,-5);
   }
 
   // ==== Option reading (ECMA-402 9.2.10-9.2.15) ====
@@ -224,7 +236,7 @@
   }
 
   function isLocaleObject(value) {
-    return false;
+    return slotsOf(value, 7) !== undefined;
   }
 
   // CanonicalizeLocaleList (9.2.1).
@@ -239,8 +251,9 @@
         if (typeof value !== 'string' && !isObject(value)) {
           throw new TypeErrorCtor('Language ID should be string or object.');
         }
-        var tag = ToString(value);
-        var canonical = call(OP_CANONICALIZE, tag);
+        var locale = slotsOf(value, 7);
+        var tag = locale === undefined ? ToString(value) : locale[0];
+        var canonical = locale === undefined ? call(OP_CANONICALIZE, tag) : tag;
         if (!includes(seen, canonical)) append(seen, canonical);
       }
     }
@@ -372,10 +385,7 @@
   }
 
   function constructorFor(fn, prototype, tag, length) {
-    defineProperty(fn, 'length', { value: length, writable: false, enumerable: false, configurable: true });
-    defineProperty(fn, 'prototype', { value: prototype, writable: false, enumerable: false, configurable: false });
-    define(prototype, 'constructor', fn);
-    defineProperty(prototype, toStringTag, { value: tag, writable: false, enumerable: false, configurable: true });
+    init(fn,-4,prototype,tag,length);
   }
 
   // ==== Number formatting options (ECMA-402 16.1) ====
@@ -1682,12 +1692,37 @@
     return FormatNumeric(s, `${x}`);
   } }).toLocaleString]);
 
+  // ==== Intl.Locale (15): materialized only on first namespace touch ====
   // ==== The Intl object (8) ====
 
   var Intl = create(ObjectCtor.prototype);
   methods(Intl, ['getCanonicalLocales', ({ getCanonicalLocales(locales) {
     return arrayFromList(CanonicalizeLocaleList(locales));
   } }).getCanonicalLocales]);
+  var partContext;
+  var partFactories;
+  function loadPart(name,index) {
+    var value;
+    if(partFactories!==undefined)value=partFactories[index]();
+    else {
+      if(partContext===undefined)partContext=[
+        slotsOf,TypeErrorCtor,RangeErrorCtor,invoke,stringSplit,stringSlice,stringIndexOf,
+        charCodeAt,toLowerCase,toUpperCase,isAsciiLetters,isDigit,isUnicodeType,GetOption,
+        CoerceOptionsToObject,GetNumberOption,CanonicalizeLocaleList,ResolveLocale,SupportedLocales,numberingSystemData,arrayFromList,
+        append,includes,init,create,ObjectCtor,builtin,constructorFor,
+        getter,methods,defineProperty,iteratorSymbol,toStringTag,floor,call,
+        OP_CANONICALIZE,OP_DEFAULT_LOCALE,OP_BEST_AVAILABLE,removeUnicodeExtension,unicodeExtension,unicodeKeyword,numberToDecimal,
+        NumberFormatPrototype,InitializeNumberFormat,NUMBER_FORMAT,FormatNumeric,numberCall,OP_NF_FORMAT_PARTS,partsArray,
+        listLiterals,BigIntCtor,ToString,ToNumber,isObject,CALENDARS,SANCTIONED_UNITS,
+        indexIn,GetOptionsObject
+      ];
+      var source=call(21,''+index);
+      var maker=invoke(FunctionCtor,undefined,'context',source);
+      value=invoke(maker,undefined,partContext);
+    }
+    init(Intl,-2,name,value);return value;
+  }
+  init(Intl,-1,loadPart);
   define(Intl, 'NumberFormat', NumberFormat);
   define(Intl, 'PluralRules', PluralRules);
   define(Intl, 'DateTimeFormat', DateTimeFormat);
@@ -1697,4 +1732,4 @@
   defineProperty(Intl, toStringTag, { value: 'Intl', writable: false, enumerable: false, configurable: true });
   es.intl_install(Intl);
 })(__es, Object, Symbol, Number.prototype, BigInt.prototype, TypeError, RangeError,
-  String.prototype, Math, Function.prototype, Date.prototype, Date.now);
+  String.prototype, Math, Function.prototype, Date.prototype, Date.now, BigInt);

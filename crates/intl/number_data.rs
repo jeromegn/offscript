@@ -13,9 +13,9 @@ pub(super) const SYMBOLS: u32 = 0x46534e05;
 pub(super) const PERCENT: u32 = 0x46534e06;
 pub(super) const UNITS: &[&str] = &["acre","bit","byte","celsius","centimeter","day","degree","fahrenheit","fluid-ounce","foot","gallon","gigabit","gigabyte","gram","hectare","hour","inch","kilobit","kilobyte","kilogram","kilometer","liter","megabit","megabyte","meter","microsecond","mile","mile-scandinavian","milliliter","millimeter","millisecond","minute","month","nanosecond","ounce","percent","petabyte","pound","second","stone","terabit","terabyte","week","yard","year"];
 #[derive(Clone)]
-pub(super) struct Record { bytes: DataPayload<BufferMarker>, pool: usize }
+pub(crate) struct Record { bytes: DataPayload<BufferMarker>, pool: usize }
 impl Record {
-    pub(super) fn load(marker: u32, locale: &DataLocale, attr: &str) -> Option<Self> {
+    pub(crate) fn load(marker: u32, locale: &DataLocale, attr: &str) -> Option<Self> {
         let bytes = crate::provider::supplement(marker, locale, attr)?;
         let data = bytes.get();
         let fields = *data.first()? as usize;
@@ -33,7 +33,7 @@ impl Record {
         if previous != text.len() || data.get(2..offsets)?.iter().any(|&v| v != 255 && usize::from(v) >= strings) { return None; }
         Some(Self { bytes, pool })
     }
-    pub(super) fn get(&self, field: usize) -> Option<&str> {
+    pub(crate) fn get(&self, field: usize) -> Option<&str> {
         let data = self.bytes.get();
         let count = *data.first()? as usize;
         if field >= count { return None; }
@@ -71,7 +71,7 @@ pub(super) fn for_locale(marker: u32, locale: &icu_locale_core::Locale) -> Optio
 }
 pub(super) struct Symbols { key: alloc::string::String, record: Record, exact: bool }
 impl Symbols {
-    pub(super) fn get(&self, field: usize) -> Option<&str> {
+    pub(crate) fn get(&self, field: usize) -> Option<&str> {
         // The JSON release omits some non-default numbering-system symbol
         // sets. Keep the existing scientific fallback for those pairs.
         if field == 1 && !self.exact { Some("E") } else { self.record.get(field) }

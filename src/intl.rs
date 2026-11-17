@@ -22,6 +22,46 @@ use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
 /// The JavaScript layer.
 pub(crate) const SOURCE: &str = include_str!("intl.js");
 
+static WHOLE_SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Shared runtimes fetch new constructor bodies on first name access. Whole
+/// modules have no dynamic compiler, so carry the same bodies as lazy factories.
+pub(crate) fn source(runtime: bool) -> &'static str {
+    if runtime {
+        return SOURCE;
+    }
+    WHOLE_SOURCE.get_or_init(|| {
+        let mut factories=String::new();
+        for part in [include_str!("intl/locale.js"),include_str!("intl/supportedvaluesof.js"),include_str!("intl/displaynames.js"),include_str!("intl/segmenter.js"),include_str!("intl/durationformat.js")] {
+            let start=part.find("  function create").expect("Intl factory");
+            let end=part.rfind("\nreturn create").expect("Intl factory result");
+            factories.push_str(&part[start..end]);
+        }
+        let marker="  // ==== The Intl object (8) ====";
+        let mut result=SOURCE.replacen(marker,&format!("{factories}\n{marker}"),1);
+        result=result.replace("  var partFactories;", "  var partFactories=[createLocale,createSupportedValuesOf,createDisplayNames,createSegmenter,createDurationFormat];");
+        result
+    })
+}
+pub(crate) fn is_source(source: &str) -> bool {
+    source.len() == SOURCE.len() && (source.as_ptr() == SOURCE.as_ptr() || source == SOURCE)
+        || WHOLE_SOURCE.get().is_some_and(|whole| {
+            source.len() == whole.len() && (source.as_ptr() == whole.as_ptr() || source == whole)
+        })
+}
+
+/// Copy only the requested factory; unused constructor source stays host-held.
+fn part_source(index: usize) -> Option<String> {
+    let part = *[
+        include_str!("intl/locale.js"),
+        include_str!("intl/supportedvaluesof.js"),
+        include_str!("intl/displaynames.js"),
+        include_str!("intl/segmenter.js"),
+        include_str!("intl/durationformat.js"),
+    ]
+    .get(index)?;
+    Some(part.to_owned())
+}
+
 /// The engine's exports that the runtime calls, with their parameter counts.
 const ENGINE_EXPORTS: [(&str, usize); 5] = [
     ("fs_intl_io", 0),
@@ -142,7 +182,11 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
     raw(
         m,
         "fs_intl_write_units",
-        &[("$text", T::Anyref), ("$pointer", T::I32), ("$length", T::I32)],
+        &[
+            ("$text", T::Anyref),
+            ("$pointer", T::I32),
+            ("$length", T::I32),
+        ],
         None,
         &[
             ("$i", T::I32),
@@ -202,7 +246,12 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
         "fs_intl_put",
         &[("$value", T::Anyref), ("$at", T::I32)],
         None,
-        &[("$base", T::I32), ("$length", T::I32), ("$pointer", T::I32), ("$small", T::I32)],
+        &[
+            ("$base", T::I32),
+            ("$length", T::I32),
+            ("$pointer", T::I32),
+            ("$small", T::I32),
+        ],
         r#"
         call $fs_intl_io_base local.get $at i32.const 3 i32.shl i32.add local.set $base
         local.get $value ref.test (ref $Number)
@@ -237,7 +286,13 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
         "fs_intl_output_string",
         &[],
         Some(T::Anyref),
-        &[("$pointer", T::I32), ("$length", T::I32), ("$bits", T::I32), ("$i", T::I32), ("$data", T::Anyref)],
+        &[
+            ("$pointer", T::I32),
+            ("$length", T::I32),
+            ("$bits", T::I32),
+            ("$i", T::I32),
+            ("$data", T::Anyref),
+        ],
         r#"
         call $fs_intl_output_stub local.set $pointer
         call $fs_intl_output_length_stub local.set $length
@@ -263,9 +318,18 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
     raw(
         m,
         "fs_intl_invoke",
-        &[("$op", T::I32), ("$arguments", T::r#ref("$JSArgs")), ("$first", T::I32)],
+        &[
+            ("$op", T::I32),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$first", T::I32),
+        ],
         Some(T::Anyref),
-        &[("$at", T::I32), ("$i", T::I32), ("$code", T::I32), ("$results", T::I32)],
+        &[
+            ("$at", T::I32),
+            ("$i", T::I32),
+            ("$code", T::I32),
+            ("$results", T::I32),
+        ],
         &format!(
             r#"
         i32.const 0 global.set $fs_intl_slot
@@ -292,26 +356,168 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
         "#
         ),
     );
+    // Canonicalization, default locale and lookup need only host services.
+    // Avoid loading the formatter engine for supportedLocalesOf and tag probes.
+    // Rust's wasm ABI reserves bytes 0..1024 below its first data segment;
+    // both buffers are transient and disjoint from the engine's allocations.
+    let (invalid, invalid_bytes) = m.add_data(utf16("Incorrect locale information provided"));
+    let fallback =
+        "local.get $op local.get $arguments local.get $first call $fs_intl_invoke return";
+    raw(
+        m,
+        "fs_intl_locale_early",
+        &[
+            ("$op", T::I32),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$first", T::I32),
+        ],
+        Some(T::Anyref),
+        &[
+            ("$text", T::Anyref),
+            ("$length", T::I32),
+            ("$at", T::I32),
+            ("$unit", T::I32),
+            ("$out", T::ref_null("$StringBytes")),
+        ],
+        &format!(
+            r#"
+            local.get $op i32.const 2 i32.ne
+            if
+                local.get $arguments local.get $first call $get_arguments_element local.set $text
+                local.get $text call $fs_regex_string_length local.tee $length i32.const 480 i32.gt_u
+                if {fallback} end
+            end
+            memory.size $fs_intl_memory i32.eqz
+            if i32.const 1 memory.grow $fs_intl_memory i32.const -1 i32.eq if {fallback} end end
+            block $input_done loop $input
+                local.get $at local.get $length i32.ge_u br_if $input_done
+                local.get $text local.get $at call $fs_regex_string_code local.tee $unit i32.const 127 i32.gt_u
+                if {fallback} end
+                local.get $at local.get $unit i32.store8 $fs_intl_memory
+                local.get $at i32.const 1 i32.add local.set $at br $input
+            end end
+            local.get $op i32.const 1 i32.sub i32.const 0 local.get $length i32.const 512 i32.const 512 call $fs_intl_host_locale_op local.set $length
+            local.get $length i32.const 0 i32.lt_s
+            if
+                local.get $op i32.const 1 i32.eq
+                if i32.const {range_error} i32.const {invalid} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException end
+                ref.null any return
+            end
+            local.get $length i32.const 512 i32.gt_u if {fallback} end
+            local.get $length array.new_default $StringBytes local.set $out
+            i32.const 0 local.set $at
+            block $output_done loop $output
+                local.get $at local.get $length i32.ge_u br_if $output_done
+                local.get $out ref.as_non_null local.get $at local.get $at i32.load8_u $fs_intl_memory offset=512 array.set $StringBytes
+                local.get $at i32.const 1 i32.add local.set $at br $output
+            end end
+            local.get $out ref.as_non_null call $create_string_from_array
+        "#,
+            invalid_bytes / 2
+        ),
+    );
 }
 
 /// The natives on `__es`, and `fs_intl_setup`, which installs them.
 fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
     let (intl, _) = m.add_data(utf16("Intl"));
     let (name, _) = m.add_data(utf16("name"));
+    let (length_key, _) = m.add_data(utf16("length"));
+    let (prototype_key, _) = m.add_data(utf16("prototype"));
+    let (constructor_key, _) = m.add_data(utf16("constructor"));
+    let mut lazy_properties = String::from(
+        "ref.null $Scope call $new_scope local.set $bound_scope local.get $bound_scope ref.as_non_null local.get $arguments i32.const 2 call $get_arguments_element array.new_fixed $EntriesArray 1 struct.set $Scope $entries\n",
+    );
+    for (index, part) in [
+        "Locale",
+        "supportedValuesOf",
+        "DisplayNames",
+        "Segmenter",
+        "DurationFormat",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (offset, length) = m.add_data(utf16(part));
+        let length = length / 2;
+        let getter = format!("fs_intl_lazy_{index}");
+        crate::ecmascript::raw(
+            m,
+            &getter,
+            &[
+                ("$scope", T::r#ref("$Scope")),
+                ("$this", T::Anyref),
+                ("$arguments", T::r#ref("$JSArgs")),
+                ("$meta", T::Anyref),
+            ],
+            Some(T::Anyref),
+            &[],
+            &format!(
+                "local.get $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray ref.cast (ref $Function) ref.null any i32.const {offset} i32.const {length} call $new_static_string f64.const {index} call $new_number call $create_arguments_2 ref.null any call $call_function"
+            ),
+        );
+        lazy_properties.push_str(&format!(r#"
+        local.get $bound_scope ref.as_non_null ref.func ${getter} ref.null any call $new_function local.set $function
+        local.get $function ref.as_non_null i32.const 11 struct.set $Function $builtin
+        local.get $value ref.cast (ref $Object) i32.const {offset}
+        local.get $function ref.as_non_null ref.null $Function struct.new $AccessorMethod
+        i32.const 76 i32.const 0 struct.new $Property call $set_property
+        "#));
+    }
+    let initializer = format!(
+        r#"local.get $arguments i32.const 1 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.set $kind
+            local.get $kind i32.const -3 i32.eq if global.get $global_iterator_prototype return end
+            local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+            local.get $kind i32.const -5 i32.eq
+            if
+              local.get $value ref.cast (ref $Array) struct.get $Array $length local.set $count
+              local.get $value ref.cast (ref $Array) call $fs_array_cells local.set $cells
+              local.get $count call $create_array local.set $array
+              local.get $value ref.cast (ref $Array) struct.get $Array $properties ref.is_null
+              if
+                local.get $array ref.as_non_null call $fs_array_cells i32.const 0
+                local.get $cells ref.as_non_null i32.const 0 local.get $count array.copy $AnyrefArray $AnyrefArray
+              else
+                local.get $array ref.as_non_null call $fs_array_cells local.set $target_cells
+                i32.const 0 local.set $index
+                block $copied loop $copy
+                  local.get $index local.get $count i32.ge_u br_if $copied
+                  local.get $target_cells ref.as_non_null local.get $index
+                  local.get $value ref.cast (ref $Array) local.get $index call $get_array_element array.set $AnyrefArray
+                  local.get $index i32.const 1 i32.add local.set $index br $copy
+                end end
+              end
+              local.get $array return
+            end
+            local.get $kind i32.const -4 i32.eq
+            if
+              local.get $value i32.const {length_key} local.get $arguments i32.const 4 call $get_arguments_element i32.const 4 i32.const 0 struct.new $Property call $set_property
+              local.get $value i32.const {prototype_key} local.get $arguments i32.const 2 call $get_arguments_element i32.const 0 i32.const 0 struct.new $Property call $set_property
+              local.get $arguments i32.const 2 call $get_arguments_element i32.const {constructor_key} local.get $value i32.const 5 i32.const 0 struct.new $Property call $set_property
+              local.get $arguments i32.const 2 call $get_arguments_element global.get $symbol_to_string_tag ref.as_non_null local.get $arguments i32.const 3 call $get_arguments_element i32.const 4 i32.const 0 struct.new $Property call $set_property_sym
+              ref.null any return
+            end
+            local.get $kind i32.const -1 i32.eq
+            if
+              {lazy_properties}
+              ref.null any return
+            end
+            local.get $kind i32.const -2 i32.eq
+            if
+              local.get $value local.get $arguments i32.const 2 call $get_arguments_element call $ToString ref.cast (ref $String) call $get_data_offset_str
+              local.get $arguments i32.const 3 call $get_arguments_element
+              i32.const 5 i32.const 0 struct.new $Property call $set_property
+              global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch
+              ref.null any return
+            end
+            local.get $value ref.cast (ref $Object)
+            i64.const 0 local.get $kind
+            local.get $arguments i32.const 2 call $get_arguments_element i64.const 0
+            struct.new $IntlState struct.set $Object $value local.get $value"#
+    );
     let natives: [(&str, &str); 5] = [
         // intl_init(object, kind, slots): give a new object its slots.
-        (
-            "intl_init",
-            r#"local.get $arguments i32.const 0 call $get_arguments_element local.set $value
-            local.get $value ref.cast (ref $Object)
-            i64.const 0
-            local.get $arguments i32.const 1 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s
-            local.get $arguments i32.const 2 call $get_arguments_element
-            i64.const 0
-            struct.new $IntlState
-            struct.set $Object $value
-            local.get $value"#,
-        ),
+        ("intl_init", &initializer),
         // intl_slots(value, kind): the slots of an Intl object of `kind`,
         // else undefined.
         (
@@ -334,7 +540,7 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         // intl_call(op, ...operands)
         (
             "intl_call",
-            "local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.get $arguments i32.const 1 call $fs_intl_invoke",
+            "local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Number) struct.get $Number $value i32.trunc_sat_f64_s local.set $op local.get $op i32.const 1 i32.sub i32.const 3 i32.lt_u if local.get $op local.get $arguments i32.const 1 call $fs_intl_locale_early return end local.get $op local.get $arguments i32.const 1 call $fs_intl_invoke",
         ),
         // intl_install(namespace): the global Intl property.
         (
@@ -350,6 +556,9 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
             &format!(
                 r#"local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Function) local.set $function
             local.get $function local.get $function struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin
+            local.get $function struct.get $Function $strict i32.const 16 i32.and
+            if local.get $function ref.as_non_null local.get $function struct.get $Function $source i32.load offset=12 call $fs_function_with_length drop end
+            local.get $function local.get $function struct.get $Function $strict i32.const -17 i32.and struct.set $Function $strict
             local.get $arguments i32.const 1 call $get_arguments_element local.set $value
             local.get $value ref.is_null i32.eqz
             if
@@ -360,6 +569,8 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
                 local.get $function local.get $value struct.set $Function $properties
               end
             end
+            local.get $arguments i32.const 2 call $get_arguments_element ref.is_null i32.eqz
+            if local.get $function local.get $function struct.get $Function $builtin i32.const -3 i32.and struct.set $Function $builtin end
             local.get $function"#
             ),
         ),
@@ -387,8 +598,34 @@ fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
         }
         function.add_result(T::Anyref);
         function.add_local_exact("$value", T::Anyref);
+        if native == "intl_init" {
+            function.add_local_exact("$property", T::Anyref);
+            function.add_local_exact("$kind", T::I32);
+            function.add_local_exact("$count",T::I32);
+            function.add_local_exact("$array",T::ref_null("$Array"));
+            function.add_local_exact("$cells",T::ref_null("$AnyrefArray"));
+            function.add_local_exact("$target_cells",T::ref_null("$AnyrefArray"));
+            function.add_local_exact("$index",T::I32);
+        }
+        if native == "intl_call" {
+            function.add_local_exact("$op", T::I32);
+        }
+        if native == "intl_init" {
+            function.add_local_exact("$bound_scope", T::ref_null("$Scope"));
+        }
         function.add_local_exact("$function", T::ref_null("$Function"));
-        function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
+        let mut rest = body;
+        while let Some(start) = rest.find("ref.func $") {
+            function.add_instruction(W::Identifier(crate::allocator::flat_body(&rest[..start])));
+            // ref.func and its name are separate words.
+            let name_start = start + "ref.func ".len();
+            let name_end = rest[name_start..]
+                .find(' ')
+                .map_or(rest.len(), |end| name_start + end);
+            function.add_instruction(W::ref_func(&rest[name_start..name_end]));
+            rest = &rest[name_end..];
+        }
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(rest)));
         m.add_function(function);
         let (key, _) = m.add_data(utf16(native));
         setup.add_instructions(vec![
@@ -480,6 +717,12 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
                     let offset = ferroscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
                     Some(offset.to_string())
                 }),
+                7 => ferroscript_intl_host::collations(&input),
+                8 => ferroscript_intl_host::region_time_zones(&input),
+                9 => ferroscript_intl_host::text_direction(&input),
+                10 => ferroscript_intl_host::supported_values(&input),
+                11 => Some(ferroscript_intl_host::segmenter_dictionaries().to_string()),
+                12 => input.parse::<usize>().ok().and_then(part_source),
                 _ => None,
             };
             let Some(result) = result else { return Ok(-1) };
@@ -490,4 +733,29 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// The direct host tag path borrows only the Rust ABI's null page.
+    #[test]
+    fn formatter_data_leaves_early_locale_buffers_reserved() {
+        for payload in wasmparser::Parser::new(0).parse_all(include_bytes!("intl.wasm")) {
+            if let wasmparser::Payload::DataSection(data) = payload.unwrap() {
+                for segment in data {
+                    if let wasmparser::DataKind::Active { offset_expr, .. } = segment.unwrap().kind
+                    {
+                        let op = offset_expr.get_operators_reader().read().unwrap();
+                        let wasmparser::Operator::I32Const { value } = op else {
+                            panic!("Intl data needs a constant offset")
+                        };
+                        assert!(
+                            value as u32 >= 1024,
+                            "Intl data overlaps the direct locale buffers"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

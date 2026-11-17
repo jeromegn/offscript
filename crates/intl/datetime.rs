@@ -359,44 +359,7 @@ fn resolved_calendar(args: &Args) -> Result<String> {
     Ok(String::from(calendar_id(formatter.calendar().kind())))
 }
 
-/// The locale's hour cycle (with operand 6's preference): found by
-/// formatting 00:30 and 13:30 with hours and minutes.
+/// Preferred hour cycle comes directly from the pinned CLDR timeData.
 fn hour_cycle(args: &Args) -> Result<String> {
-    let locale = locale(args)?;
-    let mut builder = FieldSetBuilder::new();
-    builder.length = Some(Length::Short);
-    builder.time_precision = Some(TimePrecision::Minute);
-    let field_set = builder.build_composite().map_err(|_| DATA)?;
-    let formatter = DateTimeFormatter::try_new_unstable(&HostProvider.as_deserializing(), prefs(args, &locale), field_set)
-        .map_err(|_| DATA)?;
-    let hour = |h: u8| -> Result<String> {
-        let date = Date::try_new_iso(2000, 1, 1).map_err(|_| DATA)?;
-        let time = Time::try_new(h, 30, 0, 0).map_err(|_| DATA)?;
-        let offset = UtcOffset::zero();
-        let input = ZonedDateTime {
-            date,
-            time,
-            zone: TimeZone::UNKNOWN
-                .with_offset(Some(offset))
-                .with_zone_name_timestamp(ZoneNameTimestamp::from_zoned_date_time(ZonedDateTime { date, time, zone: offset })),
-        };
-        let collector = collect(&formatter.format(&input));
-        let mut digits = String::new();
-        for (kind, value) in flatten(&collector) {
-            if kind == "hour" {
-                digits.extend(value.chars().filter_map(|c| c.to_digit(10)).map(|d| char::from(b'0' + d as u8)));
-            }
-        }
-        Ok(digits)
-    };
-    let afternoon = hour(13)?;
-    let midnight = hour(0)?;
-    let cycle = if afternoon.ends_with("13") {
-        if midnight.ends_with("24") { "h24" } else { "h23" }
-    } else if midnight.ends_with("12") {
-        "h12"
-    } else {
-        "h11"
-    };
-    Ok(String::from(cycle))
+    crate::locale::hour_cycle(&args.string(0))
 }

@@ -44,7 +44,7 @@ use writeable::Writeable;
 #[path = "number_styles.rs"]
 mod styles;
 #[path = "number_data.rs"]
-mod data;
+pub(crate) mod data;
 #[path = "number_range.rs"]
 mod ranges;
 

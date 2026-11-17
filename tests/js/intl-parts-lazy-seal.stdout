@@ -1,0 +1,11 @@
+true
+["Locale","function",null,null,true,false,false,"function Locale() { [native code] }"]
+["supportedValuesOf","function",null,null,true,false,false,"function supportedValuesOf() { [native code] }"]
+["DisplayNames","function",null,null,true,false,false,"function DisplayNames() { [native code] }"]
+["Segmenter","function",null,null,true,false,false,"function Segmenter() { [native code] }"]
+["DurationFormat","function",null,null,true,false,false,"function DurationFormat() { [native code] }"]
+"fr-Latn-FR"
+"United Kingdom"
+["ä"]
+"0:00:01"
+45

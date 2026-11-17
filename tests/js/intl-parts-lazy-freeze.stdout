@@ -1,0 +1,16 @@
+true
+["Locale","function",null,null,false,false,false,"function Locale() { [native code] }"]
+"TypeError"
+["supportedValuesOf","function",null,null,false,false,false,"function supportedValuesOf() { [native code] }"]
+"TypeError"
+["DisplayNames","function",null,null,false,false,false,"function DisplayNames() { [native code] }"]
+"TypeError"
+["Segmenter","function",null,null,false,false,false,"function Segmenter() { [native code] }"]
+"TypeError"
+["DurationFormat","function",null,null,false,false,false,"function DurationFormat() { [native code] }"]
+"TypeError"
+"fr-Latn-FR"
+"United Kingdom"
+["ä"]
+"0:00:01"
+45

@@ -1,5 +1,16 @@
 # Intl (ECMA-402): measured design
 
+Current constructor status (the design history below predates implementation):
+
+| API | Support |
+| --- | --- |
+| NumberFormat, PluralRules, DateTimeFormat, Collator, ListFormat, RelativeTimeFormat | Implemented; number styles and limitations in [intl-number-styles.md](intl-number-styles.md). |
+| Locale | Implemented, lazy constructor; information APIs and specification-version differences in [intl-parts.md](intl-parts.md). |
+| supportedValuesOf | All six keys; constructor-consistent catalogues in [intl-parts.md](intl-parts.md). |
+| DisplayNames | All six types, widths, fallback and languageDisplay; see [intl-parts.md](intl-parts.md). |
+| Segmenter | All three granularities and Segments APIs; dictionaries optional. See [intl-parts.md](intl-parts.md). |
+| DurationFormat | All styles, per-unit options, fractional digits, format and parts; remaining symbol-data limits in [intl-parts.md](intl-parts.md). |
+
 Status: design and measurements only. No Intl API is implemented, and no
 runtime behavior changed. Lane intl-design. The measurement code is in
 `bench/intl/`, and the results it writes are in `bench/intl/results/`.
