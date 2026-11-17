@@ -1,0 +1,1222 @@
+[
+  {
+    "row": 112,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "standard",
+      "compactDisplay": "short",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1 000 000,00 USD)",
+      "(1234,57 USD)",
+      "(0,00 USD)",
+      "0,00 USD",
+      "1,00 USD",
+      "2,00 USD",
+      "1 000 000,00 USD"
+    ],
+    "ferro_formats": [
+      "(1 000 000,00 US$)",
+      "(1234,57 US$)",
+      "(0,00 US$)",
+      "0,00 US$",
+      "1,00 US$",
+      "2,00 US$",
+      "1 000 000,00 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1234"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "57"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1234"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "57"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 113,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "standard",
+      "compactDisplay": "long",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1 000 000,00 USD)",
+      "(1234,57 USD)",
+      "(0,00 USD)",
+      "0,00 USD",
+      "1,00 USD",
+      "2,00 USD",
+      "1 000 000,00 USD"
+    ],
+    "ferro_formats": [
+      "(1 000 000,00 US$)",
+      "(1234,57 US$)",
+      "(0,00 US$)",
+      "0,00 US$",
+      "1,00 US$",
+      "2,00 US$",
+      "1 000 000,00 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1234"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "57"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1234"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "57"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 114,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "scientific",
+      "compactDisplay": "short",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1E6 USD)",
+      "(1,235E3 USD)",
+      "(0E0 USD)",
+      "0E0 USD",
+      "1E0 USD",
+      "2E0 USD",
+      "1E6 USD"
+    ],
+    "ferro_formats": [
+      "(1E6 US$)",
+      "(1,235E3 US$)",
+      "(0E0 US$)",
+      "0E0 US$",
+      "1E0 US$",
+      "2E0 US$",
+      "1E6 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 115,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "scientific",
+      "compactDisplay": "long",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1E6 USD)",
+      "(1,235E3 USD)",
+      "(0E0 USD)",
+      "0E0 USD",
+      "1E0 USD",
+      "2E0 USD",
+      "1E6 USD"
+    ],
+    "ferro_formats": [
+      "(1E6 US$)",
+      "(1,235E3 US$)",
+      "(0E0 US$)",
+      "0E0 US$",
+      "1E0 US$",
+      "2E0 US$",
+      "1E6 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 116,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "engineering",
+      "compactDisplay": "short",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1E6 USD)",
+      "(1,235E3 USD)",
+      "(0E0 USD)",
+      "0E0 USD",
+      "1E0 USD",
+      "2E0 USD",
+      "1E6 USD"
+    ],
+    "ferro_formats": [
+      "(1E6 US$)",
+      "(1,235E3 US$)",
+      "(0E0 US$)",
+      "0E0 US$",
+      "1E0 US$",
+      "2E0 US$",
+      "1E6 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 117,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "engineering",
+      "compactDisplay": "long",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "(1E6 USD)",
+      "(1,235E3 USD)",
+      "(0E0 USD)",
+      "0E0 USD",
+      "1E0 USD",
+      "2E0 USD",
+      "1E6 USD"
+    ],
+    "ferro_formats": [
+      "(1E6 US$)",
+      "(1,235E3 US$)",
+      "(0E0 US$)",
+      "0E0 US$",
+      "1E0 US$",
+      "2E0 US$",
+      "1E6 US$"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "("
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "235"
+      },
+      {
+        "type": "exponentSeparator",
+        "value": "E"
+      },
+      {
+        "type": "exponentInteger",
+        "value": "3"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      },
+      {
+        "type": "literal",
+        "value": ")"
+      }
+    ]
+  },
+  {
+    "row": 118,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "compact",
+      "compactDisplay": "short",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "-1 mln USD",
+      "-1,2 tys. USD",
+      "(0 USD)",
+      "0 USD",
+      "1 USD",
+      "2 USD",
+      "1 mln USD"
+    ],
+    "ferro_formats": [
+      "-1 mln US$",
+      "-1,2 tys. US$",
+      "(0 US$)",
+      "0 US$",
+      "1 US$",
+      "2 US$",
+      "1 mln US$"
+    ],
+    "node_parts": [
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "2"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "tys."
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "2"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "tys."
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      }
+    ]
+  },
+  {
+    "row": 119,
+    "locale": "pl",
+    "options": {
+      "style": "currency",
+      "notation": "compact",
+      "compactDisplay": "long",
+      "currency": "USD",
+      "currencyDisplay": "symbol",
+      "currencySign": "accounting"
+    },
+    "node_formats": [
+      "-1 mln USD",
+      "-1,2 tys. USD",
+      "(0 USD)",
+      "0 USD",
+      "1 USD",
+      "2 USD",
+      "1 mln USD"
+    ],
+    "ferro_formats": [
+      "-1 mln US$",
+      "-1,2 tys. US$",
+      "(0 US$)",
+      "0 US$",
+      "1 US$",
+      "2 US$",
+      "1 mln US$"
+    ],
+    "node_parts": [
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "2"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "tys."
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "USD"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "1"
+      },
+      {
+        "type": "decimal",
+        "value": ","
+      },
+      {
+        "type": "fraction",
+        "value": "2"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "tys."
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "currency",
+        "value": "US$"
+      }
+    ]
+  },
+  {
+    "row": 206,
+    "locale": "ar-EG",
+    "options": {
+      "style": "unit",
+      "notation": "compact",
+      "compactDisplay": "short",
+      "unit": "meter",
+      "unitDisplay": "short"
+    },
+    "node_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف مترًا",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "متران",
+      "١ مليون متر"
+    ],
+    "ferro_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف متر",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "متران",
+      "١ مليون متر"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "مترًا"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "متر"
+      }
+    ]
+  },
+  {
+    "row": 207,
+    "locale": "ar-EG",
+    "options": {
+      "style": "unit",
+      "notation": "compact",
+      "compactDisplay": "long",
+      "unit": "meter",
+      "unitDisplay": "short"
+    },
+    "node_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف مترًا",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "متران",
+      "١ مليون متر"
+    ],
+    "ferro_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف متر",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "متران",
+      "١ مليون متر"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "مترًا"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "متر"
+      }
+    ]
+  },
+  {
+    "row": 222,
+    "locale": "ar-EG",
+    "options": {
+      "style": "unit",
+      "notation": "compact",
+      "compactDisplay": "short",
+      "unit": "meter",
+      "unitDisplay": "long"
+    },
+    "node_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف مترًا",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "٢ متر",
+      "١ مليون متر"
+    ],
+    "ferro_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف متر",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "٢ متر",
+      "١ مليون متر"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "مترًا"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "متر"
+      }
+    ]
+  },
+  {
+    "row": 223,
+    "locale": "ar-EG",
+    "options": {
+      "style": "unit",
+      "notation": "compact",
+      "compactDisplay": "long",
+      "unit": "meter",
+      "unitDisplay": "long"
+    },
+    "node_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف مترًا",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "٢ متر",
+      "١ مليون متر"
+    ],
+    "ferro_formats": [
+      "؜-١ مليون متر",
+      "؜-١٫٢ ألف متر",
+      "؜-٠ متر",
+      "٠ متر",
+      "متر",
+      "٢ متر",
+      "١ مليون متر"
+    ],
+    "node_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "مترًا"
+      }
+    ],
+    "ferro_parts": [
+      {
+        "type": "literal",
+        "value": "؜"
+      },
+      {
+        "type": "minusSign",
+        "value": "-"
+      },
+      {
+        "type": "integer",
+        "value": "١"
+      },
+      {
+        "type": "decimal",
+        "value": "٫"
+      },
+      {
+        "type": "fraction",
+        "value": "٢"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "compact",
+        "value": "ألف"
+      },
+      {
+        "type": "literal",
+        "value": " "
+      },
+      {
+        "type": "unit",
+        "value": "متر"
+      }
+    ]
+  }
+]

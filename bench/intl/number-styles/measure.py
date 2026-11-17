@@ -8,13 +8,16 @@ root=pathlib.Path(__file__).resolve().parents[3]
 results={}
 with tempfile.TemporaryDirectory(dir=root/'target',prefix='intl-number-measure-') as tmp:
  for style in a.styles.split(','):
-  options={'style':style}
+  options={'style':'unit' if style in ('byte','compound','range') else style}
+  if style=='byte': options['unit']='byte'
+  if style in ('compound','range'): options['unit']='byte-per-second'
   if style=='currency': options['currency']='USD'
   if style=='unit': options['unit']='kilometer'
   counts={}
+  operation='formatRange(1234.5,2345.6)' if style=='range' else 'format(1234.5)'
   for n in (0,1,999,1000,10000):
    script=pathlib.Path(tmp)/f'{style}-{n}.js'
-   script.write_text(f'const nf = new Intl.NumberFormat("en-US", {json.dumps(options)});\nlet s="";for(let i=0;i<{n};i++)s=nf.format(1234.5);print(s);\n')
+   script.write_text(f'const nf = new Intl.NumberFormat("en-US", {json.dumps(options)});\nlet s="";for(let i=0;i<{n};i++)s=nf.{operation};print(s);\n')
    # Warm the source, shared runtime and lazy engine native-code caches.
    subprocess.run([a.ferro,'run',str(script)],stdout=subprocess.DEVNULL,check=True,timeout=180)
    samples=[]

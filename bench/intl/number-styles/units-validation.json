@@ -1,0 +1,171 @@
+{
+  "runtime_source_revision": "8e49eac62ff765170fbb3745c2d1fe96956b0ae7",
+  "baseline_revisions": {
+    "previous_styles": "ab91dcbe70d717d9952fd49c630e02876bbf531a",
+    "origin_baseline": "6a993e8a0e79d985fb687e8d28b603a37d961c75"
+  },
+  "node": {
+    "version": "v24.16.0",
+    "icu": "78.3",
+    "cldr": "48.0",
+    "unicode": "17.0"
+  },
+  "cldr_source": {
+    "version": "48.2.1",
+    "sha256": "6435a529c9be2f9cbc57ba9d0e577c9c4aca90c109bb7156a4f057dfaf2a626f"
+  },
+  "supplement_sha256": "12baa8a31fc2d2166396a1b433fc9e0a9ad074fd419af9dccc9fa4c03fa7cd26",
+  "checks": {
+    "js-regressions": {
+      "exit": 0,
+      "seconds": 823.55
+    },
+    "lib": {
+      "exit": 0,
+      "seconds": 316.45
+    },
+    "cli": {
+      "exit": 0,
+      "seconds": 78.28
+    },
+    "corpus-tier2": {
+      "exit": 0,
+      "seconds": 668.34
+    },
+    "corpus-inf": {
+      "exit": 0,
+      "seconds": 137.73
+    },
+    "agents": {
+      "exit": 0,
+      "seconds": 0.07
+    }
+  },
+  "measurement_checks": {
+    "regenerate-data": {
+      "exit": 0,
+      "seconds": 1.47
+    },
+    "build-default": {
+      "exit": 0,
+      "seconds": 0.59
+    },
+    "sweeps": {
+      "exit": 0,
+      "seconds": 9.11
+    },
+    "instructions-before-default": {
+      "exit": 0,
+      "seconds": 5.36
+    },
+    "instructions-after-default": {
+      "exit": 0,
+      "seconds": 9.61
+    },
+    "memory-before-default": {
+      "exit": 0,
+      "seconds": 6.33
+    },
+    "memory-after-default": {
+      "exit": 0,
+      "seconds": 9.33
+    },
+    "memory-isolated-default-currency": {
+      "exit": 0,
+      "seconds": 3.35
+    },
+    "memory-isolated-default-byte": {
+      "exit": 0,
+      "seconds": 3.34
+    },
+    "build-all": {
+      "exit": 0,
+      "seconds": 18.21
+    },
+    "instructions-before-all": {
+      "exit": 0,
+      "seconds": 9.66
+    },
+    "instructions-after-all": {
+      "exit": 0,
+      "seconds": 13.43
+    },
+    "memory-before-all": {
+      "exit": 0,
+      "seconds": 6.37
+    },
+    "memory-after-all": {
+      "exit": 0,
+      "seconds": 9.34
+    },
+    "memory-isolated-all-currency": {
+      "exit": 0,
+      "seconds": 3.34
+    },
+    "memory-isolated-all-byte": {
+      "exit": 0,
+      "seconds": 3.32
+    },
+    "all-smoke": {
+      "exit": 0,
+      "seconds": 3.37
+    },
+    "build-no-default": {
+      "exit": 0,
+      "seconds": 13.46
+    },
+    "no-default-smoke": {
+      "exit": 0,
+      "seconds": 3.44
+    },
+    "no-default-compounds": {
+      "exit": 0,
+      "seconds": 0.42
+    },
+    "no-default-ranges": {
+      "exit": 0,
+      "seconds": 0.34
+    },
+    "perf-gate": {
+      "exit": 0,
+      "seconds": 288.41
+    }
+  },
+  "gate_checks": {
+    "total": 54,
+    "failed": 0
+  },
+  "coverage": {
+    "default": {
+      "locales": 46,
+      "count": 279450,
+      "errors": 0,
+      "seconds": 7.818
+    },
+    "all": {
+      "locales": 766,
+      "count": 103410,
+      "errors": 0,
+      "seconds": 2.295
+    }
+  },
+  "final_main_merge": {
+    "before": "8ee26761d46956c6801340d86ca9a46545632658",
+    "fetch_exit": 0,
+    "remote": "f3e4ee389df1b3709aeca91a75ebc2c696cab7d5",
+    "merge_exit": 1,
+    "conflicts": [
+      "bench/intl/number-styles/measure.py",
+      "bench/intl/number-styles/memory.py",
+      "crates/intl-host/build.rs",
+      "crates/intl/number.rs",
+      "crates/intl/number_styles.rs",
+      "docs/intl-number-styles.md",
+      "docs/intl.md",
+      "src/intl.wasm"
+    ],
+    "aborted": true,
+    "after": "8ee26761d46956c6801340d86ca9a46545632658",
+    "status": ""
+  }
+}

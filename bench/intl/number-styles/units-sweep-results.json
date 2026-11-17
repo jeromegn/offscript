@@ -1,0 +1,46 @@
+{
+  "sweep": {
+    "rows": 462,
+    "previous-styles-default": {
+      "rows": 462,
+      "different": 74
+    },
+    "candidate-default": {
+      "rows": 462,
+      "different": 16
+    }
+  },
+  "style-options": {
+    "rows": 336,
+    "previous-styles-default": {
+      "rows": 336,
+      "different": 40
+    },
+    "candidate-default": {
+      "rows": 336,
+      "different": 12
+    }
+  },
+  "option-bounds": {
+    "rows": 146,
+    "previous-styles-default": {
+      "rows": 146,
+      "different": 0
+    },
+    "candidate-default": {
+      "rows": 146,
+      "different": 0
+    }
+  },
+  "other-options": {
+    "rows": 375,
+    "previous-styles-default": {
+      "rows": 375,
+      "different": 281
+    },
+    "candidate-default": {
+      "rows": 375,
+      "different": 281
+    }
+  }
+}

@@ -281,11 +281,36 @@ fn write_unit_marker_groups(out_dir: &std::path::Path) {
     std::fs::write(out_dir.join("intl-unit-markers.rs"), source).unwrap();
 }
 
+// The supplement uses the same immutable blob ABI as ICU4X exports. Import
+// only selected locale records; ordinary builds never access the network.
+fn import_number_supplement(blob: &mut Blob, keep: &dyn Fn(&str) -> bool) {
+    let data = include_bytes!("data/number-supplement.bin");
+    assert_eq!(&data[..4], b"FSI1");
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let markers = word(4);
+    let entries = 8 + markers * 16 + 4;
+    let payloads = entries + word(entries - 4) * 12 + 4;
+    for i in 0..markers {
+        let at = 8 + i * 16;
+        let hash = word(at) as u32;
+        assert!(!blob.markers.contains_key(&hash), "supplement marker collision");
+        for j in word(at + 8)..word(at + 8) + word(at + 12) {
+            let entry = entries + j * 12;
+            let key = core::str::from_utf8(&data[word(entry)..word(entry) + word(entry + 4)]).unwrap();
+            if !keep(key.split('\x1e').next().unwrap()) { continue; }
+            let payload = payloads + word(entry + 8) * 8;
+            let bytes = &data[word(payload)..word(payload) + word(payload + 4)];
+            blob.add(hash, 0, key.to_owned(), bytes.to_vec(), None);
+        }
+    }
+}
+
 fn main() {
     // The blob depends on nothing else in the environment, so the binary is
     // the same whatever the build machine's locale.
     println!("cargo:rerun-if-env-changed=FERROSCRIPT_INTL_LOCALES");
     println!("cargo:rerun-if-changed=markers.rs");
+    println!("cargo:rerun-if-changed=data/number-supplement.bin");
     println!("cargo:rerun-if-changed=build.rs");
     let all = std::env::var_os("CARGO_FEATURE_ALL_LOCALES").is_some();
     let keep = locales();
@@ -302,6 +327,7 @@ fn main() {
     let mut blob = Blob::default();
     export_all(&mut blob, &filter);
     export_singletons(&mut blob);
+    import_number_supplement(&mut blob, &filter);
     // Word segmentation dictionaries and LSTM models (4 MB, for Chinese,
     // Japanese and the Southeast Asian scripts) are not locale data; they
     // are carried only with the `segmenter-dictionaries` feature.

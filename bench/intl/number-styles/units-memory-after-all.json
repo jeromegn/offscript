@@ -1,0 +1,47 @@
+[
+  {
+    "pid": 1233745,
+    "start": 4972544,
+    "decimal": 5087232,
+    "currency": 5107712,
+    "byte": 5115904,
+    "compound": 5124096,
+    "range": 5132288
+  },
+  {
+    "pid": 1233787,
+    "start": 4972544,
+    "decimal": 5087232,
+    "currency": 5107712,
+    "byte": 5115904,
+    "compound": 5124096,
+    "range": 5132288
+  },
+  {
+    "pid": 1233822,
+    "start": 4964352,
+    "decimal": 5083136,
+    "currency": 5103616,
+    "byte": 5111808,
+    "compound": 5120000,
+    "range": 5128192
+  },
+  {
+    "pid": 1233916,
+    "start": 4964352,
+    "decimal": 5079040,
+    "currency": 5099520,
+    "byte": 5107712,
+    "compound": 5115904,
+    "range": 5124096
+  },
+  {
+    "pid": 1233932,
+    "start": 4956160,
+    "decimal": 5070848,
+    "currency": 5091328,
+    "byte": 5099520,
+    "compound": 5107712,
+    "range": 5115904
+  }
+]

@@ -40,11 +40,10 @@ mod relative;
 #[global_allocator]
 static ALLOCATOR: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
 
-#[cfg(all(target_arch = "wasm32", not(test)))]
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    core::arch::wasm32::unreachable()
-}
+// icu_plurals' public packed-category decoding API currently requires its
+// export feature (and std). The release profile aborts on panic; no OS APIs
+// or data are imported by the pruned guest. See intl-number-styles.md.
+
 
 /// Single-threaded global state (wasm32 without atomics).
 pub(crate) struct Global<T>(pub(crate) UnsafeCell<T>);

@@ -369,3 +369,357 @@ corpus settings and the gate above were rerun successfully after that
 merge. The final cost table also measures the merged implementation.
 Report-only commits after it do not change runtime source. No branch was
 pushed.
+
+## CLDR supplement round (agent/intl-units)
+
+The earlier sections describe the first landing at `025d06de`. This round
+keeps ICU4X 2.3 / icu_experimental 0.6. The crates.io registry on 2026-11-16
+reports stable components 2.4.0 and experimental 0.7.0 (published October
+22). Inspection of those release sources still finds only area, duration,
+length, mass and volume unit-name markers; UnitsDisplayNames remains a
+plural map of SinglePlaceholderPatterns, without perUnitPattern. The
+DecimalSymbolsV1 schema still has signs, separators and numbering-system
+identifier, without NaN, exponent or number-range fields. An upgrade
+therefore cannot supply this task's missing fields and would unnecessarily
+change other constructors' data.
+
+The source provider 2.4.0's private CLDR structs discard perUnitPattern,
+NaN/exponent and miscellaneous number-range patterns. The supplement is
+therefore generated directly from the **CLDR JSON 48.2.1** release matching
+the version recorded by both carried ICU4X data crates:
+
+- Archive: https://github.com/unicode-org/cldr-json/releases/download/48.2.1/cldr-48.2.1-json-full.zip
+- SHA-256: `6435a529c9be2f9cbc57ba9d0e577c9c4aca90c109bb7156a4f057dfaf2a626f`
+- Generator: `scripts/generate-intl-number-data.py`. Run with `--fetch` to
+  populate the external archive cache, then without that flag for offline
+  regeneration; `--archive` selects an existing verified archive. Ordinary
+  Cargo builds never fetch or parse a CLDR tree.
+- Checked-in data: `crates/intl-host/data/number-supplement.bin`, containing
+  only selected unit, per-unit, compound, range and numeric-symbol fields.
+- Licence: Unicode License V3; the archive's notice is retained as
+  `crates/intl-host/data/UNICODE-LICENSE.txt`. It permits copying, modifying
+  and distributing these data with its notice, so the repository may carry
+  the generated subset. No third-party implementation source is copied.
+
+The generator removes records identical to their CLDR fallback parent and
+deduplicates record bytes and strings within each record. The host imports
+only its selected languages into the existing immutable provider blob.
+Private versioned marker IDs occupy `0x46534e01` onward; a build assertion
+rejects collisions with ICU markers. Only individual first-used records
+cross to Wasm. Buffers share the existing 64-entry / 1 MiB provider cache;
+style entries remain bounded at 32 objects with 16 resolved templates each.
+The final supplement carries only NaN/exponent symbols and the range
+pattern, approximation sign and plural matrix; existing decimal/group/sign
+symbols remain in ICU's typed marker. Removing unused fields saves 3,876
+default / 9,086 all-locale bytes. Record loading validates UTF-8 and offsets once; repeated access borrows
+validated slices without maps or string decoding. Other constructors retain their data versions and host feature requirements.
+The shared guest module's fixed export-feature/code cost, reported below,
+also applies to programs reaching those Intl APIs.
+
+The first slice enables all fifteen previously missing simple identifiers.
+The 317-record exact-Node regression covers all three displays in en-US,
+fr, de, ru, ar-EG, ja and hi, negative values/zero, parts, and Number/BigInt
+locale formatting; both compiler variants pass. Short/narrow percent units
+use CLDR's numeric percent pattern without percent scaling, including its
+localized spacing and bidi controls. Long percent uses unit-name data.
+The initial actual default blob increment is 140,821 bytes, below 150 KiB.
+
+Compound units now use precomposed names where CLDR supplies them; otherwise
+they interpolate the numerator pattern into the denominator's perUnitPattern.
+Without that dedicated form, they use the generic per pattern with the
+denominator's singular name. For example, standalone en short hour is `hr`,
+but its per-unit denominator is `h`; meter-per-acre instead exercises the
+generic pattern. Parsed composition patterns and resolved plural templates
+are held by the existing bounded object cache, not rebuilt per format.
+
+An exhaustive en-US probe covers all 2,025 pairs × three displays: 5,985 of
+6,075 records agree with Node exactly. The 90 differences are all percent
+numerators with short/narrow display: Node drops the denominator (`1%` for
+percent-per-second), whereas the CLDR composition produces `1%/s`. This
+is reported separately from CLDR-version differences; the engine retains
+the requested denominator. Regressions exercise every pair/length without
+throwing, checksum the 5,985 agreement cases, and retain detailed Node
+outputs/parts for dedicated and generic paths across seven locales.
+
+Number ranges now use CLDR's numeric range pattern and approximately symbol,
+with separate bounded caches (16 locale/numbering-system entries) for numeric
+symbols and parsed range metadata. Unit and currency-name ranges select a
+shared plural category, then share equivalent unit/name affixes. Currency,
+percent and sign modifiers share only when equivalent and sufficiently
+explicit; scientific exponent fields retain their endpoints. Range emission
+moves endpoint strings into one output vector and reserves the encoded
+output once. Source fields remain startRange/endRange/shared; adjacent
+literals coalesce at the range boundary.
+
+The supplemental range record also carries the complete CLDR plural-range
+category matrix, defaulting unspecified pairs to other. ICU4X's public
+PluralRulesWithRanges resolver explicitly restricts correctness to positive
+ascending ranges; its compact fallback is unsuitable for cases such as
+−1 to 1 (English needs plural rather than singular) or Arabic two→one.
+The locale's real cardinal rules still select each endpoint's category.
+Packed unit/currency categories are selected directly through ICU4X's
+public decode API, without searching for artificial numeric operands.
+That API is gated by icu_plurals/datagen: the guest enables this feature,
+adding four pure Rust helper packages and its std/export support. LTO
+prunes unused export/OS code; the guest imports remain memory and the
+existing ferroscript:intl host functions. The panic profile is abort. No
+new host Cargo feature is needed, including default-features=false.
+
+Numeric metadata now supplies localized NaN and exponent symbols for the
+locale/numbering-system pairs present in the JSON release. Percent uses
+the matching numeric pattern/sign data, fixing Arabic native-percent
+spacing and controls. Special decimal signs retain their bidi literal
+parts. Currency alpha-next-to-number spacing is disabled for NaN/infinity,
+so an ISO prefix is not incorrectly spaced as if infinity were a digit.
+The JSON archive omits root symbol sets for some non-default systems
+(for example en+arab); it does not supply authoritative replacement
+symbols for those pairs. Existing numbering-system fallback remains there;
+no symbols are borrowed heuristically from an unrelated locale.
+
+Observed range differences from Node 24.16.0 are reported separately from
+CLDR-version changes:
+
+- Polish USD/CAD symbol outputs retain the carried ICU4X forms (US$/CA$),
+  versus Node's USD/CAD; narrow-symbol/name tests select agreement cases.
+- Node's ISO-prefix parts can label identical fractions shared and the
+  separator endRange (USD NBSP 1.00–2.00). This implementation keeps numeric
+  fields with their endpoint and the separator shared. ISO strings are
+  regressed separately from those Node source-span anomalies.
+- With ar-EG meter, scalar −1 and 1 both format as `متر`. ECMA-402's
+  formatted-string equality rule gives the shared numberless form; Node
+  instead emits `؜-١ – ١ متر` for that range.
+- Arabic scientific negative ranges keep both sign affixes here:
+  `؜-٢أس٠ – ؜-١أس٠`, versus Node's `؜-٢أس٠ – ١أس٠`. Sharing only that
+  sign could collide with the distinct −2→+1 range. This conservative
+  collapse policy preserves the specification's ambiguity constraint.
+
+Narrow currency symbols missing from the narrow map now fall back to the
+standard localized symbol before the ISO code (for example ar-EG KWD).
+Bidi controls inside those symbols are literal parts. Added numeric-symbol
+regressions cover default systems and the explicit ar-EG arab/latn pair.
+
+Additional Node differences found by the magnitude-range probe:
+
+- For adjacent BigInts 12345678901234567890n and 12345678901234567891n,
+  Node emits `~12,345,678,901,234,567,890 bytes`; the engine emits
+  `12,345,678,901,234,567,890–12,345,678,901,234,567,891 bytes`. The regression uses more separated
+  BigInts where Node agrees.
+- Compact percent has existing scalar differences: fr `k %` here versus
+  Node `k %`, and de NBSP before `%` here versus Node space. Node also labels
+  the percent field `unit` in those compact ranges, rather than percentSign.
+  en-US/ja collapse policy keeps the compact magnitude on both endpoints
+  in Node; this implementation can share an identical compact+percent suffix.
+  The resulting strings remain unambiguous and use the carried CLDR patterns.
+
+The cost model separates fixed carried bytes from decoded state. The new
+blob bytes are immutable host file-backed data; selecting a locale does
+not decode a unit catalogue. A unit object retains only its first-used
+record/patterns and resolved templates. A repeated format uses that object
+entry and template; it does not rebuild a formatter, parse the CLDR pattern,
+or copy a locale table. Cache eviction releases entries, while shared
+provider payloads survive only through bounded caches or live formatter
+references. Numeric range metadata and symbols have independent bounded
+caches and never request unit markers. A decimal-only program loads no
+unit record. Percent's small numeric-pattern record is independent of
+unit-name data.
+
+Ranges currently render scalar endpoints to apply the specification's
+formatted-string equality test; plural-sensitive ranges then select the
+CLDR range category and render the endpoints with that shared category.
+This repeats numeric rounding/parts work for named ranges, but reuses the
+cached formatters and templates. It is a remaining range-specific cost;
+scalar decimal, percent and currency paths do not do this work. Range output
+moves its endpoint strings rather than cloning the assembled part vectors.
+
+Range policy follows [PartitionNumberRangePattern](https://tc39.es/ecma402/#sec-partitionnumberrangepattern),
+[FormatApproximately](https://tc39.es/ecma402/#sec-formatapproximately) and
+[CollapseNumberRange](https://tc39.es/ecma402/#sec-collapsenumberrange).
+The approximation sign/index may depend on locale, numbering system and
+format options; accounting negatives and numberless unit forms follow
+ICU's omission policy. Collapsing must keep distinct ranges distinguishable.
+
+The Node oracle is v24.16.0 with ICU 78.3 / CLDR 48.0 / Unicode 17.0.
+The source decision preserves the engine's CLDR 48.2.1 throughout; it does
+not upgrade DateTimeFormat, PluralRules, RelativeTimeFormat, ListFormat or
+Collator, or start work on the deferred constructors. For example Polish
+USD retains `1,00 US$` here versus Node's `1,00 USD`.
+
+The complete guest module grows from 391,819 to 469,669 bytes: its code
+section grows from 379,090 to 437,408, its data section from 11,349 to
+30,606. These are fixed engine code/constants, including the newly enabled
+ICU export feature; they are separate from the 139,139-byte default locale
+blob increment. The host-binary comparison below includes both costs.
+
+### Supplement-round measured costs
+
+The comparison is against the previous styles implementation at `ab91dcbe`
+(the task-start main `6a993e8a` merged into `025d06de`), built before these
+changes, with matching Cargo features. Runtime source measured here is
+`8e49eac6`. Files named `units-*.json` under `bench/intl/number-styles/`
+retain the raw results; the older files above describe the first landing.
+
+| Artifact, bytes | Previous default | New default | Added default | Previous all locales | New all locales | Added all locales |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Locale blob | 6,128,352 | 6,267,491 | 139,139 | 15,396,842 | 15,837,731 | 440,889 |
+| Host CLI | 130,187,624 | 130,404,560 | 216,936 | 139,471,896 | 139,990,640 | 518,744 |
+
+The checked-in all-locale supplement alone is 440,913 bytes; importing it
+into the existing blob removes its separate header overhead. The default
+locale-data increment is 135.88 KiB, below the 150 KiB threshold. The
+77,850-byte fixed guest-module increment is reported separately above.
+No new host Cargo feature is required. `intl-all-locales` includes the
+supplement's other locales, as it does the existing data. The embedder's
+`default-features = false` configuration includes the default data unchanged;
+its exact unit, compound and range fixture smokes pass.
+
+Instructions are user-space `perf stat -e instructions:u` counts, pinned
+to CPU 2. Each process starts with cold formatter/data caches and warm
+compiled-module caches. Three runs per loop count retain their raw samples.
+First-call estimates subtract the zero-call median from the one-call median;
+thousandth-call estimates subtract 999 from 1,000. Those differences include
+startup variation, so the final column amortizes 10,000 minus 1,000 calls
+and is the stronger check on recurring cost.
+
+| Style / operation | Default first | Default thousandth | All first | All thousandth | Steady default / all |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| decimal | 73,437 | 30,809 | 80,452 | 30,953 | 30,910.9 / 30,911.5 |
+| percent | 92,668 | 26,039 | 96,160 | 28,662 | 31,606.9 / 31,605.7 |
+| USD currency | 154,090 | 54,349 | 161,295 | 46,424 | 48,421.4 / 48,422.1 |
+| kilometer unit | 148,510 | 49,408 | 154,158 | 48,484 | 49,638.7 / 49,638.5 |
+| byte unit | 145,505 | 49,294 | 143,063 | 49,284 | 49,281.6 / 49,281.2 |
+| byte-per-second unit | 184,869 | 46,635 | 182,935 | 54,345 | 50,367.4 / 50,367.6 |
+| byte-per-second range | 276,154 | 118,678 | 282,420 | 125,973 | 125,043.8 / 125,042.9 |
+
+| Existing scalar path | Default steady before → after | Change | All steady before → after | Change |
+| --- | ---: | ---: | ---: | ---: |
+| decimal | 31,043.8 → 30,910.9 | -0.428% | 31,043.0 → 30,911.5 | -0.424% |
+| percent | 31,772.1 → 31,606.9 | -0.520% | 31,773.0 → 31,605.7 | -0.526% |
+| USD currency | 48,453.1 → 48,421.4 | -0.065% | 48,454.1 → 48,422.1 | -0.066% |
+| kilometer unit | 49,646.2 → 49,638.7 | -0.015% | 49,646.3 → 49,638.5 | -0.016% |
+
+The first currency estimate is 156,507 → 154,090 instructions for the
+default set. Whole-process subtraction is sensitive to startup variation;
+the raw samples retain that uncertainty. The amortized repeated-call
+measurements above are used to assess scalar-path regressions.
+
+Memory below is **RssAnon**, in KiB, measured after the operation's temporary
+values are released while formatter objects remain live. Five fresh
+processes per sequence are retained in the raw files. Absolute medians and
+medians of within-process stage differences are separate statistics.
+
+| Stage in the new staged run | Default RssAnon | Default added at stage | All RssAnon | All added at stage |
+| --- | ---: | ---: | ---: | ---: |
+| start | 4,860 | 0 | 4,848 | 0 |
+| decimal | 4,972 | 112 | 4,964 | 112 |
+| currency | 4,992 | 20 | 4,984 | 20 |
+| byte | 5,000 | 8 | 4,992 | 8 |
+| compound | 5,008 | 8 | 5,000 | 8 |
+| range | 5,016 | 8 | 5,008 | 8 |
+
+| Isolated first use | Default RssAnon / increase | All RssAnon / increase |
+| --- | ---: | ---: |
+| currency | 4,976 / 108 KiB | 4,968 / 104 KiB |
+| byte | 4,976 / 104 KiB | 4,972 / 104 KiB |
+
+The staged currency and unit increments are reported separately from the
+fixed engine cost. Initial decimal use retains more anonymous memory than
+the prior implementation, consistent with the roughly 19 KiB larger guest
+constant section. Small 4 KiB absolute variations remain visible across
+fresh processes. Whole-process RSS is deliberately not used for these claims.
+
+The final locale audit exercised all 6,075 compound/length combinations at
+all 46 configured default tags: **279,450 formatters**, formatting 1, 2 and
+their range, without errors. The all-locale binary exercised every simple
+unit/length at all 766 CLDR unit-data tags: **103,410 formatters**, also
+without errors. The Slovenian all-locale smoke agrees with Node exactly,
+including −1→1's shared few form (`bajti`, rather than endpoint `bajt`).
+
+The uppercase numbering-system option row is a specification-version
+difference, rather than unavailable data: current ECMA-402
+[CanonicalizeUValue](https://tc39.es/ecma402/#sec-canonicalizeuvalue)
+regularizes option case, so ar-EG with LATN resolves latn here. Node 24
+retains its older default-arab behavior. The engine keeps the current
+algorithm; it does not add an option-case exception to match that oracle.
+
+### Supplement-round sweep and checks
+
+The exact same 462-row NumberFormat option sweep has **74 differing rows
+before, 16 after** (388 → 446 exact agreements). The 336-row style/notation
+sweep improves 40 → 12 differences. Bounds/coercion remains 0/146
+differences. Other constructors remain 281/375 differences: their data and
+implementations were not changed. The deferred constructors are still deferred.
+`units-sweep-results.json` records both runs; `units-*-differences.json`
+retains each remaining row's options, strings, parts and resolved options.
+
+| Remaining NumberFormat sweep differences | Rows | Cause / example |
+| --- | ---: | --- |
+| Non-default numbering-system symbols | 8 | JSON omits root aliases/symbol sets: en+arab uses `-١٢,٣٤٥.٦٧٩` here versus Node `؜-١٢٬٣٤٥٫٦٧٩`; ar+thai/hanidec retain Arabic separators versus Node Latin separators. |
+| Uppercase numbering-system option | 1 | Current CanonicalizeUValue versus Node 24's older behavior, described above. |
+| Compact percent | 7 | Percent part type differs (`percentSign` here / `unit` in Node); fr/de spacing and ar trailing bidi controls also differ. Default noncompact percent now agrees. |
+
+The style/notation sweep's remaining rows are eight Polish USD-symbol
+records (US$ versus USD) and four Arabic compact-meter records. For the
+latter, Node's `؜-١٫٢ ألف مترًا` differs from this engine's
+`؜-١٫٢ ألف متر`; this compact-unit inflection remains a follow-up rather
+than a locale-specific patch. It is not a missing-unit error.
+
+No sanctioned simple unit or sanctioned per-compound now throws for missing
+data in the carried locale set. Invalid identifiers/options and NaN range
+endpoints still throw their required validation errors. Numbering-system
+fallback differences above are explicitly unresolved; the JSON source lacks
+the root fields needed to replace them authoritatively.
+
+Checks on the unchanged runtime source `8e49eac6`:
+
+| Check | Result |
+| --- | --- |
+| JS regressions, default + unoptimized | 1,762 passed, 0 failed |
+| Library | 604 passed, 31 ignored, 0 failed |
+| CLI | 27 passed, 0 failed |
+| Interpreter corpus, threshold 2 + encode check | passed (667.6 s) |
+| Interpreter corpus, threshold infinity + encode check | passed (136.9 s) |
+| agents.py check | passed |
+| default-features=false | build and three exact Node fixture smokes passed |
+| intl-all-locales | build, exhaustive simple-unit coverage and exact Slovenian smoke passed |
+| Offline regeneration | byte-identical checked-in supplement |
+| Performance gate | all 54 checks passed; Zoo output byte-identical |
+
+Every check ran sequentially in the requested foreground scope with a timeout;
+no Test262 suite was run and no scope/process group was signalled. The gate
+uses the task-start `origin/main` baseline `6a993e8a`, built before changes,
+with score/identical-score budgets 5%, compile 15%, and output 2%. Raw gate
+and command-status evidence is in `units-perf-gate-results.json` and
+`units-validation.json`. The final audit replay of all 16 NumberFormat
+regression variants also passes. The current option-case canonicalization
+is retained deliberately, as described above. Runtime source matches the final checks and measurements.
+
+To reproduce the extra fallback coverage, run `coverage.py --default FERRO
+--all FERRO_ALL --archive VERIFIED_CLDR_ZIP --out RESULTS.json` under the
+same foreground scope. It obtains identifiers and the archive pin from the
+generator; it imports no external test suite. It checks 279,450 default
+compound/length/locale combinations and 103,410 all-locale simple-unit
+combinations, formatting both endpoints and their range.
+
+### Final main integration block
+
+The required final fetch succeeded at `origin/main` **f3e4ee38** (the
+previous styles landing is its squashed parent **a9fee470**). The actual
+`git merge origin/main` did not merge cleanly: conflicts were reported in
+`bench/intl/number-styles/{measure,memory}.py`, `crates/intl-host/build.rs`,
+`crates/intl/{number,number_styles}.rs`, `docs/intl-number-styles.md`,
+`docs/intl.md`, and binary `src/intl.wasm`.
+
+Following the explicit instruction not to force a conflicting merge, the
+merge was aborted. HEAD and every tracked source file were restored to the
+validated branch state; no conflict was resolved by choosing a side, and
+no branch was pushed. The feature remains on `agent/intl-units` and needs
+integrator resolution against that squashed main history before landing.
+The clean task-start main merge `ab91dcbe` is present; the later conflicting
+main merge is not. `units-validation.json` retains both commit IDs and the
+conflict list. All reported checks apply to the feature branch's runtime
+source `8e49eac6`, not to a fabricated merged head.
+
+
+---
+
+Raw evidence files over 30 KiB that this note links to are not on `main`. They are on branch `agent/intl-units` at commit `756a8bd8`.

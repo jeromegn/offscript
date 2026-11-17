@@ -1,0 +1,14 @@
+{
+  "default": {
+    "locales": 46,
+    "count": 279450,
+    "errors": 0,
+    "seconds": 7.818
+  },
+  "all": {
+    "locales": 766,
+    "count": 103410,
+    "errors": 0,
+    "seconds": 2.295
+  }
+}

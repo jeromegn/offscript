@@ -5,7 +5,7 @@ use super::{DATA, Options, Parts, flatten};
 use crate::parts::collect;
 use crate::provider::HostProvider;
 use crate::{Args, Error, Global, Result};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use fixed_decimal::{Decimal, Sign};
 use icu_decimal::{DecimalFormatter, DecimalFormatterPreferences};
 use icu_experimental::dimension::provider::currency::{
@@ -57,6 +57,7 @@ struct Entry {
     style: i32,
     display: i32,
     accounting: bool,
+    numeric_spacing: bool,
     data: Style,
     plus: Template,
     minus: Template,
@@ -75,9 +76,31 @@ enum Style {
         rules: PluralRules,
     },
     Unit {
-        patterns: DataPayload<ErasedMarker<UnitsDisplayNames<'static>>>,
+        patterns: UnitPatterns,
         rules: PluralRules,
+        composition: Option<Composition>,
     },
+}
+
+enum UnitPatterns {
+    Icu(DataPayload<ErasedMarker<UnitsDisplayNames<'static>>>),
+    Supplement(super::data::Record),
+}
+
+enum Composition {
+    Per(Box<icu_pattern::SinglePlaceholderPattern>),
+    Generic { pattern: Box<DoublePlaceholderPattern>, denominator: String },
+}
+impl Composition {
+    fn apply(&self, numerator: &icu_pattern::SinglePlaceholderPattern) -> Result<Box<icu_pattern::SinglePlaceholderPattern>> {
+        let formatted = numerator.interpolate(("{0}",));
+        let numerator = formatted.write_to_string();
+        let combined = match self {
+            Self::Per(pattern) => pattern.interpolate((numerator.as_ref(),)).write_to_string().into_owned(),
+            Self::Generic { pattern, denominator } => pattern.interpolate((numerator.as_ref(), denominator.as_str())).write_to_string().into_owned(),
+        };
+        icu_pattern::SinglePlaceholderPattern::try_from_str(&combined, Default::default()).map_err(|_| UNIT_DATA)
+    }
 }
 
 static ENTRIES: Global<Vec<Entry>> = Global::new(Vec::new());
@@ -127,12 +150,19 @@ fn text(template: &mut Template, kind: &'static str, value: &str) {
     template.push(Item::Text(kind, String::from(value)));
 }
 
+fn localized_text(template: &mut Template, kind: &'static str, value: &str) {
+    for c in value.chars() {
+        let kind = if matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2066}'..='\u{2069}') { "literal" } else { kind };
+        text(template, kind, c.encode_utf8(&mut [0; 4]));
+    }
+}
+
 fn double(pattern: &DoublePlaceholderPattern, currency: &str, minus: &str) -> Template {
     let mut template = Template::new();
     for item in pattern.iter() {
         match item {
             PatternItem::Placeholder(DoublePlaceholderKey::Place0) => template.push(Item::Number),
-            PatternItem::Placeholder(_) => text(&mut template, "currency", currency),
+            PatternItem::Placeholder(_) => localized_text(&mut template, "currency", currency),
             PatternItem::Literal(value) => {
                 // Explicit negative patterns can put the sign after the symbol
                 // or after the number. Parentheses remain literal parts.
@@ -190,6 +220,7 @@ fn currency(
     display: i32,
     accounting: bool,
     minus: &Template,
+    numeric_spacing: bool,
 ) -> Result<Style> {
     let locale = DataLocale::from(&options.locale);
     if display == 3 {
@@ -217,10 +248,10 @@ fn currency(
     let symbol = if display == 2 {
         None
     } else {
-        optional::<CurrencySymbolsV1>(
-            &locale,
-            &format!("{}/{}", if display == 1 { "n" } else { "s" }, code),
-        )?
+        let narrow = optional::<CurrencySymbolsV1>(
+            &locale, &format!("{}/{}", if display == 1 { "n" } else { "s" }, code),
+        )?;
+        if display == 1 && narrow.is_none() { optional::<CurrencySymbolsV1>(&locale, &format!("s/{code}"))? } else { narrow }
     };
     let (symbol, starts, ends) = match &symbol {
         Some(data) => (
@@ -232,14 +263,14 @@ fn currency(
     };
     let data = essentials.get();
     let positive = if accounting {
-        data.get_positive_accounting(starts, ends)
+        data.get_positive_accounting(starts && numeric_spacing, ends && numeric_spacing)
     } else {
-        data.get_positive(starts, ends)
+        data.get_positive(starts && numeric_spacing, ends && numeric_spacing)
     };
     let negative = if accounting {
-        data.get_negative_accounting(starts, ends)
+        data.get_negative_accounting(starts && numeric_spacing, ends && numeric_spacing)
     } else {
-        data.get_negative(starts, ends)
+        data.get_negative(starts && numeric_spacing, ends && numeric_spacing)
     };
     let minus_text = minus
         .iter()
@@ -300,11 +331,56 @@ fn unit(
     }
 }
 
+fn unit_patterns(options: &Options, code: &str, display: i32) -> Result<UnitPatterns> {
+    let width = match display { 1 => "narrow", 2 => "long", _ => "short" };
+    let locale = DataLocale::from(&options.locale);
+    if let Ok(patterns) = unit(&locale, code, width) { return Ok(UnitPatterns::Icu(patterns)); }
+    let index = super::data::UNITS.iter().position(|unit| *unit == code).ok_or(UNIT_DATA)?;
+    let attr = alloc::format!("{}", display as usize * 45 + index);
+    let special = if code == "percent" && display != 2 {
+        let prefs = DecimalFormatterPreferences::from(&options.locale);
+        prefs.nu_id(&locale).and_then(|id| super::data::Record::load(super::data::PERCENT, &locale, id.marker_attributes.as_str()))
+            .or_else(|| super::data::Record::load(super::data::PERCENT, &locale, ""))
+    } else { None };
+    Ok(UnitPatterns::Supplement(special.or_else(|| super::data::Record::load(super::data::UNIT, &locale, &attr)).ok_or(UNIT_DATA)?))
+}
+
+fn unit_style(options: &Options, code: &str, display: i32) -> Result<Style> {
+    let rules = plural_rules(&options.locale)?;
+    let Some((numerator, denominator)) = code.split_once("-per-") else {
+        return Ok(Style::Unit { patterns: unit_patterns(options, code, display)?, rules, composition: None });
+    };
+    let locale = DataLocale::from(&options.locale);
+    let n = super::data::UNITS.iter().position(|u| *u == numerator).ok_or(UNIT_DATA)?;
+    let d = super::data::UNITS.iter().position(|u| *u == denominator).ok_or(UNIT_DATA)?;
+    // CLDR precomposed compound names take precedence over synthesis.
+    let attr = format!("{}", 135 + display as usize * 2025 + n * 45 + d);
+    if let Some(record) = super::data::Record::load(super::data::UNIT, &locale, &attr) {
+        return Ok(Style::Unit { patterns: UnitPatterns::Supplement(record), rules, composition: None });
+    }
+    let patterns = unit_patterns(options, numerator, display)?;
+    let attr = format!("{}", display as usize * 45 + d);
+    let composition = if let Some(record) = super::data::Record::load(super::data::PER, &locale, &attr) {
+        Composition::Per(icu_pattern::SinglePlaceholderPattern::try_from_str(record.get(0).ok_or(UNIT_DATA)?, Default::default()).map_err(|_| UNIT_DATA)?)
+    } else {
+        let record = super::data::Record::load(super::data::COMPOSE, &locale, &format!("{display}")).ok_or(UNIT_DATA)?;
+        let denominator = unit_patterns(options, denominator, display)?;
+        let one = Decimal::from(1);
+        let text = match &denominator {
+            UnitPatterns::Icu(data) => data.get().get(PluralOperands::from(&one), &rules).interpolate(("",)).write_to_string().trim().into(),
+            UnitPatterns::Supplement(data) => icu_pattern::SinglePlaceholderPattern::try_from_str(data.plural(icu_plurals::PluralCategory::One)?, Default::default()).map_err(|_| UNIT_DATA)?.interpolate(("",)).write_to_string().trim().into(),
+        };
+        Composition::Generic { pattern: DoublePlaceholderPattern::try_from_str(record.get(0).ok_or(UNIT_DATA)?, Default::default()).map_err(|_| UNIT_DATA)?, denominator: text }
+    };
+    Ok(Style::Unit { patterns, rules, composition: Some(composition) })
+}
+
 fn entry(
     args: &Args,
     options: &Options,
     decimal: &DecimalFormatter,
     exponent: i16,
+    numeric_spacing: bool,
 ) -> Result<&'static mut Entry> {
     let object = args.number(21);
     let display = args.int(19, 0);
@@ -319,6 +395,7 @@ fn entry(
             && entry.style == options.style
             && entry.display == display
             && entry.accounting == accounting
+            && entry.numeric_spacing == numeric_spacing
     }) {
         if index + 1 != cache.len() {
             let entry = cache.remove(index);
@@ -330,24 +407,9 @@ fn entry(
     let minus = sign_template(decimal, Sign::Negative);
     let code = args.string(18);
     let data = if options.style == 2 {
-        currency(options, code, display, accounting, &minus)?
+        currency(options, code, display, accounting, &minus, numeric_spacing)?
     } else {
-        // ICU4X 0.6 ships no denominator-specific perUnitPattern or compound
-        // names. Do not manufacture an incorrect localized denominator.
-        if code.contains("-per-") {
-            return Err(Error::Range(
-                "ICU4X has no compound unit formatting patterns",
-            ));
-        }
-        let width = match display {
-            1 => "narrow",
-            2 => "long",
-            _ => "short",
-        };
-        Style::Unit {
-            patterns: unit(&DataLocale::from(&options.locale), &code, width)?,
-            rules: plural_rules(&options.locale)?,
-        }
+        unit_style(options, &code, display)?
     };
     if cache.len() == CAPACITY {
         cache.remove(0);
@@ -359,6 +421,7 @@ fn entry(
         style: options.style,
         display,
         accounting,
+        numeric_spacing,
         data,
         plus,
         minus,
@@ -380,6 +443,20 @@ fn render(template: &Template, number: Parts) -> Parts {
     out
 }
 
+macro_rules! category_value {
+    ($elements:expr, $category:expr) => {{
+        let unpacked = $elements.decode();
+        match $category {
+            icu_plurals::PluralCategory::Zero => unpacked.zero().1,
+            icu_plurals::PluralCategory::One => unpacked.one().1,
+            icu_plurals::PluralCategory::Two => unpacked.two().1,
+            icu_plurals::PluralCategory::Few => unpacked.few().1,
+            icu_plurals::PluralCategory::Many => unpacked.many().1,
+            icu_plurals::PluralCategory::Other => unpacked.other().1,
+        }
+    }};
+}
+
 pub(super) fn apply(
     args: &Args,
     options: &Options,
@@ -388,8 +465,9 @@ pub(super) fn apply(
     rounded: Option<&Decimal>,
     exponent: i16,
     sign: Sign,
+    range_plural: Option<icu_plurals::PluralCategory>,
 ) -> Result<Parts> {
-    let entry = entry(args, options, decimal, exponent)?;
+    let entry = entry(args, options, decimal, exponent, options.style != 2 || rounded.is_some())?;
     // Currency symbols need no plural operands. Resolve them only for a
     // plural-sensitive style, and restore the full rounded scientific value.
     let operands = || {
@@ -428,15 +506,13 @@ pub(super) fn apply(
             rules,
         } => {
             let operands = operands();
-            let pattern = operands.map_or_else(
-                || patterns.get().elements.get_default().1,
-                |op| patterns.get().get(op, rules),
-            );
+            let pattern = if let Some(category) = range_plural { category_value!(patterns.get().elements, category) } else {
+                operands.map_or_else(|| patterns.get().elements.get_default().1, |op| patterns.get().get(op, rules))
+            };
             let name = names.as_ref().map_or(code.as_str(), |names| {
-                operands.map_or_else(
-                    || names.get().elements.get_default().1,
-                    |op| names.get().get(op, rules),
-                )
+                if let Some(category) = range_plural { category_value!(names.get().elements, category) } else {
+                    operands.map_or_else(|| names.get().elements.get_default().1, |op| names.get().get(op, rules))
+                }
             });
             let key = (
                 pattern as *const _ as *const () as usize,
@@ -461,17 +537,34 @@ pub(super) fn apply(
                 _ => body,
             })
         }
-        Style::Unit { patterns, rules } => {
+        Style::Unit { patterns, rules, composition } => {
             let operands = operands();
-            let pattern = operands.map_or_else(
-                || patterns.get().elements.get_default().1,
-                |op| patterns.get().get(op, rules),
-            );
-            let key = pattern as *const _ as *const () as usize;
+            let (key, raw) = match patterns {
+                UnitPatterns::Icu(patterns) => {
+                    let pattern = if let Some(category) = range_plural { category_value!(patterns.get().elements, category) } else {
+                        operands.map_or_else(|| patterns.get().elements.get_default().1, |op| patterns.get().get(op, rules))
+                    };
+                    (pattern as *const _ as *const () as usize, Some(pattern))
+                }
+                UnitPatterns::Supplement(record) => {
+                    let category = range_plural.unwrap_or_else(|| operands.map_or(icu_plurals::PluralCategory::Other, |op| rules.category_for(op)));
+                    let pattern = record.plural(category)?;
+                    (pattern.as_ptr() as usize, None)
+                }
+            };
             let index = match entry.resolved.iter().position(|(a, _, _)| *a == key) {
                 Some(index) => index,
                 None => {
                     let mut template = Template::new();
+                    let generated;
+                    let pattern = if let Some(pattern) = raw { pattern } else {
+                        let UnitPatterns::Supplement(record) = patterns else { unreachable!() };
+                        let category = range_plural.unwrap_or_else(|| operands.map_or(icu_plurals::PluralCategory::Other, |op| rules.category_for(op)));
+                        generated = icu_pattern::SinglePlaceholderPattern::try_from_str(record.plural(category)?, Default::default()).map_err(|_| UNIT_DATA)?;
+                        &generated
+                    };
+                    let composed;
+                    let pattern = if let Some(composition) = composition { composed = composition.apply(pattern)?; &composed } else { pattern };
                     for item in pattern.iter() {
                         match item {
                             PatternItem::Placeholder(_) => template.push(Item::Number),
@@ -479,7 +572,7 @@ pub(super) fn apply(
                                 let name = value.trim();
                                 let start = value.len() - value.trim_start().len();
                                 text(&mut template, "literal", &value[..start]);
-                                text(&mut template, "unit", name);
+                                localized_text(&mut template, "unit", name);
                                 let end = value.trim_end().len().max(start);
                                 text(&mut template, "literal", &value[end..]);
                             }
@@ -513,6 +606,16 @@ pub(super) struct Percent {
 
 impl Percent {
     pub(super) fn new(locale: &Locale) -> Result<Self> {
+        if let Some(record) = super::data::exact_for_locale(super::data::PERCENT, locale) {
+            let positive = record.get(5).ok_or(DATA)?.replace("{0}", "\x01");
+            let signed = record.get(6).ok_or(DATA)?.replace("{0}", "\x01");
+            return Ok(Self {
+                positive: percent_template(&positive, None),
+                negative: percent_template(&signed, Some(("minusSign", record.get(8).ok_or(DATA)?))),
+                plus: percent_template(&signed, Some(("plusSign", record.get(7).ok_or(DATA)?))),
+            });
+        }
+
         use icu_experimental::dimension::provider::percent::PercentEssentialsV1;
         let data_locale = DataLocale::from(locale);
         let prefs = DecimalFormatterPreferences::from(locale);

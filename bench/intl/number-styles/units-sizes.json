@@ -1,0 +1,18 @@
+{
+  "default": {
+    "binary": 130404560,
+    "data": 6267491,
+    "blob_path": "target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+  },
+  "all": {
+    "binary": 139990640,
+    "data": 15837731,
+    "blob_path": "target/test262/build/ferroscript-intl-host-e9abc872959c0575/out/intl-data.bin"
+  },
+  "no-default": {
+    "binary": 123236568,
+    "data": 6267491,
+    "blob_path": "target/test262/build/ferroscript-intl-host-7dc8e933cece3c9e/out/intl-data.bin"
+  },
+  "guest_wasm": 469669
+}

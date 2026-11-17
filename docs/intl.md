@@ -526,9 +526,9 @@ Current NumberFormat style support and its measured costs are tracked in
 
 | Style | format / parts | ranges |
 | --- | --- | --- |
-| decimal, percent | supported, with the data gaps documented there | existing uncollapsed fallback |
-| currency | symbol/narrowSymbol/code/name, accounting, ECMA-402 rounding | explicit missing-data error |
-| unit | short/narrow/long in ICU4X's five supplied categories; other categories/compounds explicitly report missing data | explicit missing-data error |
+| decimal, percent | supported, with the data gaps documented there | localized ranges, affix collapsing and approximation |
+| currency | symbol/narrowSymbol/code/name, accounting, ECMA-402 rounding | localized ranges, affix collapsing and approximation |
+| unit | every sanctioned simple and per-compound unit, short/narrow/long, CLDR plural patterns | localized ranges, plural selection, collapsing and approximation |
 
 ### Step 2: DateTimeFormat and Date's toLocale*String
 

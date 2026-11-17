@@ -43,6 +43,10 @@ use writeable::Writeable;
 
 #[path = "number_styles.rs"]
 mod styles;
+#[path = "number_data.rs"]
+mod data;
+#[path = "number_range.rs"]
+mod ranges;
 
 pub(crate) const NF_FORMAT: u32 = 100;
 pub(crate) const NF_FORMAT_PARTS: u32 = 101;
@@ -412,7 +416,9 @@ fn flatten_kinds(collector: &Collector, compact: bool, mut kind_at: impl FnMut(u
 }
 
 fn encode(parts: &[(&str, String, &str)], with_parts: bool) -> String {
-    let mut out = String::new();
+    let capacity = parts.iter().map(|(kind,value,source)| value.len() + if with_parts { kind.len()+1+if source.is_empty() {0} else {source.len()+1} } else {0}).sum::<usize>()
+        + if with_parts { parts.len().saturating_sub(1) } else {0};
+    let mut out = String::with_capacity(capacity);
     for (kind, value, source) in parts {
         if with_parts {
             if !out.is_empty() {
@@ -430,20 +436,6 @@ fn encode(parts: &[(&str, String, &str)], with_parts: bool) -> String {
         }
     }
     out
-}
-
-/// The locale's sign for `sign` and whether it precedes the number, taken
-/// from formatting ±1 (for infinities and NaN, which ICU4X does not format).
-fn sign_affix(formatter: &DecimalFormatter, sign: Sign) -> (String, bool) {
-    let mut one = Decimal::from(1);
-    one.set_sign(sign);
-    let parts = flatten(&collect(&formatter.format(&one)), false);
-    let wanted = if sign == Sign::Negative { "minusSign" } else { "plusSign" };
-    let integer = parts.iter().position(|p| p.0 == "integer").unwrap_or(0);
-    match parts.iter().position(|p| p.0 == wanted) {
-        Some(index) => (parts[index].1.clone(), index <= integer),
-        None => (String::from(if sign == Sign::Negative { "-" } else { "+" }), true),
-    }
 }
 
 // ==== PartitionNumberPattern ====
@@ -521,7 +513,9 @@ fn scaled(x: &Decimal, options: &Options, formatter: &Formatter) -> (Decimal, i1
 }
 
 /// FormatNumericToParts of one value.
-fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> {
+fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> { format_value_plural(args, options, text, None) }
+
+fn format_value_plural(args: &Args, options: &Options, text: &str, range_plural: Option<PluralCategory>) -> Result<Parts> {
     let formatter = options.formatter()?;
     let percent = options.style == 1;
     match value(text) {
@@ -540,7 +534,7 @@ fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> {
             };
             let mut parts = flatten(&collector, compact);
             if options.notation == 1 || options.notation == 2 {
-                parts.push(("exponentSeparator", String::from("E")));
+                parts.push(("exponentSeparator", String::from(data::symbols(&options.locale, &options.tag)?.get(1).ok_or(DATA)?)));
                 let power = Decimal::from(exponent as i32);
                 let exponent_formatter = formatter.exponent.as_deref().ok_or(DATA)?;
                 for (kind, value) in flatten(&collect(&exponent_formatter.format(&power)), false) {
@@ -553,7 +547,7 @@ fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> {
                 }
             }
             if options.style >= 2 {
-                return styles::apply(args, options, &formatter.decimal, parts, Some(&rounded), exponent, sign);
+                return styles::apply(args, options, &formatter.decimal, parts, Some(&rounded), exponent, sign, range_plural);
             }
             if percent { return Ok(formatter.percent.as_ref().ok_or(DATA)?.apply(parts, sign)); }
             Ok(parts)
@@ -562,27 +556,29 @@ fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> {
             // NaN is positive for signDisplay "always" and has no sign
             // otherwise; an infinity takes the sign display of its sign.
             let signs = options.signs;
+            let symbols = data::symbols(&options.locale, &options.tag)?;
             let (sign, symbol, kind) = match special {
-                None => (if signs == 2 { Sign::Positive } else { Sign::None }, "NaN", "nan"),
+                None => (if signs == 2 { Sign::Positive } else { Sign::None }, symbols.get(0).ok_or(DATA)?, "nan"),
                 Some(Sign::Negative) => (if signs == 1 { Sign::None } else { Sign::Negative }, "∞", "infinity"),
                 Some(_) => (if signs == 2 || signs == 3 { Sign::Positive } else { Sign::None }, "∞", "infinity"),
             };
             if options.style >= 2 {
-                return styles::apply(args, options, &formatter.decimal, alloc::vec![(kind, String::from(symbol))], None, 0, sign);
+                return styles::apply(args, options, &formatter.decimal, alloc::vec![(kind, String::from(symbol))], None, 0, sign, range_plural);
             }
             if percent {
                 return Ok(formatter.percent.as_ref().ok_or(DATA)?.apply(alloc::vec![(kind, String::from(symbol))], sign));
             }
-            let affix = (sign != Sign::None).then(|| sign_affix(&formatter.decimal, sign));
-            let sign_kind = if sign == Sign::Negative { "minusSign" } else { "plusSign" };
-            let mut parts = Parts::new();
-            if let Some((text, true)) = &affix {
-                parts.push((sign_kind, text.clone()));
-            }
-            parts.push((kind, String::from(symbol)));
-            if let Some((text, false)) = &affix {
-                parts.push((sign_kind, text.clone()));
-            }
+            let parts = if sign == Sign::None {
+                alloc::vec![(kind, String::from(symbol))]
+            } else {
+                let mut one = Decimal::from(1);
+                one.set_sign(sign);
+                let mut parts = flatten(&collect(&formatter.decimal.format(&one)), false);
+                for (part_kind, value) in &mut parts {
+                    if *part_kind == "integer" { *part_kind = kind; value.clear(); value.push_str(symbol); }
+                }
+                parts
+            };
             Ok(parts)
         }
     }
@@ -621,38 +617,7 @@ fn format(args: &Args, with_parts: bool) -> Result<String> {
     Ok(out)
 }
 
-/// PartitionNumberRangePattern (16.5.21): the two values joined by an en
-/// dash, spaced when either has text around its digits; the
-/// approximately sign when they format the same.
-fn format_range(args: &Args, with_parts: bool) -> Result<String> {
-    let options = Options::read(args)?;
-    // The pinned ICU4X release exposes no number-range pattern marker. Its
-    // date ranges are not interchangeable with numeric ranges (e.g. ja uses
-    // a different separator). Do not pretend an English concatenation is a
-    // localized currency or unit range.
-    if options.style >= 2 {
-        return Err(Error::Range("ICU4X has no number range formatting patterns"));
-    }
-    let start = format_value(args, &options, &args.string(15))?;
-    let end = format_value(args, &options, &args.string(16))?;
-    let mut parts: Vec<(&str, String, &str)> = Vec::new();
-    if start == end {
-        let sign = start.iter().position(|p| p.0 != "minusSign" && p.0 != "plusSign").unwrap_or(0);
-        for (index, (kind, value)) in start.into_iter().enumerate() {
-            if index == sign {
-                parts.push(("approximatelySign", String::from("~"), "shared"));
-            }
-            parts.push((kind, value, "shared"));
-        }
-        return Ok(encode(&parts, with_parts));
-    }
-    let affixed = |side: &Parts| side.iter().any(|p| !matches!(p.0, "integer" | "group" | "decimal" | "fraction"));
-    let separator = if affixed(&start) || affixed(&end) { " – " } else { "–" };
-    parts.extend(start.into_iter().map(|(kind, value)| (kind, value, "startRange")));
-    parts.push(("literal", String::from(separator), "shared"));
-    parts.extend(end.into_iter().map(|(kind, value)| (kind, value, "endRange")));
-    Ok(encode(&parts, with_parts))
-}
+fn format_range(args: &Args, with_parts: bool) -> Result<String> { ranges::format(args, with_parts) }
 
 // ==== PluralRules ====
 

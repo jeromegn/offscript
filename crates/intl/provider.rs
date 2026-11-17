@@ -112,3 +112,30 @@ impl DynamicDataProvider<BufferMarker> for HostProvider {
         Ok(DataResponse { metadata, payload })
     }
 }
+
+/// Private, versioned CLDR supplement records. The shared provider cache has
+/// the same entry/byte bounds and lifetime as typed ICU4X payloads.
+pub(crate) fn supplement(hash: u32, locale: &icu_locale_core::DataLocale, attributes: &str) -> Option<DataPayload<BufferMarker>> {
+    let mut id = String::new();
+    let _ = locale.write_to(&mut id);
+    if !attributes.is_empty() { id.push('\x1e'); id.push_str(attributes); }
+    let cache = CACHE.get();
+    if let Some(index) = cache.iter().position(|entry| entry.marker == hash && entry.id == id) {
+        let entry = cache.remove(index);
+        let payload = entry.payload.clone();
+        cache.push(entry);
+        return Some(payload);
+    }
+    // SAFETY: the host reads exactly this identifier and writes its reported
+    // payload length. Generated supplement payloads have no checksum.
+    let len = unsafe { host_data_len(hash, id.as_ptr(), id.len(), 0) };
+    if len < 0 { return None; }
+    let len = len as usize;
+    let mut bytes = Vec::with_capacity(len);
+    unsafe { host_data_read(bytes.as_mut_ptr()); bytes.set_len(len); }
+    let payload = DataPayload::from_owned_buffer(bytes.into_boxed_slice());
+    let mut total = cache.iter().map(|entry| entry.bytes).sum::<usize>() + len;
+    while !cache.is_empty() && (cache.len() >= CACHE_ENTRIES || total > CACHE_BYTES) { total -= cache.remove(0).bytes; }
+    if len <= CACHE_BYTES { cache.push(Entry { marker: hash, id, payload: payload.clone(), checksum: None, bytes: len }); }
+    Some(payload)
+}
