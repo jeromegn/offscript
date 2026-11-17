@@ -1809,6 +1809,241 @@ mod tests {
     }
 
     #[test]
+    fn realm_retention_lazy_cast_diagnostic_identifies_both_operands() {
+        use wasmtime::{Func,Val};
+        let mut f=PolicyFixture::new();let runtime=f.runtime;
+        crate::dynamic::lazy_diagnostic::enable_for_test(&mut f.store,runtime).unwrap();
+        let compiler=runtime.get_global(&mut f.store,"global/fs_dynamic_compiler").unwrap();
+        let original=compiler.get(&mut f.store);
+        let wrong=runtime.get_func(&mut f.store,"func/fs_lazy_compile").unwrap();
+        let invoke=wrong.typed::<i32,()>(&f.store).unwrap();
+        // A wrong compiler signature is diagnosed before its original cast.
+        compiler.set(&mut f.store,Val::FuncRef(Some(wrong))).unwrap();
+        let error=invoke.call(&mut f.store,77).unwrap_err();
+        assert!(format!("{error:#}").contains("cast failure"));
+        assert_eq!(crate::dynamic::lazy_diagnostic::last_failure(&f.store),Some((77,0)));
+        // A correctly typed compiler can return a non-entry function. Keep
+        // the failing operand's actual signature and owner available to the
+        // diagnostic, rather than replacing the original cast with a trap.
+        let returns_wrong=Func::wrap(&mut f.store,move |_:i32,_:i32,_:i32,_:i32|Some(wrong));
+        compiler.set(&mut f.store,Val::FuncRef(Some(returns_wrong))).unwrap();
+        let error=invoke.call(&mut f.store,78).unwrap_err();
+        assert!(format!("{error:#}").contains("cast failure"));
+        assert_eq!(crate::dynamic::lazy_diagnostic::last_failure(&f.store),Some((78,1)));
+        compiler.set(&mut f.store,original).unwrap();
+        f.script("if((function(){return 42})()!==42)throw Error('after diagnostic');");
+    }
+
+    #[test]
+    fn realm_retention_reloads_deferred_functions() {
+        use wasmtime::{RootScope, Val};
+        let source = "function warmed(x){return x+1}function cold(){return 'retire-native-collision-value'}function later(){return cold()}for(var i=0;i<20010;i++)warmed(i);globalThis.retentionLater=later;";
+        for threshold in [None,Some(u32::MAX),Some(2),Some(10_000)] { for managed in [false,true] {
+            let mut f=PolicyFixture::new();let runtime=f.runtime;let object_key=f.text("Object");
+            let parent=f.global();let delayed_key=f.text("retentionDelayed");let later_key=f.text("retentionLater");
+            if managed {crate::dynamic::enable_background_tier_up_workers(&mut f.store,32,1,true,crate::units::script_module).unwrap();}
+            else {crate::embedding::enable_background_tier_up(&mut f.store,32).unwrap();}
+            let mut late=Vec::new();
+            for round in 0..6 {
+                {
+                    let mut scope=RootScope::new(&mut f.store);
+                    let child=crate::embedding::create_realm(&mut scope,runtime,round+10).unwrap();
+                    let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+                    let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                    let policy=crate::lazy::LazyOptions{tier_threshold:threshold,batch_bytes:1,..Default::default()};
+                    let snapshot=crate::dynamic::snapshot_independent_lazy_script_unit(&mut scope,source,round as usize*17,&policy).unwrap();
+                    let unit=crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap();
+                    let unit=crate::dynamic::LazyScriptUnit::restore(unit.unit.wasm.clone(),&unit.link_metadata().unwrap(),source).unwrap();
+                    let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                    {let entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap();}
+                    for compiled in late.drain(..) {assert!(!crate::embedding::install_tier_up(&mut scope,compiled).unwrap(),"retired ticket cannot install in a new same-source namespace");}
+                    crate::dynamic::finish_tier_up(&mut scope).unwrap();
+                    let requests=crate::embedding::take_tier_up_requests(&mut scope).unwrap();
+                    let compiled=requests.iter().map(|r|r.compile(crate::units::testing::engine(),crate::units::script_module).unwrap()).collect::<Vec<_>>();
+                    if round==2 && !managed && threshold.is_some() {
+                        // Force the shared bytecode directory to grow while
+                        // a previously linked namespace and worker input live.
+                        let padding=(0..16_400).map(|i|format!("function padding{i}(){{return {i};}}" )).collect::<String>();
+                        let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,&padding,100,&policy).unwrap();
+                        let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                        let _discarded_entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();
+                    }
+                    // Cold Functions and completed but uninstalled worker inputs
+                    // survive maintenance between the page's script links.
+                    unsafe{crate::embedding::release_unused_script_units(&mut scope).unwrap();}
+                    for compiled in compiled {assert!(crate::embedding::install_tier_up(&mut scope,compiled).unwrap());}
+                    let mut later=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),later_key],&mut later).unwrap();
+                    runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[parent,delayed_key,later[0]],&mut[]).unwrap();
+                    let probe="var marker={};marker[['retire','native','collision','value'].join('-')]=1;if(retentionLater()!==['retire','native','collision','value'].join('-'))throw Error('later');";
+                    let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,probe,0,&policy).unwrap();
+                    let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                    {let entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap_or_else(|e|panic!("threshold={threshold:?} round={round} managed={managed}: {e:?}"));}
+                    runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+                }
+                unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+                // The host no longer owns the child. A retained JS callback is
+                // still supported, including its previously uncompiled callees.
+                f.script("for(var i=0;i<4;i++)if(retentionDelayed()!==['retire','native','collision','value'].join('-'))throw Error('escaped lazy');delete globalThis.retentionDelayed;");
+                let requests=crate::embedding::take_tier_up_requests(&mut f.store).unwrap();
+                late.extend(requests.iter().map(|r|r.compile(crate::units::testing::engine(),crate::units::script_module).unwrap()));
+                unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+            }
+            for compiled in late {assert!(!crate::embedding::install_tier_up(&mut f.store,compiled).unwrap());}
+        }}
+    }
+
+    /// The browser's sequence around a `Function` unit (a compiled template)
+    /// or an indirect eval's: manual background tier-up, installed between turns, then the frame's
+    /// realm dies and maintenance runs. The unit stays in the dynamic reuse
+    /// map, so the next realm's identical source runs the same unit again and
+    /// creates closures over the same lazy IDs. Their bytecode headers still
+    /// say "installed", so the bodies maintenance leaves behind must still be
+    /// published: the foreground compile request used to be answered with
+    /// the background acknowledgement, which is not an entry (a cast failure
+    /// in `fs_lazy_compile`). In the second mode the worker's result crosses
+    /// the teardown and installs in the next realm's first checkpoint.
+    #[test]
+    fn realm_retention_reused_dynamic_unit_keeps_installed_bodies() {
+        use wasmtime::{RootScope, Val};
+        let body="function item(x){return x+1}var total=0;for(var i=0;i<count;i++)total+=item(i);return total";
+        let again="if(retentionRender(3)!==6)throw Error('later render');";
+        for (kind,make) in [("Function",format!("Function('count','{body}')")),("eval",format!("(0,eval)('(function(count){{{body}}})')"))] {
+        let source=format!("__ferroTTInstall(function(x){{return x}},function(x){{return x}});var render={make};if(render(20010)!==200210055)throw Error('first render');globalThis.retentionRender=render;");
+        let source=source.as_str();
+        for threshold in [2,10_000] { for across in [false,true] {
+            let mut f=PolicyFixture::new();let runtime=f.runtime;let object_key=f.text("Object");
+            crate::embedding::enable_background_tier_up(&mut f.store,64).unwrap();
+            let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+            let turns:&[&str]=if across {&[source]} else {&[source,again,again,again]};
+            let mut finished:Vec<crate::embedding::CompiledTierUp>=Vec::new();
+            let (mut installed,mut settled)=(0,None);
+            for round in 0..5 {
+                {
+                    let mut scope=RootScope::new(&mut f.store);
+                    let child=crate::embedding::create_realm(&mut scope,runtime,round+20).unwrap();
+                    let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+                    let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                    runtime.get_func(&mut scope,"func/bp_install").unwrap().call(&mut scope,&[],&mut[]).unwrap();
+                    // Each script is one turn; the checkpoint after it installs
+                    // what the worker finished and dispatches what became hot.
+                    for (turn,text) in turns.iter().enumerate() {
+                        let unit=crate::dynamic::compile_lazy_script_unit(&mut scope,text,turn,&policy).unwrap();
+                        let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                        {let entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();
+                        entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap_or_else(|e|panic!("{kind} threshold={threshold} across={across} round={round} turn={turn}: {e:?}"));}
+                        for compiled in finished.drain(..) {
+                            assert!(crate::embedding::install_tier_up(&mut scope,compiled).unwrap(),"{kind} threshold={threshold} across={across} round={round}: a dynamic namespace's ticket stays valid");
+                            installed+=1;
+                        }
+                        let requests=crate::embedding::take_tier_up_requests(&mut scope).unwrap();
+                        finished.extend(requests.iter().map(|r|r.compile(crate::units::testing::engine(),crate::units::script_module).unwrap()));
+                    }
+                    assert!(across || finished.is_empty(),"{kind} threshold={threshold} round={round}: a request was still outstanding at teardown");
+                    runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+                }
+                unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
+                // The reused unit's functions tier up once: later realms run
+                // the bodies already published, with nothing compiled again,
+                // in the background or on demand.
+                let compiled=(installed,f.store.data().embedded.dynamic.as_ref().unwrap().lazy_translation_attempts);
+                if round==u64::from(across)+1 {
+                    assert!(installed>0,"{kind} threshold={threshold} across={across}: the dynamic unit's hot function must have tiered up");
+                    settled=Some(compiled);
+                } else if round>u64::from(across)+1 {
+                    assert_eq!(Some(compiled),settled,"{kind} threshold={threshold} across={across} round={round}: reused bodies were compiled again");
+                    assert!(finished.is_empty(),"{kind} threshold={threshold} across={across} round={round}: reused bodies were requested again");
+                }
+            }
+        }}}
+    }
+
+    /// `fs_lazy_compile` runs what the host returns as an entry, so its
+    /// request is compiled at once even when the function's bytecode header
+    /// says that its body is installed. Remove the published bodies behind
+    /// installed headers directly (no maintenance): an ordinary function's
+    /// and a `Function` unit's are compiled again, not acknowledged.
+    #[test]
+    fn lazy_demand_request_is_never_acknowledged() {
+        use wasmtime::Val;
+        let mut f=PolicyFixture::new();let runtime=f.runtime;
+        crate::embedding::enable_background_tier_up(&mut f.store,64).unwrap();
+        let policy=crate::lazy::LazyOptions{tier_threshold:Some(2),batch_bytes:1,..Default::default()};
+        let turn=|f:&mut PolicyFixture,index:usize,text:&str| {
+            let unit=crate::dynamic::compile_lazy_script_unit(&mut f.store,text,index,&policy).unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+            let entry=crate::dynamic::link_lazy_script_unit(&mut f.store,&unit,&module).unwrap();
+            entry.call(&mut f.store,&[],&mut[Val::null_any_ref()]).unwrap_or_else(|e|panic!("turn {index}: {e:?}"));
+        };
+        turn(&mut f,0,"function demandHot(x){return x+1}var demandDynamic=Function('x','function twice(y){return y*2}return twice(x)');for(var i=0;i<20010;i++){demandHot(i);demandDynamic(i)}");
+        let requests=crate::embedding::take_tier_up_requests(&mut f.store).unwrap();
+        let mut installed=0;
+        for request in &requests {
+            let compiled=request.compile(crate::units::testing::engine(),crate::units::script_module).unwrap();
+            installed+=usize::from(crate::embedding::install_tier_up(&mut f.store,compiled).unwrap());
+        }
+        assert!(installed>=2,"the ordinary and the dynamic function must both be installed: {installed}");
+        runtime.get_typed_func::<(i32,i32),()>(&mut f.store,"func/fs_lazy_clear_range").unwrap().call(&mut f.store,(0,i32::MAX)).unwrap();
+        turn(&mut f,1,"if(demandHot(1)!==2||demandDynamic(4)!==8)throw Error('recompiled bodies');");
+        turn(&mut f,2,"for(var i=0;i<50;i++)if(demandHot(i)!==i+1||demandDynamic(i)!==i*2)throw Error('published again');");
+        assert!(crate::embedding::take_tier_up_requests(&mut f.store).unwrap().is_empty(),"a demand compile is not queued as well");
+    }
+
+    // External captures stay outside the repository; no third-party test or
+    // library is embedded in the regression corpus.
+    #[test]
+    #[ignore = "optional local captured-source retirement probe"]
+    fn realm_retention_captured_source_probe() {
+        use wasmtime::{AsContext,RootScope,Val};
+        let sources=std::env::var("FERROSCRIPT_RETIRE_PROBE_SOURCES").expect("semicolon-separated script paths").split(';').map(|p|std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>();
+        let threshold=std::env::var("FERROSCRIPT_TIER_THRESHOLD").ok().map(|s|if s=="inf"{u32::MAX}else{s.parse().unwrap()}).unwrap_or(10_000);
+        let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_blob:Some(true),..Default::default()});let runtime=f.runtime;let object_key=f.text("Object");
+        crate::embedding::enable_background_tier_up(&mut f.store,64).unwrap();
+        let scan=std::env::var_os("FERROSCRIPT_RETIRE_PROBE_SCAN").is_some();
+        for round in 0..if scan {1}else{20} {
+            {
+                let mut scope=RootScope::new(&mut f.store);let child=crate::embedding::create_realm(&mut scope,runtime,round+100).unwrap();
+                let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),object_key],&mut object).unwrap();
+                let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
+                runtime.get_func(&mut scope,"func/bp_install").unwrap().call(&mut scope,&[],&mut[]).unwrap();
+                let bootstrap="__ferroTTInstall(function(x){return x},function(x){return x});globalThis.window=globalThis;".to_string();
+                for (index,source) in std::iter::once(&bootstrap).chain(sources.iter()).enumerate() {
+                    let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+                    let snapshot=crate::dynamic::snapshot_independent_lazy_script_unit(&mut scope,source,index,&policy).unwrap();
+                    let unit=crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap();
+                    let unit=crate::dynamic::LazyScriptUnit::restore(unit.unit.wasm.clone(),&unit.link_metadata().unwrap(),source).unwrap();
+                    let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+                    {let entry=crate::dynamic::link_lazy_script_unit(&mut scope,&unit,&module).unwrap();
+                    if scan && index!=0 {
+                        let state=scope.as_context().data().embedded.dynamic.as_ref().unwrap();
+                        let base=state.lazy_scripts.last().map(|s|s.base).unwrap_or(0);
+                        let memory=runtime.get_memory(&mut scope,"memory").unwrap();
+                        let directory=runtime.get_global(&mut scope,"global/fs_tier0_directory").unwrap().get(&mut scope).unwrap_i32() as usize;
+                        let word=|at:usize|u32::from_le_bytes(memory.data(&scope)[at..at+4].try_into().unwrap());
+                        for id in 0..unit.program.functions() {
+                            let record=word(directory+(base as usize+id)*4) as usize;
+                            if record==0 || word(record+20)&0x80000000==0 {continue;}
+                            let function=unit.program.function(id).unwrap();let candidate=&function.candidate;
+                            let source=&unit.program.scripts[candidate.script as usize].text[candidate.start as usize..candidate.end as usize];
+                            if crate::tier0::deferred::cached(source,candidate.kind,function.enclosing_strict,function.dynamic_scope,false).is_none() {
+                                eprintln!("capture-native-fallback script={index} id={id} kind={:?} strict={} source={source}",candidate.kind,function.enclosing_strict);
+                                std::fs::write(format!("target/retire-lazy-cast/fallback-{index}-{id}.js"),source).unwrap();
+                            }
+                        }
+                    } else {entry.call(&mut scope,&[],&mut[Val::null_any_ref()]).unwrap_or_else(|e|panic!("capture round={round} source={index}: {e:?}"));}}
+
+                    let requests=crate::embedding::take_tier_up_requests(&mut scope).unwrap();
+                    let compiled=requests.iter().map(|r|r.compile(crate::units::testing::engine(),crate::units::script_module).unwrap()).collect::<Vec<_>>();
+                    unsafe{crate::embedding::release_unused_script_units(&mut scope).unwrap();}
+                    for compiled in compiled {assert!(crate::embedding::install_tier_up(&mut scope,compiled).unwrap());}
+                }
+                runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
+            }
+            let released=unsafe{crate::embedding::release_unused_script_units(&mut f.store).unwrap()};
+            eprintln!("capture round={round} released={released}");
+        }
+    }
+
+    #[test]
     fn realm_retention_browser_churn() {
         use wasmtime::{RootScope,Val};
         fn run(store: &mut impl wasmtime::AsContextMut<Data=crate::host::Host>, source:&str, threshold:Option<u32>) {
@@ -1832,9 +2067,9 @@ mod tests {
             entry.call(store,&[],&mut[Val::null_any_ref()]).unwrap();
         }
         let sources=[
-            "var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}",
-            "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
-            "for(var i=0;i<12;i++){realmClosure();childReentry()}globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
+            "__ferroTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}",
+            "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var retiredDynamic=Function('return function lateDynamic(x){return x+1}')();var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
+            "for(var i=0;i<12;i++){realmClosure();childReentry()}if(retentionColdLater(41)!==captured.value+41||retiredDynamic(41)!==42)throw Error('cold after maintenance');globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
         ];
         for threshold in [None,Some(u32::MAX),Some(2),Some(2)] {
             let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_events:Some(true),web_timers:Some(true),..Default::default()});
@@ -1850,7 +2085,13 @@ mod tests {
                     let mut object=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/get_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),key],&mut object).unwrap();
                     let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
                     runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),callback_key,callback],&mut[]).unwrap();
-                    for source in sources {run(&mut scope,source,threshold);}
+                    runtime.get_func(&mut scope,"func/bp_install").unwrap().call(&mut scope,&[],&mut[]).unwrap();
+                    for (index,source) in sources.iter().enumerate() {
+                        run(&mut scope,source,threshold);
+                        if index==(round as usize % 3) {
+                            unsafe{crate::embedding::release_unused_script_units(&mut scope).unwrap();}
+                        }
+                    }
                     runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
                 }
                 crate::dynamic::finish_tier_up(&mut f.store).unwrap();

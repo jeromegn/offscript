@@ -9,6 +9,7 @@
 //! places the unit's data, makes its names canonical, instantiates it in the
 //! same store and returns its entry, which the runtime calls.
 mod lazy_script;
+pub(crate) mod lazy_diagnostic;
 mod background;
 mod regions;
 pub use background::*;
@@ -1563,6 +1564,7 @@ pub(crate) struct State {
     // between-turn release API can retire their instances.
     script_instances: Vec<(wasmtime::Instance, std::ops::Range<u32>, Option<u32>)>,
     realm_caches_ready: bool,
+    lazy_diagnostic: Option<Box<lazy_diagnostic::History>>,
     /// Weight (`link_unit`) of the units linked since the last release pass,
     /// and of those the last pass kept.
     release_pending: usize,
@@ -1677,6 +1679,7 @@ impl State {
             releasable: Vec::new(),
             script_instances: Vec::new(),
             realm_caches_ready: false,
+            lazy_diagnostic: None,
             release_pending: 0,
             release_kept: 0,
             release_min_weight: release_min_weight(),
@@ -2108,6 +2111,7 @@ pub fn enable<T: crate::embedding::Host>(
     global
         .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
         .map_err(convert)?;
+    if lazy_diagnostic::enabled() {lazy_diagnostic::install(store,runtime)?;}
     let asynchronous = std::env::var("FERROSCRIPT_TIER_ASYNC");
     if asynchronous.as_deref() == Ok("1")
         || (eval_policy == 1 && asynchronous.as_deref() != Ok("0")) {
@@ -2336,7 +2340,7 @@ fn compile<T: crate::embedding::Host>(
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {
         if flags & 1 != 0 { return emit_tier0(caller, runtime, at as u32, parameters as u32); }
-        return compile_lazy(caller, runtime, variant, options, at as u32);
+        return compile_lazy(caller, runtime, variant, options, at as u32, flags & crate::lazy::LAZY_DEMAND != 0);
     }
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
     let realm_global = runtime_global(caller, runtime, RuntimeGlobal::Realm)?;
@@ -3028,14 +3032,40 @@ fn release_units<T: crate::embedding::Host>(
                 unit.sources.into_iter().for_each(crate::script_sources::HeldScript::release);
             }
         }
-        if !retired.is_empty() { state.lazy_scripts.retain(|script| !retired.contains(&script.base)); }
+        // A retired namespace's published bodies name released code. This
+        // pass owns dynamic namespaces (script maintenance leaves them alone
+        // while their unit can be reused), so it unpublishes them too.
+        let mut unpublished = Vec::new();
+        if !retired.is_empty() {
+            state.lazy_scripts.retain(|script| {
+                let retire = retired.contains(&script.base);
+                if retire { unpublished.push((script.base, script.program.functions() as u32)); }
+                !retire
+            });
+        }
         crate::timings::size("dynamic units released", freed);
         crate::timings::size("dynamic units kept", kept.len());
         state.released += freed;
         restore(caller, kept);
         // After this pass's collection: free released data no live string uses.
-        reclaim_regions(caller, runtime)
+        reclaim_regions(caller, runtime)?;
+        Ok(clear_lazy_bodies(caller, runtime, &unpublished)?)
     })
+}
+
+/// Unpublish the lazy bodies of retired namespaces (`base`, function count)
+/// and trim the directory's empty pages. IDs are never reused, so nothing
+/// reads these slots again; they hold code indices, not functions.
+fn clear_lazy_bodies<T: crate::embedding::Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, ranges: &[(u32, u32)],
+) -> Result<()> {
+    if ranges.is_empty() { return Ok(()); }
+    let Some(clear) = runtime.get_func(&mut *store, "func/fs_lazy_clear_range") else { return Ok(()) };
+    let clear = clear.typed::<(i32, i32), ()>(&*store).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    for &(base, count) in ranges {
+        clear.call(&mut *store, (base as i32, count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    }
+    clear.call(&mut *store, (0, 0)).map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
 /// The runtime's `StaticString` struct type (offset, length), from the
@@ -3219,6 +3249,7 @@ fn emit_tier0<T: crate::embedding::Host>(
     let legacy_timers = crate::web_global::legacy_timers(dynamic.variant, dynamic.options);
     let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope, legacy_timers);
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
+    if emitted.is_none(){lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::BytecodeFallback);}
     if let Some(body) = emitted {
         let bound = crate::tier0::deferred::storage_bound(&body);
         // A reclaimable namespace's body may take a free region (`regions`).
@@ -3309,12 +3340,18 @@ fn emit_tier0<T: crate::embedding::Host>(
 /// lazily compiled program (lazy.rs); its entry installs the batch's
 /// bodies. The program is the one whose key the program unit stored in
 /// `$fs_lazy_key` when it linked.
+///
+/// `demand` is `fs_lazy_compile`'s request: its caller runs the result as an
+/// entry and then needs the body, so the answer is an entry or a failure,
+/// never the background queue's acknowledgement. Only `fs_lazy_enter`'s hot
+/// crossing, which discards the result, may be queued instead.
 fn compile_lazy<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>,
     runtime: wasmtime::Instance,
     variant: Variant,
     options: crate::JavascriptOptions,
     id: u32,
+    demand: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let started = std::time::Instant::now();
     let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
@@ -3348,7 +3385,10 @@ fn compile_lazy<T: crate::embedding::Host>(
         crate::units::report(&anyhow::anyhow!("no lazy function {id}"));
         return Err(Failure::Report(UNSUPPORTED));
     };
-    if let Some(entry) = background::enqueue(caller, runtime, memory, id, id_base, &program, batch, started)? {
+    if demand {
+        lazy_diagnostic::demand(caller, runtime, memory, id);
+    } else if let Some(entry) = background::enqueue(caller, runtime, memory, id, id_base, &program, batch, started)? {
+        lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::Acknowledge);
         return Ok(entry);
     }
     let ids = program.batch(batch as usize).expect("validated lazy batch");
@@ -3426,6 +3466,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             let caches:Vec<_>=cached.record.gc_caches().collect();
             wasmtime::ferroscript::register_gc_cache_globals(&mut *caller,instance,&caches).map_err(|e|Failure::Trap(anyhow::anyhow!("cached unit globals: {e:#}")))?;
             track_script_instance_count(caller,instance,table_length as u32,cached.record.code_count,Some(id_base))?;
+            lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::NativeCache);
             if crate::lazy::stats() {
                 eprintln!("ferroscript-lazy: batch {batch} ({} functions, {text} bytes) for function {id}: compile {:.1} ms, Wasmtime and link {:.1} ms, total {:.1} ms; unit {} bytes; native cache hit, lookup {:.3} ms, link {:.3} ms, data {} bytes, names {}, compiler attempts {attempts}",
                     ids.len(), translation_time.as_secs_f64() * 1e3, (lookup_time + linking.elapsed()).as_secs_f64() * 1e3,
@@ -3491,6 +3532,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         }
         reserve = unit.unit.data.len() + 4096;
     };
+    lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::NativeCompile);
     let crate::units::CompiledLazyUnit { unit, dependencies, .. } = unit;
     let compiled = compiling.elapsed();
     drop(request);
@@ -3794,6 +3836,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
     let runtime=state.runtime;
     let has_units=!state.script_instances.is_empty();
+    if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     // Scalar module keys/URLs need not accumulate after their realm dies.
     // The current tag also covers the pre-record singleton state.
@@ -3811,7 +3854,11 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
             }
         }
     }
-    if !has_units{return Ok(0)}
+    if !has_units{
+        #[cfg(test)]
+        assert_script_retirement_invariants(store)?;
+        return Ok(0)
+    }
     let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function type")?
         .ty(&*store).params().next().context("Function parameter")?;
     let wasmtime::ValType::Ref(reference)=function else {return Ok(0)};
@@ -3843,23 +3890,38 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     background::retire_namespaces(store,&dead);
     let state=store.data().ferroscript().dynamic.as_ref().unwrap();
     let mut protected=std::collections::HashSet::new();let mut clear_ranges=Vec::new();
+    // An eval or `Function` namespace is not retired here, whatever the
+    // census says: its unit stays in the reuse map (`linked`), so the same
+    // source text runs its entry again and creates closures over the same
+    // lazy IDs, and its promoted code stays with its release group. Its
+    // bytecode headers keep saying which bodies are installed, so those
+    // bodies stay published. `release_units` retires the whole group, reuse
+    // entry included, when nothing can run it.
     for script in &state.lazy_scripts {
-        if script.program.scripts.iter().any(|s|source_live.contains(&s.identity)) || script.dynamic_key.is_some() && std::sync::Arc::strong_count(&script.program)>1 {
+        if script.dynamic_key.is_some() || script.program.scripts.iter().any(|s|source_live.contains(&s.identity)) {
             protected.insert(script.base);
         } else {clear_ranges.push((script.base,script.program.functions() as u32));}
     }
-    if !clear_ranges.is_empty() {
-        if let Some(clear)=runtime.get_func(&mut *store,"func/fs_lazy_clear_range") {
-            let clear=clear.typed::<(i32,i32),()>(&*store).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-            for (base,count) in clear_ranges {clear.call(&mut *store,(base as i32,count as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;}
-            clear.call(&mut *store,(0,0)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-        }
+    {
+        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        if let Some(history)=state.lazy_diagnostic.as_mut(){for script in &state.lazy_scripts {
+            if protected.contains(&script.base){history.record(script.base,script.program.functions() as u32,lazy_diagnostic::Action::Protected);}
+        }}
+    }
+    clear_lazy_bodies(store,runtime,&clear_ranges)?;
+    if let Some(history)=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_diagnostic.as_mut(){
+        for (base,count) in clear_ranges {history.record(base,count,lazy_diagnostic::Action::Cleared);}
     }
     // Ordinary public links no longer have an executable owner once neither a
     // Function, suspended frame nor worker protects their namespace. IDs stay
     // monotonic; sparse namespace lookup already supports retired eval units.
-    store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().lazy_scripts
-        .retain(|script|script.dynamic_key.is_some() || protected.contains(&script.base));
+    {
+        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        if let Some(history)=state.lazy_diagnostic.as_mut(){for script in &state.lazy_scripts {
+            if script.dynamic_key.is_none() && !protected.contains(&script.base){history.record(script.base,script.program.functions() as u32,lazy_diagnostic::Action::Retired);}
+        }}
+        state.lazy_scripts.retain(|script|script.dynamic_key.is_some() || protected.contains(&script.base));
+    }
     let units=&store.data().ferroscript().dynamic.as_ref().unwrap().script_instances;
     let instances:Vec<_>=units.iter().filter(|(_,code,namespace)|!namespace.is_some_and(|base|protected.contains(&base))&&live.range(code.clone()).next().is_none()).map(|(instance,_,_)|*instance).collect();
     let clear:Vec<_>=CODE_TABLES.iter().filter_map(|name|runtime.get_table(&mut *store,name)).collect();
@@ -3867,10 +3929,75 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     // indices are absent from Function objects. Wasmtime checks stack/other refs.
     let released=unsafe{wasmtime::ferroscript::release_instances(&mut *store,&instances,&clear)}.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     let gone:Vec<_>=instances.into_iter().zip(released).filter_map(|(instance,gone)|gone.then_some(instance)).collect();
+    if store.data().ferroscript().dynamic.as_ref().unwrap().lazy_diagnostic.is_some() {
+        let state=store.data().ferroscript().dynamic.as_ref().unwrap();
+        for (instance,code,namespace) in &state.script_instances {if gone.contains(instance){
+            eprintln!("ferroscript-lazy-released: store={} instance={instance:?} code={code:?} namespace={namespace:?}",state.id);
+        }}
+    }
     store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().script_instances.retain(|(instance,_,_)|!gone.contains(instance));
     // Immutable primitive constants belonged to the released instances too.
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    #[cfg(test)]
+    assert_script_retirement_invariants(store)?;
     Ok(gone.len())
+}
+
+/// Test oracle: retirement must leave every live callable's code and lazy
+/// namespace available. This walk is between turns and adds no shipping work.
+#[cfg(test)]
+pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
+    store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<()> {
+    let runtime=store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
+    if let Some(compiler)=runtime.get_global(&mut *store,"global/fs_dynamic_compiler").and_then(|g|g.get(&mut *store).funcref().flatten().copied()) {
+        compiler.typed::<(i32,i32,i32,i32),Option<wasmtime::Func>>(&*store).map_err(|e|anyhow::anyhow!("dynamic compiler signature after maintenance: {e:#}"))?;
+    }
+    let Some(table)=runtime.get_table(&mut *store,"table/fs_js_code_table") else {return Ok(())};
+    let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function factory")?.ty(&*store).params().next();
+    let Some(wasmtime::ValType::Ref(reference))=function else {return Ok(())};
+    let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(())};
+    let mut codes=Vec::new();let mut sites=Vec::new();
+    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|code|codes.push(code)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"Function census unavailable");
+    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,|site|sites.push(site)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"source census unavailable");
+    ensure!(codes.len()==sites.len(),"Function census changed without guest execution");
+    let trampoline=runtime.get_func(&mut *store,"func/fs_lazy_trampoline").map(|f|f.to_raw(&mut *store));
+    let memory=runtime.get_memory(&mut *store,"memory").context("runtime memory")?;
+    for (code,site) in codes.into_iter().zip(sites) {
+        let code=u32::try_from(code).context("negative Function code")?;
+        let entry=table.get(&mut *store,code as u64).and_then(|r|r.as_func().flatten().copied()).with_context(||format!("live Function points at cleared code {code}"))?;
+        {
+            let state=store.as_context().data().ferroscript().dynamic.as_ref().unwrap();
+            for (_,range,base) in &state.script_instances {
+                if range.contains(&code) {if let Some(base)=base {
+                    ensure!(state.lazy_scripts.iter().any(|s|s.base==*base),"live native Function code {code} lost namespace {base}");
+                }}
+            }
+        }
+        if Some(entry.to_raw(&mut *store))==trampoline {
+            let id=read_u32(memory.data(&*store),site as usize+16)?;
+            let state=store.as_context().data().ferroscript().dynamic.as_ref().unwrap();
+            ensure!(state.lazy_scripts.iter().any(|s|id>=s.base && id-s.base<s.program.functions() as u32)
+                || state.lazy.as_ref().is_some_and(|p|id<p.functions() as u32),
+                "live lazy Function id {id} lost its Program (source {site}, code {code})");
+        }
+    }
+    // Every published numeric body is non-owning, but must still name live
+    // native code. Retired bodies must be cleared before their instance goes.
+    let mut scope=wasmtime::RootScope::new(store);
+    if let Some(directory)=runtime.get_global(&mut scope,"global/fs_lazy_bodies").and_then(|g|g.get(&mut scope).any_ref().flatten().copied()) {
+        let directory=directory.unwrap_array(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+        for page in 0..directory.len(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))? {
+            let value=directory.get(&mut scope,page).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+            let Some(page)=value.any_ref().flatten().copied() else {continue};
+            let page=page.unwrap_array(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+            for index in 0..page.len(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))? {
+                let body=page.get(&mut scope,index).map_err(|e|anyhow::anyhow!("{e:#}"))?.unwrap_i64();
+                if body!=0 {let code=body.wrapping_sub(1) as u32;
+                    ensure!(table.get(&mut scope,code as u64).is_some_and(|r|r.as_func().is_some_and(|f|f.is_some())),"published lazy body points at cleared code {code}");}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Native cache globals are non-owning at collection points. Their ordinary
@@ -5490,6 +5617,8 @@ mod tests {
                     assert_eq!(store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base, high_water,
                         "a new classic script must not reuse retired eval IDs");
                     entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+                    // Released units leave no published body behind them.
+                    super::assert_script_retirement_invariants(&mut store).unwrap();
                 }
                 assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
                 assert_eq!(super::global_i32(&mut store, runtime, RuntimeGlobal::Tier0EvalActive).unwrap(), 0);

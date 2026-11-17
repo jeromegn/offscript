@@ -501,6 +501,7 @@ pub(super) fn pin<T: crate::embedding::Host>(
     let state = host.dynamic.as_mut().unwrap();
     state.lazy_next = base + program.functions() as u32;
     state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None });
+    if let Some(history)=state.lazy_diagnostic.as_mut(){history.record(base,state.lazy_next-base,super::lazy_diagnostic::Action::Registered);}
 }
 
 /// Grow geometrically, preserving initial and linked IDs. Old linear-memory

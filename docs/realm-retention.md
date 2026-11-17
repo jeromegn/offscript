@@ -152,7 +152,9 @@ protect their code, including lazy Functions still using the shared trampoline.
 Immutable artifact Arcs do not own instantiated namespaces. Maintenance cancels
 pending/dispatched tier-up tickets for dead ordinary namespaces, drops their
 queue cache indexes, and treats late results as stale (`install_tier_up` returns
-false). The host must keep polling managed completions, or finish workers, to
+false). Eval and `Function` units are not touched: the dynamic reuse map can
+run them again, so their namespaces, published bodies and tickets stay until
+the engine's own release pass retires the unit. The host must keep polling managed completions, or finish workers, to
 release completed native artifacts. The artifact/request-held regression keeps
 compiler inputs alive while proving the instantiated namespaces disappear.
 
@@ -470,3 +472,168 @@ Final measured binary SHA-256:
 
 - baseline: `4e6b41899994e425745cffe8811b6e0a0d5c49771bca310337e097d2ae815c0f`
 - candidate: `e96f077df185351c273d2a95da950886047c3cf1bac3cabdbe827bacb0e91382`
+
+## Repeated-script lazy-call investigation (49bce6c5)
+
+### Cause
+
+The function returned to `fs_lazy_compile` was `fs_lazy_compile` itself
+(`[i32] -> []`): the background queue's acknowledgement, which
+`background::enqueue` returns for any function whose bytecode record is still
+in the directory. `fs_lazy_enter`'s hot crossing discards that answer;
+`fs_lazy_compile` runs it as an entry, so its cast to `[] -> [anyref]` trapped.
+Both requests used the same kind word, and the host told them apart only by
+the invariant that a foreground request arrives when the directory has no
+record for the function or the body is already published.
+
+Maintenance broke that invariant for eval and `Function` units. Such a unit
+stays in the dynamic reuse map (`State::linked`, source digest to entry) until
+`release_units` retires its group, and its namespace stays registered. When
+its last Function died with a frame, `release_unused_script_units` cleared the
+namespace's published bodies (`fs_lazy_clear_range`) anyway, because the
+source census found nothing live. The bytecode headers were not touched: for a
+function that background tier-up had installed, offset 12 still held 0,
+"installed". The next evaluation of the same source text hit the reuse map,
+ran the same unit, and created closures over the same lazy IDs. Calling one:
+header says installed, so `fs_lazy_enter` skips the interpreter and asks
+`fs_lazy_body`; the slot is empty, so `fs_lazy_compile` asks the host; the
+directory record is nonzero, so the host acknowledges instead of compiling.
+
+In the browser run the units are the Handlebars templates that TodoMVC-jQuery
+compiles with `new Function` (seven `kind=Function` requests in each suite).
+The log shows tier-up tickets installed during the suite, the frame removed
+and maintenance run, and TodoMVC-jQuery-Complex-DOM requesting `Function`
+compilations of the same `app.js` templates 166 ms before the trap
+(`bowser.log` line 6080). The log does not name the functions in a ticket, so
+that an installed one belonged to a template is inferred from the mechanism,
+not read from the run. Without maintenance the bodies stayed published, which
+is why the sequence used to complete and why the browser's skip-release
+control run passes. The earlier engine probes rendered each template 20 times
+per round, so nothing in a dynamic namespace was ever installed and its
+headers never said so.
+
+### Fix
+
+- `release_unused_script_units` leaves dynamic namespaces alone: not cleared,
+  not retired, whatever the census says. They have an owner already.
+- `release_units`, that owner, now unpublishes the bodies of a namespace it
+  retires (`clear_lazy_bodies`, shared with maintenance). It left them naming
+  released code before; nothing could call them, but 8 bytes per function and
+  their pages stayed for the life of the Store, and maintenance can no longer
+  see such a namespace to clear it.
+- `fs_lazy_compile` marks its request (`lazy::LAZY_DEMAND`, a flag above the
+  kind byte). The host compiles a marked request at once and never queues or
+  acknowledges it, so the answer is an entry or null (a "Lazy compilation of
+  this function failed" TypeError), whatever the directory says. By reading,
+  the same answer was possible on other foreground routes with a background
+  queue enabled (a first-call bytecode emission that falls back to native
+  code leaves a record with threshold 0 and no body; `fs_tier0_deferred`
+  asks for a body directly); those were not reproduced. The change is one
+  constant in a cold runtime function; lazy-cache hits, ordinary calls and
+  the hot crossing are unchanged. Either change alone removes the trap; the
+  first also avoids compiling the cleared bodies again in every later frame.
+
+The browser changes nothing: its teardown order and its use of the API were
+within the contract. It needs an engine at or after this commit.
+
+### Reproduction
+
+`realm_retention_reused_dynamic_unit_keeps_installed_bodies` (`src/realms.rs`)
+follows the browser: Browser runtime, `enable_background_tier_up` with the
+host driving the queue, thresholds 2 and 10,000, requests taken and installed
+between turns, a `Function` unit (and an indirect eval's) with a hot inner
+function in a child realm,
+the realm dropped, maintenance, then the same source in the next realm. A
+second mode carries the worker's result across the teardown and installs it in
+the next realm's first checkpoint. Before the fix it stops in round 1 with
+`fs_lazy_compile <- fs_lazy_body <- fs_lazy_enter`, "cast failure". It also
+requires that later rounds compile nothing again, in the background or on
+demand, which fails when only the demand flag is present.
+`lazy_demand_request_is_never_acknowledged` removes the published bodies
+behind installed headers directly, without maintenance, and calls an ordinary
+and a dynamic function: it traps the same way without the demand flag.
+`eval_functions_use_shared_namespaces_and_release_with_units` now checks that
+no published body names released code after eval units are released.
+
+With `FERROSCRIPT_LAZY_CAST_DIAGNOSTICS=1` an engine without the fix would
+report the cast as `acknowledge=true`, the namespace as `dynamic=true`, a
+header threshold of 0 and a `Cleared` event for the ID's range (from the
+diagnostic's code; that run was not made). With the fix, a foreground request
+for a function that still has a bytecode record is logged as
+`ferroscript-lazy-demand` (`DemandWithBytecode` in the history). With a
+background queue enabled the browser sequence should produce none; without a
+queue every heat promotion is such a request.
+
+### Earlier probes and the diagnostic
+
+The engine-only probes below did not reproduce the failure, for the reason
+given above. The added Browser test reloads the same sources after maintenance, leaves
+functions uncalled until later interpreter calls, retains a child callback in
+the parent across teardown, and rejects late tier-up results after a new copy
+has linked. It covers manual and managed background queues at thresholds 2,
+10,000 and infinity, independent script snapshots restored from link metadata,
+and a directory growth past 16,384 IDs while earlier functions and completed
+worker input remain live.
+
+Every maintenance call in library tests now checks that live Function code
+slots are populated, shared lazy Functions still have a Program registration,
+live native Functions retain their namespace registration, all published numeric
+lazy bodies name populated code slots, and the dynamic compiler retains its
+four-i32-to-funcref signature. This test-only walk neither executes code nor
+changes shipping cache hits. The 100-round churn test also runs maintenance
+between different script links, calls an untouched function afterwards, and
+creates a `Function` constructor result. Its warm run still records 500 native
+cache hits and one live Realm throughout.
+
+An ignored local capture probe accepts semicolon-separated files through
+`FERROSCRIPT_RETIRE_PROBE_SOURCES`; third-party source remains under `target/`.
+Twenty-round probes of the captured jQuery callback/deferred code and the
+captured Handlebars/app code with small local DOM adapters pass. These also
+pass with restored independent script records. A separate invocation used the
+release engine's inlining setting and a 1 MiB initial heap. These adapters do
+not reproduce the real browser's DOM or the full Speedometer workload.
+
+`FERROSCRIPT_LAZY_CAST_DIAGNOSTICS=1` enables a bounded diagnostic for the next
+browser run. At either failed cast in `fs_lazy_compile`, it records the lazy ID,
+which cast failed, the actual function signature and defining instance, whether
+it is the background acknowledgement function, the bytecode header, active
+Program range and maintenance history. It then executes the original cast, so
+the original error remains visible. Registration, protection, clearing,
+retirement, native compilation/cache hits and background acknowledgements are
+logged with Store and maintenance IDs. The last 256 scalar events are retained
+per Store; the complete event stream goes to stderr. No source text, guest
+object, instance handle or Program is retained by this history.
+
+The diagnostic callback and history are created only when the switch is set.
+Successful Wasm casts never call it; failure-only blocks replace the two casts.
+There is one private nullable function global and an optional host State pointer
+when disabled. Fault-injection tests exercise both cast positions and confirm
+that the original cast failure remains, then restore the compiler and execute
+normal JavaScript successfully.
+
+The recorded PC also narrows the failure without a new browser run:
+`0x11a0de - 0x119f6d = 369`. In both preserved Browser runtime images under
+`target/realm-policy/layout-cache-{baseline,candidate}`, the call in
+`fs_lazy_body` is 369 bytes after the returned-entry cast and 409 bytes after
+the compiler-function cast. The relevant generated functions are unchanged in
+the reported engine. This points to the returned-entry cast, which is where
+the reproduction traps. The diagnostic distinguishes the background
+acknowledgement (`[i32] -> []`) from a native entry (`[] -> [anyref]`) and
+records its current unit owner.
+
+Maintenance-path review:
+
+| State | Checks and present finding |
+| --- | --- |
+| Lazy IDs and body directory | `lazy_next` stays monotonic; retirement clears numeric body slots and trims pages, without reassigning IDs. The directory-growth and restored-independent-unit tests pass. |
+| Program registrations | Ordinary registrations use the live Function/source and suspended-interpreter-frame census. Identical source remains conservatively protected. Root Programs remain pinned; eval/Function groups use their existing release owner. Registrations were not removed incorrectly, but an eval/Function group's published bodies were cleared while its unit could still be reused: the cause above. |
+| Code tables and instance reuse | Function code indices protect native ranges; Wasmtime checks stacks, other globals/tables, GC function references and host trampolines before release. Tests check occupied live slots and published bodies after each maintenance call. |
+| Tier-up requests and late results | Store/serial tickets remain distinct; dead ordinary namespaces cancel outstanding tickets and drop their cache indexes. A completed old ticket cannot install after the same source links again. Both manual and managed queues pass. |
+| Source-free native cache | Bound Program SHA-256 identity includes the namespace base and remapped free-name keys; background identity also includes the base explicitly. Native placement/name checks and cache-root ownership remain active. The churn's warm native path reports 500 hits. |
+| Shared structural/call feedback | Call cells hold scalar source/code identities, not closures. Snapshotting validates namespace/source descriptors. Native calls guard the loaded Function's current code/flags; external scalar entries resolve again at link and unavailable entries remain generic. Shape feedback does not supply executable identity by source hash alone. |
+| Module records | Loaded sets/URL maps are pruned by live realm tags; executable exports remain ordinary GC Functions. Module-native resources keep their existing owners. No module bookkeeping is changed in this branch. |
+
+The reported browser teardown order agrees with the existing API contract; no
+browser teardown change or new embedding call is needed. The engine tests
+reproduce the mechanism and the trap's three innermost frames, not the browser
+run itself: the full Speedometer run has not been repeated on the fixed engine.

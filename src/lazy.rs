@@ -36,6 +36,12 @@ pub use profile::EagerProfile;
 
 /// The dynamic compile kind of a batch request (`units::DynamicKind::Lazy`).
 pub(crate) const LAZY_KIND: i32 = 10;
+/// A flag (above the kind's low byte, like bit 0 for a bytecode emission) of
+/// `fs_lazy_compile`'s request: the caller runs the answer as an entry and
+/// then needs the body, so the host compiles now. Without it the request is
+/// `fs_lazy_enter`'s hot crossing, which discards the answer and which a
+/// background queue may acknowledge instead (`dynamic::background`).
+pub(crate) const LAZY_DEMAND: i32 = 2;
 pub(crate) const KEY_EXPORT: &str = "ferroscript.lazy.key";
 pub(crate) const SHARED_FACTORY: &str = "$fs_new_lazy_function_at";
 
@@ -1545,6 +1551,10 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
     ] {
         module.globals.insert(name.into(), Global { name: name.into(), ty, mutable: true, init: vec![init] });
     }
+    module.add_type("$fs_lazy_cast_diagnostic_type",T::Func{name:None,signature:Box::new(tarnik_ast::Signature {
+        params:vec![(None,T::I32),(None,T::I32),(None,T::ref_null("func"))],result:None,
+    })});
+    module.globals.insert("$fs_lazy_cast_diagnostic".into(),Global{name:"$fs_lazy_cast_diagnostic".into(),ty:T::ref_null("$fs_lazy_cast_diagnostic_type"),mutable:true,init:vec![W::ref_null(T::ref_null("$fs_lazy_cast_diagnostic_type"))]});
     let utf16 = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     let throw = |module: &mut WatModule, message: &str| {
         let (name, _) = module.add_data(utf16("TypeError"));
@@ -1698,21 +1708,42 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
         );
     }
     // Compile the batch holding `id` through the host and run its entry,
-    // which installs the batch's bodies.
+    // which installs the batch's bodies. The request says that its answer
+    // is run (`LAZY_DEMAND`): the same kind without the flag is the hot
+    // crossing below, whose answer may be a queue's acknowledgement.
+    // A successful type check takes the same path without host work. Only
+    // a failed cast calls the optional diagnostic, then repeats the original
+    // cast so the runtime error and its function name remain unchanged.
+    let checked = |value:&str,ty:&str,stage:i32|format!(
+        "block $valid_{stage} (result (ref {ty}))
+           block $invalid_{stage} (result funcref)
+             {value} br_on_cast_fail $invalid_{stage} funcref (ref {ty})
+             br $valid_{stage}
+           end
+           local.set $invalid
+           global.get $fs_lazy_cast_diagnostic ref.is_null if else
+             local.get $id i32.const {stage} local.get $invalid
+             global.get $fs_lazy_cast_diagnostic ref.as_non_null call_ref $fs_lazy_cast_diagnostic_type
+           end
+           local.get $invalid ref.cast (ref {ty})
+         end");
+    let compiler_checked=checked("global.get $fs_dynamic_compiler","$fs_dynamic_compile_type",0);
+    let entry_checked=checked("local.get $entry","$fs_dynamic_entry_type",1);
     crate::ecmascript::raw(
         module,
         "fs_lazy_compile",
         &[("$id", T::I32)],
         None,
-        &[("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)), ("$strict", T::I32)],
+        &[("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)), ("$invalid",T::ref_null("func")), ("$strict", T::I32)],
         &format!(
             "global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
-             i32.const {LAZY_KIND} local.get $id i32.const 0 i32.const 0
-             global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+             i32.const {demand_kind} local.get $id i32.const 0 i32.const 0
+             {compiler_checked}
              call_ref $fs_dynamic_compile_type local.tee $entry ref.is_null if {failed} end
              global.get $global_strict_mode local.set $strict
-             local.get $entry ref.cast (ref $fs_dynamic_entry_type) call_ref $fs_dynamic_entry_type drop
-             local.get $strict global.set $global_strict_mode"
+             {entry_checked} call_ref $fs_dynamic_entry_type drop
+             local.get $strict global.set $global_strict_mode",
+            demand_kind = LAZY_KIND | (LAZY_DEMAND << 8)
         ),
     );
     if function_tables {
