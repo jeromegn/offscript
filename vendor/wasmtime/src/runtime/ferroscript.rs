@@ -124,3 +124,94 @@ pub fn gc_retaining_paths(mut store:impl AsContextMut,type_id:u32,names:&[(crate
 pub fn register_struct_gc_caches(mut store:impl AsContextMut,instance:Instance,ty:&StructType)->Result<usize>{
     store.as_context_mut().0.ferroscript_register_struct_gc_caches(instance,ty)
 }
+
+/// Create a private externref guard for a weak target and keep the target
+/// alive for the current job. The guard must be held only by the WeakRef.
+#[cfg(feature = "gc")]
+pub fn weak_ref_new(
+    mut store: impl AsContextMut,
+    target: crate::Rooted<crate::AnyRef>,
+    checkpoint: bool,
+) -> Result<crate::Rooted<crate::AnyRef>> {
+    use crate::vm::{WeakRefs, WeakTarget};
+    use alloc::{boxed::Box, sync::Arc};
+    let mut store = store.as_context_mut();
+    // Only collectors with weak-slot forwarding may accept a heap target.
+    crate::ensure!(
+        matches!(
+            store.engine().get_collector(),
+            Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)
+        ),
+        "collector does not support weak references"
+    );
+    let slot = Arc::new(WeakTarget::default());
+    let guard = crate::ExternRef::new(&mut store, slot.clone())?;
+    let guard = crate::AnyRef::convert_extern(&mut store, guard)?;
+    // Externref allocation may collect. Read the already rooted target now.
+    let raw = target.try_gc_ref(store.0)?.unchecked_copy();
+    crate::ensure!(!raw.is_i31(), "weak target must be a heap object");
+    let refs = store
+        .0
+        .require_gc_store_mut()?
+        .weak_refs
+        .get_or_insert_with(|| Box::new(WeakRefs::default()));
+    refs.checkpoint |= checkpoint;
+    refs.register(slot, raw);
+    Ok(guard)
+}
+
+/// Root a still-live guard target, if any, and add it to the job's kept list.
+#[cfg(feature = "gc")]
+pub fn weak_ref_get(
+    mut store: impl AsContextMut,
+    guard: crate::Rooted<crate::AnyRef>,
+) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
+    use crate::vm::{VMGcRef, WeakTarget};
+    use alloc::sync::Arc;
+    let mut store = store.as_context_mut();
+    // The argument already roots the guard. Inspect its externref data
+    // directly so deref only creates a root for the returned target.
+    let guard = guard.try_gc_ref(store.0)?.unchecked_copy();
+    let gc = store.0.require_gc_store_mut()?;
+    let Some(guard) = guard.as_externref(&*gc.gc_heap) else {
+        return Ok(None);
+    };
+    let Some(slot) = gc.externref_host_data(guard)?.downcast_ref::<Arc<WeakTarget>>() else {
+        return Ok(None);
+    };
+    let raw = slot.get();
+    let Some(target) = VMGcRef::from_raw_u32(raw) else {
+        return Ok(None);
+    };
+    gc.weak_refs.as_mut().unwrap().keep(target);
+    // Root the target before any guest allocation can collect.
+    Ok(crate::AnyRef::from_raw(&mut store, raw))
+}
+
+/// Drop the current job's temporary WeakRef roots. The caller must be at a
+/// host job boundary, or at the end of the runtime's microtask checkpoint.
+#[cfg(feature = "gc")]
+pub fn clear_kept_objects(mut store: impl AsContextMut) {
+    if let Some(refs) = store
+        .as_context_mut()
+        .0
+        .optional_gc_store_mut()
+        .and_then(|gc| gc.weak_refs.as_mut())
+    {
+        refs.clear_kept();
+    }
+}
+
+/// Clear a completed checkpoint when the host has no outer Wasm caller.
+#[cfg(feature = "gc")]
+pub fn clear_kept_objects_at_host_boundary(mut store: impl AsContextMut) -> bool {
+    let mut store = store.as_context_mut();
+    let chain = store.0.vm_store_context().stack_chain.get();
+    // SAFETY: the Store is exclusively borrowed and only its current thread
+    // can change the active stack chain.
+    if !matches!(unsafe { &*chain }, crate::vm::VMStackChain::Absent) {
+        return false;
+    }
+    clear_kept_objects(&mut store);
+    true
+}

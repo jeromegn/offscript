@@ -1837,7 +1837,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,217 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -1963,6 +1963,97 @@
 +/// disposable GC cache. Only use types whose globals are entirely caches.
 +pub fn register_struct_gc_caches(mut store:impl AsContextMut,instance:Instance,ty:&StructType)->Result<usize>{
 +    store.as_context_mut().0.ferroscript_register_struct_gc_caches(instance,ty)
++}
++
++/// Create a private externref guard for a weak target and keep the target
++/// alive for the current job. The guard must be held only by the WeakRef.
++#[cfg(feature = "gc")]
++pub fn weak_ref_new(
++    mut store: impl AsContextMut,
++    target: crate::Rooted<crate::AnyRef>,
++    checkpoint: bool,
++) -> Result<crate::Rooted<crate::AnyRef>> {
++    use crate::vm::{WeakRefs, WeakTarget};
++    use alloc::{boxed::Box, sync::Arc};
++    let mut store = store.as_context_mut();
++    // Only collectors with weak-slot forwarding may accept a heap target.
++    crate::ensure!(
++        matches!(
++            store.engine().get_collector(),
++            Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)
++        ),
++        "collector does not support weak references"
++    );
++    let slot = Arc::new(WeakTarget::default());
++    let guard = crate::ExternRef::new(&mut store, slot.clone())?;
++    let guard = crate::AnyRef::convert_extern(&mut store, guard)?;
++    // Externref allocation may collect. Read the already rooted target now.
++    let raw = target.try_gc_ref(store.0)?.unchecked_copy();
++    crate::ensure!(!raw.is_i31(), "weak target must be a heap object");
++    let refs = store
++        .0
++        .require_gc_store_mut()?
++        .weak_refs
++        .get_or_insert_with(|| Box::new(WeakRefs::default()));
++    refs.checkpoint |= checkpoint;
++    refs.register(slot, raw);
++    Ok(guard)
++}
++
++/// Root a still-live guard target, if any, and add it to the job's kept list.
++#[cfg(feature = "gc")]
++pub fn weak_ref_get(
++    mut store: impl AsContextMut,
++    guard: crate::Rooted<crate::AnyRef>,
++) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
++    use crate::vm::{VMGcRef, WeakTarget};
++    use alloc::sync::Arc;
++    let mut store = store.as_context_mut();
++    // The argument already roots the guard. Inspect its externref data
++    // directly so deref only creates a root for the returned target.
++    let guard = guard.try_gc_ref(store.0)?.unchecked_copy();
++    let gc = store.0.require_gc_store_mut()?;
++    let Some(guard) = guard.as_externref(&*gc.gc_heap) else {
++        return Ok(None);
++    };
++    let Some(slot) = gc.externref_host_data(guard)?.downcast_ref::<Arc<WeakTarget>>() else {
++        return Ok(None);
++    };
++    let raw = slot.get();
++    let Some(target) = VMGcRef::from_raw_u32(raw) else {
++        return Ok(None);
++    };
++    gc.weak_refs.as_mut().unwrap().keep(target);
++    // Root the target before any guest allocation can collect.
++    Ok(crate::AnyRef::from_raw(&mut store, raw))
++}
++
++/// Drop the current job's temporary WeakRef roots. The caller must be at a
++/// host job boundary, or at the end of the runtime's microtask checkpoint.
++#[cfg(feature = "gc")]
++pub fn clear_kept_objects(mut store: impl AsContextMut) {
++    if let Some(refs) = store
++        .as_context_mut()
++        .0
++        .optional_gc_store_mut()
++        .and_then(|gc| gc.weak_refs.as_mut())
++    {
++        refs.clear_kept();
++    }
++}
++
++/// Clear a completed checkpoint when the host has no outer Wasm caller.
++#[cfg(feature = "gc")]
++pub fn clear_kept_objects_at_host_boundary(mut store: impl AsContextMut) -> bool {
++    let mut store = store.as_context_mut();
++    let chain = store.0.vm_store_context().stack_chain.get();
++    // SAFETY: the Store is exclusively borrowed and only its current thread
++    // can change the active stack chain.
++    if !matches!(unsafe { &*chain }, crate::vm::VMStackChain::Absent) {
++        return false;
++    }
++    clear_kept_objects(&mut store);
++    true
 +}
 --- /dev/null
 +++ b/src/runtime/ferroscript_quota.rs
@@ -2152,7 +2243,24 @@
      pub(crate) fn vmimport(&self, store: &StoreOpaque) -> VMFunctionImport {
          // Safety: it should be fine to dereference the funcref pointer while we
          // borrow the store.
-@@ -2015,6 +2032,10 @@
+@@ -1479,7 +1496,16 @@
+     if result.is_err() {
+         store.0.set_trapped();
+     }
++    #[cfg(feature = "gc")]
++    let outermost = matches!(previous_runtime_state.stack_chain, VMStackChain::Absent);
+     core::mem::drop(previous_runtime_state);
++    #[cfg(feature = "gc")]
++    if outermost
++        && let Some(refs) = store.0.optional_gc_store_mut().and_then(|gc| gc.weak_refs.as_mut())
++        && !refs.checkpoint
++    {
++        refs.clear_kept();
++    }
+     store.0.call_hook(CallHook::ReturningFromWasm)?;
+     result
+ }
+@@ -2015,6 +2041,10 @@
  }
 
  impl<T> Caller<'_, T> {
@@ -3609,7 +3717,17 @@
          Ok(())
      }
 
-@@ -966,6 +1462,19 @@
+@@ -753,6 +1249,9 @@
+         }
+
+         self.trace_pending_exception_roots(gc_roots_list);
++        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
++            weak_refs.trace_kept(gc_roots_list);
++        }
+
+         log::trace!("End trace GC roots")
+     }
+@@ -966,6 +1465,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
 
@@ -3629,7 +3747,7 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1662,7 @@
+@@ -1153,6 +1665,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -3637,7 +3755,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
 
-@@ -1194,14 +1704,57 @@
+@@ -1194,14 +1707,57 @@
 
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -3699,7 +3817,7 @@
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
 
      #[test]
-@@ -1254,3 +1807,194 @@
+@@ -1254,3 +1810,198 @@
          Ok(())
      }
  }
@@ -3818,6 +3936,10 @@
 +        #[cfg(feature = "stack-switching")]
 +        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
 +        self.trace_user_roots(&mut list); take(&mut list,"host root")?;
++        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
++            weak_refs.trace_kept(&mut list);
++            take(&mut list,"WeakRef kept object")?;
++        }
 +        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
 +        for id in self.instances.keys() {
 +            let env = self.instance(id).env_module();
@@ -7485,7 +7607,24 @@
          self.heap.trace_infos = trace_infos;
          result
      }
-@@ -1218,9 +1377,13 @@
+@@ -1155,6 +1314,16 @@
+         );
+
+         self.sweep_extern_refs()?;
++        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
++            let spaces = self.heap.raw_spaces();
++            weak_refs.sweep(|at| {
++                if spaces.read_u32(at)? & HEADER_COPIED_BIT == 0 {
++                    Ok(0)
++                } else {
++                    spaces.read_u32(at + FORWARDING_REF_OFFSET)
++                }
++            })?;
++        }
+         self.heap.resize_semi_spaces();
+
+         debug_assert_eq!(
+@@ -1218,9 +1387,13 @@
 
      #[test]
      fn vm_copying_header_size_align() {
@@ -7502,7 +7641,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1396,7 @@
+@@ -1233,7 +1406,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -7511,7 +7650,7 @@
          );
      }
 
-@@ -1249,8 +1412,12 @@
+@@ -1249,8 +1422,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -8835,7 +8974,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,4172 @@
+@@ -0,0 +1,4196 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -10353,6 +10492,19 @@
 +            old_head = Some(new);
 +            n.promoted_extern_refs += 1;
 +            link = (next != 0).then_some(next);
++        }
++        // A weak slot does not promote its target. Old targets await a
++        // major collection, and all strong nursery edges have been followed.
++        if let Some(weak_refs) = trace_state.weak_refs.as_deref_mut() {
++            weak_refs.sweep(|at| {
++                if !promoter.is_young(at) {
++                    Ok(at)
++                } else if raw.read_u32(at)? & HEADER_COPIED_BIT == 0 {
++                    Ok(0)
++                } else {
++                    raw.read_u32(at + FORWARDING_REF_OFFSET)
++                }
++            })?;
 +        }
 +        let promoted_end = promoter.to;
 +        self.extern_ref_head = match old_head {
@@ -12549,6 +12701,17 @@
 +            },
 +        };
 +
++        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
++            weak_refs.sweep(|at| {
++                let granule = (at >> GRANULE_SHIFT) as usize;
++                if live[granule / BLOCK_GRANULES] >> (granule % BLOCK_GRANULES) & 1 == 0 {
++                    Ok(0)
++                } else {
++                    forward(at)
++                }
++            })?;
++        }
++
 +        if sweep {
 +            self.finish();
 +            return Ok(GcProgress::Complete);
@@ -14114,7 +14277,47 @@
 +}
 --- a/src/runtime/vm/gc.rs
 +++ b/src/runtime/vm/gc.rs
-@@ -135,6 +135,18 @@
+@@ -16,6 +16,10 @@
+ mod gc_runtime;
+ mod host_data;
+ mod i31;
++#[cfg(feature = "gc")]
++mod weak_refs;
++#[cfg(feature = "gc")]
++pub(crate) use weak_refs::{WeakRefs, WeakTarget};
+
+ #[cfg(feature = "stack-switching")]
+ pub use cont_ref::*;
+@@ -56,6 +60,10 @@
+     /// The `externref` host data table for this GC heap.
+     pub host_data_table: ExternRefHostDataTable,
+
++    /// Allocated only when the first WeakRef is created.
++    #[cfg(feature = "gc")]
++    pub(crate) weak_refs: Option<Box<WeakRefs>>,
++
+     /// The function-references table for this GC heap.
+     pub func_ref_table: FuncRefTable,
+
+@@ -90,6 +98,8 @@
+     /// The backing data of `externref`s, deleted from when a GC reference is
+     /// reclaimed, for example.
+     pub host_data_table: &'a mut ExternRefHostDataTable,
++    #[cfg(feature = "gc")]
++    pub(crate) weak_refs: Option<&'a mut WeakRefs>,
+     /// All known modules in this store.
+     pub modules: &'a ModuleRegistry,
+     /// All known host-registered types in this store.
+@@ -114,6 +124,8 @@
+             allocation_index,
+             gc_heap,
+             host_data_table,
++            #[cfg(feature = "gc")]
++            weak_refs: None,
+             func_ref_table,
+             #[cfg(feature = "stack-switching")]
+             cont_ref_table,
+@@ -135,6 +147,18 @@
          self.gc_heap.heap_slice().len()
      }
 
@@ -14133,7 +14336,7 @@
      /// Asynchronously perform garbage collection within this heap.
      pub async fn gc(
          &mut self,
-@@ -144,6 +156,12 @@
+@@ -144,15 +168,23 @@
          gc_host_alloc_types: &StoreGcHostAllocTypes,
          yield_fn: impl AsyncFn(),
      ) -> Result<()> {
@@ -14145,8 +14348,11 @@
 +        }
          let mut trace_state = GcStoreTraceState {
              host_data_table: &mut self.host_data_table,
++            #[cfg(feature = "gc")]
++            weak_refs: self.weak_refs.as_deref_mut(),
              modules,
-@@ -152,7 +170,7 @@
+             gc_host_alloc_types,
+         };
          let collection = self.gc_heap.gc(roots, &mut trace_state);
          collect_async(collection, asyncness, yield_fn).await?;
          self.last_post_gc_allocated_bytes = Some({
@@ -14155,7 +14361,7 @@
              log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
              size
          });
-@@ -444,6 +462,10 @@
+@@ -444,6 +476,10 @@
              allow(dead_code, reason = "easier not to cfg on/off")
          )]
          gc_ref_elems: bool,
@@ -14166,7 +14372,7 @@
      },
 
      /// How to trace a struct.
-@@ -459,6 +481,8 @@
+@@ -459,6 +495,8 @@
          match gc_layout {
              GcLayout::Array(l) => TraceInfo::Array {
                  gc_ref_elems: l.elems_are_gc_refs,
@@ -16412,3 +16618,117 @@
 -    None
 +    Ok(None)
  }
+--- /dev/null
++++ b/src/runtime/vm/gc/weak_refs.rs
+@@ -0,0 +1,111 @@
++//! Weak targets shared with opaque externref guards. Only `kept` is traced.
++use super::{GcRootsList, VMGcRef};
++use crate::hash_set::HashSet;
++use crate::prelude::*;
++use crate::vm::{Arc, SendSyncPtr};
++use core::ptr::NonNull;
++use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
++
++/// The guard and the heap each hold one Arc. When the guard is swept, the
++/// heap drops its entry on the same sweep. Zero means permanently cleared.
++#[derive(Default)]
++pub(crate) struct WeakTarget(AtomicU32);
++
++impl WeakTarget {
++    pub(crate) fn get(&self) -> u32 {
++        self.0.load(Relaxed)
++    }
++}
++
++#[derive(Default)]
++pub(crate) struct WeakRefs {
++    /// Slots for guards alive at the last externref sweep, plus newly
++    /// allocated guards. Cleared slots are removed even if the guard lives.
++    targets: Vec<Arc<WeakTarget>>,
++    kept: Vec<VMGcRef>,
++    keys: HashSet<u32>,
++    /// Raw keys are rebuilt on demand after tracing potentially moves roots.
++    keys_stale: bool,
++    /// Browser turns can span several host entries followed by a checkpoint.
++    pub(crate) checkpoint: bool,
++}
++
++impl WeakRefs {
++    pub(crate) fn register(&mut self, slot: Arc<WeakTarget>, target: VMGcRef) {
++        slot.0.store(target.as_raw_u32(), Relaxed);
++        self.targets.push(slot);
++        self.keep(target);
++    }
++
++    pub(crate) fn keep(&mut self, target: VMGcRef) {
++        let raw = target.as_raw_u32();
++        // A few targets need neither a hash table nor hashing.
++        if self.kept.len() < 8 {
++            if !self.kept.iter().any(|old| old.as_raw_u32() == raw) {
++                self.kept.push(target);
++            }
++            return;
++        }
++        if self.keys_stale || self.keys.is_empty() {
++            self.keys.clear();
++            self.keys.extend(self.kept.iter().map(VMGcRef::as_raw_u32));
++            self.keys_stale = false;
++        }
++        if self.keys.insert(raw) {
++            self.kept.push(target);
++        }
++    }
++
++    pub(crate) fn clear_kept(&mut self) {
++        if self.kept.capacity() > 256 {
++            self.kept = Vec::new();
++            self.keys = HashSet::default();
++        } else {
++            self.kept.clear();
++            self.keys.clear();
++        }
++        self.keys_stale = false;
++    }
++
++    pub(crate) fn trace_kept(&mut self, roots: &mut GcRootsList) {
++        self.keys_stale = true;
++        for target in &mut self.kept {
++            // SAFETY: these are actual strong references and this vector
++            // cannot change while collection has exclusive use of the Store.
++            unsafe {
++                roots.add_vmgcref_root(
++                    SendSyncPtr::from(NonNull::from(target)),
++                    "WeakRef kept object",
++                )
++            };
++        }
++    }
++
++    /// Visit after strong reachability is known. `resolve` never marks or
++    /// promotes an object. Zero permanently clears the slot.
++    pub(crate) fn sweep(&mut self, mut resolve: impl FnMut(u32) -> Result<u32>) -> Result<()> {
++        let mut result = Ok(());
++        self.targets.retain(|slot| {
++            if Arc::strong_count(slot) == 1 {
++                return false;
++            }
++            if result.is_err() {
++                return true;
++            }
++            match resolve(slot.get()) {
++                Ok(raw) => {
++                    slot.0.store(raw, Relaxed);
++                    raw != 0
++                }
++                Err(error) => {
++                    result = Err(error);
++                    true
++                }
++            }
++        });
++        if self.targets.capacity() > self.targets.len().max(256) * 4 {
++            self.targets.shrink_to(self.targets.len().max(256));
++        }
++        result
++    }
++}

@@ -1496,7 +1496,16 @@ pub(crate) fn invoke_wasm_and_catch_traps<T>(
     if result.is_err() {
         store.0.set_trapped();
     }
+    #[cfg(feature = "gc")]
+    let outermost = matches!(previous_runtime_state.stack_chain, VMStackChain::Absent);
     core::mem::drop(previous_runtime_state);
+    #[cfg(feature = "gc")]
+    if outermost
+        && let Some(refs) = store.0.optional_gc_store_mut().and_then(|gc| gc.weak_refs.as_mut())
+        && !refs.checkpoint
+    {
+        refs.clear_kept();
+    }
     store.0.call_hook(CallHook::ReturningFromWasm)?;
     result
 }

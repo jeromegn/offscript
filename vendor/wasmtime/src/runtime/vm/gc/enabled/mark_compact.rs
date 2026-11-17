@@ -1516,6 +1516,19 @@ impl MarkCompactHeap {
             n.promoted_extern_refs += 1;
             link = (next != 0).then_some(next);
         }
+        // A weak slot does not promote its target. Old targets await a
+        // major collection, and all strong nursery edges have been followed.
+        if let Some(weak_refs) = trace_state.weak_refs.as_deref_mut() {
+            weak_refs.sweep(|at| {
+                if !promoter.is_young(at) {
+                    Ok(at)
+                } else if raw.read_u32(at)? & HEADER_COPIED_BIT == 0 {
+                    Ok(0)
+                } else {
+                    raw.read_u32(at + FORWARDING_REF_OFFSET)
+                }
+            })?;
+        }
         let promoted_end = promoter.to;
         self.extern_ref_head = match old_head {
             None => None,
@@ -3710,6 +3723,17 @@ impl MarkCompactCollection<'_, '_> {
                 None => bail_bug!("invalid externref list head"),
             },
         };
+
+        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
+            weak_refs.sweep(|at| {
+                let granule = (at >> GRANULE_SHIFT) as usize;
+                if live[granule / BLOCK_GRANULES] >> (granule % BLOCK_GRANULES) & 1 == 0 {
+                    Ok(0)
+                } else {
+                    forward(at)
+                }
+            })?;
+        }
 
         if sweep {
             self.finish();

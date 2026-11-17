@@ -491,7 +491,11 @@ pub fn import_module<T: Host>(
 ) -> anyhow::Result<ModuleEntry> {
     let mut store = store.as_context_mut();
     let specifier = guest_string(&mut store, runtime, specifier)?;
-    let result = module_host(&mut store, runtime, 0, Some(specifier))?;
+    let result = module_host(&mut store, runtime, 0, Some(specifier));
+    // This entry runs its own microtask checkpoint. Nested host calls still
+    // belong to the surrounding synchronous execution.
+    wasmtime::ferroscript::clear_kept_objects_at_host_boundary(&mut store);
+    let result = result?;
     entry_outcome(&mut store, runtime, result).map(|outcome| match outcome {
         None => ModuleEntry::Pending,
         Some(Ok(())) => ModuleEntry::Evaluated,
@@ -754,6 +758,18 @@ pub use crate::dynamic::{compile_lazy_script_snapshot_layout, compile_lazy_scrip
     snapshot_independent_lazy_script_unit, link_lazy_script_unit, LazyScriptUnit, LazyScriptSnapshot};
 /// ArrayBuffers over another module's memory, for a host's `WebAssembly.Memory`.
 pub use crate::external_buffers::{ExternalMemory, detach_external_buffer};
+/// End a browser job when the host drives its own microtask checkpoint
+/// instead of calling the runtime's `page_jobs` export. Call after all
+/// synchronous callbacks and microtasks in the checkpoint have returned.
+/// Other runtimes also clear temporary WeakRef roots on outer Wasm return.
+pub fn clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::Result<()> {
+    wasmtime::ensure!(
+        wasmtime::ferroscript::clear_kept_objects_at_host_boundary(store),
+        "WeakRef kept objects can only be cleared between guest calls"
+    );
+    Ok(())
+}
+
 pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity};
 
 #[cfg(test)]

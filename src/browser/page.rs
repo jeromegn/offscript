@@ -117,6 +117,9 @@ mod transport_tests {
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     super::install_boundary(translator, "bowser_console_v1")?;
     let m = &mut translator.module;
+    // The browser may use several host entries for one task and then drain
+    // microtasks separately. Keep targets through the page_jobs boundary.
+    m.globals.get_mut("$fs_weak_checkpoint_mode").unwrap().init = vec![W::i32_const(3)];
     // Reused 64 KiB request/reply slots; inbound buffers grow only on demand.
     // Codecs allocate guest strings, never a host pointer into a GC object.
     const REPLY: i32 = 65536;
@@ -187,11 +190,23 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         let arguments = if args {"local.get $p local.get $n call $br_decode call $create_arguments_1"}else{"call $create_arguments_0"};
         let result = if name == "page_event" { "call $ToInt32 local.set $status" } else { "drop" };
         let body=format!("global.get $global_scope ref.as_non_null i32.const {key} call $get_variable ref.null any {arguments} ref.null any call $call_function {result}");
-        m.get_function_mut(name).unwrap().set_body(vec![
-            W::r#try(vec![W::Identifier(crate::allocator::flat_body(&body))],vec![("$JSException".into(),vec![
-                W::local_set("$error"),W::local_get("$error"),W::i32_const(10),W::call("$fs_http_log_value"),W::i32_const(-1),W::r#return()
-            ])],None),W::local_get("$status"),
-        ]);
+        let mut on_error = vec![
+            W::local_set("$error"), W::local_get("$error"), W::i32_const(10), W::call("$fs_http_log_value"),
+        ];
+        if name == "page_jobs" {
+            on_error.push(W::call("$fs_weak_job_checkpoint"));
+        }
+        on_error.extend([W::i32_const(-1), W::r#return()]);
+        let mut wrapped = vec![W::r#try(
+            vec![W::Identifier(crate::allocator::flat_body(&body))],
+            vec![("$JSException".into(), on_error)],
+            None,
+        )];
+        if name == "page_jobs" {
+            wrapped.push(W::call("$fs_weak_job_checkpoint"));
+        }
+        wrapped.push(W::local_get("$status"));
+        m.get_function_mut(name).unwrap().set_body(wrapped);
     }
     for name in ["page_init","page_alloc","page_free","page_set_eval_allowed","page_compile","page_import_bytecode","page_execute","page_event","page_complete","page_import_complete","page_jobs","page_heap_stats"] {
         m.add_export(name,"func",format!("${name}"));

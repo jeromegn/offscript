@@ -1,6 +1,6 @@
 //! Map and Set keys: SameValueZero hashing and lookup, which the runtime's
 //! Map and Set tables call (vendor/jawsm/src/wasm.rs, docs/collections.md),
-//! and the hidden backing of WeakRef and FinalizationRegistry; no host calls.
+//! and the hidden backing of WeakRef and FinalizationRegistry.
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
 use tarnik_ast::{
@@ -348,6 +348,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             W::call("$set_property"),
         ]);
     }
+    install_weak_ref(m, &mut setup);
     m.add_function(setup);
     translator
         .function_stack
@@ -355,6 +356,81 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         .context("missing script")?
         .prepend_instructions(vec![W::call("$fs_collection_install")]);
     Ok(())
+}
+
+/// The instance's private backing holds only the guard. In particular the
+/// target is never a field of a Wasm object reachable from the WeakRef.
+fn install_weak_ref(m: &mut WatModule, setup: &mut WatFunction) {
+    use tarnik_ast::Signature;
+    m.add_import("ferroscript:weak", "ref", T::Func {
+        name: Some("$fs_weak_ref_host".into()),
+        signature: Box::new(Signature {
+            params: vec![(None, T::I32), (None, T::Anyref)],
+            result: Some(T::Anyref),
+        }),
+    });
+    m.add_type("$WeakRefBacking", T::Struct(vec![StructField {
+        // Wasm GC types are structural. Use an extern field to distinguish
+        // this brand from CollectionBacking's single immutable anyref.
+        name: Some("$guard".into()), ty: T::r#ref("extern"), mutable: false,
+    }]));
+    for (name, mutable) in [("$fs_weak_checkpoint_mode", false), ("$fs_weak_kept", true)] {
+        m.globals.insert(name.into(), Global {name:name.into(), ty:T::I32, mutable, init:vec![W::i32_const(0)]});
+    }
+    let params = [("$scope", T::r#ref("$Scope")), ("$this", T::Anyref),
+        ("$arguments", T::r#ref("$JSArgs")), ("$meta", T::Anyref)];
+    let requires_new = m.add_data(utf16("Constructor requires new")).0;
+    let type_error = m.add_data(utf16("TypeError")).0;
+    raw(m, "fs_weak_ref_new", &params, T::Anyref, &[("$target", T::Anyref)], &format!(
+        "local.get $meta call $is_new_target i32.eqz if
+           i32.const {type_error} i32.const {requires_new} call $offset_to_string ref.as_non_null call $create_error throw $JSException
+         end
+         local.get $arguments call $first_argument_or_null local.tee $target call $fs_weak_key
+         local.get $this ref.cast (ref $Object)
+         global.get $fs_weak_checkpoint_mode local.get $target call $fs_weak_ref_host extern.convert_any ref.as_non_null
+         struct.new $WeakRefBacking struct.set $Object $value
+         i32.const 1 global.set $fs_weak_kept ref.null any"));
+    raw(m, "fs_weak_ref_deref", &params, T::Anyref, &[("$record", T::Anyref)],
+        "local.get $this ref.test (ref $Object) if
+           local.get $this ref.cast (ref $Object) struct.get $Object $value local.tee $record
+           ref.test (ref $WeakRefBacking) if
+             i32.const 1 local.get $record ref.cast (ref $WeakRefBacking) struct.get $WeakRefBacking $guard any.convert_extern
+             call $fs_weak_ref_host local.tee $record ref.is_null i32.eqz if i32.const 1 global.set $fs_weak_kept end
+             local.get $record return
+           end
+         end
+         call $fs_collection_bound_error unreachable");
+    m.get_function_mut("fs_weak_job_checkpoint").unwrap().set_body(vec![
+        W::Identifier(crate::allocator::flat_body("global.get $fs_weak_kept if
+           i32.const 2 ref.null any call $fs_weak_ref_host drop i32.const 0 global.set $fs_weak_kept
+         end")),
+    ]);
+    let name = m.add_data(utf16("WeakRef")).0;
+    let deref = m.add_data(utf16("deref")).0;
+    let prototype = m.add_data(utf16("prototype")).0;
+    let constructor = m.add_data(utf16("constructor")).0;
+    let mut install = WatFunction::new("fs_weak_ref_install");
+    install.add_local_exact("$ctor", T::r#ref("$Function"));
+    install.add_local_exact("$prototype", T::r#ref("$Object"));
+    let flat = |body: &str| W::Identifier(crate::allocator::flat_body(body));
+    let function = |name: &str| vec![W::global_get("$global_scope"), W::RefAsNonNull,
+        W::ref_func(name), W::ref_null_any(), W::call("$new_function")];
+    install.add_instructions(function("$fs_weak_ref_new"));
+    install.add_instruction(flat(&format!(
+        "i32.const {name} i32.const 1 call $fs_named_builtin local.set $ctor
+         local.get $ctor local.get $ctor struct.get $Function $builtin i32.const -3 i32.and struct.set $Function $builtin
+         call $create_object local.set $prototype
+         local.get $prototype i32.const {constructor} local.get $ctor i32.const 5 i32.const 0 struct.new $Property call $set_property
+         local.get $prototype i32.const {deref}")));
+    install.add_instructions(function("$fs_weak_ref_deref"));
+    install.add_instruction(flat(&format!(
+        "i32.const {deref} i32.const 0 call $fs_named_builtin i32.const 5 i32.const 0 struct.new $Property call $set_property
+         local.get $prototype global.get $symbol_to_string_tag ref.cast (ref $Symbol)
+         i32.const {name} call $offset_to_string i32.const 4 i32.const 0 struct.new $Property call $set_property_sym
+         local.get $ctor i32.const {prototype} local.get $prototype call $create_bare_property call $set_property
+         global.get $global_this i32.const {name} local.get $ctor i32.const 5 i32.const 0 struct.new $Property call $set_property")));
+    m.add_function(install);
+    setup.add_instruction(W::call("$fs_weak_ref_install"));
 }
 
 /// Live-heap measurements for docs/weak-references.md. Run with
@@ -485,6 +561,26 @@ mod weak_layout_report {
 /// accumulate in a long-lived collection (trunk held every key and value).
 #[cfg(test)]
 mod weak_entry_collection {
+    #[test]
+    fn weak_ref_script_entry_ends_job() {
+        use wasmtime::Val;
+        let unit = crate::units::testing::unit(r#"
+            var weak;
+            (function () { weak = new WeakRef({value: 1}); })();
+            JAWSM.collectGarbage();
+            if (weak.deref().value !== 1) throw Error('target died in the script job');
+            function probe() {
+                if (weak.deref() !== undefined) throw Error('the completed job kept its target');
+            }
+        "#);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, true);
+        assert_eq!(result.unwrap(), 0);
+        store.gc(None).unwrap();
+        let source = crate::dynamic::compile_script_unit(&mut store, "probe();").unwrap();
+        let module = crate::units::quick_module(crate::units::testing::engine(), &source.wasm).unwrap();
+        let entry = crate::dynamic::link_script_unit(&mut store, &source, &module).unwrap();
+        entry.call(&mut store, &[], &mut [Val::null_any_ref()]).unwrap();
+    }
 
     /// Run `source` as a unit against the shared runtime (a whole module
     /// would cost a gigabyte of compilation), collect, and return (live

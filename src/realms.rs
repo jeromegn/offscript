@@ -2044,6 +2044,191 @@ mod tests {
     }
 
     #[test]
+    fn weak_ref_browser_job_and_finalization() {
+        let mut fixture = PolicyFixture::new();
+        fixture.script(r#"
+            var first, second, outer, inner, symbol, strong, cleaned = 0, checkpointProgress = 0;
+            var registry = new FinalizationRegistry(function (held) {
+                if (held !== 42 || first.deref() !== undefined || second.deref() !== undefined)
+                    throw Error('finalizer ran while target was alive');
+                cleaned++;
+            });
+            function __ferroJobs() { __fsDrain(); }
+            (function () {
+                strong = {value: 42};
+                first = new WeakRef(strong);
+                second = new WeakRef(strong);
+                registry.register(strong, 42);
+                var child = {};
+                outer = new WeakRef({child: child});
+                inner = new WeakRef(child);
+                symbol = new WeakRef(Symbol());
+            })();
+            JAWSM.collectGarbage();
+            if (first.deref() !== strong || second.deref() !== strong ||
+                outer.deref().child !== inner.deref() || typeof symbol.deref() !== 'symbol')
+                throw Error('target moved or died in its creating job');
+            Promise.resolve().then(function () {
+                JAWSM.collectGarbage();
+                if (outer.deref().child !== inner.deref())
+                    throw Error('checkpoint cleared targets before reactions');
+                checkpointProgress++;
+                return Promise.resolve();
+            }).then(function () {
+                JAWSM.collectGarbage();
+                if (outer.deref().child !== inner.deref())
+                    throw Error('checkpoint cleared targets between reactions');
+                checkpointProgress++;
+            });
+        "#);
+        assert_eq!(fixture.call("page_jobs", &[])[0].unwrap_i32(), 0);
+        fixture.store.gc(None).unwrap();
+        fixture.script(r#"
+            if (outer.deref() !== undefined || inner.deref() !== undefined ||
+                symbol.deref() !== undefined || first.deref() !== strong ||
+                cleaned !== 0 || checkpointProgress !== 2)
+                throw Error('incorrect liveness after the first checkpoint');
+            strong = null;
+            JAWSM.collectGarbage();
+            if (first.deref().value !== 42 || second.deref() !== first.deref())
+                throw Error('deref did not keep the target until the checkpoint');
+        "#);
+        // A custom host loop can mark the equivalent checkpoint explicitly.
+        crate::embedding::clear_kept_objects(&mut fixture.store).unwrap();
+        fixture.store.gc(None).unwrap();
+        fixture.script(r#"
+            if (first.deref() !== undefined || second.deref() !== undefined)
+                throw Error('the weak target survived the completed job');
+        "#);
+        assert_eq!(fixture.call("page_jobs", &[])[0].unwrap_i32(), 0);
+        fixture.script(r#"
+            if (cleaned !== 1 || first.deref() !== undefined || second.deref() !== undefined)
+                throw Error('weak targets and finalization disagree');
+        "#);
+    }
+
+    #[test]
+    fn weak_ref_browser_module_checkpoint() {
+        let mut fixture = PolicyFixture::new();
+        fixture.store.data_mut().module_loader = Some(Box::new(|_, _, _, _| {
+            crate::embedding::ModuleAnswer::Ready {
+                key: "weak-target-module".into(),
+                url: "https://example.test/weak.js".into(),
+                source: r#"
+                    globalThis.moduleWeak = new WeakRef({});
+                    Promise.resolve().then(function () {
+                        JAWSM.collectGarbage();
+                        globalThis.moduleSawTarget = moduleWeak.deref() !== undefined;
+                    });
+                "#.into(),
+            }
+        }));
+        assert_eq!(
+            crate::embedding::import_module(&mut fixture.store, fixture.runtime, "weak.js").unwrap(),
+            crate::embedding::ModuleEntry::Evaluated,
+        );
+        fixture.store.gc(None).unwrap();
+        fixture.script(r#"
+            if (moduleSawTarget !== true || moduleWeak.deref() !== undefined)
+                throw Error('module checkpoint did not keep and then release its target');
+        "#);
+    }
+
+    #[test]
+    fn weak_ref_generational_pressure() {
+        if crate::host::collector_from_environment() != wasmtime::Collector::Generational {
+            return;
+        }
+        let mut fixture = PolicyFixture::new();
+        fixture.script(r#"
+            function __ferroJobs() { __fsDrain(); }
+            var weak, strong, keep = [], discarded = [];
+            (function () {
+                strong = {number: 42};
+                weak = new WeakRef(strong);
+                for (var i = 0; i < 25000; i++) {
+                    keep.push({index: i, box: {index: -i}});
+                    discarded.push({index: i});
+                }
+            })();
+        "#);
+        fixture.call("page_jobs", &[]);
+        fixture.store.gc(None).unwrap();
+        fixture.script(r#"
+            discarded = null;
+            (function () {
+                var young = {target: strong};
+                globalThis.youngWeak = new WeakRef(young);
+            })();
+        "#);
+        fixture.call("page_jobs", &[]);
+        for _ in 0..3 {
+            fixture.script(r#"
+                (function () {
+                    for (var i = 0; i < 35000; i++) {
+                        keep[i % keep.length] = {index: i, box: {index: -i}};
+                    }
+                })();
+                if (weak.deref() !== strong) throw Error('live target lost under allocation pressure');
+            "#);
+            fixture.call("page_jobs", &[]);
+        }
+        let diagnostics = fixture.store.gc_heap_diagnostics();
+        let count = |key| diagnostics.iter().find(|(name, _)| *name == key).map_or(0, |(_, count)| *count);
+        if std::env::var_os("FERROSCRIPT_WEAK_REF_INCREMENTAL_TEST").is_some() {
+            assert!(count("incremental_marks") > 0, "{diagnostics:?}");
+        } else if std::env::var_os("FERROSCRIPT_GC_SWEEP").is_none() {
+            assert!(count("minor_collections") > 0, "{diagnostics:?}");
+        }
+        fixture.script("if (youngWeak.deref() !== undefined) throw Error('young weak target survived');");
+        fixture.script("strong = null;");
+        fixture.call("page_jobs", &[]);
+        fixture.store.gc(None).unwrap();
+        fixture.script("if (weak.deref() !== undefined) throw Error('old weak target survived');");
+    }
+
+    #[test]
+    fn weak_ref_browser_realm_collectability() {
+        use wasmtime::RootScope;
+        let mut fixture = PolicyFixture::new();
+        fixture.script("function __ferroJobs() { __fsDrain(); } var childWeak;");
+        let runtime = fixture.runtime;
+        let realm_type = runtime.get_global(&mut fixture.store, "global/fs_realm").unwrap().ty(&fixture.store);
+        let realm_id = fixture.store.gc_heap_type_id(realm_type.content().as_ref().unwrap().heap_type()).unwrap();
+        // The weak target is the child's Object constructor, whose own realm
+        // reference reaches the child record. The embedder drops its only root.
+        {
+            let mut scope = RootScope::new(&mut fixture.store);
+            let child = crate::embedding::create_realm(&mut scope, runtime, 991).unwrap();
+            let source = "(function (child) { childWeak = new WeakRef(child.Object); })";
+            let unit = crate::dynamic::compile_script_unit(&mut scope, source).unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut scope, &unit, &module).unwrap();
+            let mut function = [wasmtime::Val::null_any_ref()];
+            entry.call(&mut scope, &[], &mut function).unwrap();
+            let args = runtime.get_typed_func::<_, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
+                &mut scope, "func/create_arguments_1"
+            ).unwrap().call(&mut scope, child).unwrap();
+            runtime.get_func(&mut scope, "func/call_function").unwrap().call(
+                &mut scope,
+                &[function[0], wasmtime::Val::null_any_ref(), wasmtime::Val::AnyRef(args), wasmtime::Val::null_any_ref()],
+                &mut [wasmtime::Val::null_any_ref()],
+            ).unwrap();
+        }
+        fixture.store.gc(None).unwrap();
+        let paths = fixture.store.gc_retaining_paths(realm_id, &[]).unwrap();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert!(paths.iter().any(|path| path.starts_with("WeakRef kept object")), "{paths:?}");
+        fixture.call("page_jobs", &[]);
+        fixture.store.gc(None).unwrap();
+        let paths = fixture.store.gc_retaining_paths(realm_id, &[]).unwrap();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        let rows = fixture.store.gc_heap_object_statistics().unwrap();
+        assert_eq!(rows.iter().find(|row| row.0 == realm_id).unwrap().1, 1);
+        fixture.script("if (childWeak.deref() !== undefined) throw Error('child is reachable');");
+    }
+
+    #[test]
     fn realm_retention_browser_churn() {
         use wasmtime::{RootScope,Val};
         fn run(store: &mut impl wasmtime::AsContextMut<Data=crate::host::Host>, source:&str, threshold:Option<u32>) {
@@ -2067,14 +2252,14 @@ mod tests {
             entry.call(store,&[],&mut[Val::null_any_ref()]).unwrap();
         }
         let sources=[
-            "__ferroTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}",
+            "__ferroTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}retentionParent(realmClosure,true);",
             "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var retiredDynamic=Function('return function lateDynamic(x){return x+1}')();var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
             "for(var i=0;i<12;i++){realmClosure();childReentry()}if(retentionColdLater(41)!==captured.value+41||retiredDynamic(41)!==42)throw Error('cold after maintenance');globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
         ];
         for threshold in [None,Some(u32::MAX),Some(2),Some(2)] {
             let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_events:Some(true),web_timers:Some(true),..Default::default()});
-            f.script("function retentionParent(fn){return fn()}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function retentionTick(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
-            let runtime=f.runtime;let key=f.text("Object");let parent=f.global();let callback=f.get(parent,"retentionParent");let callback_key=f.text("retentionParent");let tick=f.get(parent,"retentionTick");let empty_args=f.call("func/create_arguments_0",&[])[0];
+            f.script("var retentionWeak;function retentionParent(fn,remember){if(remember)retentionWeak=new WeakRef(fn);return fn()}function checkWeak(){if(retentionWeak.deref()!==undefined)throw Error('retired closure still reachable')}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function __ferroJobs(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
+            let runtime=f.runtime;let key=f.text("Object");let parent=f.global();let callback=f.get(parent,"retentionParent");let callback_key=f.text("retentionParent");let check_weak=f.get(parent,"checkWeak");let empty_args=f.call("func/create_arguments_0",&[])[0];
             let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
             let realm_id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
             let mut counts=Vec::new();let mut bytes=Vec::new();let mut initial_types=std::collections::BTreeMap::new();let mut native_warm=None;
@@ -2095,13 +2280,20 @@ mod tests {
                     runtime.get_func(&mut scope,"func/fs_realm_restore").unwrap().call(&mut scope,&previous,&mut[]).unwrap();
                 }
                 crate::dynamic::finish_tier_up(&mut f.store).unwrap();
-                {let mut scope=RootScope::new(&mut f.store);runtime.get_func(&mut scope,"func/call_function").unwrap().call(&mut scope,&[tick,Val::null_any_ref(),empty_args,Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();}
+                assert_eq!(f.call("page_jobs", &[])[0].unwrap_i32(), 0);
                 // SAFETY: root entry handles were discarded above; JS Function
                 // objects are the remaining supported reachability channel.
                 if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
                     unsafe {crate::embedding::release_unused_script_units(&mut f.store).unwrap();}
                 }
                 f.store.gc(None).unwrap();
+                if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
+                    let mut scope = RootScope::new(&mut f.store);
+                    runtime.get_func(&mut scope, "func/call_function").unwrap().call(
+                        &mut scope, &[check_weak, Val::null_any_ref(), empty_args, Val::null_any_ref()],
+                        &mut [Val::null_any_ref()],
+                    ).unwrap();
+                }
                 let count=f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==realm_id).map_or(0,|r|r.1);
                 counts.push(count);bytes.push(f.store.gc_heap_allocated_bytes());
                 if round==0 {initial_types=f.store.gc_heap_object_statistics().unwrap().into_iter().map(|(id,count,bytes)|(id,(count,bytes))).collect();}

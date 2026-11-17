@@ -1,7 +1,7 @@
 # Weak references
 
-Wasm GC has no weak references. This note covers what Ferroscript does about
-that today and what the runtime would need to do more.
+Wasm GC has no weak-reference instructions. Ferroscript implements weak
+collections in the JavaScript runtime and weak targets in the collector.
 
 1. [WeakMap and WeakSet: entries stored on the key](#weakmap-and-weakset-entries-stored-on-the-key)
    (implemented), including the choice of where the per-key slot lives and the
@@ -10,8 +10,7 @@ that today and what the runtime would need to do more.
    how entries of a collection that died before its keys are dropped.
 3. [FinalizationRegistry](#finalizationregistry) (implemented): cleanup jobs
    for targets the collector found dead.
-4. [WeakRef](#weakref) (still strong) and what a real one needs from the host
-   (investigation only).
+4. [WeakRef](#weakref) and the lifetime of targets returned by `deref()`.
 5. [Measurements](#measurements) of the sentinel design.
 
 ## WeakMap and WeakSet: entries stored on the key
@@ -29,7 +28,7 @@ or node objects no longer retains them, or their values, after the keys die.
 `get`, `set`, `has` and `delete` are expected O(1) in the number of entries and
 in the number of collections a key belongs to. The methods are runtime builtins
 (`WeakMap_get` and friends in `vendor/jawsm/src/wasm.rs`); `src/collections.js`
-keeps the constructors, `getOrInsertComputed`, `WeakRef` and
+keeps the weak collection constructors, `getOrInsertComputed` and
 `FinalizationRegistry`.
 
 Every `CanBeHeldWeakly` value can be a key: all object kinds the runtime has
@@ -285,148 +284,172 @@ its job holds the cell object and its held value.
 
 ## WeakRef
 
-`WeakRef` still holds its target strongly, which the specification allows
-(`deref` may always return the target). The sentinel gives the host a
-**death notification**, not a **weak pointer**. A `WeakRef` needs a reference
-that the collector updates when the target moves and clears when it dies, and
-nothing a guest or an embedder can do gives it one: a raw heap index dangles
-after the next collection, and Wasmtime's own handles are strong. So a correct
-`WeakRef` is not available from the sentinel, and it stays as it was. What it
-would need from the host follows.
+`WeakRef` originally stored a strong target. The sentinel described above
+could report that an object died, but only the collector knew where the
+object moved while alive. Wasmtime's rooted handles keep the object alive,
+and a raw heap index held outside the collector can be reused. The vendored
+collector now owns and updates the weak slots.
 
-### What a real WeakRef needs
+Each JavaScript WeakRef holds an opaque externref guard. The guard and a
+dense list in the Store each own a reference to one slot. That slot contains
+the target's heap index. The collector follows the existing externref
+lifetime. Sweeping the guard releases its ownership, and the same collection
+removes the dead slot from the list. A cleared slot stays zero until its
+guard dies. Allocation of the list and the kept-object set starts on the
+first successful WeakRef construction. Neither adds fields to potential
+targets. A WeakRef accepts the same targets as WeakMap, including
+unregistered symbols.
 
-Investigation only; nothing in this section is implemented, apart from the
-sentinel described above. The host is our own Wasmtime embedding, so none of
-it is blocked.
+A collection determines strong reachability before visiting the weak slots.
 
-### What the collector provides (vendor/wasmtime 50, at `6fac1e7`)
+| Collector | Slot handling |
+| --- | --- |
+| Copying | The copied bit identifies live targets. The forwarding offset replaces the index. |
+| Mark-compact and generational major | The live bitmap identifies live targets. The index follows the forwarding calculation on slide and stays unchanged on a sweep. |
+| Generational minor | Old targets stay until a major collection. A young target is updated only if something already promoted it. The slot itself never promotes a target. |
+| Generational incremental major | The initial marking slice leaves the slots alone. The final mark and forward phase resolves the slots before execution resumes. |
 
-* The only collector compiled in is the Cheney semi-space copying collector
-  (`wasmtime` features `gc` and `gc-copying` in the root `Cargo.toml`; the
-  reference-counting collector is not built). It has no read or write
-  barriers, and **every live object moves at every collection**, because each
-  collection copies the live set into the other semi-space. A host that kept a
-  raw heap index to a guest object would hold a dangling one after the next
-  collection.
-* A collection (`CopyingCollection`, `copying.rs`) has three phases:
-  `ProcessRoots` flips the spaces and forwards every root, `ProcessWorklist`
-  scans the grey objects 16,384 at a time, and `SweepExternRefs` finishes. The
-  roots (`Store::trace_roots` in `store/gc.rs`) are the Wasm stack maps, the
-  `vmctx` and instance globals and tables, `Rooted` handles the host holds, and
-  a pending exception. Wasmtime's own handles (`Rooted`, `ManuallyRooted`,
-  `OwnedRooted`) are all strong.
-* After the worklist drains, an object in the old space is live exactly when
-  its header has the copied bit and a forwarding reference
-  (`VMCopyingHeaderAndForwardingRef::forwarding_ref`). Both stay readable until
-  the next flip.
-* `sweep_extern_refs` already does the one thing a weak mechanism needs: every
-  `externref` is on an intrusive list per semi-space, and after the worklist
-  drains the sweep walks the old list and deallocates the host data of each one
-  that was not copied (`ExternRefHostDataTable::dealloc` returns the `Box`,
-  which is dropped on the spot). `vendor/wasmtime/ferroscript.patch` only adds
-  diagnostics and allocation helpers to this collector; the collector is
-  upstream's.
+An unreachable target can have several WeakRefs and finalization
+registrations. The strong traversal feeds both the weak-slot pass and the
+externref sweep used by FinalizationRegistry's sentinels. A cleanup callback
+runs only after the collector has cleared the weak slots whose target it
+found dead. A minor collection can clear a young slot before a major
+collection reports the death to FinalizationRegistry. Incremental marking
+can retain objects marked at the start of its snapshot until another
+collection.
 
-### What each feature needs
+The slot pass is linear in outstanding uncleared slots. It reads at most one
+target's liveness and forwarding information per slot and stores the new
+index or zero. Live cleared guards no longer take part in that pass. Dead
+guards promoted by the nursery are removed at the next major sweep. The
+runtime keeps one temporary strong root per distinct kept target, which also
+follows forwarding. Small job lists use a linear lookup for up to eight
+targets. Larger lists build a hash index on demand and rebuild it after a
+moving collection when another target is kept. The job boundary releases
+large list storage. The collector shrinks the slot list when its capacity
+exceeds four times the larger of its occupancy and 256. There is no heap
+walk or extra per-object work for this feature.
 
-`FinalizationRegistry` needs a **death notification**: to learn that a target
-is unreachable, not to touch it. `WeakRef` needs a **weak pointer**: a
-reference that does not keep the target alive and that the collector updates
-when the target moves, or clears when it dies. The first is implemented with
-stock Wasmtime (above); the second needs the collector.
+### Job boundaries and embedding
 
-#### A weak-root table
+Both construction and a successful `deref()` add the target to the agent's
+kept-object list. It stays alive even if the WeakRef itself is dropped. A
+`deref()` of a cleared slot returns `undefined` permanently. The strong root
+is visible in `Store::gc_retaining_paths` as `WeakRef kept object`.
 
-A weak pointer needs the collector, because only the collector knows where a
-target went. A `WeakRefTable` in `GcStore`, next to `host_data_table`, would
-hold one slot per weak reference: `Free`, `Live(VMGcRef)` (a raw reference
-that is **not** a root), or `Cleared`, plus a free list and a queue of ids
-cleared since the host last asked. It is passed to the collector through
-`GcStoreTraceState` as a mutable reference, like the host-data table. The
-copying collector gets one more phase between `ProcessWorklist` and
-`SweepExternRefs`:
+* The Script runtime treats an outer host-to-Wasm entry as a synchronous
+  sequence by default, with clearing on return. Reentrant calls from Wasm
+  through the host stay in that sequence. The normal script entry drains its
+  microtasks before returning. If the runtime drain dispatches another task,
+  it clears the previous sequence's list before that task.
+* Browser hosts can run a task across multiple entries. The existing
+  `page_jobs` export clears the list at the end of its checkpoint, including
+  when that checkpoint exits with a caught JavaScript exception. It stays
+  intact across promise reactions and other microtasks in that checkpoint.
+  The existing `embedding::import_module` entry clears after its own
+  checkpoint when called from the host between guest calls.
+* An embedder that drives its own Browser checkpoint uses
+  `ferroscript::embedding::clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::Result<()>`
+  after the last synchronous callback and microtask. Call it between guest
+  calls. A host that abandons a task before its checkpoint can clear the
+  roots there too. Dropping the target's other roots and collecting is
+  sufficient once the checkpoint has cleared this list. A browser retiring
+  discarded script units can run the checkpoint before
+  `release_unused_script_units` so the maintenance collection sees the same
+  reachability.
 
-```text
-for each Live slot:
-    match forwarding_ref(old object):
-        Some(new) => slot = Live(new)        // the target survived and moved
-        None      => slot = Cleared, queue the id
+These boundaries implement ECMAScript's [ClearKeptObjects](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-clear-kept-objects)
+and HTML's [microtask checkpoint](https://html.spec.whatwg.org/multipage/webappapis.html#perform-a-microtask-checkpoint).
+
+The normal runtime linker supplies the new internal Wasm import
+`ferroscript:weak/ref(i32, anyref) -> anyref`. It uses these vendored
+`wasmtime::ferroscript` interfaces. Ferroscript's embedding API above is
+the entry for a host that needs to signal its own checkpoint.
+
+```rust
+pub fn weak_ref_new(
+    store: impl AsContextMut, target: Rooted<AnyRef>, checkpoint: bool,
+) -> Result<Rooted<AnyRef>>;
+pub fn weak_ref_get(
+    store: impl AsContextMut, guard: Rooted<AnyRef>,
+) -> Result<Option<Rooted<AnyRef>>>;
+pub fn clear_kept_objects(store: impl AsContextMut);
+pub fn clear_kept_objects_at_host_boundary(store: impl AsContextMut) -> bool;
 ```
 
-The phase has to be part of the same atomic collection: `CopyingCollection`'s
-`Drop` finishes an interrupted collection from `ProcessWorklist` or
-`SweepExternRefs`, and would need `SweepWeakRefs` in that list. Slots are not
-traced, so a target reachable only through slots dies, which is the point.
-Cost: a pass over the table per collection (8 bytes a slot, and a collection
-is already linear in the live set), nothing on the allocation or mutator path.
+### Regression coverage
 
-The embedding API is four methods on `Store` and `Caller`, for example
-`weak_ref_new(&Rooted<AnyRef>) -> WeakRefId`, `weak_ref_get(id) ->
-Option<Rooted<AnyRef>>`, `weak_ref_free(id)` and `weak_refs_take_cleared() ->
-Vec<WeakRefId>`, exposed to the guest as host imports taking and returning
-`anyref` (Wasmtime supports `anyref` in host function signatures). The cleared
-state is permanent, as the specification needs: once `deref` has returned
-`undefined` it always does.
+`weak-ref-semantics.js` checks construction, subclassing, brand checks and
+weakly held symbols against Node. Rust tests retain targets through explicit
+collections in the creating job and after dereferencing, verify the agreed
+state of two WeakRefs and their FinalizationRegistry, and check a chain
+that is reachable only by weak slots. The Browser tests include promise
+reactions in a single checkpoint, a realm census and the root-path
+diagnostic. The retirement churn leaves a WeakRef to each discarded realm's
+closure and checks that the closure is gone after its checkpoint and
+collection. The generational stress test verifies collection counters while
+testing both live and discarded targets.
 
-Guest protocol:
+In each of the copying, mark-compact and generational configurations, the
+100-round churn reported one surviving realm at every round. Live GC bytes
+were identical at rounds 10 and 100, at 387,624 for eager native and 387,744
+for both threshold-two and interpreter-only execution. The incremental
+stress run also verified that it entered incremental marking.
 
-* `new WeakRef(t)` calls `weak_new(t)` and stores the id in the instance with
-  a **guard externref**, so that the slot is freed when the WeakRef object
-  itself dies (the same sentinel mechanism queues the id to free). Without the
-  guard, every dropped `WeakRef` would leak a slot.
-* `deref()` calls `weak_get(id)`.
-* KeepDuringJob: the constructor and `deref` push the target on a strong guest
-  list that the job-queue drain clears, so a target cannot disappear in the
-  middle of the job that created or read it.
-* `FinalizationRegistry` could use one slot per registration instead of the
-  sentinel, which would make its registry weak as well; the sentinel already
-  does the notification.
+### WeakRef performance
 
-A weak table would also let a registry be collected, and would let a key's
-table see a dead collection without a poll; the sentinel covers the rest.
+Release builds of main `73802016` and the merged candidate were measured
+with user-space instruction counters on core 3. Each binary had its own
+warm cache. The presence rows use 31 alternating samples per binary,
+`run --tiered`, and medians of the paired instruction changes. Peak
+anonymous resident memory was sampled from `/proc/PID/status`.
 
-#### Effort
+| No-WeakRef workload | Main instructions | Candidate instructions | Paired change | Main / candidate RssAnon peak, KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Empty script | 21,215,663 | 21,198,273 | -0.087% | 3,640 / 3,652 |
+| Warm page (`/data/ferro-agents/shared-bench/page.js`) | 121,774,966 | 121,791,491 | +0.013% | 15,968 / 15,908 |
 
-| Piece | Where | Estimate |
-| --- | --- | --- |
-| `WeakRefTable`, trace-state plumbing, sweep phase, `Drop` path | `vendor/wasmtime` (copying collector only) | 1 to 2 days |
-| `Store`/`Caller` API, rooting, free list and guard queue | `vendor/wasmtime` | 1 day |
-| Collector tests: moves, deaths, growth, `Drop` mid-collection, many slots | `vendor/wasmtime` | 1 day |
-| Host imports and linkage (`host.rs`, `javascript.rs`) | Ferroscript | 0.5 day |
-| `WeakRef`, KeepDuringJob (a strong guest list cleared when the job queue drains) | `src/collections.js`, `__fsDrain` | 1 day |
-| Tests that observe collection | `tests/js`, Rust tests | 1 day |
+Both workloads meet the +0.05% presence limit. Against the initial main
+commit `c73f0435`, the paired changes were -0.008% and +0.026%.
 
-About five days for the copying collector alone. The risks are collector
-invariants (forwarding references must be read before the spaces flip back,
-the sweep must see exactly the objects the worklist did) and the guest
-protocol (a collection can happen at any allocation, so a target read through
-`weak_get` must be in a Wasm local before the next allocation).
+The following native loops keep one target strongly reachable and subtract
+matched zero-iteration runs. Each row uses nine samples per binary and
+120,000 operations per timed loop. Construction now allocates an externref
+guard and its host slot. A successful dereference crosses to the host once,
+reads the slot, and records the target in the current job.
 
-#### Upstream
+| Operation | Main instructions per operation | Candidate |
+| --- | ---: | ---: |
+| `new WeakRef(target)` | 1,313 | 2,540 |
+| `weak.deref().value` | 982 | 1,329 |
 
-The mechanism is general and small (about 150 lines in the copying collector
-and a table), and embedders that run another language's weak references on
-Wasm GC have the same need, so it looks upstreamable as a "weak GC handle" API.
-What stands in the way: Wasmtime would want the reference-counting collector
-to support it too (a weak slot cleared when a count reaches zero, and the
-no-GC collector trivially live), a reviewed public API and `gc` tests, and
-agreement on the name and the cleared-queue shape. The Wasm GC proposal has no
-weak references, so this would be an embedder feature, not a spec one. I did
-not check Wasmtime's issue tracker or release notes for existing work (no
-network access from here); raise it upstream before building it. Until then it
-stays a local patch beside the existing diagnostics in `ferroscript.patch`.
+With 16,000 retained guards and identical strongly reachable objects, the
+candidate spent **91 additional instructions per live weak slot per full
+collection**, measured against cleared slots. This subtracts zero-iteration
+controls from 20 full collections in a second script turn, after a priming
+collection, for each of 21 alternating samples. Including the different
+guest backing layouts, a comparison to a control that keeps the same objects
+strongly measured 1,525 instructions per reference on main and 1,058 on the
+candidate. The live GC heap for that run fell from 3,847,080 to 3,080,952
+bytes. Peak anonymous RSS rose from 11,724 to 12,144 KiB with the 16,000
+guards. The guard payloads and slot list reside in host memory.
 
-#### Rejected
+The [repository gate](../scripts/perf-gate.py) passed against main
+`73802016` with 5% score, 15% compile and 2% output-size limits. Timed Zoo
+scores ranged from -2.8% to +10.1%. Fixed-work instructions fell by 0.4% in
+raytrace and changed by less than 0.05% in the other five workloads. The
+largest compile-time change was +14.0% on the minimal script, whose compile
+instructions fell by 0.1%. Zoo compile instructions rose by about 0.5%.
+All outputs shrank by 202 or 203 bytes. The reported Zoo run peak RSS
+ranged from -7.0% to unchanged. The string-append ratio was 3.99×.
 
-* Keeping `VMGcRef`s or heap indices in host memory: they dangle after the
-  next collection.
-* `Rooted`/`ManuallyRooted`: strong, so the target never dies.
-* A guest-side mark phase or a periodic `gc_heap_object_statistics` census:
-  the guest cannot see the collector's reachability, and the census is
-  per type, not per object.
-* Reference counting in the guest for tracked targets: it cannot see
-  references held by the rest of the program.
+The full JavaScript suite passed 885 cases, the library suite passed 652
+with 32 ignored, and the CLI suite passed 28. Five optimized weak
+collection regressions also passed. The interpreter corpus passed 1,770
+cases at each threshold with encode verification, with 9,384 promotions at
+threshold two and zero at infinity. `scripts/agents.py check --path .`
+passed. Raw counters and gate output are under `target/weakref-weak/`,
+including `instructions.json`, `slots.json`, and `check-perf-final-main.log`.
 
 ## Measurements
 

@@ -18265,6 +18265,7 @@ pub fn generate_module() -> WatModule {
         // Runs microtasks until the queue is empty, at most
         // fs_microtask_budget of them when that is positive.
         fn fs_task_poll() -> i32 { return 0; }
+        fn fs_weak_job_checkpoint() { }
         fn fs_rejection_checkpoint() { }
         fn fs_host_promise_rejected(promise: Object) { }
         fn fs_host_promise_handled(promise: Object) { }
@@ -46892,7 +46893,11 @@ pub fn generate_module() -> WatModule {
             fs_atomics_next_slot = slot;
             if fs_atomics_waiters == 0 { fs_atomics_promises = null; fs_atomics_next_slot = 0; }
             // A timer's callback reports its exception, as HTML does.
-            if ref_test!(promise, Function) { fs_microtask_run(promise); return 1; }
+            if ref_test!(promise, Function) {
+                fs_weak_job_checkpoint();
+                fs_microtask_run(promise);
+                return 1;
+            }
             fs_promise_resolve(promise as Object, fs_atomics_wait_result(code & (3 as i64)));
             return 1;
         }
@@ -50658,6 +50663,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_task_run() -> i32 {
             if ref_test!(fs_web_task_head, null) { return 0; }
+            fs_weak_job_checkpoint();
             let node: AnyrefArray = fs_web_task_head as AnyrefArray;
             let callback: anyref = node[0];
             fs_web_task_head = node[1];

@@ -1314,6 +1314,16 @@ impl CopyingCollection<'_, '_> {
         );
 
         self.sweep_extern_refs()?;
+        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
+            let spaces = self.heap.raw_spaces();
+            weak_refs.sweep(|at| {
+                if spaces.read_u32(at)? & HEADER_COPIED_BIT == 0 {
+                    Ok(0)
+                } else {
+                    spaces.read_u32(at + FORWARDING_REF_OFFSET)
+                }
+            })?;
+        }
         self.heap.resize_semi_spaces();
 
         debug_assert_eq!(

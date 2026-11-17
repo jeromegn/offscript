@@ -565,6 +565,28 @@ pub(crate) fn discard_linear_range<T: 'static>(
 
 pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker.func_wrap(
+        "ferroscript:weak", "ref",
+        |mut caller: Caller<'_, T>, operation: i32, value: Option<wasmtime::Rooted<wasmtime::AnyRef>>|
+            -> wasmtime::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
+            match operation {
+                0 | 3 => {
+                    caller.data_mut().runtime_charge(0)?;
+                    let target = value.ok_or_else(|| wasmtime::format_err!("missing WeakRef target"))?;
+                    Ok(Some(wasmtime::ferroscript::weak_ref_new(&mut caller, target, operation == 3)?))
+                }
+                1 => {
+                    let guard = value.ok_or_else(|| wasmtime::format_err!("missing WeakRef guard"))?;
+                    wasmtime::ferroscript::weak_ref_get(&mut caller, guard)
+                }
+                2 => {
+                    wasmtime::ferroscript::clear_kept_objects(&mut caller);
+                    Ok(None)
+                }
+                _ => wasmtime::bail!("unknown WeakRef operation"),
+            }
+        },
+    )?;
+    linker.func_wrap(
         "ferroscript:weak",
         "sentinel",
         |mut caller: Caller<'_, T>,

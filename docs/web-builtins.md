@@ -324,8 +324,8 @@ writable globals, and browser embedders normally replace both event/abort groups
 
 ### Dependencies, ownership and collection
 
-The engine's public WeakRef implementation is still strong, so it is not used
-for dependency bookkeeping. Each signal owns a cell and a collection sentinel.
+The dependency bookkeeping predates the collector's WeakRef slots.
+Each signal owns a cell and a collection sentinel.
 Source/dependent links reference cells, not signal objects. A cell holds a strong
 signal owner only for a non-aborted dependent with live sources and an abort
 listener/algorithm, or an observed pending timeout. This supplies DOM's required

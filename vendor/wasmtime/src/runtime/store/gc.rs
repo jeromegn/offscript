@@ -1249,6 +1249,9 @@ impl StoreOpaque {
         }
 
         self.trace_pending_exception_roots(gc_roots_list);
+        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
+            weak_refs.trace_kept(gc_roots_list);
+        }
 
         log::trace!("End trace GC roots")
     }
@@ -1922,6 +1925,10 @@ impl StoreOpaque {
         #[cfg(feature = "stack-switching")]
         { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
         self.trace_user_roots(&mut list); take(&mut list,"host root")?;
+        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
+            weak_refs.trace_kept(&mut list);
+            take(&mut list,"WeakRef kept object")?;
+        }
         self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
         for id in self.instances.keys() {
             let env = self.instance(id).env_module();

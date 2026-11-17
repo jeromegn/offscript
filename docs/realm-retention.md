@@ -10,7 +10,8 @@ interpreter-only and threshold-two cases return to one Realm.
 The test-only caller invokes `Store::gc_retaining_paths(type_id, names)` after
 collection. This diagnostic performs breadth-first traversal of the collector's
 actual root sources: every instance's globals/tables/passive elements, host roots,
-pending exception, stacks and continuation payloads. It reads traced GC layouts,
+pending exception, stacks, continuation payloads and the current job's
+temporarily kept WeakRef targets. It reads traced GC layouts,
 including private author-object wrapper edges, without executing guest code,
 creating guest roots or collecting. It reports one shortest path per matching
 object. Repeating after removing the first edge reveals independent paths.
@@ -256,7 +257,7 @@ checks remain on existing hit paths; this compatibility check is cold only.
 | Host module-loaded sets | Scalar keys, no GC references; maintenance now removes dead Realm-tag partitions using a live-Realm census. A real module-import regression preserves the parent's set while five child partitions disappear. The current tag preserves the pre-record singleton too. Both loaded-key and URL partitions are pruned. |
 | Stack-trace names | Scalar strings/metadata, no guest object edge. Existing source-name budget applies. They can affect attribution; this repair does not change source-URL cache keys. Text has a 64 MiB registry budget; URL names have a 4,096-entry bound, not a separate byte quota. |
 | WeakMap/FinalizationRegistry | Existing collector notifications and key-owned entries do not add a hidden strong target root. Held values and callbacks are deliberately strong and can themselves retain a realm. |
-| WeakRef | Existing implementation still holds its target strongly (documented in `docs/weak-references.md`); a surviving WeakRef can retain a realm. This is an existing semantic limitation, not fixed here. |
+| WeakRef | Its collector-owned slot is weak. The target is a strong root only through the current job or microtask checkpoint. The churn test keeps a WeakRef to a closure from each discarded realm and checks that it clears after the checkpoint and collection. See [Weak references](weak-references.md#weakref). |
 | Agent-wide web host hooks | Fetch/event/clock/user-agent/timer configuration is agent-wide by design. A JavaScript callback installed as configuration legitimately retains its realm until replaced/unset. |
 | WebAssembly bridge ownership | This is JavaScript linked-unit churn, not a proof that arbitrary native WebAssembly instances/import wrappers unload. Store-owned Wasm resources and external embedder handles remain their existing owners. |
 
@@ -344,9 +345,9 @@ source, with their code/primitive constants, until the last such owner dies.
 It does not keep a discarded Realm alive after disposable cache roots clear.
 The churn receipt has no surviving functions from the retired source. This
 conservative retention and the append-only linear/scalar-import arenas remain;
-reusing arenas or making namespace ownership exact is further work. WeakRef's
-existing strong-target behavior and Store-owned native Wasm bridge resources are
-also outside the demonstrated JavaScript collection guarantee.
+reusing arenas or making namespace ownership exact is further work.
+Store-owned native Wasm bridge resources remain outside the demonstrated
+JavaScript collection guarantee.
 
 
 ## Validation and cost

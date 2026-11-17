@@ -293,10 +293,8 @@ Map = __fsCollectionIntrinsics.Map; Set = __fsCollectionIntrinsics.Set;
 // a collection that dies first has its entries dropped from the tables later
 // (docs/weak-references.md). The methods are runtime builtins.
 // FinalizationRegistry runs cleanup callbacks for targets the collector found
-// dead. WeakRef still keeps its target alive: Wasm GC has no weak references, a
-// sentinel only reports a death, and the specification lets deref always return
-// the target. Kinds 5 and 6 stay clear of iterator record kinds 0-2 and the
-// runtime's weak collection kinds 3 and 4.
+// dead. WeakRef's constructor and deref are native and share the collector's
+// weak-slot and kept-object handling (docs/weak-references.md).
 // Shared helpers keep each check to one call, which keeps the prelude small.
 (function () {
   var TypeErrorConstructor = TypeError, defineProperty = Object.defineProperty;
@@ -304,7 +302,7 @@ Map = __fsCollectionIntrinsics.Map; Set = __fsCollectionIntrinsics.Set;
   // Cleanup jobs share the native microtask queue; the drain calls the poll
   // below whenever the queue is empty, once a registry has registrations.
   var queueJob = __es.queue_job, setFinalizationPoll = __es.finalization_poll, finalizing = false;
-  var WEAK_REF = 5, REGISTRY = 6;
+  var REGISTRY = 6;
   var INVALID = 'Invalid weak collection value', REQUIRES_NEW = 'Constructor requires new';
   var weakMapSet = JAWSM.weakMapSet, weakMapLookup = JAWSM.weakMapLookup, ABSENT = {};
 
@@ -362,19 +360,6 @@ Map = __fsCollectionIntrinsics.Map; Set = __fsCollectionIntrinsics.Set;
     add: JAWSM.weakSetAdd,
     delete: JAWSM.weakSetDelete,
     has: JAWSM.weakSetHas
-  });
-
-  function WeakRef(target) {
-    if (!new.target) invalid(REQUIRES_NEW);
-    if (!canBeHeldWeakly(target)) invalid(INVALID);
-    __fsCollectionBind(this, {kind:WEAK_REF, target:target});
-  }
-  install(WeakRef, 'WeakRef', 1, {
-    deref() {
-      var record = __fsCollectionState(this);
-      if (!record || record.kind !== WEAK_REF) invalid(INVALID);
-      return record.target;
-    }
   });
 
   // FinalizationRegistry. A registration is a cell {id, state, held, live}. The

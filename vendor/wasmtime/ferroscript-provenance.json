@@ -312,7 +312,8 @@
     "Expose the defining core Instance of a Store-owned Func for a cold private callback-entry lookup; verify Store identity and VMContext magic, return None for host/component contexts. No per-call rooting or new registry.",
     "Round 5 author GC: isolated canonical type domain and private traced wrapper edges; traced opaque JS-value boxes, bulk packed-i16 access, scalar signature guard, layout-specific translation cache keys and serialized ABI version 6/7. See docs/web-assembly.md.",
     "Presence follow-up: materialize module-owned tracing offsets and their reverse map only on the first collector lookup, with fallible synchronized initialization and unchanged type-registration lifetime.",
-    "Shared Wasm memory: optional allocation-owned unified wait queue, cancellable native waits honoring CanBlock/fuel/epoch, store-limited growth and cross-store quota reservations with rollback. See docs/wasm-shared-memory.md."
+    "Shared Wasm memory: optional allocation-owned unified wait queue, cancellable native waits honoring CanBlock/fuel/epoch, store-limited growth and cross-store quota reservations with rollback. See docs/wasm-shared-memory.md.",
+    "Resolve WeakRef slots after strong traversal in the copying, mark-compact and generational collectors. Trace targets kept through the current job and release those roots at its checkpoint. See docs/weak-references.md."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -368,9 +369,10 @@
     "src/runtime/gc/enabled/anyref.rs",
     "src/runtime/types.rs",
     "src/runtime/vm/gc/enabled/drc.rs",
-    "src/runtime/vm/gc/enabled/trace_infos.rs"
+    "src/runtime/vm/gc/enabled/trace_infos.rs",
+    "src/runtime/vm/gc/weak_refs.rs"
   ],
-  "patch_sha256": "c64a39a2bcb4a8cce801aaeab666e234f850fe3d70c448f6f25594d40c63593a",
+  "patch_sha256": "55749e1232282d76a24196a274a4a75aba1e1c9847035b15e2bfef23ec532e9f",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "5209c0d545123c62914294ee46fd300f4793fa15cb9364fe282305892ceef20d",
@@ -385,9 +387,9 @@
     "src/runtime/externals/global.rs": "de38d185ec6ba9101f4e32914f33b60ff4d4e19ff0ddb495b72e18e7e36bbc87",
     "src/runtime/externals/table.rs": "5f18a98ac2915a1492425a0e533d192620909aa71f1ac9b288c79ee67f8906cb",
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
-    "src/runtime/ferroscript.rs": "4a8e01cf651c2f32eb114dbf7a0d53a4bf51b73ead15f71803ac133b3ec8751b",
+    "src/runtime/ferroscript.rs": "7cd34a05fe821c92490626448a0ec0e87e3504ab86c27e920694e8ca1e1483e2",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
-    "src/runtime/func.rs": "a2144e57ac234578f8a7808dd0f34ab4bd884d77acff2486ec3ebcc143a80cac",
+    "src/runtime/func.rs": "692f3c1c4ec8d920f3ccd353ba309ca5b698ea3b9075c6ec55ff16d3ead214ea",
     "src/runtime/gc/enabled/arrayref.rs": "f99964b6982b0a587802139261e89fd6b9c50579741d6b8329899a6b99eec964",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
     "src/runtime/instance.rs": "01c3f283164b5d59807a7303cea06413fe1d70aff9a2257958decd250e945661",
@@ -397,22 +399,22 @@
     "src/runtime/module.rs": "f9aa34192b674e1e5981a8957a2dccadc4a740d273c7f582c5667b84244f7b3f",
     "src/runtime/store/async_.rs": "9d0dfb3f30cc1157f8a6ecef50cd71b6dde0a764c182f55a8f8eda3d90deb2b9",
     "src/runtime/store/func_refs.rs": "d3fbee312bea77b6987069eb49d355ae936b54f461400459dec5d38e2c4a1a9c",
-    "src/runtime/store/gc.rs": "b4ec641ad11950bd2a7e7d85f36762422c748ab99ec78cfa5319a5bd46ce11b4",
+    "src/runtime/store/gc.rs": "406811a65e46ce783d072f28da2cea3a93ac68398b59c24d495eb26e4b32ba10",
     "src/runtime/store/gc.rs.orig": "a7ffa13f48a127403302f28b8cb3b35f6c1541c05a278346f03fc0925e4dd8d2",
     "src/runtime/store/release.rs": "fd1a0a76c3e1ce3af06fe7becd624879c96f4d522077338d54b322742bab28f0",
     "src/runtime/store.rs": "9b7ee07b7b3e1cb5faed5144c5a9d17b217e9b2b8914e3bde7f5425fd6b8f7ca",
     "src/runtime/trap.rs": "f6fa55c4d6144d8eaa1c9db49078f8a7ada7a27b513af5c679e7a99a6b222c5d",
     "src/runtime/type_registry.rs": "7e582d22b9a8b08c1e439bd7521d7dd26af3eca27a06881bda3136ef6518708b",
     "src/runtime/vm/component.rs": "8c3fcbd11946b90bee7ef0b81a3af96c71ce961489623616afb1b251c881d79d",
-    "src/runtime/vm/gc/enabled/copying.rs": "2100e88e234eb88f95933ba4ae87360a73acb9760a5331054c56bcc42fe10858",
+    "src/runtime/vm/gc/enabled/copying.rs": "32d36593954b8923900358bf442be69cd5c39fc5f46c150b3eb6e939bc75d706",
     "src/runtime/vm/gc/enabled/copying.rs.orig": "c999bbc4bd3cf5e30030d8d93f351813285af891ff779c660d686d97aae483e5",
-    "src/runtime/vm/gc/enabled/mark_compact.rs": "070e344417731c8cb5d8b19daee09cc93fe61657f344c7fe09ba691ada7ea2a7",
+    "src/runtime/vm/gc/enabled/mark_compact.rs": "f298b1971ecc29659b480e76f95407aa78455e0dd36007e814b1853bfe9f8fee",
     "src/runtime/vm/gc/enabled.rs": "3c58a69ab9846317991821645a0edd227b9cc18ff23ea75e66561dcc4d5f08c3",
     "src/runtime/vm/gc/func_ref.rs": "07b6c15b9c06d8626dfafb7f3d54a23a0bfd4b867dba05331db269b435dcef31",
     "src/runtime/vm/gc/gc_ref.rs": "1009a0174695d4f4fb0b29c9587bfccf07a10f827da047a2f6f1bc44f1065846",
     "src/runtime/vm/gc/gc_runtime.rs": "7397180e333a938f673809469f926326224db47d34218114f6d5ba02322ee45a",
     "src/runtime/vm/gc/gc_runtime.rs.orig": "74c103744546298b7098c74785ada608da775153d4540b1483786db8454becfd",
-    "src/runtime/vm/gc.rs": "8dc1ba37519c351f199b56b9d4e01a97cdea6789d8a9d3d3574a94864a803020",
+    "src/runtime/vm/gc.rs": "21896fa64346bd5ca59110311307b41f7c44a1e1a9326cabd9918970091aa9b2",
     "src/runtime/vm/gc.rs.orig": "faa0aa607e4205b68ea3c2b10f7f99288ad6fdfede5ef1018a5492c7b4c4f748",
     "src/runtime/vm/instance.rs": "c7409ad1adf5957ab343eaed24e64991e7a26fb2e0a9598f4e5ab7c8552a67b6",
     "src/runtime/vm/libcalls.rs": "013a2127b65393f2e43783e51fff3031019bb033997ef1b762d0990cdc214ee9",
@@ -433,7 +435,8 @@
     "src/runtime/gc/enabled/anyref.rs": "a64cdbc92325f1621edc47b2b96fd8af30b9b8e06f52f9610cadb4105fa34a9d",
     "src/runtime/types.rs": "7bf7d5d2f28472d93795d8d9696db144f70408f66af63110c3c43c293918ea43",
     "src/runtime/vm/gc/enabled/drc.rs": "da74b554ffa1de9dbec64ef34bdfcc30245e2f0225ac3b1c9c6c45fe9dcc4e9d",
-    "src/runtime/vm/gc/enabled/trace_infos.rs": "294aa9047d1ffd3ead515b12d692f65b3a9efdd6e76643080cfaca9ee25aa33d"
+    "src/runtime/vm/gc/enabled/trace_infos.rs": "294aa9047d1ffd3ead515b12d692f65b3a9efdd6e76643080cfaca9ee25aa33d",
+    "src/runtime/vm/gc/weak_refs.rs": "f0775bf9a79d32dc1170802de54383bcaab6f89714150eb7d514ba4a09fd108b"
   },
   "added_files": [
     "src/runtime/ferroscript.rs",
@@ -444,6 +447,7 @@
     "src/runtime/vm/gc/enabled/mark_compact.rs",
     "src/runtime/vm/gc/gc_runtime.rs.orig",
     "src/runtime/vm/gc.rs.orig",
-    "src/runtime/vm/sys/unix/ferroscript_file_map.rs"
+    "src/runtime/vm/sys/unix/ferroscript_file_map.rs",
+    "src/runtime/vm/gc/weak_refs.rs"
   ]
 }

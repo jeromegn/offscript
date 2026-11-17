@@ -16,6 +16,10 @@ mod gc_ref;
 mod gc_runtime;
 mod host_data;
 mod i31;
+#[cfg(feature = "gc")]
+mod weak_refs;
+#[cfg(feature = "gc")]
+pub(crate) use weak_refs::{WeakRefs, WeakTarget};
 
 #[cfg(feature = "stack-switching")]
 pub use cont_ref::*;
@@ -56,6 +60,10 @@ pub struct GcStore {
     /// The `externref` host data table for this GC heap.
     pub host_data_table: ExternRefHostDataTable,
 
+    /// Allocated only when the first WeakRef is created.
+    #[cfg(feature = "gc")]
+    pub(crate) weak_refs: Option<Box<WeakRefs>>,
+
     /// The function-references table for this GC heap.
     pub func_ref_table: FuncRefTable,
 
@@ -90,6 +98,8 @@ pub struct GcStoreTraceState<'a> {
     /// The backing data of `externref`s, deleted from when a GC reference is
     /// reclaimed, for example.
     pub host_data_table: &'a mut ExternRefHostDataTable,
+    #[cfg(feature = "gc")]
+    pub(crate) weak_refs: Option<&'a mut WeakRefs>,
     /// All known modules in this store.
     pub modules: &'a ModuleRegistry,
     /// All known host-registered types in this store.
@@ -114,6 +124,8 @@ impl GcStore {
             allocation_index,
             gc_heap,
             host_data_table,
+            #[cfg(feature = "gc")]
+            weak_refs: None,
             func_ref_table,
             #[cfg(feature = "stack-switching")]
             cont_ref_table,
@@ -164,6 +176,8 @@ impl GcStore {
         }
         let mut trace_state = GcStoreTraceState {
             host_data_table: &mut self.host_data_table,
+            #[cfg(feature = "gc")]
+            weak_refs: self.weak_refs.as_deref_mut(),
             modules,
             gc_host_alloc_types,
         };
