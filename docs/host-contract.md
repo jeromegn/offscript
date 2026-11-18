@@ -1528,6 +1528,8 @@ With the default transport, one optional JavaScript handler serves every realm
 of the runtime. A realm with access to JAWSM can replace that shared handler.
 Browser embedders can select `JavascriptOptions.host_fetch` to omit the
 setter entirely and dispatch to Rust with the fetching function's realm ID.
+Rust can supply that realm's current URL base and authorize reads from
+another document's blob URL registry. Streams upload under its byte limit.
 See [the Rust fetch contract](host-fetch.md).
 
 The JavaScript setter accepts a function or a nullish value.

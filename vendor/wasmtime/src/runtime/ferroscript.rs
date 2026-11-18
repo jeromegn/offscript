@@ -140,6 +140,21 @@ pub fn weak_ref_new(
     target: crate::Rooted<crate::AnyRef>,
     checkpoint: bool,
 ) -> Result<crate::Rooted<crate::AnyRef>> {
+    weak_ref_create(&mut store, target, checkpoint, true)
+}
+
+/// Create an internal weak slot without adding a JavaScript kept-object root.
+#[cfg(feature = "gc")]
+pub fn weak_ref_new_scoped(
+    store: impl AsContextMut, target: crate::Rooted<crate::AnyRef>,
+) -> Result<crate::Rooted<crate::AnyRef>> {
+    weak_ref_create(store, target, false, false)
+}
+
+#[cfg(feature = "gc")]
+fn weak_ref_create(
+    mut store: impl AsContextMut, target: crate::Rooted<crate::AnyRef>, checkpoint: bool, keep: bool,
+) -> Result<crate::Rooted<crate::AnyRef>> {
     use crate::vm::{WeakRefs, WeakTarget};
     use alloc::{boxed::Box, sync::Arc};
     let mut store = store.as_context_mut();
@@ -163,7 +178,7 @@ pub fn weak_ref_new(
         .weak_refs
         .get_or_insert_with(|| Box::new(WeakRefs::default()));
     refs.checkpoint |= checkpoint;
-    refs.register(slot, raw);
+    refs.register(slot, raw, keep);
     Ok(guard)
 }
 
@@ -172,6 +187,23 @@ pub fn weak_ref_new(
 pub fn weak_ref_get(
     mut store: impl AsContextMut,
     guard: crate::Rooted<crate::AnyRef>,
+) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
+    weak_ref_read(&mut store, guard, true)
+}
+
+/// Read an engine-private weak slot into a scoped root without keeping its
+/// target alive for the whole JavaScript job.
+#[cfg(feature = "gc")]
+pub fn weak_ref_get_scoped(
+    store: impl AsContextMut,
+    guard: crate::Rooted<crate::AnyRef>,
+) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
+    weak_ref_read(store, guard, false)
+}
+
+#[cfg(feature = "gc")]
+fn weak_ref_read(
+    mut store: impl AsContextMut, guard: crate::Rooted<crate::AnyRef>, keep: bool,
 ) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
     use crate::vm::{VMGcRef, WeakTarget};
     use alloc::sync::Arc;
@@ -190,7 +222,7 @@ pub fn weak_ref_get(
     let Some(target) = VMGcRef::from_raw_u32(raw) else {
         return Ok(None);
     };
-    gc.weak_refs.as_mut().unwrap().keep(target);
+    if keep { gc.weak_refs.as_mut().unwrap().keep(target); }
     // Root the target before any guest allocation can collect.
     Ok(crate::AnyRef::from_raw(&mut store, raw))
 }

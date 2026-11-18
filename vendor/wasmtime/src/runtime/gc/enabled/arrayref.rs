@@ -857,6 +857,19 @@ impl ArrayRef {
         mut store: impl AsContextMut,
         range: core::ops::Range<u32>,
     ) -> Result<Vec<u8>> {
+        let mut dst = Vec::new();
+        self.append_i8_range(&mut store, range, &mut dst)?;
+        Ok(dst)
+    }
+
+    /// Append a checked range of packed bytes directly to an owned host buffer.
+    /// Bounds, element type and rooting checks match [`Self::to_i8_vec_range`].
+    pub fn append_i8_range(
+        &self,
+        mut store: impl AsContextMut,
+        range: core::ops::Range<u32>,
+        dst: &mut Vec<u8>,
+    ) -> Result<()> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
         assert!(
             self.comes_from_same_store(&store),
@@ -872,7 +885,8 @@ impl ArrayRef {
         let data = store
             .require_gc_store_mut()?
             .gc_object_data(arrayref.as_gc_ref())?;
-        Ok(data.slice(start, range.end - range.start)?.to_vec())
+        dst.extend_from_slice(data.slice(start, range.end - range.start)?);
+        Ok(())
     }
 
     #[inline]

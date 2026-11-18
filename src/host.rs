@@ -47,7 +47,19 @@ impl crate::embedding::Host for Host {
         if let Some(probe)=&mut self.fetch_probe {probe.events.push((realm,id,event))}
     }
     #[cfg(test)]
+    fn fetch_base_url(&self, realm:u64) -> Option<String> {
+        let probe=self.fetch_probe.as_ref()?;
+        probe.base_calls.set(probe.base_calls.get()+1);
+        probe.bases.get(&realm).cloned()
+    }
+    #[cfg(test)]
     fn fetch_upload_limit(&self,_:u64)->usize {self.fetch_probe.as_ref().map_or(0,|p|p.limit)}
+    #[cfg(test)]
+    fn allow_cross_realm_blob_fetch(&self, realm:u64, url:&str, owner:u64)->bool {
+        let Some(p)=&self.fetch_probe else {return false};
+        p.blob_checks.borrow_mut().push((realm,url.into(),owner));
+        p.share_blobs
+    }
     #[cfg(test)]
     fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.

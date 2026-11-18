@@ -395,9 +395,13 @@ pub trait Host: 'static {
     fn start_fetch(&mut self, _realm: RealmId, _id: FetchId, _request: FetchRequest) -> bool { false }
     /// Demand or termination of a previously accepted fetch.
     fn fetch_event(&mut self, _realm: RealmId, _id: FetchId, _event: FetchEvent) {}
+    /// Current API base URL for a relative Fetch input in this realm.
+    fn fetch_base_url(&self, _realm: RealmId) -> Option<String> { None }
     /// Maximum buffered upload size, checked before copying bytes to the host.
     fn fetch_upload_limit(&self, _realm: RealmId) -> usize { 0 }
-    /// A blob URL is resolved only in the fetching realm's registry.
+    /// Extra permission for fetching another document's blob URL. Defaults to same-registry access only.
+    fn allow_cross_realm_blob_fetch(&self, _realm: RealmId, _url: &str, _owner: RealmId) -> bool { false }
+    /// Check a local URL before its data or owning registry is accessed.
     fn allow_local_fetch(&self, _realm: RealmId, _url: &str) -> bool { true }
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _realm: RealmId, _kind: crate::units::DynamicKind) -> bool { true }

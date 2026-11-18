@@ -12,12 +12,15 @@ pub(crate) fn configure(m: &mut WatModule) {
     for (name, params, result) in [
         (
             "start",
-            vec![T::I64, T::Anyref, T::Anyref, T::Anyref],
+            vec![T::I64, T::Anyref, T::Anyref, T::Anyref, T::I32],
             T::F64,
         ),
         ("event", vec![T::F64, T::I32, T::I32], T::I32),
         ("local", vec![T::I64, T::Anyref], T::I32),
         ("limit", vec![T::I64], T::I32),
+        ("base", vec![T::I64], T::Anyref),
+        ("registry", vec![T::I64, T::Anyref, T::I32], T::I32),
+        ("blob", vec![T::I64, T::Anyref, T::Anyref], T::Anyref),
     ] {
         m.add_import(
             "ferroscript:fetch",
@@ -31,6 +34,17 @@ pub(crate) fn configure(m: &mut WatModule) {
             },
         );
     }
+    m.get_function_mut("fs_web_blob_directory").unwrap().set_body(vec![W::Identifier(
+        crate::allocator::flat_body("call $fs_realm_host_id local.get $owner local.get $registering call $fs_web_fetch_host_registry")
+    )]);
+    m.get_function_mut("fs_web_blob_foreign").unwrap().set_body(vec![W::Identifier(
+        crate::allocator::flat_body("call $fs_realm_host_id local.get $url call $fs_web_fetch_utf8 local.get $key call $fs_web_fetch_host_blob")
+    )]);
+    m.add_export(
+        "ferroscript.fetch.blob_lookup",
+        "func",
+        "$fs_web_blob_registry_lookup",
+    );
     // A charged request carries its realm's counter into completion and retirement.
     // Realm banks already save mutable references. Empty runtimes allocate no counter.
     let name = "$fs_web_fetch_keepalive";
@@ -163,15 +177,109 @@ pub(crate) fn configure(m: &mut WatModule) {
     );
     raw(
         m,
+        "fs_web_fetch_input_url",
+        &[("$input", T::Anyref)],
+        Some(T::Anyref),
+        &[
+            ("$parsed", T::Anyref),
+            ("$bytes", T::r#ref("$ArrayBufferBytes")),
+        ],
+        r#"
+        local.get $input ref.null any i32.const 1 call $fs_web_url_parse_input local.tee $parsed
+        ref.test (ref i31) if
+            call $fs_realm_host_id call $fs_web_fetch_host_base local.tee $parsed ref.is_null
+            if call $fs_web_fetch_fail end
+            local.get $parsed ref.cast (ref $ArrayBufferBytes) local.tee $bytes i32.const 0
+            local.get $bytes array.len call $fs_web_form_decode ref.null any call $fs_web_url_parse
+            local.tee $parsed ref.is_null if call $fs_web_fetch_fail end
+            local.get $input local.get $parsed call $fs_web_url_parse local.set $parsed
+        end
+        local.get $parsed call $fs_web_fetch_url_list"#,
+    );
+    raw(
+        m,
+        "fs_web_fetch_append_upload",
+        &[("$packet", T::r#ref("$AnyrefArray")), ("$chunk", T::Anyref)],
+        None,
+        &[
+            ("$state", T::r#ref("$AnyrefArray")),
+            ("$counts", T::r#ref("$I32Array")),
+            ("$view", T::r#ref("$Uint8ArrayRecord")),
+            ("$node", T::r#ref("$AnyrefArray")),
+            ("$page", T::r#ref("$ArrayBufferBytes")),
+            ("$n", T::I32),
+            ("$at", T::I32),
+            ("$used", T::I32),
+            ("$total", T::I32),
+            ("$limit", T::I32),
+            ("$take", T::I32),
+        ],
+        r#"
+        local.get $packet i32.const 5 array.get $AnyrefArray ref.test (ref $AnyrefArray)
+        i32.eqz if call $fs_web_fetch_fail end
+        local.get $packet i32.const 5 array.get $AnyrefArray ref.cast (ref $AnyrefArray) local.tee $state
+        i32.const 2 array.get $AnyrefArray ref.cast (ref $I32Array) local.tee $counts
+        i32.const 0 array.get $I32Array local.set $limit
+        local.get $counts i32.const 1 array.get $I32Array local.set $total
+        local.get $counts i32.const 2 array.get $I32Array local.set $used
+        local.get $chunk call $fs_uint8array_record local.tee $view call $fs_typedarray_live_length local.set $n
+        local.get $view struct.get $Uint8ArrayRecord $buffer call $fs_is_shared_buffer
+        local.get $n local.get $limit local.get $total i32.sub i32.gt_u i32.or if call $fs_web_fetch_fail end
+        block $done loop $next
+          local.get $at local.get $n i32.ge_u br_if $done
+          local.get $used i32.eqz if (result (ref $ArrayBufferBytes))
+            i32.const 1024 local.set $take
+            local.get $total i32.eqz i32.eqz if
+                local.get $state i32.const 1 array.get $AnyrefArray ref.cast (ref $AnyrefArray)
+                i32.const 1 array.get $AnyrefArray ref.cast (ref $ArrayBufferBytes) array.len i32.const 1 i32.shl local.set $take end
+            local.get $n local.get $at i32.sub local.get $take i32.gt_u if local.get $n local.get $at i32.sub local.set $take end
+            local.get $take i32.const 65536 i32.gt_u if i32.const 65536 local.set $take end
+            local.get $take local.get $limit local.get $total i32.sub i32.gt_u if
+                local.get $limit local.get $total i32.sub local.set $take end
+            ref.null any local.get $take array.new_default $ArrayBufferBytes local.tee $page
+            array.new_fixed $AnyrefArray 2 local.set $node
+            local.get $total i32.eqz if local.get $state i32.const 0 local.get $node array.set $AnyrefArray
+            else local.get $state i32.const 1 array.get $AnyrefArray ref.cast (ref $AnyrefArray)
+              i32.const 0 local.get $node array.set $AnyrefArray end
+            local.get $state i32.const 1 local.get $node array.set $AnyrefArray local.get $page
+          else
+            local.get $state i32.const 1 array.get $AnyrefArray ref.cast (ref $AnyrefArray)
+              i32.const 1 array.get $AnyrefArray ref.cast (ref $ArrayBufferBytes)
+          end local.set $page
+          local.get $page array.len local.get $used i32.sub local.set $take
+          local.get $n local.get $at i32.sub local.get $take i32.lt_u if local.get $n local.get $at i32.sub local.set $take end
+          local.get $page local.get $used local.get $view struct.get $Uint8ArrayRecord $buffer
+          call $fs_arraybuffer_record struct.get $ArrayBufferRecord $storage
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $at i32.add local.get $take call $fs_web_blob_copy
+          local.get $at local.get $take i32.add local.set $at
+          local.get $total local.get $take i32.add local.set $total
+          local.get $used local.get $take i32.add local.tee $used local.get $page array.len i32.eq if i32.const 0 local.set $used end
+          br $next end end
+        local.get $counts i32.const 1 local.get $total array.set $I32Array
+        local.get $counts i32.const 2 local.get $used array.set $I32Array"#,
+    );
+    raw(
+        m,
         "fs_web_fetch_private_op",
         &[("$op", T::I32), ("$v", T::Anyref), ("$a", T::Anyref)],
         Some(T::Anyref),
         &[],
         r#"
         local.get $op i32.const 76 i32.lt_u if local.get $op local.get $v local.get $a call $fs_web_fetch_op return end
+        local.get $op i32.const 93 i32.eq if local.get $v local.get $a call $ToInt32
+            call $fs_web_fetch_blob_limit return end
+        local.get $op i32.const 90 i32.eq if
+            local.get $v ref.cast (ref $AnyrefArray) i32.const 5 ref.null any ref.null any
+            local.get $a call $ToInt32 i32.const 0 i32.const 0 array.new_fixed $I32Array 3
+            array.new_fixed $AnyrefArray 3 array.set $AnyrefArray
+            call $fs_realm_host_id ref.null any ref.null any local.get $v i32.const 0 call $fs_web_fetch_host_start call $new_number return end
+        local.get $op i32.const 91 i32.eq if local.get $v ref.cast (ref $AnyrefArray) local.get $a call $fs_web_fetch_append_upload ref.null any return end
+        local.get $op i32.const 92 i32.eq if local.get $v ref.cast (ref $AnyrefArray) i32.const 5 array.get $AnyrefArray
+            local.get $v ref.cast (ref $AnyrefArray) i32.const 5 ref.null any array.set $AnyrefArray return end
+        local.get $op i32.const 88 i32.eq if local.get $v call $fs_web_fetch_input_url return end
         local.get $op i32.const 76 i32.eq if
             call $fs_realm_host_id local.get $v ref.cast (ref $Array) i32.const 0 call $get_array_element call $fs_web_fetch_utf8
-            local.get $v ref.cast (ref $Array) i32.const 1 call $get_array_element local.get $a call $fs_web_fetch_host_start call $new_number return end
+            local.get $v ref.cast (ref $Array) i32.const 1 call $get_array_element local.get $a local.get $v ref.cast (ref $Array) i32.const 1 call $get_array_element ref.test (ref $AnyrefArray) call $fs_web_fetch_host_start call $new_number return end
         local.get $op i32.const 77 i32.eq if local.get $v call $ToNumber struct.get $Number $value
             local.get $a call $ToInt32 i32.const 0 call $fs_web_fetch_host_event drop ref.null any return end
         local.get $op i32.const 78 i32.eq if call $fs_realm_host_id local.get $v call $fs_web_fetch_utf8
@@ -210,6 +318,7 @@ pub(crate) fn configure(m: &mut WatModule) {
         r#"
         local.get $callback ref.cast (ref $AnyrefArray) call $fs_web_fetch_refund
         local.get $mode i32.const 5 i32.eq if
+            local.get $callback ref.cast (ref $AnyrefArray) i32.const 5 ref.null any array.set $AnyrefArray
             local.get $callback ref.cast (ref $AnyrefArray) i32.const 1 array.get $AnyrefArray
             ref.cast (ref $FsWebAbortAlgorithm) call $fs_web_abort_unsubscribe
             local.get $callback ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray call $fs_web_fetch_unwatch

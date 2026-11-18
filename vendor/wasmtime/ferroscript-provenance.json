@@ -315,7 +315,8 @@
     "Shared Wasm memory: optional allocation-owned unified wait queue, cancellable native waits honoring CanBlock/fuel/epoch, store-limited growth and cross-store quota reservations with rollback. See docs/wasm-shared-memory.md.",
     "Resolve WeakRef slots after strong traversal in the copying, mark-compact and generational collectors. Trace targets kept through the current job and release those roots at its checkpoint. See docs/weak-references.md.",
     "Owned private author continuations: isolated lazy compiler/provenance, bounded Store-owned leases and stacks, moving-GC tracing/retirement, raw-pointer launch protocol and cold continuation-ID storage. See docs/wasm-jspi.md.",
-    "Public JSPI: park suspended GC edges in the awaited Promise reaction, restore through affine leases, and propagate typed stack-capacity errors."
+    "Public JSPI: park suspended GC edges in the awaited Promise reaction, restore through affine leases, and propagate typed stack-capacity errors.",
+    "Fetch upload page ranges append directly to a host Vec. Private blob-registry weak guards can be created and inspected through scoped roots without extending JavaScript kept-object lifetimes. See docs/host-fetch.md."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -380,7 +381,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "c3f59c0d9e87cd6809ee41be9edf5e2ee60d9c0abfd83d14c371b37d257c982d",
+  "patch_sha256": "5bb76729bace3dcc12967c2782abf7080b24f58d2f52b8e318341147b70bdf76",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
@@ -395,10 +396,10 @@
     "src/runtime/externals/global.rs": "d6f937edcb25c599407f87a0e8f022383ca2ebc8eace6efe9282d8225fb5c954",
     "src/runtime/externals/table.rs": "5f18a98ac2915a1492425a0e533d192620909aa71f1ac9b288c79ee67f8906cb",
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
-    "src/runtime/ferroscript.rs": "cc3610e4b6da2789cc59c43c04b7ff8156b5457f5c07d083a6cdd310c869aa38",
+    "src/runtime/ferroscript.rs": "008fe2aa28c3eac8846617729ae6c65fc69e0702a3b7310d626ac35a0ef6fb41",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
     "src/runtime/func.rs": "692f3c1c4ec8d920f3ccd353ba309ca5b698ea3b9075c6ec55ff16d3ead214ea",
-    "src/runtime/gc/enabled/arrayref.rs": "a05051594324eb5953bcd2ec89a951c558f634925acd890e06625daefee6b662",
+    "src/runtime/gc/enabled/arrayref.rs": "99544ec22058a86c0cdb8784422a371d3345256092be7e405f419eac5cb1c191",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
     "src/runtime/instance.rs": "fbfc7a2c71b75ca0ffe8103fd042eb16d6bb7ac8eb60450b3796d0e58e01766b",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
@@ -444,7 +445,7 @@
     "src/runtime/types.rs": "cf009dbf238e4f1a91de4c6f525e15f1de642b30244d82e81515f9ea5ed1b2ec",
     "src/runtime/vm/gc/enabled/drc.rs": "da74b554ffa1de9dbec64ef34bdfcc30245e2f0225ac3b1c9c6c45fe9dcc4e9d",
     "src/runtime/vm/gc/enabled/trace_infos.rs": "294aa9047d1ffd3ead515b12d692f65b3a9efdd6e76643080cfaca9ee25aa33d",
-    "src/runtime/vm/gc/weak_refs.rs": "f0775bf9a79d32dc1170802de54383bcaab6f89714150eb7d514ba4a09fd108b",
+    "src/runtime/vm/gc/weak_refs.rs": "8812740006d536493c2ffb0f21345a8e692ab0dfb6f520572e04e97a05dedfa2",
     "src/runtime/owned_continuation.rs": "83c2d2a58b7a1e065e3be1cd316fdc3ec1c6ae4e2474c8ddce210cec0a54b61b",
     "src/runtime/store/data.rs": "3135c64028e01375f08ef8c8c357ba5e4f4118e70efdfb22ab3e2cddbeff4727",
     "src/runtime/vm/stack_switching.rs": "3f5e0edf38f61367f55fd2f64d5b267207d27051bf1269acb951db23c09d67a5",

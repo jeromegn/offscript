@@ -2108,7 +2108,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,256 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2251,6 +2251,21 @@
 +    target: crate::Rooted<crate::AnyRef>,
 +    checkpoint: bool,
 +) -> Result<crate::Rooted<crate::AnyRef>> {
++    weak_ref_create(&mut store, target, checkpoint, true)
++}
++
++/// Create an internal weak slot without adding a JavaScript kept-object root.
++#[cfg(feature = "gc")]
++pub fn weak_ref_new_scoped(
++    store: impl AsContextMut, target: crate::Rooted<crate::AnyRef>,
++) -> Result<crate::Rooted<crate::AnyRef>> {
++    weak_ref_create(store, target, false, false)
++}
++
++#[cfg(feature = "gc")]
++fn weak_ref_create(
++    mut store: impl AsContextMut, target: crate::Rooted<crate::AnyRef>, checkpoint: bool, keep: bool,
++) -> Result<crate::Rooted<crate::AnyRef>> {
 +    use crate::vm::{WeakRefs, WeakTarget};
 +    use alloc::{boxed::Box, sync::Arc};
 +    let mut store = store.as_context_mut();
@@ -2274,7 +2289,7 @@
 +        .weak_refs
 +        .get_or_insert_with(|| Box::new(WeakRefs::default()));
 +    refs.checkpoint |= checkpoint;
-+    refs.register(slot, raw);
++    refs.register(slot, raw, keep);
 +    Ok(guard)
 +}
 +
@@ -2283,6 +2298,23 @@
 +pub fn weak_ref_get(
 +    mut store: impl AsContextMut,
 +    guard: crate::Rooted<crate::AnyRef>,
++) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
++    weak_ref_read(&mut store, guard, true)
++}
++
++/// Read an engine-private weak slot into a scoped root without keeping its
++/// target alive for the whole JavaScript job.
++#[cfg(feature = "gc")]
++pub fn weak_ref_get_scoped(
++    store: impl AsContextMut,
++    guard: crate::Rooted<crate::AnyRef>,
++) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
++    weak_ref_read(store, guard, false)
++}
++
++#[cfg(feature = "gc")]
++fn weak_ref_read(
++    mut store: impl AsContextMut, guard: crate::Rooted<crate::AnyRef>, keep: bool,
 +) -> Result<Option<crate::Rooted<crate::AnyRef>>> {
 +    use crate::vm::{VMGcRef, WeakTarget};
 +    use alloc::sync::Arc;
@@ -2301,7 +2333,7 @@
 +    let Some(target) = VMGcRef::from_raw_u32(raw) else {
 +        return Ok(None);
 +    };
-+    gc.weak_refs.as_mut().unwrap().keep(target);
++    if keep { gc.weak_refs.as_mut().unwrap().keep(target); }
 +    // Root the target before any guest allocation can collect.
 +    Ok(crate::AnyRef::from_raw(&mut store, raw))
 +}
@@ -2678,7 +2710,7 @@
  
          // If the copy failed then the array is not fully initialized, so we
          // must eagerly deallocate it before the next GC.
-@@ -748,6 +836,45 @@
+@@ -748,6 +836,59 @@
          Ok(())
      }
  
@@ -2703,6 +2735,19 @@
 +        mut store: impl AsContextMut,
 +        range: core::ops::Range<u32>,
 +    ) -> Result<Vec<u8>> {
++        let mut dst = Vec::new();
++        self.append_i8_range(&mut store, range, &mut dst)?;
++        Ok(dst)
++    }
++
++    /// Append a checked range of packed bytes directly to an owned host buffer.
++    /// Bounds, element type and rooting checks match [`Self::to_i8_vec_range`].
++    pub fn append_i8_range(
++        &self,
++        mut store: impl AsContextMut,
++        range: core::ops::Range<u32>,
++        dst: &mut Vec<u8>,
++    ) -> Result<()> {
 +        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
 +        assert!(
 +            self.comes_from_same_store(&store),
@@ -2718,13 +2763,14 @@
 +        let data = store
 +            .require_gc_store_mut()?
 +            .gc_object_data(arrayref.as_gc_ref())?;
-+        Ok(data.slice(start, range.end - range.start)?.to_vec())
++        dst.extend_from_slice(data.slice(start, range.end - range.start)?);
++        Ok(())
 +    }
 +
      #[inline]
      pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
          self.inner.comes_from_same_store(store)
-@@ -1024,6 +1151,51 @@
+@@ -1024,6 +1165,51 @@
          arrayref.write_elem(&mut store, &layout, field_ty.element_type(), index, value)
      }
  
@@ -17702,10 +17748,10 @@
 +}
 +
 +impl WeakRefs {
-+    pub(crate) fn register(&mut self, slot: Arc<WeakTarget>, target: VMGcRef) {
++    pub(crate) fn register(&mut self, slot: Arc<WeakTarget>, target: VMGcRef, keep: bool) {
 +        slot.0.store(target.as_raw_u32(), Relaxed);
 +        self.targets.push(slot);
-+        self.keep(target);
++        if keep { self.keep(target); }
 +    }
 +
 +    pub(crate) fn keep(&mut self, target: VMGcRef) {

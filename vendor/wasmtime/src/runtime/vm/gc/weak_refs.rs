@@ -31,10 +31,10 @@ pub(crate) struct WeakRefs {
 }
 
 impl WeakRefs {
-    pub(crate) fn register(&mut self, slot: Arc<WeakTarget>, target: VMGcRef) {
+    pub(crate) fn register(&mut self, slot: Arc<WeakTarget>, target: VMGcRef, keep: bool) {
         slot.0.store(target.as_raw_u32(), Relaxed);
         self.targets.push(slot);
-        self.keep(target);
+        if keep { self.keep(target); }
     }
 
     pub(crate) fn keep(&mut self, target: VMGcRef) {

@@ -1,26 +1,25 @@
 // Compiled only into runtimes using the private Rust transport.
 const hostTransport={
  start(s,cell){
-  let upload;
-  if(s.body!==null){
-   if(s.body.length===undefined||s.body.stream!==undefined||s.body.length>op(79,undefined,undefined))
-    op(47,'Upload body exceeds the buffer limit or requires streaming',undefined);
-   upload=op(81,s.body.source,undefined);
-  }
-  const headers=op(4,s.headers,undefined);
-  setPrototype(headers,null);
-  const meta={url:op(63,s.urlRecord,undefined),method:s.method,headers:headers,
-   redirect:s.redirect,cache:s.cache,credentials:s.credentials,mode:s.mode,referrer:s.referrer,
-   referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex};
-  setPrototype(meta,null);
-  cell.request={method:s.method,urlRecord:s.urlRecord};
   const packet=op(85,[cell.token,cell.keepaliveBytes],hostReceiver(cell));
   cell.hostState=packet;
-  const id=op(76,[call1(stringify,undefined,meta),upload],packet);
-  if(id===0){networkError(cell);return}
-  cell.hostId=id;
+  let upload;
+  if(s.body!==null){
+   if(s.body.stream!==undefined){
+    const limit=op(79,undefined,undefined);
+    if(s.body.length!==undefined&&s.body.length>limit)op(47,'Upload body exceeds the buffer limit',undefined);
+    cell.bufferId=op(90,packet,limit);
+    bufferUpload(s,cell,packet);
+    return;
+   }
+   upload=op(81,s.body.source,undefined);
+  }
+  dispatchUpload(s,cell,packet,upload);
  },
  stop(cell,event){
+  if(cell.bufferId!==undefined){
+   op(92,cell.hostState,undefined);op(77,cell.bufferId,4);cell.bufferId=undefined;
+  }
   if(cell.hostState!==undefined){op(87,cell.hostState,undefined);cell.hostState=undefined}
   if(cell.reading!==undefined){fulfill(cell.reading,undefined);cell.reading=undefined}
   if(cell.hostId!==undefined){const id=cell.hostId;cell.hostId=undefined;op(77,id,event)}
@@ -34,6 +33,32 @@ const hostTransport={
   return cell.reading;
  }
 };
+function bufferUpload(s,cell,packet){
+ const reading=op(33,s.body.stream,function(chunk){op(91,packet,chunk)});
+ react(reading,function(){
+  const pages=op(92,packet,undefined);
+  if(pages===undefined)return;
+  op(77,cell.bufferId,4);cell.bufferId=undefined;cell.upload=null;
+  try{dispatchUpload(s,cell,packet,pages)}catch(e){networkError(cell)}
+ },function(e){
+  if(op(92,packet,undefined)!==undefined){
+   const reason=new TypeErrorCtor('Upload exceeds its limit or the stream failed');
+   const source=cell.upload;cell.upload=null;networkError(cell);ignore(op(74,source,reason));
+  }
+ });
+}
+function dispatchUpload(s,cell,packet,upload){
+ const headers=op(4,s.headers,undefined);
+ setPrototype(headers,null);
+ const meta={url:op(63,s.urlRecord,undefined),method:s.method,headers:headers,
+  redirect:s.redirect,cache:s.cache,credentials:s.credentials,mode:s.mode,referrer:s.referrer,
+  referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex};
+ setPrototype(meta,null);
+ cell.request={method:s.method,urlRecord:s.urlRecord};
+ const id=op(76,[call1(stringify,undefined,meta),upload],packet);
+ if(id===0){networkError(cell);return}
+ cell.hostId=id;
+}
 function hostReceiver(cell){
  return function(mode,metadata,bytes){
   if(cell.finished)return;

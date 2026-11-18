@@ -1,4 +1,5 @@
 //! The host owns network I/O. Guest object identity, streams and promises stay in Wasm.
+mod blob;
 mod guest;
 use crate::embedding::{Host, RealmId};
 pub(crate) use guest::configure;
@@ -92,6 +93,7 @@ struct Entry {
     bridge: Arc<Bridge>,
     packet: OwnedRooted<AnyRef>,
     realm: RealmId,
+    buffering: bool,
     head_method: bool,
     streaming: bool,
     credit: usize,
@@ -101,13 +103,12 @@ pub(crate) struct Pending {
     // One cached ABI, no GC roots. The tree frees empty nodes as requests leave.
     bridge: Option<Arc<Bridge>>,
     entries: BTreeMap<FetchId, Entry>,
+    registries: Vec<blob::Registry>,
+    blob_lookup: Option<Box<blob::CachedLookup>>,
 }
 fn bridge<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Bridge>> {
     let runtime = c.ferroscript_instance();
-    let state = c
-        .data_mut()
-        .ferroscript_mut()
-        .init_fetches();
+    let state = c.data_mut().ferroscript_mut().init_fetches();
     if let Some(b) = &state.bridge {
         if b.runtime == runtime {
             return Ok(b.clone());
@@ -142,7 +143,37 @@ fn copy_bytes<T: Host>(c: &mut Caller<'_, T>, value: Rooted<AnyRef>) -> wasmtime
     c.data_mut().runtime_charge(n as usize)?;
     a.to_i8_vec_range(c, 0..n)
 }
+// Guest pages form a forward list. Their combined capacity is at most the
+// realm's limit. A single exact reservation moves the initialized ranges out.
+fn buffered_upload<T: Host>(
+    c: &mut Caller<'_, T>,
+    value: Rooted<AnyRef>,
+) -> wasmtime::Result<Vec<u8>> {
+    let state = value.unwrap_array(&*c)?;
+    let counts = state
+        .get(&mut *c, 2)?
+        .unwrap_anyref()
+        .unwrap()
+        .unwrap_array(&*c)?;
+    let total = counts.get(&mut *c, 1)?.unwrap_i32() as usize;
+    c.data_mut().runtime_charge(total)?;
+    let mut bytes = Vec::with_capacity(total);
+    let mut next = state.get(&mut *c, 0)?.unwrap_anyref().copied();
+    while let Some(node) = next {
+        let node = node.unwrap_array(&*c)?;
+        let page = node
+            .get(&mut *c, 1)?
+            .unwrap_anyref()
+            .unwrap()
+            .unwrap_array(&*c)?;
+        let n = (total - bytes.len()).min(page.len(&*c)? as usize) as u32;
+        page.append_i8_range(&mut *c, 0..n, &mut bytes)?;
+        next = node.get(&mut *c, 0)?.unwrap_anyref().copied();
+    }
+    Ok(bytes)
+}
 pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    blob::link(linker)?;
     linker.func_wrap(
         "ferroscript:fetch",
         "start",
@@ -150,18 +181,27 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
          realm: i64,
          meta: Option<Rooted<AnyRef>>,
          upload: Option<Rooted<AnyRef>>,
-         callback: Option<Rooted<AnyRef>>|
+         callback: Option<Rooted<AnyRef>>,
+         paged: i32|
          -> wasmtime::Result<f64> {
             static NEXT: AtomicU64 = AtomicU64::new(1);
-            let bytes = copy_bytes(
-                &mut c,
-                meta.ok_or_else(|| wasmtime::format_err!("missing Fetch metadata"))?,
-            )?;
-            // Rust strings cannot represent isolated UTF-16 surrogates in DOMString metadata.
-            let Ok(mut request) = serde_json::from_slice::<FetchRequest>(&bytes) else {
-                return Ok(0.);
-            };
-            request.body = upload.map(|u| copy_bytes(&mut c, u)).transpose()?;
+            let mut request = None;
+            if let Some(meta) = meta {
+                let bytes = copy_bytes(&mut c, meta)?;
+                let Ok(mut parsed) = serde_json::from_slice::<FetchRequest>(&bytes) else {
+                    return Ok(0.);
+                };
+                parsed.body = upload
+                    .map(|u| {
+                        if paged != 0 {
+                            buffered_upload(&mut c, u)
+                        } else {
+                            copy_bytes(&mut c, u)
+                        }
+                    })
+                    .transpose()?;
+                request = Some(parsed);
+            }
             let bridge = bridge(&mut c)?;
             let entry = Entry {
                 bridge,
@@ -169,7 +209,8 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                     .ok_or_else(|| wasmtime::format_err!("missing Fetch completion"))?
                     .to_owned_rooted(&mut c)?,
                 realm: realm as u64,
-                head_method: request.method == "HEAD",
+                buffering: request.is_none(),
+                head_method: request.as_ref().is_some_and(|r| r.method == "HEAD"),
                 streaming: false,
                 credit: 0,
             };
@@ -178,7 +219,7 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                     (n < (1 << 53)).then_some(n + 1)
                 })
                 .map_err(|_| wasmtime::format_err!("fetch ticket space exhausted"))?;
-            if !c.data_mut().start_fetch(realm as u64, FetchId(id), request) {
+            if request.is_some_and(|r| !c.data_mut().start_fetch(realm as u64, FetchId(id), r)) {
                 return Ok(0.);
             }
             c.data_mut()
@@ -202,6 +243,12 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                 return 0;
             };
             let realm = e.realm;
+            if e.buffering {
+                if op == 4 {
+                    p.entries.remove(&id);
+                }
+                return 0;
+            }
             let event = match op {
                 0 if e.streaming && e.credit == 0 && (1..=MAX_CHUNK as i32).contains(&wanted) => {
                     e.credit = wanted as usize;
@@ -217,6 +264,20 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
             }
             c.data_mut().fetch_event(realm, id, event);
             1
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:fetch",
+        "base",
+        |mut c: Caller<'_, T>, realm: i64| -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+            let Some(url) = c.data().fetch_base_url(realm as u64) else {
+                return Ok(None);
+            };
+            let abi = bridge(&mut c)?;
+            c.data_mut().runtime_charge(url.len())?;
+            Ok(Some(
+                ArrayRef::new_from_i8_slice(&mut c, &abi.bytes, url.as_bytes())?.to_anyref(),
+            ))
         },
     )?;
     linker.func_wrap(
@@ -304,6 +365,9 @@ pub fn deliver_fetch<T: Host>(
     let Some(e) = p.entries.get(&id) else {
         return Ok(false);
     };
+    if e.buffering {
+        return Ok(false);
+    }
     let (mode, meta, bytes) = match reply {
         FetchReply::Complete(ref h, _) | FetchReply::Head(ref h) => {
             wasmtime::ensure!(!e.streaming, "duplicate Fetch head");
@@ -379,6 +443,10 @@ pub fn retire_fetches<T: Host>(
     let Some(p) = s.data_mut().ferroscript_mut().pending_fetches() else {
         return Ok(0);
     };
+    p.registries.retain(|registry| registry.owner != realm);
+    if p.registries.is_empty() {
+        p.registries = Vec::new();
+    }
     let ids: Vec<_> = p
         .entries
         .iter()
@@ -395,6 +463,7 @@ pub fn retire_fetches<T: Host>(
             .pending_fetches()
             .unwrap()
             .entries[&id];
+        let notify_host = !entry.buffering;
         let deliver = entry.bridge.deliver.clone();
         let packet = entry.packet.clone().to_rooted(&mut context);
         deliver.call(&mut context, (packet, 5, None, None))?;
@@ -405,9 +474,11 @@ pub fn retire_fetches<T: Host>(
             .unwrap()
             .entries
             .remove(&id);
-        context
-            .data_mut()
-            .fetch_event(realm, id, FetchEvent::Retired);
+        if notify_host {
+            context
+                .data_mut()
+                .fetch_event(realm, id, FetchEvent::Retired);
+        }
     }
     Ok(ids.len())
 }
@@ -417,6 +488,10 @@ pub fn retire_fetches<T: Host>(
 pub(crate) struct Probe {
     pub starts: Vec<(RealmId, FetchId, FetchRequest)>,
     pub events: Vec<(RealmId, FetchId, FetchEvent)>,
+    pub share_blobs: bool,
+    pub blob_checks: std::cell::RefCell<Vec<(RealmId, String, RealmId)>>,
+    pub bases: BTreeMap<RealmId, String>,
+    pub base_calls: std::cell::Cell<usize>,
     pub limit: usize,
     pub deny_local: Option<RealmId>,
 }

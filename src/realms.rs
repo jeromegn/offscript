@@ -3406,6 +3406,101 @@ mod tests {
     }
 
     #[test]
+    fn host_fetch_buffers_stream_uploads() {
+        let mut f = host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        f.script(r#"
+            globalThis.post = function(body, signal) {
+                return fetch('https://upload.test', {method:'POST',duplex:'half',body,signal});
+            };
+            globalThis.reason = undefined;
+            globalThis.ac = new AbortController();
+            globalThis.source = new ReadableStream({
+                start(c){globalThis.u = c}, cancel(r){globalThis.cancelled = r}
+            });
+            post(source,ac.signal).catch(e=>globalThis.reason=e);
+            u.enqueue(new Uint8Array([1,2]));__fsDrain();
+        "#);
+        assert!(f.store.data().fetch_probe.as_ref().unwrap().starts.is_empty());
+        f.script("u.enqueue(new Uint8Array([3,4]));u.close();__fsDrain()");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().starts[0].2.body.as_deref(),Some(&[1,2,3,4][..]));
+        f.script(r#"
+            const req=new Request('https://upload.test',{method:'POST',body:'abc'});
+            req.body;fetch(req);__fsDrain();
+            globalThis.makeSource=()=>new ReadableStream({
+                start(c){globalThis.u=c},cancel(r){globalThis.cancelled=r}
+            });
+            post(makeSource()).catch(e=>globalThis.reason=e);
+            u.enqueue(new Uint8Array([1,2,3]));u.enqueue(new Uint8Array([4,5]));
+            __fsDrain();check(reason instanceof TypeError && cancelled instanceof TypeError,'over limit');
+            reason=undefined;cancelled=undefined;
+            post(makeSource(),ac.signal).catch(e=>globalThis.reason=e);
+            u.enqueue(new Uint8Array([1]));__fsDrain();ac.abort('stopped');__fsDrain();
+            check(reason==='stopped' && cancelled==='stopped','abort during read');
+        "#);
+        f.script(r#"
+            const big=new Uint8Array(1024);
+            const built=new Request('https://snapshot.test',{method:'POST',body:big});
+            big[0]=42;built.bytes().then(v=>check(v[0]===0,'standalone snapshot'));__fsDrain();
+            function refuse(body){let error;post(body).catch(e=>error=e);__fsDrain();check(error instanceof TypeError,'direct body limit')}
+            refuse(big);refuse(new URLSearchParams([['x','ééé']]));
+            let local;fetch('data:,local',{method:'POST',body:big}).then(r=>r.text()).then(v=>local=v);
+            __fsDrain();check(local==='local','local URL has no network upload quota');
+            const form=new FormData();form.append('x','field');refuse(form);
+        "#);
+        let probe=f.store.data_mut().fetch_probe.as_mut().unwrap();
+        assert_eq!(probe.starts.len(),2);
+        assert_eq!(probe.starts[1].2.body.as_deref(),Some(&b"abc"[..]));
+        probe.limit=100_000;
+        f.script("post(makeSource());u.enqueue(new Uint8Array([42]));u.enqueue(new Uint8Array(99998));u.enqueue(new Uint8Array([43]));u.close();__fsDrain()");
+        let bytes=f.store.data().fetch_probe.as_ref().unwrap().starts[2].2.body.as_ref().unwrap();
+        assert_eq!((bytes.len(),bytes[0],bytes[99999]),(100000,42,43));
+        f.script("post(makeSource()).then(()=>reason='retired',()=>reason='retired');u.enqueue(new Uint8Array([9]));__fsDrain()");
+        assert_eq!(crate::embedding::retire_fetches(&mut f.store,111).unwrap(),3);
+        f.script("u.close();__fsDrain();check(reason==='stopped','retirement')");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().starts.len(),3);
+        let child=f.prepared_child(222);
+        f.expose("frame",child);
+        f.script("frame.fetch('https://frame.test',{method:'POST',duplex:'half',body:makeSource()});u.enqueue(new Uint8Array([7]));u.close();__fsDrain()");
+        let last=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap();
+        assert_eq!((last.0,last.2.body.as_deref()),(222,Some(&[7][..])));
+
+    }
+
+    #[test]
+    fn host_fetch_document_base() {
+        let mut f = host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        let child = f.prepared_child(222);
+        f.expose("frame", child);
+        let bases = &mut f.store.data_mut().fetch_probe.as_mut().unwrap().bases;
+        bases.insert(111, "https://parent.test/root/".into());
+        bases.insert(222, "https://child.test/docs/page".into());
+        let old = f.enter(child);
+        f.script("globalThis.relative=function(){return fetch('child.json')}");
+        f.call("func/fs_realm_restore", &[old]);
+        f.script(r#"
+            check(new Request('data.json').url==='https://parent.test/root/data.json','parent base');
+            check(new frame.Request('data.json').url==='https://child.test/docs/data.json','borrowed Request');
+            check(frame.Response.redirect('/next').headers.get('location')==='https://child.test/next','redirect base');
+            check(new Request('https://x.test',{referrer:'../from'}).referrer==='https://parent.test/from','referrer');
+            frame.relative(); fetch('/api');
+        "#);
+        let probe=f.store.data_mut().fetch_probe.as_mut().unwrap();
+        assert_eq!(probe.base_calls.get(),6);
+        assert_eq!(probe.starts[0].2.url,"https://child.test/docs/child.json");
+        assert_eq!(probe.starts[1].2.url,"https://parent.test/api");
+        probe.bases.insert(111,"https://new.test/path/".into());
+        f.script(r#"check(new Request('data.json').url==='https://new.test/path/data.json','changed base');
+            new Request('https://absolute.test');try{new Request('https://[invalid')}catch(e){}
+            Response.redirect('https://absolute.test/');"#);
+        let probe=f.store.data_mut().fetch_probe.as_mut().unwrap();
+        assert_eq!(probe.base_calls.get(),7);
+        probe.bases.insert(111,"bad base".into());
+        f.script("let bad=false;try{new Request('x')}catch(e){bad=e instanceof TypeError}check(bad,'invalid base')");
+    }
+
+    #[test]
     fn host_fetch_realm_dispatch_and_responses() {
         use crate::embedding::{deliver_fetch, FetchKind::*, FetchReply::*};
         let mut f=host_fetch_fixture();
@@ -3512,20 +3607,53 @@ mod tests {
         f.script("check(events.indexOf('ran')===-1,'retired callbacks');check(events.pop()==='TypeError','live parent')");
     }
     #[test]
+    fn host_fetch_cross_document_blobs() {
+        let mut f = host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        let child = f.prepared_child(222);
+        f.expose("frame", child);
+        f.script(r#"
+            globalThis.parentURL=URL.createObjectURL(new Blob(['parent']));
+            globalThis.childURL=frame.URL.createObjectURL(new frame.Blob(['child']));
+            globalThis.otherURL=frame.URL.createObjectURL(new frame.Blob(['other']));
+            globalThis.out=[];
+            function read(p){p.then(r=>r.text()).then(s=>out.push(s),e=>out.push(e.name))}
+            read(fetch(childURL));__fsDrain();check(out.pop()==='TypeError','default denial');
+        "#);
+        f.store.data_mut().fetch_probe.as_mut().unwrap().share_blobs=true;
+        f.script(r#"
+            read(fetch(childURL+'#part',{headers:{range:'bytes=1-3'}}));__fsDrain();
+            check(out.pop()==='hil','parent reads child range');
+            read(frame.fetch(parentURL));__fsDrain();check(out.pop()==='parent','child reads parent');
+            frame.URL.revokeObjectURL(childURL);
+            read(fetch(childURL));__fsDrain();check(out.pop()==='TypeError','revocation');
+            read(fetch(otherURL));__fsDrain();check(out.pop()==='other','sibling registration');
+        "#);
+        let p=f.store.data().fetch_probe.as_ref().unwrap();
+        let checks=p.blob_checks.borrow();
+        assert_eq!(checks.iter().map(|(a,_,b)|(*a,*b)).collect::<Vec<_>>(),[(111,222),(111,222),(222,111),(111,222)]);
+        assert!(checks[1].1.ends_with("#part"));
+        drop(checks);
+        crate::embedding::retire_fetches(&mut f.store,222).unwrap();
+        f.script("read(fetch(otherURL));__fsDrain();check(out.pop()==='TypeError','retired owner')");
+    }
+
+    #[test]
     fn retired_host_fetch_releases_child_realm() {
         use crate::embedding::{deliver_fetch,FetchKind,FetchReply,retire_fetches};
         use wasmtime::{RootScope,Val};
         let mut f=host_fetch_fixture();
         let runtime=f.runtime;
-        f.script("function startInChild(child){child.fetch('https://pending.test');child.fetch('https://unread.test').then(r=>{globalThis.hadHead=true})}");
-        let parent=f.global();let start=f.get(parent,"startInChild");
+        f.script("function startInChild(child){globalThis.frameBlob=child.URL.createObjectURL(new child.Blob(['frame']));child.fetch('https://pending.test');child.fetch('https://unread.test').then(r=>{globalThis.hadHead=true})}");
+        f.script("function registerOnly(child){globalThis.orphanURL=child.URL.createObjectURL(new child.Blob(['orphan']))}");
+        let parent=f.global();let start=f.get(parent,"startInChild");let register=f.get(parent,"registerOnly");
         let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
         let ty=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
-        {
+        for (key, callback) in [(222,start),(333,register)] {
             let mut s=RootScope::new(&mut f.store);
-            let child=crate::embedding::create_realm(&mut s,runtime,222).unwrap();
+            let child=crate::embedding::create_realm(&mut s,runtime,key).unwrap();
             let args=runtime.get_typed_func::<_,Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut s,"func/create_arguments_1").unwrap().call(&mut s,child).unwrap();
-            runtime.get_func(&mut s,"func/call_function").unwrap().call(&mut s,&[start,Val::null_any_ref(),Val::AnyRef(args),Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();
+            runtime.get_func(&mut s,"func/call_function").unwrap().call(&mut s,&[callback,Val::null_any_ref(),Val::AnyRef(args),Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();
         }
         let starts=&f.store.data().fetch_probe.as_ref().unwrap().starts;
         assert_eq!(starts.len(),2);let second=starts[1].1;

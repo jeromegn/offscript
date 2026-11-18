@@ -49343,6 +49343,9 @@ pub fn generate_module() -> WatModule {
             return fs_web_url_fast(fs_string_wrap(out,length,1));
         }
         fn fs_web_url_parse(raw_input: anyref, base: anyref) -> anyref {
+            return fs_web_url_parse_input(raw_input,base,0);
+        }
+        fn fs_web_url_parse_input(raw_input: anyref, base: anyref, report_relative: i32) -> anyref {
             let input: String=raw_input as String;
             let quick: anyref=fs_web_url_fast(input); if !ref_test!(quick,null) { return quick; }
             quick=fs_web_url_relative_fast(input,base); if !ref_test!(quick,null) { return quick; }
@@ -49360,7 +49363,7 @@ pub fn generate_module() -> WatModule {
             let b: AnyrefArray=p; if !ref_test!(base,null) { b=fs_web_url_expand(base as AnyrefArray); }
             let relative: i32=scheme_end<0 || (special && !ref_test!(base,null) && fs_web_url_eq(p[0],b[0]) && (file||!(fs_web_url_sep(fs_web_url_char(s,at),1)&&fs_web_url_sep(fs_web_url_char(s,at+1),1))));
             if relative {
-                if ref_test!(base,null) { return null; }
+                if ref_test!(base,null) { if report_relative { let missing: i31ref=1 as i31ref; return missing; } return null; }
                 if ToInt32(b[9]) { if fs_web_url_char(s,0)!=35 { return null; } p=b; p[7]=fs_web_url_encode(fs_string_substring(s,1,s.length),1); return fs_web_url_pack(p); }
                 p[0]=b[0]; special=fs_web_url_special(p[0]); file=special==6;
                 if scheme_end<0 { at=0; }
@@ -52750,6 +52753,9 @@ pub fn generate_module() -> WatModule {
             fs_storage_copy_bytes(target,to,source,from,count);
         }
         fn fs_web_blob_snapshot(value: anyref) -> AnyrefArray {
+            return fs_web_blob_snapshot_limit(value,2147483647);
+        }
+        fn fs_web_blob_snapshot_limit(value: anyref, limit: i32) -> AnyrefArray {
             let data: anyref=(value as Object).value; let buffer: anyref=value; let offset: i32=0; let size: i32=0;
             if ref_test!(data,Uint8ArrayRecord) {
                 let view: Uint8ArrayRecord=data as Uint8ArrayRecord; buffer=view.buffer; offset=view.byte_offset;
@@ -52759,6 +52765,7 @@ pub fn generate_module() -> WatModule {
                 size=view.byte_length; if (view.length_tracking&1)!=0 { size=capacity-offset; if (view.length_tracking&8)==0 { let width: i32=fs_uint8array_element_size(view); size=(size/width)*width; } }
                 if size>capacity-offset { return fs_web_blob_encode(create_empty_string(),0); }
             } else { let record: ArrayBufferRecord=data as ArrayBufferRecord; if record.detached!=0 { return fs_web_blob_encode(create_empty_string(),0); } size=fs_buffer_byte_length(record); }
+            if size>limit { fs_web_blob_fail(); }
             let record: ArrayBufferRecord=fs_arraybuffer_record(buffer); let storage: anyref=fs_fixed_bytes(size); fs_web_blob_copy(storage,0,record.storage,offset,size);
             let zero: i31ref=0 as i31ref; let length: i31ref=size as i31ref; let part: AnyrefArray=[storage,zero,length]; return part;
         }
@@ -52915,15 +52922,23 @@ pub fn generate_module() -> WatModule {
             let parsed: anyref=fs_web_url_parse(fs_web_blob_usv(value),null); if ref_test!(parsed,null) { return null; }
             let r: AnyrefArray=parsed as AnyrefArray; let text: String=r[0] as String; let end: i32=0; while end<text.length&&fs_string_code(text,end)!=35 { end+=1; } return fs_string_substring(text,0,end);
         }
-        fn fs_web_blob_lookup(value: anyref) -> anyref {
-            let key: anyref=fs_web_blob_url_key(value); if ref_test!(key,null)||ref_test!(fs_web_blob_store,null) { return null; }
-            let owner: Object=fs_web_blob_store as Object; let table: CollectionTable=owner.value as CollectionTable; let slot: i32=fs_collection_find(table,key,fs_collection_hash(key));
+        fn fs_web_blob_directory(owner: anyref, registering: i32) -> i32 { return 1; }
+        fn fs_web_blob_foreign(url: anyref, key: anyref) -> anyref { return null; }
+        fn fs_web_blob_registry_lookup(registry: anyref, key: anyref) -> anyref {
+            let owner: Object=registry as Object; let table: CollectionTable=owner.value as CollectionTable;
+            let slot: i32=fs_collection_find(table,key,fs_collection_hash(key));
             if slot<0 { return null; } let entries: AnyrefArray=table.entries; return entries[slot*2+1];
+        }
+        fn fs_web_blob_lookup(value: anyref) -> anyref {
+            let key: anyref=fs_web_blob_url_key(value); if ref_test!(key,null) { return null; }
+            if !ref_test!(fs_web_blob_store,null) {
+                let local: anyref=fs_web_blob_registry_lookup(fs_web_blob_store,key); if !ref_test!(local,null) { return local; }
+            } return fs_web_blob_foreign(value,key);
         }
         fn fs_web_blob_object_url(kind: i32, raw_arguments: anyref) -> anyref { let arguments: JSArgs=raw_arguments as JSArgs;
             if len!(arguments)==0 { fs_web_blob_fail(); } let value: anyref=first_argument_or_null(arguments);
-            if kind==31 { let revoke_key: anyref=fs_web_blob_url_key(value); if !ref_test!(revoke_key,null)&&!ref_test!(fs_web_blob_store,null) { let owner: Object=fs_web_blob_store as Object; fs_collection_remove(owner,owner.value as CollectionTable,revoke_key); if (owner.value as CollectionTable).size==0 { fs_web_blob_store=null; } } return null; }
-            fs_web_blob_record(value); if ref_test!(fs_web_blob_store,null) { fs_web_blob_store=fs_new_object(global_object_prototype,fs_collection_table(0)); }
+            if kind==31 { let revoke_key: anyref=fs_web_blob_url_key(value); if !ref_test!(revoke_key,null)&&!ref_test!(fs_web_blob_store,null) { let owner: Object=fs_web_blob_store as Object; fs_collection_remove(owner,owner.value as CollectionTable,revoke_key); if (owner.value as CollectionTable).size==0 { fs_web_blob_directory(owner,0); fs_web_blob_store=null; } } return null; }
+            fs_web_blob_record(value); if ref_test!(fs_web_blob_store,null) { let registry: Object=fs_new_object(global_object_prototype,fs_collection_table(0)); if !fs_web_blob_directory(registry,1) { fs_web_blob_fail(); } fs_web_blob_store=registry; }
             let owner: Object=fs_web_blob_store as Object; let key: String=create_empty_string();
             while 1 { let bytes: StringBytes=[0;46]; fs_string_write(bytes,0,create_string_from_array("blob:null/"),0,10); let i: i32=0; let left: i32=0; let random: f64=0.0;
                 while i<36 { if i==8||i==13||i==18||i==23 { bytes[i+10]=45; } else {
@@ -55051,13 +55066,34 @@ pub fn generate_module() -> WatModule {
             let namespace: anyref=get_variable(global_scope as Scope,data!("JAWSM")); set_property(namespace,fs_web_fetch_text(9),Property {value:fs_web_fetch_function(9,9,1),flags:5,key:0});
         }
         fn fs_web_fetch_blob(value: anyref) -> anyref {
+            return fs_web_fetch_blob_limit(value,-1);
+        }
+        // Cheap lower bound on the encoded body. File data is shared and the
+        // string lengths are available without materializing UTF-8 or escaping.
+        fn fs_web_fetch_fields_fit(entries: Array, form: i32, limit: i32) {
+            let size: f64=0.0; let i: i32=0;
+            if form { size=47.0; } else if entries.length>0 { size=(entries.length-1) as f64; }
+            while i<entries.length {
+                size+=(get_array_element(entries,i) as String).length as f64;
+                let value: anyref=get_array_element(entries,i+1); let blob: anyref=null;
+                if form { size+=47.0; blob=fs_web_blob_probe(value); }
+                if ref_test!(blob,null) { size+=(value as String).length as f64; }
+                else { let r: AnyrefArray=blob as AnyrefArray;
+                    size+=ToNumber(r[1]).value+(r[2] as String).length as f64+(r[3] as String).length as f64;
+                }
+                if size>(limit as f64) { fs_web_fetch_fail(); } i+=2;
+            }
+            if size>(limit as f64) { fs_web_fetch_fail(); }
+        }
+        fn fs_web_fetch_blob_limit(value: anyref, limit: i32) -> anyref {
             let found: anyref=fs_web_blob_probe(value); if !ref_test!(found,null) { return value; }
-            if !ref_test!(fs_web_form_probe(value),null) { return fs_web_form_encode(value); }
+            let form: anyref=fs_web_form_probe(value);
+            if !ref_test!(form,null) { if limit>=0 { let state: AnyrefArray=form as AnyrefArray; fs_web_fetch_fields_fit(state[0] as Array,1,limit); } return fs_web_form_encode(value); }
             let mime: String=create_empty_string(); let part: anyref=null;
-            if fs_web_blob_is_buffer(value) { part=fs_web_blob_snapshot(value); }
+            if fs_web_blob_is_buffer(value) { if limit<0 { limit=2147483647; } part=fs_web_blob_snapshot_limit(value,limit); }
             else { let string: String=create_empty_string(); let params: i32=0;
                 if ref_test!(value,Object) { let r: anyref=(value as Object).value; if ref_test!(r,AnyrefArray) { let a: AnyrefArray=r as AnyrefArray;
-                    if len!(a)==3&&!ref_test!(fs_web_url_params_brand,null)&&ref_test!(a[2],WeakCollection) { if (a[2] as WeakCollection)==(fs_web_url_params_brand as WeakCollection) { params=1; string=fs_web_url_params_serialize(a[0]); } }
+                    if len!(a)==3&&!ref_test!(fs_web_url_params_brand,null)&&ref_test!(a[2],WeakCollection) { if (a[2] as WeakCollection)==(fs_web_url_params_brand as WeakCollection) { params=1; if limit>=0 { fs_web_fetch_fields_fit(a[0] as Array,0,limit); } string=fs_web_url_params_serialize(a[0]); if limit>=0&&string.length>limit { fs_web_fetch_fail(); } } }
                 } }
                 if params { mime=create_string_from_array("application/x-www-form-urlencoded;charset=UTF-8"); }
                 else { string=fs_web_blob_usv(value); mime=create_string_from_array("text/plain;charset=UTF-8"); }
@@ -55164,6 +55200,7 @@ pub fn generate_module() -> WatModule {
             let r: AnyrefArray=value as AnyrefArray; let port: String=fs_web_url_component(r,4); if port.length==0 { return 0; } let n: i32=ToInt32(port);
             return n==1||n==7||n==9||n==11||n==13||n==15||n==17||n==19||n==20||n==21||n==22||n==23||n==25||n==37||n==42||n==43||n==53||n==69||n==77||n==79||n==87||n==95||n==101||n==102||n==103||n==104||n==109||n==110||n==111||n==113||n==115||n==117||n==119||n==123||n==135||n==137||n==139||n==143||n==161||n==179||n==389||n==427||n==465||n==512||n==513||n==514||n==515||n==526||n==530||n==531||n==532||n==540||n==548||n==554||n==556||n==563||n==587||n==601||n==636||n==989||n==990||n==993||n==995||n==1719||n==1720||n==1723||n==2049||n==3659||n==4045||n==5060||n==5061||n==6000||n==6566||(n>=6665&&n<=6669)||n==6697||n==10080;
         }
+        fn fs_web_fetch_url_list(parsed: anyref) -> anyref { if ref_test!(parsed,null) { fs_web_fetch_fail(); } let r: AnyrefArray=parsed as AnyrefArray; let list: Array=create_array(5); fs_create_array_data_property(list,4,r); fs_create_array_data_property(list,0,r[0]); fs_create_array_data_property(list,1,fs_web_url_component(r,0)); fs_create_array_data_property(list,2,fs_web_url_component(r,1)); fs_create_array_data_property(list,3,fs_web_url_component(r,2)); return list; }
         fn fs_web_fetch_op(op: i32, value: anyref, argument: anyref) -> anyref {
             if op==0 { let guard: i32=ToInt32(argument); let fill_guard: i32=guard; if guard==1 { fill_guard=0; } let h: Object=fs_web_hdr_new(value,fill_guard,null) as Object; let r: AnyrefArray=fs_web_hdr_record(h); r[2]=ToInt32(argument) as i31ref; return h; }
             if op==1 { let r: AnyrefArray=fs_web_hdr_record(value); r[2]=ToInt32(argument) as i31ref; return null; }
@@ -55207,7 +55244,7 @@ pub fn generate_module() -> WatModule {
                 if fs_string_equals(uppercase,create_string_from_array("CONNECT"))||fs_string_equals(uppercase,create_string_from_array("TRACE"))||fs_string_equals(uppercase,create_string_from_array("TRACK")) { fs_web_fetch_fail(); }
                 if fs_string_equals(uppercase,create_string_from_array("GET"))||fs_string_equals(uppercase,create_string_from_array("HEAD"))||fs_string_equals(uppercase,create_string_from_array("OPTIONS"))||fs_string_equals(uppercase,create_string_from_array("POST"))||fs_string_equals(uppercase,create_string_from_array("PUT"))||fs_string_equals(uppercase,create_string_from_array("DELETE")) { return uppercase; } return s;
             }
-            if op==20 { let parsed: anyref=fs_web_url_parse(value,null); if ref_test!(parsed,null) { fs_web_fetch_fail(); } let r: AnyrefArray=parsed as AnyrefArray; let list: Array=create_array(5); fs_create_array_data_property(list,4,r); fs_create_array_data_property(list,0,r[0]); fs_create_array_data_property(list,1,fs_web_url_component(r,0)); fs_create_array_data_property(list,2,fs_web_url_component(r,1)); fs_create_array_data_property(list,3,fs_web_url_component(r,2)); return list; }
+            if op==20 { return fs_web_fetch_url_list(fs_web_url_parse(value,null)); }
             if op==31 { return new_number((ToInt32(value)&65535) as f64); }
             if op==22 { let status: i32=ToInt32(value)&65535; if status<200||status>599 { throw!(JSException,create_error(data!("RangeError"),create_empty_string())); } return new_number(status as f64); }
             if op==24 { return fs_web_blob_lookup(value); }
