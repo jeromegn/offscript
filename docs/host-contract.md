@@ -852,6 +852,7 @@ artifact can declare, through the same host functions the CLI links
 | `ferroscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect`, `publish` | The weak-record quota on `embedding::State` bounds sentinels. `publish` registers a key’s backing for conditional tracing in the Store. |
 | `ferroscript:js` `script_source` | when the target does not embed its own sources (`Translation::embed_script_sources`): returns -1, so `toString` shows native code and never another program's text |
 | `ferroscript:temporal` (8) and `ferroscript:intl` (4) | when the program uses Temporal or Intl |
+| `ferroscript:fetch` `integrity` | when the compiled runtime includes local Fetch integrity verification, with either transport |
 
 It is generic over the embedder's store data through `embedding::Host`: the
 `State` above and `runtime_charge(bytes)`, which the imports that compute
@@ -1564,10 +1565,13 @@ header rules, with Set-Cookie entries kept separate. The list is a snapshot;
 changing it cannot change a Request. The URL is absolute. Header syntax
 validation, immutable guards, method validation, bad-port checks and duplex
 checks run before dispatch. Browser-only name filtering and the 64 KiB aggregate
-keepalive-body quota require `web_fetch_browser_rules=true`. The runtime supplies
-Accept, Accept-Language, User-Agent and known Content-Length defaults only when
-the caller has not supplied them. It never
-adds Origin: server runtimes have no browser origin, as required by WinterTC's
+keepalive-body quota require `web_fetch_browser_rules=true`. In every runtime
+variant the JavaScript hook receives engine defaults for missing Accept,
+Accept-Language, User-Agent and applicable Content-Length. With `host_fetch`
+selected, the Rust host receives only normalized script headers plus any
+body-derived Content-Type. It supplies the HTTP defaults and framing for
+document and worker requests alike. See [the header table](host-fetch.md#request-headers-on-the-wire).
+The engine never adds Origin: server runtimes have no browser origin, as required by WinterTC's
 explicit deviation note. Browser origin/CORS/cookie behavior is why this group
 is off in the Browser variant.
 
@@ -1611,13 +1615,14 @@ and integrity verification for HTTP(S). `redirect: "follow"` means return the
 final response and its final URL/redirected flag. The runtime does not retry or
 redispatch a returned redirect. Streaming request replay is consequently the
 handler's responsibility. No browser-origin policy is invented by the runtime.
-Local-URL integrity verification is currently unsupported and rejects nonempty
-integrity metadata with TypeError. These boundaries are intentional and explicit;
-this is not a claim of complete Fetch Standard implementation.
+The engine verifies integrity on the response bytes of local data and blob URLs
+before exposing the response. See `docs/host-fetch.md` for algorithm selection.
 
-The hook adds no host import. It uses existing stream, weak-lifetime and promise
-support. Embedders must continue draining microtasks/weak deaths as described
-above. Completed requests release native watches, abort registrations, payload
+The JavaScript network handler runs inside Wasm using the existing stream,
+weak-lifetime and promise support. Local integrity uses the engine-provided
+`integrity` import from `ferroscript:fetch` with either transport. Embedders
+must continue draining microtasks/weak deaths as described above.
+Completed requests release native watches, abort registrations, payload
 roots and upload bookkeeping; discarded unread responses are cleaned up after
 GC. Active readers and stream tee branches retain their required source data.
 

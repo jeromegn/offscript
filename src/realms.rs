@@ -4008,6 +4008,48 @@ mod tests {
     }
 
     #[test]
+    fn host_fetch_headers_priority_and_local_integrity() {
+        use crate::embedding::FetchPriority::{Auto, High, Low};
+        let mut f = host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        f.script(r#"
+            const plain = new Request('https://site.test/', {priority:'high'});
+            const clone = plain.clone();
+            function noDefaults(r) { return ['accept','accept-language','user-agent','content-length'].every(n=>!r.headers.has(n)) }
+            check(noDefaults(plain), 'headers before fetch');
+            fetch(plain);
+            check(noDefaults(plain) && noDefaults(clone) && noDefaults(plain.clone()), 'headers after fetch');
+            fetch(plain, {priority:'low',method:'POST',body:'hi',headers:{
+                'Accept-Language':'*','Accept':'text/plain','User-Agent':'mine','Content-Length':'500'
+            }});
+            fetch('https://site.test/', {priority:'high',method:'POST',keepalive:true});
+            let rejected; fetch(plain,{priority:'urgent'}).catch(e=>rejected=e.name); __fsDrain();
+            check(rejected==='TypeError','invalid priority');
+            const hash='sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=';
+            const wrong='sha256-2SmKENGwc1g33EvYXaxkGw887yekfl1TpU8vP1svz/o=';
+            const url=URL.createObjectURL(new Blob(['ab','c']));
+            async function verify() {
+                for(const u of [url,'data:,a%62c']) {
+                    for(const integrity of ['sha512-! '+hash, wrong+'\t'+hash, 'sha512-!!! unknown-x',hash+'?v']) {
+                        check(await (await fetch(u,{integrity})).text()==='abc','integrity acceptance');
+                    }
+                    let bad;try{await fetch(u,{integrity:wrong})}catch(e){bad=e.name}
+                    check(bad==='TypeError','integrity mismatch');
+                }
+                globalThis.done=true;
+            }
+            verify();__fsDrain();check(globalThis.done===true,'local verification');URL.revokeObjectURL(url);
+        "#);
+        let p=f.store.data().fetch_probe.as_ref().unwrap();
+        assert_eq!(p.starts.len(),3);
+        assert_eq!([p.starts[0].2.priority,p.starts[1].2.priority,p.starts[2].2.priority], [Auto,Low,High]);
+        assert!(p.starts[2].2.keepalive && !p.starts[1].2.keepalive);
+        assert!(p.starts[0].2.headers.is_empty() && p.starts[2].2.headers.is_empty());
+        assert_eq!(p.starts[1].2.headers, ["accept","text/plain","accept-language","*",
+            "content-type","text/plain;charset=UTF-8","user-agent","mine"]);
+    }
+
+    #[test]
     fn host_fetch_document_schemes() {
         use crate::embedding::{deliver_fetch, retire_fetches, FetchEvent, FetchKind, FetchReply};
         let mut f = host_fetch_fixture();

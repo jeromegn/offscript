@@ -113,6 +113,9 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     }
     let fetch_enabled=forms && headers(options,variant) && fetch(options,variant) && module.get_function("fs_web_fetch_register").is_some();
     crate::web_builtins::group(module,"fs_web_fetch_",fetch_enabled,FETCH_TEXTS,true);
+    if !fetch_enabled {
+        module.imports.retain(|(ns, name, _)| !(ns == "ferroscript:fetch" && name == "integrity"));
+    }
     if fetch_enabled && options.host_fetch { crate::host_fetch::configure(module, variant == Some(crate::units::Variant::Browser)); }
     if fetch_enabled && module.globals.contains_key("$fs_web_nav_agent") {
         use tarnik_ast::WatInstruction as W;
@@ -159,6 +162,19 @@ mod tests {
     fn ok_head()->crate::embedding::FetchHead {
         crate::embedding::FetchHead{kind:crate::embedding::FetchKind::Basic,status:200,status_text:"OK".into(),url:None,
             redirected:false,headers:vec![]}
+    }
+
+    #[test]
+    fn host_fetch_worker_supplies_its_own_default_headers() {
+        let options = crate::JavascriptOptions { host_fetch: true, ..Default::default() };
+        let (store, _) = script_fetch_driver(options, r#"
+            fetch('https://worker.test/', {method: 'POST'});
+            fetch('https://worker.test/', {method: 'POST', body: '', headers: {'Accept-Language': '*'}});
+        "#);
+        let starts = &store.data().fetch_probe.as_ref().unwrap().starts;
+        assert_eq!(starts.len(), 2);
+        assert!(starts[0].2.headers.is_empty());
+        assert_eq!(starts[1].2.headers, ["accept-language", "*", "content-type", "text/plain;charset=UTF-8"]);
     }
 
     #[test]

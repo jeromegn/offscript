@@ -376,7 +376,7 @@ pub(crate) fn realm_id_from_globals(
     }
 }
 
-pub use crate::host_fetch::{FetchId, FetchRequest, FetchHead, FetchKind, FetchEvent, FetchReply,
+pub use crate::host_fetch::{FetchId, FetchRequest, FetchPriority, FetchHead, FetchKind, FetchEvent, FetchReply,
     deliver_fetch, retire_fetches, pull_fetch_upload, FetchUpload};
 
 pub trait Host: 'static {

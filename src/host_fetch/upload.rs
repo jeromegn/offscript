@@ -113,14 +113,14 @@ pub(super) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                     c.data_mut().runtime_charge(n as usize)?;
                     let mut out = Vec::with_capacity(n as usize);
                     let runtime = c.ferroscript_instance();
-                    append_storage(
+                    with_storage(
                         &mut c,
                         runtime,
                         &mut None,
                         storage,
                         offset as u32,
                         n as u32,
-                        &mut out,
+                        |bytes| out.extend_from_slice(bytes),
                     )?;
                     let upload = c
                         .data_mut()

@@ -73,7 +73,7 @@ function installBody(proto){
 }
 
 function initBody(s,value,uploadLimit=undefined){s.body=extract(value,uploadLimit);if(s.body!==null&&s.body.type!==null&&op(2,s.headers,'content-type')===null)op(3,s.headers,['content-type',s.body.type])}
-function requestRecord(){return {kind:0,url:'',urlRecord:undefined,scheme:'',method:'GET',headers:undefined,body:null,signal:undefined,mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',referrer:'about:client',referrerPolicy:'',integrity:'',keepalive:false,duplex:'half',destination:'',isReloadNavigation:false,isHistoryNavigation:false}}
+function requestRecord(){return {kind:0,priority:0,url:'',urlRecord:undefined,scheme:'',method:'GET',headers:undefined,body:null,signal:undefined,mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',referrer:'about:client',referrerPolicy:'',integrity:'',keepalive:false,duplex:'half',destination:'',isReloadNavigation:false,isHistoryNavigation:false}}
 function copyRequest(s){const r=requestRecord();for(let i=0;i<recordFields.length;i++)r[recordFields[i]]=s[recordFields[i]];return r}
 function readRequestInit(init,directFetch){
  const d=op(44,init,undefined),o=create(null);o.present=false;if(d===undefined)return o;const names=initFields;
@@ -106,6 +106,7 @@ class Request {
   const names=copyFields;for(let i=0;i<names.length;i++){const k=names[i];if(o[k]!==undefined)s[k]=o[k]}
   if(s.cache==='only-if-cached'&&s.mode!=='same-origin')op(47,'only-if-cached requires same-origin',undefined);
   if(o.referrer!==undefined){if(o.referrer===''||o.referrer==='about:client')s.referrer=o.referrer;else{s.referrer=op(hostTransport===undefined?20:88,o.referrer,undefined)[0]}}
+  if(o.priority!==undefined)s.priority=o.priority==='high'?2:o.priority==='low'?4:0;
   if(o.method!==undefined)s.method=op(19,o.method,undefined);
   if(s.mode==='no-cors'&&s.method!=='GET'&&s.method!=='HEAD'&&s.method!=='POST')op(47,'Method is not safelisted',undefined);
   s.headers=o.headers!==undefined?op(35,o.headers,s.mode==='no-cors'?3:2):original!==undefined?op(28,original.headers,s.mode==='no-cors'?3:2):op(0,undefined,s.mode==='no-cors'?3:2);
@@ -136,7 +137,7 @@ class Request {
   if(uploadLimit!==undefined&&s.body.length>uploadLimit)op(47,'Upload body exceeds the buffer limit',undefined);
   op(70,this,s);
  }
- clone(){const s=state(this,0);const r=copyRequest(s);r.headers=op(28,s.headers,s.mode==='no-cors'?3:2);r.body=copyBody(s.body);r.signal=op(17,s.signal,undefined);const result=create(Request.prototype);op(70,result,r);return result}
+ clone(){const s=state(this,0);const r=copyRequest(s);r.priority=s.priority;r.headers=op(28,s.headers,s.mode==='no-cors'?3:2);r.body=copyBody(s.body);r.signal=op(17,s.signal,undefined);const result=create(Request.prototype);op(70,result,r);return result}
 }
 function responseRecord(){return {kind:1,type:'default',url:'',redirected:false,status:200,statusText:'',headers:undefined,body:null}}
 function readResponseInit(init){const d=op(44,init,undefined),r=create(null);const headers=(d===undefined?undefined:d['headers']);if(headers!==undefined)r.headers=op(36,headers,undefined);const status=(d===undefined?undefined:d['status']);if(status!==undefined)r.status=op(22,status,undefined);const text=(d===undefined?undefined:d['statusText']);if(text!==undefined)r.statusText=op(18,text,undefined);return r}
@@ -252,9 +253,9 @@ function fetch(input,init=undefined){
 
  try{
   if(hostTransport!==undefined&&(s.scheme==='data'||s.scheme==='blob')&&!op(78,s.url,undefined))op(47,'Local fetch refused',undefined);
-  if((s.scheme==='data'||s.scheme==='blob')&&s.integrity!=='')op(47,'Local URL integrity verification is not implemented',undefined);
   if(s.scheme==='data'){
    const data=op(54,s.urlRecord,undefined);const bytes=data[0];
+   if(s.integrity!==''){if(s.method==='HEAD')op(47,'Integrity requires a response body',undefined);op(67,s.integrity,bytes)}
    // Local records use owned immutable storage; do not copy it into a hook record.
    const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.statusText='OK';response.headers=op(0,undefined,0);op(60,response.headers,['content-type',data[1]]);op(1,response.headers,1);
    if(s.method!=='HEAD'){response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes}else finishFetch(cell);
@@ -262,6 +263,7 @@ function fetch(input,init=undefined){
   }
   if(s.scheme==='blob'){
    if(s.method!=='GET')op(47,'Blob URLs require GET',undefined);const data=op(55,s.url,op(2,s.headers,'range'));
+   if(s.integrity!=='')op(67,s.integrity,data[0]);
    const response=responseRecord();response.type='basic';response.url=op(63,s.urlRecord,undefined);response.status=data[4];response.statusText=data[4]===206?'Partial Content':'OK';response.headers=op(0,undefined,0);
    op(60,response.headers,['content-type',data[1]]);op(60,response.headers,['content-length',data[2]]);if(data[3]!==null)op(60,response.headers,['content-range',data[3]]);op(1,response.headers,1);
    const bytes=op(69,data[0],undefined);response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes;
@@ -271,11 +273,13 @@ function fetch(input,init=undefined){
    if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
   }else if(hostTransport===undefined||!hostTransport.extraScheme(s.scheme))op(47,'Unsupported fetch URL scheme',undefined);
   const handler=hostTransport===undefined?op(26,undefined,undefined):hostTransport;if(handler===undefined){networkError(cell,'no fetch handler is installed');return result}
-  if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
-  if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);
-  if(op(2,s.headers,'user-agent')===null)op(60,s.headers,['user-agent',op(59,undefined,undefined)]);
-  if(s.body!==null&&s.body.length!==undefined&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
-  else if(s.body===null&&(s.method==='POST'||s.method==='PUT')&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length','0']);
+  if(hostTransport===undefined){
+   if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
+   if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);
+   if(op(2,s.headers,'user-agent')===null)op(60,s.headers,['user-agent',op(59,undefined,undefined)]);
+   if(s.body!==null&&s.body.length!==undefined&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
+   else if(s.body===null&&(s.method==='POST'||s.method==='PUT')&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length','0']);
+  }
   if(browserRules&&s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;if(hostTransport===undefined)inflightKeepaliveBytes+=s.body.length}
   if(hostTransport!==undefined){hostTransport.start(s,cell);return result}
   cell.upload=bodyStream(s.body);

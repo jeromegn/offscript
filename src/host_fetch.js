@@ -64,7 +64,7 @@ function bufferUpload(s,cell,packet){
 function dispatchUpload(s,cell,packet,upload,operation=76){
  cell.request=op(63,s.urlRecord,undefined);cell.headMethod=s.method==='HEAD';
  const id=op(operation,[cell.request,s.method,s.mode,s.credentials,s.cache,s.redirect,
-  s.referrer,s.referrerPolicy,s.integrity,s.duplex,s.headers,s.keepalive,upload],packet);
+  s.referrer,s.referrerPolicy,s.integrity,s.duplex,s.headers,s.priority|s.keepalive,upload],packet);
  if(id===0){const source=cell.upload;cell.upload=null;if(source!==null)ignore(op(74,source,new TypeErrorCtor('Fetch network error')));networkError(cell)}else if(id>0)cell.hostId=id;
  return id;
 }

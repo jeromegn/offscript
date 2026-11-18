@@ -1,6 +1,7 @@
 //! The host owns network I/O. Guest object identity, streams and promises stay in Wasm.
 mod blob;
 mod guest;
+mod integrity;
 mod upload;
 use crate::embedding::{Host, RealmId};
 pub(crate) use guest::configure;
@@ -22,12 +23,23 @@ use wasmtime::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FetchId(u64);
 
+/// The author-supplied scheduling hint. The host selects the actual priority.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FetchPriority {
+    #[default]
+    Auto,
+    High,
+    Low,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchRequest {
     pub url: String,
     pub method: String,
-    /// Alternating normalized names and values, as in the JavaScript hook.
+    /// Alternating normalized Request header names and values, including any
+    /// body-derived Content-Type. The host supplies HTTP defaults and framing.
     pub headers: Vec<String>,
     pub mode: String,
     pub credentials: String,
@@ -38,6 +50,8 @@ pub struct FetchRequest {
     pub integrity: String,
     pub keepalive: bool,
     pub duplex: String,
+    #[serde(default)]
+    pub priority: FetchPriority,
     #[serde(skip)]
     pub body: Option<Vec<u8>>,
     /// A present body whose Fetch source is null, including after buffering or cloning.
@@ -169,20 +183,20 @@ fn copy_bytes<T: Host>(c: &mut Caller<'_, T>, value: Rooted<AnyRef>) -> wasmtime
     a.to_i8_vec_range(c, 0..n)
 }
 // Blob parts are immutable packed GC arrays or private, sentinel-owned linear ranges.
-fn append_storage<T: Host>(
+fn with_storage<T: Host>(
     c: &mut impl AsContextMut<Data = T>,
     runtime: Instance,
     memory: &mut Option<wasmtime::Memory>,
     storage: Rooted<AnyRef>,
     from: u32,
     n: u32,
-    out: &mut Vec<u8>,
+    consume: impl FnOnce(&[u8]),
 ) -> wasmtime::Result<()> {
     let end = from
         .checked_add(n)
         .ok_or_else(|| wasmtime::format_err!("Fetch range overflow"))?;
     if let Some(array) = storage.as_array(&*c)? {
-        return array.with_integer_bytes(c, from..end, |bytes| out.extend_from_slice(bytes));
+        return array.with_integer_bytes(c, from..end, consume);
     }
     if let Some(slot) = storage.as_i31(&*c)? {
         let backing = crate::external_buffers::backing_memory(c, runtime, slot.get_u32())
@@ -191,7 +205,7 @@ fn append_storage<T: Host>(
             .data(&*c)
             .get(from as usize..end as usize)
             .ok_or_else(|| wasmtime::format_err!("external upload range"))?;
-        out.extend_from_slice(bytes);
+        consume(bytes);
         return Ok(());
     }
     let record = storage.unwrap_struct(&*c)?;
@@ -209,7 +223,7 @@ fn append_storage<T: Host>(
         .get(address..)
         .and_then(|s| s.get(from as usize..end as usize))
         .ok_or_else(|| wasmtime::format_err!("invalid Fetch storage"))?;
-    out.extend_from_slice(bytes);
+    consume(bytes);
     Ok(())
 }
 fn part_number<T: Host>(
@@ -273,6 +287,15 @@ fn snapshot_upload<T: Host>(
     let size = part_number(c, parts, 2)? as usize;
     c.data_mut().runtime_charge(size)?;
     let mut out = Vec::with_capacity(size);
+    visit_parts(c, list, count, |bytes| out.extend_from_slice(bytes))?;
+    Ok(out)
+}
+fn visit_parts<T: Host>(
+    c: &mut Caller<'_, T>,
+    list: Rooted<ArrayRef>,
+    count: u32,
+    mut consume: impl FnMut(&[u8]),
+) -> wasmtime::Result<()> {
     let runtime = c.ferroscript_instance();
     let mut memory = None;
     for i in 0..count {
@@ -285,17 +308,17 @@ fn snapshot_upload<T: Host>(
         let storage = *part.get(&mut scope, 0)?.unwrap_anyref().unwrap();
         let offset = part_number(&mut scope, part, 1)?;
         let n = part_number(&mut scope, part, 2)?;
-        append_storage(
+        with_storage(
             &mut scope,
             runtime,
             &mut memory,
             storage,
             offset,
             n,
-            &mut out,
+            &mut consume,
         )?;
     }
-    Ok(out)
+    Ok(())
 }
 // Guest pages form a forward list. Their combined capacity is at most the
 // realm's limit. A single exact reservation moves the initialized ranges out.
@@ -327,6 +350,7 @@ fn buffered_upload<T: Host>(
     Ok(bytes)
 }
 pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    linker.func_wrap("ferroscript:fetch", "integrity", integrity::verify::<T>)?;
     blob::link(linker)?;
     upload::link(linker)?;
     linker.func_wrap(
@@ -373,8 +397,8 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
                             c.data_mut().runtime_charge(n as usize)?;
                             let mut out = Vec::with_capacity(n as usize);
                             let runtime = c.ferroscript_instance();
-                            append_storage(
-                                &mut c, runtime, &mut None, storage, offset, n, &mut out,
+                            with_storage(
+                                &mut c, runtime, &mut None, storage, offset, n, |bytes| out.extend_from_slice(bytes),
                             )?;
                             Ok(out)
                         }
@@ -551,7 +575,13 @@ impl FetchRequest {
             Some(std::str::from_utf8(bytes.split_off(..n)?).ok()?.into())
         }
         let count = word(&mut bytes)?;
-        let keepalive = bytes.split_off_first().copied()? != 0;
+        let flags = *bytes.split_off_first()?;
+        let priority = match flags >> 1 {
+            0 => FetchPriority::Auto,
+            1 => FetchPriority::High,
+            2 => FetchPriority::Low,
+            _ => return None,
+        };
         let mut r = Self {
             url: string(&mut bytes)?,
             method: string(&mut bytes)?,
@@ -564,7 +594,8 @@ impl FetchRequest {
             integrity: string(&mut bytes)?,
             duplex: string(&mut bytes)?,
             headers: Vec::new(),
-            keepalive,
+            keepalive: flags & 1 != 0,
+            priority,
             body: None,
             streaming_body: false,
             body_source_is_stream: false,

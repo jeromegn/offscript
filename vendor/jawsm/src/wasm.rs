@@ -55190,6 +55190,13 @@ pub fn generate_module() -> WatModule {
             let r: AnyrefArray=value as AnyrefArray; let offsets: I32Array=r[1] as I32Array; let s: String=r[0] as String;
             if offsets[14]>=0 { return fs_string_substring(s,0,offsets[14]-1); } return s;
         }
+        #[import("ferroscript:fetch", "integrity")]
+        fn fs_web_fetch_integrity_host(metadata: anyref, parts: anyref, count: i32, size: f64) -> i32;
+        fn fs_web_fetch_integrity(metadata: String, blob: anyref) {
+            let n: i32=fs_codec_encoded_length(metadata); let text: ArrayBufferBytes=[0;n]; fs_codec_encode(metadata,text,0,n);
+            let record: AnyrefArray=fs_web_blob_record(blob); let parts: Array=record[0] as Array;
+            if !fs_web_fetch_integrity_host(text,fs_array_cells(parts),parts.length,ToNumber(record[1]).value) { fs_web_fetch_fail(); }
+        }
         fn fs_web_fetch_data(value: anyref) -> anyref {
             let s: String=fs_web_fetch_no_fragment(value); let comma: i32=5; while comma<s.length&&fs_string_code(s,comma)!=44 { comma+=1; } if comma==s.length { fs_web_fetch_fail(); }
             let from: i32=5; let to: i32=comma; while from<to&&fs_web_hdr_space(fs_string_code(s,from)) { from+=1; } while to>from&&fs_web_hdr_space(fs_string_code(s,to-1)) { to-=1; }
@@ -55393,6 +55400,7 @@ pub fn generate_module() -> WatModule {
             if op==32 { let r: AnyrefArray=fs_web_hdr_record(value); return new_number(((r[2] as i31ref) as i32) as f64); }
             if op==33 { fs_web_streams_implementation(); return call_function(fs_web_streams_fetch_body,null,create_arguments_2(value,argument),null); }
             if op==34 { return fs_web_streams_class(ToInt32(value)); }
+            if op==67 { fs_web_fetch_integrity(ToString(value),argument); return null; }
             fs_web_fetch_fail(); return null;
         }
 

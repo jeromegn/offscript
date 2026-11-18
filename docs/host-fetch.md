@@ -96,6 +96,11 @@ access policy for that scheme. Scope file access to the document in the host
 when opening the resolved path. The hook approves a scheme, while
 `start_fetch` receives the full normalized URL with its fragment removed.
 
+The transport's internal `.document` flag is used only by `extraScheme`.
+Fetch consults it when preparing a direct upload (including its size limit
+and BufferSource snapshot) and again at scheme dispatch. Both uses keep file
+and custom scheme access an opt-in for Browser documents.
+
 Normal Request validation still applies. The runtime rejects URL userinfo,
 forbidden methods (CONNECT, TRACE, TRACK), bodies on GET/HEAD, locked or
 disturbed bodies, invalid option combinations and disallowed no-CORS methods.
@@ -108,18 +113,51 @@ the outgoing referrer using the fetching document, and selects the response
 kind for its resource. Fetch leaves file URL handling to the implementation.
 [Fetch scheme handling](https://fetch.spec.whatwg.org/#scheme-fetch).
 
-Other document policy decisions visible in the current implementation:
+### Request headers on the wire
 
-- Before dispatch the engine supplies absent Accept (`*/*`), Accept-Language
-  (`*`) and User-Agent (the runtime navigator value or Ferroscript), and
-  derives Content-Length for known lengths and empty POST/PUT. A host with
-  document-specific language or network-header policy must apply it to the
-  outgoing request. The record does not identify synthesized headers.
-- RequestInit.priority is validated and discarded. The host cannot recover
-  the page's requested scheduling priority from FetchRequest.
-- Local data/blob integrity requests reject even after host approval. The
-  local policy hooks can veto these requests but cannot provide a verified
-  response. The runtime also enforces its 64 KiB per-realm keepalive quota.
+With `host_fetch` selected in any runtime, including a worker's Script Store,
+`FetchRequest.headers` contains the normalized headers the script supplied.
+Body extraction can also supply Content-Type. Browser
+header guards filter forbidden names, including Content-Length, and no-CORS
+headers as usual when `web_fetch_browser_rules` is enabled. An explicit
+`Accept-Language: *` survives. A missing field stays absent.
+
+| Header | Rust host action when sending HTTP in any runtime |
+| --- | --- |
+| Accept | Preserve an explicit value. For an ordinary fetch, add `*/*` when absent. |
+| Accept-Language | Preserve an explicit value. When absent, apply the language preferences and privacy policy for the fetching realm. |
+| User-Agent | Preserve an allowed explicit value. When absent, supply the host's user-agent identity according to its network policy. |
+| Content-Length | Set the decimal byte length for a known-source body, including zero for an empty supplied body. Send zero for a bodyless POST or PUT. Other bodyless requests need no length. A stream source has unknown Fetch length even when buffered locally. Use the HTTP stack's streaming framing and avoid conflicting lengths or transfer codings. |
+
+Apply these defaults to the outgoing request, after deciding CORS preflight
+from the guarded author headers and body source. The host also owns protocol
+framing, authority/Host, origin, referrer, cookies and credentials as
+applicable. Non-HTTP scheme handlers can use their own representation.
+Content-Length belongs at this stage because Request construction can
+precede transport selection or streaming. A known-source upload's Vec
+gives its encoded length directly. If browser header guards are disabled,
+recompute HTTP framing even when the page supplied a length. [Fetch HTTP-network-or-cache algorithm](https://fetch.spec.whatwg.org/#http-network-or-cache-fetch).
+
+The JavaScript hook receives the engine defaults in every runtime variant.
+Both transports construct a private Request with its own header list. The
+public Request passed to fetch, its original input and its clones expose
+only their Request headers before, during and after dispatch. A regression
+compares those observations with Node.
+
+### Scheduling and remaining policy
+
+`FetchRequest.priority: FetchPriority` carries `Auto`, `High` or `Low` in
+the records passed to `stream_fetch_upload` and `start_fetch`. Invalid hints throw during Request construction
+and reject fetch. A clone copies the internal request. The Request constructor
+copies the input's **internal priority**. The author-facing hint starts at
+`auto` unless supplied in the new init. This engine has no internal scheduler
+priority. In particular, use `fetch(req, {priority: "high"})` to select high
+at dispatch. The host chooses actual scheduling. [Request constructor](https://fetch.spec.whatwg.org/#dom-request).
+
+The engine still enforces its 64 KiB per-realm keepalive quota and serves
+data/blob responses locally. The host can veto local access and select
+additional document schemes. Network response integrity remains the
+transport's responsibility.
 
 ## 3. Privacy
 
@@ -192,8 +230,24 @@ GC can reclaim an unretired unreachable registry and its realm. A later
 lookup or capacity sweep removes its dead guard. Creating or inspecting
 a directory guard adds no JavaScript kept-object root. The tests exercise
 approval and refusal in both documents, revocation while a second URL is
-live, and collection of a child that registered a URL. Local integrity
-verification retains its existing restrictions.
+live, and collection of a child that registered a URL. Both transports verify nonempty integrity metadata after any
+local access check and before exposing a Response. The engine hashes the
+decoded data bytes or selected blob range using the same Rust SHA-2 library
+as Web Crypto, independently of whether Web Crypto is exposed. It selects
+SHA-512, SHA-384 or SHA-256 in descending strength and accepts any matching
+digest at that strength. Unknown algorithms and malformed tokens are ignored. A syntactically valid
+expression with a different digest is a mismatch at its algorithm’s strength.
+A response with body bytes passes when no recognized token remains.
+Mismatch, or a null response body with nonempty metadata (including HEAD),
+rejects with TypeError. An empty body with a stream hashes as zero bytes.
+
+The private `ferroscript:fetch/integrity` import is provided by the normal
+engine linker. It borrows immutable Blob parts in order and hashes them once
+without flattening the body or reading the Response stream. Verification runs
+synchronously on the Store thread. It charges metadata bytes, and charges the
+body size before hashing when a supported digest is present. Empty metadata
+makes no verification call. No digest state, table or hashing work is created
+at startup. [Subresource Integrity](https://www.w3.org/TR/sri/#response-verification-algorithms).
 
 ## 6. Body transport and budget
 
@@ -233,7 +287,7 @@ pub fn retire_fetches<T: Host>(
 `start_fetch` transfers an owned FetchRequest to the embedder. Its fields
 are url, method, headers (alternating normalized name/value strings), mode,
 credentials, cache, redirect, referrer, referrer_policy, integrity, keepalive,
-duplex, body (`Option<Vec<u8>>`), streaming_body (`bool`) and
+duplex, priority (`FetchPriority`), body (`Option<Vec<u8>>`), streaming_body (`bool`) and
 body_source_is_stream (`bool`). Existing public field types are preserved.
 Code that constructs or exhaustively destructures FetchRequest must account
 for the new field. Return true to accept a ticket or false
@@ -292,7 +346,7 @@ additional host crossing, wire bytes, payload copy or scheme cache.
 The bridge encodes request metadata into one packed guest array. Rust borrows
 its bytes while GC is excluded and decodes directly into the public owned
 fields. The little-endian format starts with a header-string count and a
-keepalive byte. Ten length-prefixed UTF-8 strings carry URL, method, mode,
+flags byte carrying keepalive and priority. Ten length-prefixed UTF-8 strings carry URL, method, mode,
 credentials, cache, redirect, referrer, referrer policy, integrity and duplex.
 Normalized header names and values follow in pairs. Each length is a u32.
 The body travels separately. Buffered stream reads retain these decoded
@@ -426,7 +480,58 @@ bit 40 selects browser rules. Pass matching options when preparing, compiling
 and enabling the runtime. An embedder that keys its cache by the engine
 identity needs no additional cache-key field or per-realm registration.
 
-## Transfer measurements
+## Round five measurements
+
+These paired runs compare `c70e5732` with the implementation at `5c6bb18f`,
+before Script hosts took over default headers. The
+Browser fixture uses the same warmed consumer, producers and sizes as the
+Script transfer diagnostic below. The allocator counts cover the call and
+job drain. They exclude the diagnostic's output conversion and census,
+which gives one fewer counted Rust allocation than the historical table.
+The measurements exclude work in the embedder’s HTTP stack. Every value with an arrow is before → after.
+
+| Runtime | Transfer | Transport | Guest objects | Guest bytes | Rust allocations | Rust bytes | Crossings | Payload bytes copied |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Browser | Download, 1 KiB | JS hook | 125 | 7,960 → 7,968 | 3 | 168 | 0 | 1,024 |
+| Browser | Download, 1 KiB | Rust | 119 → 97 | 6,936 → 6,112 | 19 → 12 | 290 → 100 | 2 | 1,024 |
+| Browser | Download, 16 MiB | JS hook | 26,120 | 17,702,808 → 17,702,816 | 5 | 216 | 0 | 0 |
+| Browser | Download, 16 MiB | Rust | 14,520 → 14,494 | 17,282,208 → 17,281,264 | 22 → 15 | 370 → 180 | 515 | 16,777,216 |
+| Browser | Upload, 1 KiB | JS hook | 239 | 12,160 → 12,168 | 1 | 8 | 0 | 2,048 |
+| Browser | Upload, 1 KiB | Rust | 144 → 114 | 6,752 → 5,568 | 22 → 13 | 1,394 → 1,138 | 4 | 1,024 |
+| Browser | Upload, 16 MiB | JS hook | 9,126 | 17,109,376 → 17,109,384 | 2 | 24 | 0 | 0 |
+| Browser | Upload, 16 MiB | Rust | 12,229 → 12,208 | 17,215,072 → 17,214,272 | 278 → 271 | 16,777,704 → 16,777,514 | 516 | 16,777,216 |
+| Script | Download, 1 KiB | JS hook | 123 | 7,896 → 7,904 | 3 | 168 | 0 | 1,024 |
+| Script | Download, 1 KiB | Rust | 119 → 123 | 6,936 → 7,072 | 19 | 290 | 2 | 1,024 |
+| Script | Download, 16 MiB | JS hook | 26,120 → 26,122 | 17,702,808 → 17,702,880 | 5 | 216 | 0 | 0 |
+| Script | Download, 16 MiB | Rust | 14,518 → 14,522 | 17,282,144 → 17,282,280 | 22 | 370 | 515 | 16,777,216 |
+| Script | Upload, 1 KiB | JS hook | 237 → 240 | 12,096 → 12,248 | 1 | 8 | 0 | 2,048 |
+| Script | Upload, 1 KiB | Rust | 146 | 6,808 → 6,824 | 22 | 1,394 | 4 | 1,024 |
+| Script | Upload, 16 MiB | JS hook | 9,122 → 9,123 | 17,109,248 → 17,109,336 | 2 | 24 | 0 | 0 |
+| Script | Upload, 16 MiB | Rust | 12,225 → 12,229 | 17,214,944 → 17,215,080 | 278 | 16,777,704 | 516 | 16,777,216 |
+
+The Browser Rust path skips transport header synthesis and sends a shorter
+metadata record, while every path uses the same body representation and crossing
+count as before. The remaining small guest-byte increases on the other
+paths include the additional Request field. These figures measure the
+whole transfer and do not attribute each temporary allocation to a field.
+
+### Empty runtime
+
+Median of three fresh processes per configuration, using the same optimized
+test profile and mark-compact collector on both revisions. The counter
+measures user-mode instructions on the calling thread during
+`fs_runtime_start` and, for Browser, `page_init`. RssAnon is the increase
+over that same interval. Compilation, linking and instantiation precede
+the interval. The guest heap is occupied bytes before collection.
+
+| Runtime | Transport | Instructions | RssAnon increase (KiB) | Occupied guest bytes | Native guest text bytes |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Script | JS hook | 4,523,383 → 4,530,673 | 564 | 505,024 → 506,096 | 7,282,688 → 7,286,784 |
+| Script | Rust | 4,533,072 → 4,536,013 | 564 → 568 | 506,552 → 507,088 | 7,360,512 → 7,364,608 |
+| Browser | JS hook | 4,493,729 → 4,492,810 | 556 | 496,376 → 494,856 | 7,213,056 → 7,217,152 |
+| Browser | Rust | 4,484,471 → 4,498,831 | 556 → 564 | 494,544 → 497,568 | 7,290,880 |
+
+## Round three transfer measurements
 
 The diagnostic warms the same Script consumer and runs the measured call with
 the mark-compact collector and zero collections. Counts cover temporary Wasm
@@ -481,7 +586,7 @@ keepalive allocation changes). The Browser retention test retires a child with a
 pending upload read, an unread response, a pending head and a blob URL.
 The GC realm census finds only its parent after retirement.
 
-## Empty-runtime startup
+## Round three empty-runtime startup
 
 The startup probe prepares, compiles and instantiates the shared runtime before
 enabling instruction counters. It measures `fs_runtime_start` and Browser
@@ -508,6 +613,41 @@ samples. One base Script JS sample released about 16 MiB of anonymous memory
 during the interval. Its other two samples both measured +592 KiB.
 
 ## Verification
+
+### Worker header correction
+
+All 698 active library tests and 906 JavaScript regressions passed. The
+Script Store regression checks the exact Rust header list for two POSTs.
+A bodyless POST yields an empty list. An explicit `Accept-Language: *`
+with an empty string body yields that header and the inferred Content-Type.
+
+The default JavaScript-hook build also compiles the shared header guard.
+Simplifying it reduced the Wasm code section of the header-visibility
+fixture by 87 bytes against `5c6bb18f`. The gate rerun against
+`main-0c8afd0f-ferroscript` passed 53 of 54 metrics. RayTrace's best
+score fell from 6,014 to 4,943 (−17.8%) with byte-identical Wasm and
+886,075,881 → 886,075,052 fixed-work instructions.
+
+### Round five
+
+The full library passed 697 active tests with 33 ignored. All 906 JavaScript
+fixtures and 29 CLI tests passed. Node 24.16.0 supplied the SHA-2 vectors and
+the exact output of the header-visibility and local integrity fixtures.
+Browser Rust tests also cover invalid metadata mixed with a valid hash,
+equally strong alternatives, admission with no recognized hash, rejection
+on mismatch, header guards and priority reconstruction.
+
+The full performance gate against `target/main-0c8afd0f-ferroscript` failed
+one of 54 metrics. RayTrace scored 5,096 → 4,543 (−10.9%, best of five).
+All seven measured Wasm modules were byte-identical. The RayTrace driver
+executed 886,092,084 → 886,085,278 instructions. Splay and all compile,
+instruction, memory and size checks passed.
+
+A focused RayTrace control used the same binaries, Wasm, CPUs and 8 MiB
+heap, with a separate warm-up per binary and 12 timed pairs in rotating
+order. Best scores were 6,062 → 6,105 (+0.7%) and medians were
+5,890.5 → 5,825.5 (−1.1%). The gate-sized slowdown did not repeat.
+The branch passed `python3 scripts/agents.py check --path .`.
 
 ### Round four
 
