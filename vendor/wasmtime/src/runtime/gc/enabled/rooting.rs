@@ -468,6 +468,16 @@ struct LifoRoot {
 }
 
 impl RootSet {
+    // Same slot order as trace_roots. Matching the registration, rather than
+    // the target, distinguishes two owners rooting the same object.
+    pub(crate) fn diagnostic_indices(&self, store_id: StoreId) -> Vec<GcRootIndex> {
+        self.lifo_roots.iter().enumerate().map(|(i, r)| GcRootIndex {
+            store_id, generation: r.generation, index: PackedIndex::new_lifo(i),
+        }).chain(self.owned_rooted.iter().map(|(id, _)| GcRootIndex {
+            store_id, generation: 0, index: PackedIndex::new_owned(id),
+        })).collect()
+    }
+
     pub(crate) fn trace_roots(&mut self, gc_roots_list: &mut GcRootsList) {
         log::trace!("Begin trace user LIFO roots");
         for root in &mut self.lifo_roots {

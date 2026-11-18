@@ -3850,6 +3850,39 @@ impl InstanceOwner {
     }
 }
 
+/// Describe owners already recorded by the linker, only when inspecting a path.
+pub(crate) fn diagnostic_instance<T: crate::embedding::Host>(
+    store: wasmtime::StoreContext<'_, T>,
+    number: u32,
+    source_label: impl Fn((u64, u32)) -> String,
+) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let state = store.data().ferroscript().dynamic.as_ref()?;
+    let number_of = wasmtime::ferroscript::instance_number;
+    if let Some((instance, code, owner)) = state.script_instances.iter()
+        .find(|(instance, _, _)| number_of(*instance) == number)
+    {
+        let kind = match owner {
+            InstanceOwner::Module(tag) => format!("module unit in realm {tag}"),
+            InstanceOwner::Script => "script unit".into(),
+            InstanceOwner::Lazy(base) => {
+                let source = state.lazy_scripts.iter().find(|p| p.base == *base)
+                    .and_then(|p| p.program.scripts.get(p.script_index));
+                if let Some(source) = source {
+                    return Some(format!("script unit, lazy namespace {base}, {}", source_label(source.identity)));
+                }
+                format!("script unit, lazy namespace {base}")
+            }
+        };
+        // Eager records retain a code range without the loader's URL. Give
+        // the reader a content fingerprint for comparison across captures.
+        let digest = Sha256::digest(instance.module(store).text());
+        return Some(format!("{kind}, code {code:?}, native text SHA-256 {digest:x}"));
+    }
+    state.releasable.iter().find(|unit| unit.instance.is_some_and(|i| number_of(i) == number))
+        .map(|unit| format!("dynamic unit, cache key {:x}", sha2::digest::Output::<Sha256>::from(unit.key)))
+}
+
 fn track_script_instance<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,
     instance:wasmtime::Instance,base:u32,wasm:&[u8],namespace:Option<u32>)->Result<()> {
     track_script_instance_count(store,instance,base,code_count(wasm).context("script code count")?,namespace)

@@ -1934,6 +1934,20 @@ struct MemoryView {
     prototype: Option<OwnedRooted<AnyRef>>,
     generation: u64,
 }
+impl State {
+    pub(crate) fn diagnostic_roots(&self, label: &mut impl FnMut(&AnyRef, String)) {
+        for memory in &self.memories {
+            let view = memory.view.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = &view.buffer { label(r, "WebAssembly.Memory buffer".into()); }
+            if let Some(r) = &view.prototype { label(r, "WebAssembly.Memory buffer prototype".into()); }
+        }
+        for memory in self.shared_memories.iter().flat_map(|v| v.iter()) {
+            let view = memory.view.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = &view.buffer { label(r, "WebAssembly shared memory buffer".into()); }
+            if let Some(r) = &view.prototype { label(r, "WebAssembly shared memory buffer prototype".into()); }
+        }
+    }
+}
 fn native<T: Host>(s: &mut impl AsContextMut<Data = T>, v: Js) -> Result<Native> {
     let v = v.ok_or_else(|| api(3, "Invalid WebAssembly receiver"))?;
     let e = ExternRef::convert_any(&mut *s, v)?;

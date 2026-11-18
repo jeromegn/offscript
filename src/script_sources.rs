@@ -127,6 +127,12 @@ pub fn set_name(identity: (u64, u32), name: &str) {
     registry.names.insert(identity, name.into());
 }
 
+/// Only a name explicitly associated with this source. Diagnostics that
+/// identify owners must not use the CLI's file-length fallback.
+pub(crate) fn registered_name(identity: (u64, u32)) -> Option<Arc<str>> {
+    registry().lock().unwrap_or_else(|e| e.into_inner()).names.get(&identity).cloned()
+}
+
 /// Whether the registry may drop this script's text when the dynamic units
 /// that registered it are released (eval and `Function` code): a stack
 /// trace forms such a frame's line when it captures it.

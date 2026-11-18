@@ -2565,6 +2565,138 @@ mod tests {
     }
 
     #[test]
+    fn named_retaining_paths_identify_frame_owners() {
+        use crate::embedding::{RetainingPathLabels, named_retaining_paths};
+        use wasmtime::{RootScope, Val};
+        let artifact =
+            crate::units::runtime(crate::units::Variant::Browser, Default::default()).unwrap();
+        for owner in [
+            "property",
+            "builtin",
+            "host",
+            "job",
+            "symbol",
+            "weak",
+            "collection",
+            "local key",
+        ] {
+            let mut f = PolicyFixture::new();
+            let rt = f.runtime;
+            let parent = f.global();
+            let object = f.text("Object");
+            let key = f.text("heldHandler");
+            let mut host = None;
+            retention_child(&mut f, object, 742, |scope| {
+                let source = match owner {
+                    "builtin" => "globalThis.heldHandler=Object.prototype.hasOwnProperty",
+                    "host" => "globalThis.heldHandler=function editorCallback(){return 42};Object.defineProperty(heldHandler,'name',{get(){throw Error('inspected name getter')}})",
+                    _ => "globalThis.heldHandler=function editorCallback(){return 42}",
+                };
+                crate::script_sources::register_named(source, "https://fixture.test/editor.js");
+                retention_script(scope, source, None);
+                let child = rt
+                    .get_global(&mut *scope, "global/global_this")
+                    .unwrap()
+                    .get(&mut *scope);
+                let mut function = [Val::null_any_ref()];
+                rt.get_func(&mut *scope, "func/get_property_value_str")
+                    .unwrap()
+                    .call(&mut *scope, &[child, key], &mut function)
+                    .unwrap();
+                if owner == "host" {
+                    host = Some(
+                        function[0]
+                            .unwrap_anyref()
+                            .unwrap()
+                            .to_owned_rooted(&mut *scope)
+                            .unwrap(),
+                    );
+                } else {
+                    rt.get_func(&mut *scope, "func/set_property_value_str")
+                        .unwrap()
+                        .call(&mut *scope, &[parent, key, function[0]], &mut [])
+                        .unwrap();
+                }
+            });
+            let install = match owner {
+                "job" => Some("Promise.resolve().then(heldHandler)"),
+                "symbol" => Some("globalThis.holder = { [Symbol('listener')]: heldHandler }"),
+                "local key" => {
+                    Some("globalThis.holder = {}; holder[['local','name'].join('-')] = heldHandler")
+                }
+                "weak" => Some(
+                    "globalThis.longLivedKey = {}; globalThis.editorMap = new WeakMap; editorMap.set(longLivedKey, Object.create({callback: heldHandler}))",
+                ),
+                "collection" => Some("globalThis.callbacks = new Map([['editor',heldHandler]])"),
+                _ => None,
+            };
+            if let Some(install) = install {
+                let mut scope = RootScope::new(&mut f.store);
+                retention_script(
+                    &mut scope,
+                    &format!("{install}; delete globalThis.heldHandler"),
+                    None,
+                );
+            }
+            unsafe {
+                crate::embedding::release_unused_script_units(&mut f.store).unwrap();
+            }
+            f.store.gc(None).unwrap();
+            let hosts: Vec<_> = host.iter().map(|r| (&**r, "test frame root")).collect();
+            let labels = RetainingPathLabels {
+                roots: &hosts,
+                ..Default::default()
+            };
+            let paths =
+                named_retaining_paths(&mut f.store, rt, &artifact.wasm, "Realm", &labels).unwrap();
+            let path = paths.iter().find(|p| p.contains("host ID 742")).unwrap();
+            eprintln!("named path {owner}: {path}");
+            if owner == "builtin" {
+                assert!(path.contains("Function hasOwnProperty (realm 256"), "{path}");
+                continue;
+            }
+            assert!(
+                path.contains("editorCallback")
+                    && path.contains("editor.js:1:")
+                    && path.contains("scope"),
+                "{path}"
+            );
+            let expected = match owner {
+                "property" => "property [\"heldHandler\"]",
+                "host" => "test frame root",
+                "symbol" => "Symbol(\"listener\")",
+                "weak" => "current generation, value",
+                "local key" => "property [\"local-name\"]",
+                "collection" => "Map entry 0 value",
+                _ => "job queue",
+            };
+            if owner == "property" {
+                assert!(
+                    path.contains("[realm 0 → 256]") && path.contains("Property / value"),
+                    "{path}"
+                );
+            }
+            if owner == "weak" {
+                assert!(
+                    path.contains("own_prototype") && path.contains("longLivedKey"),
+                    "{path}"
+                );
+                f.script("new URL('https://fixture.test/brand')");
+                let maps =
+                    named_retaining_paths(&mut f.store, rt, &artifact.wasm, "WeakCollection", &labels)
+                        .unwrap();
+                assert!(
+                    maps.iter()
+                        .any(|p| p.contains("editorMap") && p.contains("WeakMap slot 0, generation 0")),
+                    "{maps:?}"
+                );
+                assert!(maps.iter().any(|p| p.contains("fs_web_url_brand") && p.contains("engine weak table")), "{maps:?}");
+            }
+            assert!(path.contains(expected), "{path}");
+        }
+    }
+
+    #[test]
     fn realm_retention_same_module_reloaded_after_retirement() {
         use crate::embedding::{ModuleAnswer, ModuleEntry};
         // A module-local constant array, its elements, and the exported

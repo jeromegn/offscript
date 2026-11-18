@@ -392,6 +392,10 @@ impl AnyRef {
         reference.write_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset,crate::Val::AnyRef(value))
     }
 
+    /// The identity of this root registration for an on-demand retaining path.
+    #[doc(hidden)]
+    pub fn ferroscript_root_id(&self) -> GcRootIndex { self.inner }
+
     /// Get the type of this reference.
     ///
     /// # Errors

@@ -844,3 +844,6 @@ pub use crate::web_crypto::enable as enable_crypto;
 pub unsafe fn release_unused_script_units<T:Host>(store:&mut impl wasmtime::AsContextMut<Data=T>)->anyhow::Result<usize> {
     unsafe{crate::dynamic::release_unused_script_units(store)}
 }
+
+mod retaining_paths;
+pub use retaining_paths::{named_retaining_paths, RetainingPathLabels};

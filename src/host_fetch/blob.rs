@@ -12,6 +12,12 @@ pub(super) struct Registry {
     runtime: Instance,
     guard: OwnedRooted<AnyRef>,
 }
+impl Registry {
+    pub(super) fn diagnostic_root(&self, label: &mut impl FnMut(&AnyRef, String)) {
+        label(&self.guard, "fetch Blob registry guard".into());
+    }
+}
+
 
 pub(super) struct CachedLookup {
     runtime: Instance,

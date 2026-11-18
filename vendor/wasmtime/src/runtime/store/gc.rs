@@ -1954,44 +1954,77 @@ impl StoreOpaque {
 
     pub(crate) fn ferroscript_retaining_paths(&mut self, target: u32,
         names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
-        use alloc::{collections::{BTreeMap, VecDeque}, format, string::String};
+        use crate::ferroscript::PathEdge;
+        Ok(self.ferroscript_path_snapshot(target, names, false)?.into_iter().map(|path| {
+            let mut parts = Vec::with_capacity(path.len()+1);
+            let mut previous = None;
+            let mut last = 0;
+            for (at, ty, edge) in path {
+                parts.push(match edge {
+                    PathEdge::Root(label, ..) => label,
+                    PathEdge::Field(i) => alloc::format!("type {}.field[{i}]", previous.unwrap()),
+                    PathEdge::Element(i) => alloc::format!("type {}.element[{i}]", previous.unwrap()),
+                    PathEdge::Private(label) => label.into(),
+                });
+                previous = ty;
+                last = at;
+            }
+            parts.push(alloc::format!("type {target} @ {last:#x}"));
+            parts.join(" -> ")
+        }).collect())
+    }
+
+    pub(crate) fn ferroscript_path_snapshot(&mut self, target: u32,
+        names: &[(crate::Module, Vec<String>)], identify_host_slots: bool
+    ) -> Result<Vec<Vec<(u32, Option<u32>, crate::ferroscript::PathEdge)>>> {
+        use crate::ferroscript::PathEdge;
+        use alloc::{collections::{BTreeMap, VecDeque}, format};
         use wasmtime_environ::{DefinedGlobalIndex, EntityIndex, GcLayout};
         self.trim_gc_liveness_flags(true);
         // Snapshot exactly the collector's root sources without rooting anything
         // new, executing guest code, allocating in its heap or moving objects.
-        let mut roots = Vec::<(u32, String)>::new();
-        let mut take = |list: &mut GcRootsList, label: &str| -> Result<()> {
+        let mut roots = Vec::new();
+        let host = identify_host_slots.then(|| self.gc_roots().diagnostic_indices(self.id()));
+        let mut take = |list: &mut GcRootsList, label: &str, global: Option<(u32,u32)>| -> Result<()> {
             for (i, root) in unsafe { list.iter() }.enumerate() {
-                roots.push((root.get()?.as_raw_u32(), format!("{label}[{i}]")));
+                let slot = if label == "host root" { host.as_ref().and_then(|ids| ids.get(i)).copied() } else { None };
+                roots.push((root.get()?.as_raw_u32(), PathEdge::Root(format!("{label}[{i}]"), global, slot)));
             }
             list.clear(); Ok(())
         };
         let mut list = GcRootsList::default();
-        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack")?;
+        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack",None)?;
         #[cfg(feature = "stack-switching")]
-        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
-        self.trace_user_roots(&mut list); take(&mut list,"host root")?;
+        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload",None)?; }
+        self.trace_user_roots(&mut list); take(&mut list,"host root",None)?;
         if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
             weak_refs.trace_kept(&mut list);
-            take(&mut list,"WeakRef kept object")?;
+            take(&mut list,"WeakRef kept object",None)?;
         }
-        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
+        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception",None)?;
         for id in self.instances.keys() {
-            let env = self.instance(id).env_module();
-            let labels: Vec<_> = (0..env.num_defined_globals()).map(|i| {
-                let index = env.global_index(DefinedGlobalIndex::from_u32(i as u32));
-                let name = names.iter().find(|(module,_)|core::ptr::eq(module.env_module().as_ref(),env.as_ref()))
-                    .and_then(|(_,names)|names.get(index.as_u32() as usize)).cloned()
-                    .or_else(||env.exports.iter().find_map(|(name,entity)|
-                        matches!(entity,EntityIndex::Global(g) if *g==index).then(||format!("{}", &env.strings[*name]))))
-                    .unwrap_or_else(||format!("global[{}]",index.as_u32()));
-                format!("instance {id:?}.{name}")
-            }).collect();
-            for (i,label) in labels.iter().enumerate() {
-                // SAFETY: this diagnostic has exclusive Store access and
-                // drains the temporary root list below.
-                unsafe {crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);}
-                take(&mut list,label)?;
+            let env = self.instance(id).env_module().clone();
+            let supplied = names.iter().find(|(module, _)|
+                core::ptr::eq(module.env_module().as_ref(), env.as_ref()));
+            // A linked unit can have tens of thousands of scalar relocations.
+            // Resolve names only for globals the collector actually traces.
+            let mut exports = BTreeMap::new();
+            for (name, entity) in env.exports.iter() {
+                if let EntityIndex::Global(index) = entity {
+                    exports.entry(*index).or_insert(name);
+                }
+            }
+            for i in 0..env.num_defined_globals() {
+                let defined = DefinedGlobalIndex::from_u32(i as u32);
+                // SAFETY: exclusive Store access; drain this temporary list
+                // before the next instance or any GC operation.
+                unsafe { crate::Global::new_instance(self, id, defined).trace_root(self, &mut list); }
+                if list.is_empty() { continue; }
+                let index = env.global_index(defined);
+                let name = supplied.and_then(|(_, names)| names.get(index.as_u32() as usize).filter(|s| !s.is_empty()).cloned())
+                    .or_else(|| exports.get(&index).map(|name| format!("{}", &env.strings[**name])))
+                    .unwrap_or_else(|| format!("global[{}]", index.as_u32()));
+                take(&mut list, &format!("instance {id:?}.{name}"), Some((id.as_u32(), index.as_u32())))?;
             }
         }
         // Host-created globals are not in an instance's defined-global range.
@@ -1999,20 +2032,20 @@ impl StoreOpaque {
             let global=crate::Global::new_host(self,id);
             // SAFETY: exclusive Store access and a single-use root list.
             unsafe {global.trace_root(self,&mut list);}
-            take(&mut list,&format!("host global {global:?}"))?;
+            take(&mut list,&format!("host global {global:?}"),None)?;
         }
         self.for_each_table(|store,table| {
-            roots.extend(table.ferroscript_gc_root_slots(store));
+            roots.extend(table.ferroscript_gc_root_slots(store).into_iter().map(|(at, label)| (at, PathEdge::Root(label,None,None))));
         });
         self.trace_instance_roots(&mut list);
         for (i,root) in unsafe {list.iter()}.enumerate() {
-            roots.push((root.get()?.as_raw_u32(),format!("passive element segment root[{i}]")));
+            roots.push((root.get()?.as_raw_u32(),PathEdge::Root(format!("passive element segment root[{i}]"),None,None)));
         }
         let Some(gc)=self.gc_store.as_ref() else {return Ok(Vec::new())};
         let heap=gc.gc_heap.heap_slice();
         let mut types=BTreeMap::new();
         ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
-        let mut parents=BTreeMap::<u32,(u32,String)>::new();let mut queue=VecDeque::new();
+        let mut parents=BTreeMap::<u32,(u32,PathEdge)>::new();let mut queue=VecDeque::new();
         for (raw,label) in roots {
             if types.contains_key(&raw) && !parents.contains_key(&raw) {
                 parents.insert(raw,(0,label));queue.push_back(raw);
@@ -2023,8 +2056,8 @@ impl StoreOpaque {
             let ty=types[&at];
             if ty.is_some_and(|ty|ty.bits()==target) {
                 let mut path=Vec::new();let mut node=at;
-                while node!=0 {let (parent,label)=&parents[&node];path.push(label.clone());node=*parent;}
-                path.reverse();paths.push(format!("{} -> type {target} @ {at:#x}",path.join(" -> ")));
+                while node!=0 {let (parent,label)=&parents[&node];path.push((node, types[&node].map(|t| t.bits()), label.clone()));node=*parent;}
+                path.reverse();paths.push(path);
             }
             let word=|offset:u32|->Result<u32>{
                 let i=at as usize+offset as usize;
@@ -2034,19 +2067,19 @@ impl StoreOpaque {
             if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
                 match layout {
                     GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
-                        if field.is_gc_ref {edges.push((word(field.offset)?,format!("type {}.field[{i}]",ty.unwrap().bits())));}
+                        if field.is_gc_ref {edges.push((word(field.offset)?,PathEdge::Field(i as u32)));}
                     },
                     GcLayout::Array(layout)=>{
-                        if layout.ferroscript_wrapper {edges.push((word(16)?,"private array wrapper".into()));}
+                        if layout.ferroscript_wrapper {edges.push((word(16)?,PathEdge::Private("private array wrapper")));}
                         if layout.elems_are_gc_refs {
                             let raw=VMGcRef::from_raw_u32(at).unwrap();
                             let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
-                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,format!("type {}.element[{i}]",ty.unwrap().bits())));}
+                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
                         }
                     }
                 }
             } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
-                edges.push((word(16)?,"private JS box payload".into()));
+                edges.push((word(16)?,PathEdge::Private("private JS box payload")));
             }
             for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
                 parents.insert(raw,(at,label));queue.push_back(raw);

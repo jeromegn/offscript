@@ -431,7 +431,7 @@ struct FrameNames {
 /// A source descriptor (jawsm::function_source): the start of the function's
 /// text, then its end and the distance back to its script's header, which
 /// holds the script's hash (two words) and length.
-fn read_descriptor(memory: &[u8], descriptor: u32) -> Option<((u64, u32), u32)> {
+pub(crate) fn read_descriptor(memory: &[u8], descriptor: u32) -> Option<((u64, u32), u32)> {
     let word = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(memory.get(at..at.checked_add(4)?)?.try_into().ok()?))
     };

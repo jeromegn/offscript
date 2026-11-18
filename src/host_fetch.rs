@@ -112,6 +112,15 @@ pub(crate) struct Pending {
     registries: Vec<blob::Registry>,
     blob_lookup: Option<Box<blob::CachedLookup>>,
 }
+impl Pending {
+    pub(crate) fn diagnostic_roots(&self, label: &mut impl FnMut(&AnyRef, String)) {
+        for (id, entry) in &self.entries {
+            label(&entry.packet, format!("pending fetch {} packet (host realm ID {})", id.0, entry.realm));
+        }
+        for registry in &self.registries { registry.diagnostic_root(label); }
+    }
+}
+
 #[cfg(test)]
 impl Pending {
     pub(crate) fn active_count(&self) -> usize {

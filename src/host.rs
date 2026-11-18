@@ -176,6 +176,11 @@ pub(crate) struct WeakDeaths {
 }
 
 impl WeakDeaths {
+    /// Inspect a weak collection death without polling or consuming its notice.
+    pub(crate) fn diagnostic_dead_slot(&self, slot: u32) -> bool {
+        self.slots.lock().unwrap_or_else(|e| e.into_inner()).contains(&slot)
+    }
+
     pub(crate) fn reserve(&self, limit: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
         self.retained.fetch_update(Relaxed, Relaxed, |n| (n < limit).then(|| n + 1)).is_ok()

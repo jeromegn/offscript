@@ -126,6 +126,59 @@ pub fn gc_retaining_paths(mut store:impl AsContextMut,type_id:u32,names:&[(crate
     store.as_context_mut().0.ferroscript_retaining_paths(type_id,names)
 }
 
+/// How the previous object (or root) reaches this node.
+#[derive(Clone, Debug)]
+pub enum PathEdge {
+    /// Collector root label, optional instance and global index, or host slot.
+    Root(String, Option<(u32, u32)>, Option<crate::GcRootIndex>),
+    /// Struct field in declaration order.
+    Field(u32),
+    /// Zero-based array slot.
+    Element(u32),
+    /// Private collector edge.
+    Private(&'static str),
+}
+
+/// A node of a selected shortest path. Only concrete Wasm GC nodes have values.
+pub struct PathNode {
+    /// Incoming edge.
+    pub edge: PathEdge,
+    /// Canonical engine type ID.
+    pub ty: Option<u32>,
+    /// Rooted after the walk, in the caller's current root scope.
+    pub value: Option<crate::Rooted<crate::AnyRef>>,
+}
+
+/// Snapshot collector paths without adding diagnostic roots to the traversal.
+/// Call in a RootScope to drop all returned handles together.
+pub fn gc_path_nodes<T: 'static>(
+    store: &mut impl AsContextMut<Data = T>,
+    target: u32,
+    global_names: &[(crate::Module, Vec<String>)],
+) -> Result<Vec<Vec<PathNode>>> {
+    let mut store = store.as_context_mut();
+    let paths = store.0.ferroscript_path_snapshot(target, global_names, true)?;
+    paths.into_iter().map(|path| path.into_iter().map(|(at, ty, edge)| {
+        // Exceptions and private collector nodes cannot be wrapped as AnyRef.
+        // No Wasm or GC runs between the BFS and rooting the selected values.
+        let raw = crate::runtime::vm::VMGcRef::from_raw_u32(at).unwrap();
+        let kind = store.0.unwrap_gc_store().kind(&raw)?;
+        let value = if matches!(kind, wasmtime_environ::VMGcKind::ArrayRef | wasmtime_environ::VMGcKind::StructRef) {
+            crate::AnyRef::from_raw(&mut store, at)
+        } else { None };
+        Ok(PathNode { edge, ty, value })
+    }).collect()).collect()
+}
+
+/// Store-local instance number as printed by the collector.
+pub fn instance_number(instance: Instance) -> u32 { instance.id().as_u32() }
+
+/// Module-local indices paired with canonical IDs, including structural aliases.
+pub fn module_type_ids(module: &crate::Module) -> impl Iterator<Item=(u32,u32)> + '_ {
+    module.env_module().types.iter().filter_map(|(index, ty)|
+        ty.as_engine_type_index().map(|ty| (index.as_u32(), ty.bits())))
+}
+
 /// Register every mutable nullable global of `ty` owned by `instance` as a
 /// disposable GC cache. Only use types whose globals are entirely caches.
 pub fn register_struct_gc_caches(mut store:impl AsContextMut,instance:Instance,ty:&StructType)->Result<usize>{

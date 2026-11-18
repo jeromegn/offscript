@@ -2108,7 +2108,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,309 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2235,6 +2235,59 @@
 +/// Module/global names are optional diagnostic labels; no guest code runs.
 +pub fn gc_retaining_paths(mut store:impl AsContextMut,type_id:u32,names:&[(crate::Module,Vec<String>)])->Result<Vec<String>> {
 +    store.as_context_mut().0.ferroscript_retaining_paths(type_id,names)
++}
++
++/// How the previous object (or root) reaches this node.
++#[derive(Clone, Debug)]
++pub enum PathEdge {
++    /// Collector root label, optional instance and global index, or host slot.
++    Root(String, Option<(u32, u32)>, Option<crate::GcRootIndex>),
++    /// Struct field in declaration order.
++    Field(u32),
++    /// Zero-based array slot.
++    Element(u32),
++    /// Private collector edge.
++    Private(&'static str),
++}
++
++/// A node of a selected shortest path. Only concrete Wasm GC nodes have values.
++pub struct PathNode {
++    /// Incoming edge.
++    pub edge: PathEdge,
++    /// Canonical engine type ID.
++    pub ty: Option<u32>,
++    /// Rooted after the walk, in the caller's current root scope.
++    pub value: Option<crate::Rooted<crate::AnyRef>>,
++}
++
++/// Snapshot collector paths without adding diagnostic roots to the traversal.
++/// Call in a RootScope to drop all returned handles together.
++pub fn gc_path_nodes<T: 'static>(
++    store: &mut impl AsContextMut<Data = T>,
++    target: u32,
++    global_names: &[(crate::Module, Vec<String>)],
++) -> Result<Vec<Vec<PathNode>>> {
++    let mut store = store.as_context_mut();
++    let paths = store.0.ferroscript_path_snapshot(target, global_names, true)?;
++    paths.into_iter().map(|path| path.into_iter().map(|(at, ty, edge)| {
++        // Exceptions and private collector nodes cannot be wrapped as AnyRef.
++        // No Wasm or GC runs between the BFS and rooting the selected values.
++        let raw = crate::runtime::vm::VMGcRef::from_raw_u32(at).unwrap();
++        let kind = store.0.unwrap_gc_store().kind(&raw)?;
++        let value = if matches!(kind, wasmtime_environ::VMGcKind::ArrayRef | wasmtime_environ::VMGcKind::StructRef) {
++            crate::AnyRef::from_raw(&mut store, at)
++        } else { None };
++        Ok(PathNode { edge, ty, value })
++    }).collect()).collect()
++}
++
++/// Store-local instance number as printed by the collector.
++pub fn instance_number(instance: Instance) -> u32 { instance.id().as_u32() }
++
++/// Module-local indices paired with canonical IDs, including structural aliases.
++pub fn module_type_ids(module: &crate::Module) -> impl Iterator<Item=(u32,u32)> + '_ {
++    module.env_module().types.iter().filter_map(|(index, ty)|
++        ty.as_engine_type_index().map(|ty| (index.as_u32(), ty.bits())))
 +}
 +
 +/// Register every mutable nullable global of `ty` owned by `instance` as a
@@ -3785,7 +3838,7 @@
  use core::mem::ManuallyDrop;
  use core::num::NonZeroU32;
 @@ -26,6 +27,17 @@
- 
+
  #[derive(Default)]
  pub(crate) struct StoreGcData {
 +    diagnostics: Option<GcDiagnostics>,
@@ -3805,7 +3858,7 @@
 @@ -67,7 +79,170 @@
      subtype_check_cache: HashMap<u64, bool, NopHasher>,
  }
- 
+
 +// Event-level accounting only: no instrumentation in the allocation fast path.
 +#[derive(Default)]
 +struct GcDiagnostics {
@@ -3976,7 +4029,7 @@
 @@ -95,6 +270,112 @@
          self.inner.gc_heap_capacity()
      }
- 
+
 +    /// Base virtual address for diagnostic attribution of resident GC pages.
 +    /// This does not grant access to the memory. The address can change on growth.
 +    pub fn gc_heap_base_address(&self) -> usize {
@@ -4089,7 +4142,7 @@
 @@ -181,12 +462,37 @@
      }
  }
- 
+
 +impl<T> crate::StoreContext<'_, T> {
 +    /// The GC backing mapping (base address, logical byte capacity), for
 +    /// resident-page estimates. No permission to access its bytes is granted.
@@ -4147,14 +4200,14 @@
 @@ -323,6 +633,7 @@
              return Ok(());
          }
- 
+
 +        self.trace_gc_event("grow-start", bytes_needed, self.gc_heap_capacity());
          // If the GC heap needs a collection before growth (e.g. the copying
          // collector's active space is the second half), do a GC first.
          if self
 @@ -344,6 +655,31 @@
          self.ensure_gc_store(limiter.as_deref_mut()).await?;
- 
+
          let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
 +        // Ferroscript: the capacity at which the last live set (with collector
 +        // reserves) would use the configured growth target, if any, or the
@@ -4181,7 +4234,7 @@
 +            .diagnostics
 +            .as_ref()
 +            .map(|_| std::time::Instant::now());
- 
+
          // Take the GC heap's underlying memory out of the GC heap, attempt to
          // grow it, then replace it.
 @@ -355,7 +691,16 @@
@@ -4199,7 +4252,7 @@
 +                .max(current_size_in_pages / 4)
 +                .max(1);
 +        }
- 
+
          // When doubling our size, saturate at the maximum memory size in pages.
          //
 @@ -375,8 +720,19 @@
@@ -4220,7 +4273,7 @@
 +            }
 +            delta_pages_for_alloc = delta_pages_for_alloc.min(room);
 +        }
- 
+
          // Safety: we pair growing the GC heap with updating its associated
          // `VMMemoryDefinition` in the `VMStoreContext` immediately
 @@ -403,6 +759,16 @@
@@ -4238,7 +4291,7 @@
 +        }
 +        self.trace_gc_event("grow-end", bytes_needed, current_size_in_bytes as usize);
          return Ok(());
- 
+
          struct TakenGcHeap<'a> {
 @@ -453,10 +819,12 @@
      /// grow-or-collect heuristic and retry.
@@ -4309,7 +4362,7 @@
 +                            .map_or(0, |gc| gc.last_post_gc_capacity_required());
 +                        store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
 +                    }
- 
+
 -                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
 +                    if collect_first(&store, last_gc_heap_usage) {
                          log::trace!(
@@ -4324,13 +4377,13 @@
 +                                .gc(limiter.as_deref_mut(), None, None, asyncness)
 +                                .await?;
 +                        }
- 
+
                          match alloc_func(&mut store, value) {
                              Ok(x) => Ok(x),
 @@ -659,11 +1073,50 @@
          }
      }
- 
+
 +    fn trace_gc_event(&self, event: &str, requested: u64, old_capacity: usize) {
 +        #[cfg(feature = "std")]
 +        if let Some((requests, fetches)) = self.gc_data.trace_context {
@@ -4375,13 +4428,13 @@
 +            .map(|_| self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64);
 +        #[cfg(feature = "std")]
 +        let diagnostic_start = diagnostic_before.map(|_| std::time::Instant::now());
- 
+
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
 @@ -678,6 +1131,38 @@
              );
          }
- 
+
 +        // Caches are disposable, not owners. Clear their nullable references
 +        // and validity words before roots are traced, including moving/minor GC.
 +        // Locals already loaded from a cache remain ordinary stack-map roots.
@@ -4438,7 +4491,7 @@
 +                d.max_collection_ns = d.max_collection_ns.max(ns);
 +            }
 +        }
- 
+
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
 @@ -715,6 +1217,7 @@
@@ -4448,20 +4501,20 @@
 +        self.trace_gc_event("gc", 0, self.gc_heap_capacity());
          Ok(())
      }
- 
+
 @@ -753,6 +1256,9 @@
          }
- 
+
          self.trace_pending_exception_roots(gc_roots_list);
 +        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
 +            weak_refs.trace_kept(gc_roots_list);
 +        }
- 
+
          log::trace!("End trace GC roots")
      }
 @@ -843,6 +1349,39 @@
      }
- 
+
      #[cfg(feature = "stack-switching")]
 +    pub(crate) fn suspended_continuation_gc_slots(&self, at: usize) -> Result<alloc::boxed::Box<[SendSyncPtr<u32>]>> {
 +        use crate::vm::VMStackState;
@@ -4498,9 +4551,9 @@
 +    #[cfg(feature = "stack-switching")]
      fn trace_wasm_continuation_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          use crate::vm::{VMPayloads, VMStackState, ValRaw};
- 
+
 @@ -907,7 +1446,9 @@
- 
+
      fn trace_vmctx_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          log::trace!("Begin trace GC roots :: vmctx");
 -        self.for_each_global(|store, global| global.trace_root(store, gc_roots_list));
@@ -4513,7 +4566,7 @@
 @@ -966,6 +1507,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
- 
+
 +    /// Ferroscript: keep the type `index` registered, with its tracing
 +    /// information, for the rest of this store's life, as a module's types
 +    /// are while the module is registered (`release_instances`).
@@ -4537,9 +4590,9 @@
 +    target_percent: u8,
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
- 
+
 @@ -1194,14 +1749,57 @@
- 
+
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
 -    // predicted GC heap utilization is greater than half the GC heap's
@@ -4590,7 +4643,7 @@
 +        assert!(policy(4 * MIB).collect_first(4096, 8192, 4 * MIB, MIB, 2 * MIB));
 +    }
  }
- 
+
  #[cfg(test)]
  mod tests {
 -    use super::should_collect_first;
@@ -4598,9 +4651,9 @@
 +        super::should_collect_first(bytes, capacity, live, 50)
 +    }
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
- 
+
      #[test]
-@@ -1254,3 +1852,206 @@
+@@ -1254,3 +1852,239 @@
          Ok(())
      }
  }
@@ -4706,44 +4759,77 @@
 +
 +    pub(crate) fn ferroscript_retaining_paths(&mut self, target: u32,
 +        names: &[(crate::Module, Vec<String>)]) -> Result<Vec<String>> {
-+        use alloc::{collections::{BTreeMap, VecDeque}, format, string::String};
++        use crate::ferroscript::PathEdge;
++        Ok(self.ferroscript_path_snapshot(target, names, false)?.into_iter().map(|path| {
++            let mut parts = Vec::with_capacity(path.len()+1);
++            let mut previous = None;
++            let mut last = 0;
++            for (at, ty, edge) in path {
++                parts.push(match edge {
++                    PathEdge::Root(label, ..) => label,
++                    PathEdge::Field(i) => alloc::format!("type {}.field[{i}]", previous.unwrap()),
++                    PathEdge::Element(i) => alloc::format!("type {}.element[{i}]", previous.unwrap()),
++                    PathEdge::Private(label) => label.into(),
++                });
++                previous = ty;
++                last = at;
++            }
++            parts.push(alloc::format!("type {target} @ {last:#x}"));
++            parts.join(" -> ")
++        }).collect())
++    }
++
++    pub(crate) fn ferroscript_path_snapshot(&mut self, target: u32,
++        names: &[(crate::Module, Vec<String>)], identify_host_slots: bool
++    ) -> Result<Vec<Vec<(u32, Option<u32>, crate::ferroscript::PathEdge)>>> {
++        use crate::ferroscript::PathEdge;
++        use alloc::{collections::{BTreeMap, VecDeque}, format};
 +        use wasmtime_environ::{DefinedGlobalIndex, EntityIndex, GcLayout};
 +        self.trim_gc_liveness_flags(true);
 +        // Snapshot exactly the collector's root sources without rooting anything
 +        // new, executing guest code, allocating in its heap or moving objects.
-+        let mut roots = Vec::<(u32, String)>::new();
-+        let mut take = |list: &mut GcRootsList, label: &str| -> Result<()> {
++        let mut roots = Vec::new();
++        let host = identify_host_slots.then(|| self.gc_roots().diagnostic_indices(self.id()));
++        let mut take = |list: &mut GcRootsList, label: &str, global: Option<(u32,u32)>| -> Result<()> {
 +            for (i, root) in unsafe { list.iter() }.enumerate() {
-+                roots.push((root.get()?.as_raw_u32(), format!("{label}[{i}]")));
++                let slot = if label == "host root" { host.as_ref().and_then(|ids| ids.get(i)).copied() } else { None };
++                roots.push((root.get()?.as_raw_u32(), PathEdge::Root(format!("{label}[{i}]"), global, slot)));
 +            }
 +            list.clear(); Ok(())
 +        };
 +        let mut list = GcRootsList::default();
-+        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack")?;
++        self.trace_wasm_stack_roots(&mut list); take(&mut list,"Wasm stack",None)?;
 +        #[cfg(feature = "stack-switching")]
-+        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload")?; }
-+        self.trace_user_roots(&mut list); take(&mut list,"host root")?;
++        { self.trace_wasm_continuation_roots(&mut list); take(&mut list,"continuation stack/payload",None)?; }
++        self.trace_user_roots(&mut list); take(&mut list,"host root",None)?;
 +        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
 +            weak_refs.trace_kept(&mut list);
-+            take(&mut list,"WeakRef kept object")?;
++            take(&mut list,"WeakRef kept object",None)?;
 +        }
-+        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception")?;
++        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception",None)?;
 +        for id in self.instances.keys() {
-+            let env = self.instance(id).env_module();
-+            let labels: Vec<_> = (0..env.num_defined_globals()).map(|i| {
-+                let index = env.global_index(DefinedGlobalIndex::from_u32(i as u32));
-+                let name = names.iter().find(|(module,_)|core::ptr::eq(module.env_module().as_ref(),env.as_ref()))
-+                    .and_then(|(_,names)|names.get(index.as_u32() as usize)).cloned()
-+                    .or_else(||env.exports.iter().find_map(|(name,entity)|
-+                        matches!(entity,EntityIndex::Global(g) if *g==index).then(||format!("{}", &env.strings[*name]))))
-+                    .unwrap_or_else(||format!("global[{}]",index.as_u32()));
-+                format!("instance {id:?}.{name}")
-+            }).collect();
-+            for (i,label) in labels.iter().enumerate() {
-+                // SAFETY: this diagnostic has exclusive Store access and
-+                // drains the temporary root list below.
-+                unsafe {crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);}
-+                take(&mut list,label)?;
++            let env = self.instance(id).env_module().clone();
++            let supplied = names.iter().find(|(module, _)|
++                core::ptr::eq(module.env_module().as_ref(), env.as_ref()));
++            // A linked unit can have tens of thousands of scalar relocations.
++            // Resolve names only for globals the collector actually traces.
++            let mut exports = BTreeMap::new();
++            for (name, entity) in env.exports.iter() {
++                if let EntityIndex::Global(index) = entity {
++                    exports.entry(*index).or_insert(name);
++                }
++            }
++            for i in 0..env.num_defined_globals() {
++                let defined = DefinedGlobalIndex::from_u32(i as u32);
++                // SAFETY: exclusive Store access; drain this temporary list
++                // before the next instance or any GC operation.
++                unsafe { crate::Global::new_instance(self, id, defined).trace_root(self, &mut list); }
++                if list.is_empty() { continue; }
++                let index = env.global_index(defined);
++                let name = supplied.and_then(|(_, names)| names.get(index.as_u32() as usize).filter(|s| !s.is_empty()).cloned())
++                    .or_else(|| exports.get(&index).map(|name| format!("{}", &env.strings[**name])))
++                    .unwrap_or_else(|| format!("global[{}]", index.as_u32()));
++                take(&mut list, &format!("instance {id:?}.{name}"), Some((id.as_u32(), index.as_u32())))?;
 +            }
 +        }
 +        // Host-created globals are not in an instance's defined-global range.
@@ -4751,20 +4837,20 @@
 +            let global=crate::Global::new_host(self,id);
 +            // SAFETY: exclusive Store access and a single-use root list.
 +            unsafe {global.trace_root(self,&mut list);}
-+            take(&mut list,&format!("host global {global:?}"))?;
++            take(&mut list,&format!("host global {global:?}"),None)?;
 +        }
 +        self.for_each_table(|store,table| {
-+            roots.extend(table.ferroscript_gc_root_slots(store));
++            roots.extend(table.ferroscript_gc_root_slots(store).into_iter().map(|(at, label)| (at, PathEdge::Root(label,None,None))));
 +        });
 +        self.trace_instance_roots(&mut list);
 +        for (i,root) in unsafe {list.iter()}.enumerate() {
-+            roots.push((root.get()?.as_raw_u32(),format!("passive element segment root[{i}]")));
++            roots.push((root.get()?.as_raw_u32(),PathEdge::Root(format!("passive element segment root[{i}]"),None,None)));
 +        }
 +        let Some(gc)=self.gc_store.as_ref() else {return Ok(Vec::new())};
 +        let heap=gc.gc_heap.heap_slice();
 +        let mut types=BTreeMap::new();
 +        ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
-+        let mut parents=BTreeMap::<u32,(u32,String)>::new();let mut queue=VecDeque::new();
++        let mut parents=BTreeMap::<u32,(u32,PathEdge)>::new();let mut queue=VecDeque::new();
 +        for (raw,label) in roots {
 +            if types.contains_key(&raw) && !parents.contains_key(&raw) {
 +                parents.insert(raw,(0,label));queue.push_back(raw);
@@ -4775,8 +4861,8 @@
 +            let ty=types[&at];
 +            if ty.is_some_and(|ty|ty.bits()==target) {
 +                let mut path=Vec::new();let mut node=at;
-+                while node!=0 {let (parent,label)=&parents[&node];path.push(label.clone());node=*parent;}
-+                path.reverse();paths.push(format!("{} -> type {target} @ {at:#x}",path.join(" -> ")));
++                while node!=0 {let (parent,label)=&parents[&node];path.push((node, types[&node].map(|t| t.bits()), label.clone()));node=*parent;}
++                path.reverse();paths.push(path);
 +            }
 +            let word=|offset:u32|->Result<u32>{
 +                let i=at as usize+offset as usize;
@@ -4786,19 +4872,19 @@
 +            if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
 +                match layout {
 +                    GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
-+                        if field.is_gc_ref {edges.push((word(field.offset)?,format!("type {}.field[{i}]",ty.unwrap().bits())));}
++                        if field.is_gc_ref {edges.push((word(field.offset)?,PathEdge::Field(i as u32)));}
 +                    },
 +                    GcLayout::Array(layout)=>{
-+                        if layout.ferroscript_wrapper {edges.push((word(16)?,"private array wrapper".into()));}
++                        if layout.ferroscript_wrapper {edges.push((word(16)?,PathEdge::Private("private array wrapper")));}
 +                        if layout.elems_are_gc_refs {
 +                            let raw=VMGcRef::from_raw_u32(at).unwrap();
 +                            let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
-+                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,format!("type {}.element[{i}]",ty.unwrap().bits())));}
++                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
 +                        }
 +                    }
 +                }
 +            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
-+                edges.push((word(16)?,"private JS box payload".into()));
++                edges.push((word(16)?,PathEdge::Private("private JS box payload")));
 +            }
 +            for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
 +                parents.insert(raw,(at,label));queue.push_back(raw);
@@ -17519,7 +17605,7 @@
      #[inline]
 --- a/src/runtime/gc/enabled/anyref.rs
 +++ b/src/runtime/gc/enabled/anyref.rs
-@@ -335,6 +335,63 @@
+@@ -335,6 +335,67 @@
          self.inner.expose_gc_ref_to_wasm(store).map(|r| r.get())
      }
 
@@ -17580,10 +17666,14 @@
 +        reference.write_val(&mut store,&crate::StorageType::ValType(ValType::ANYREF),offset,crate::Val::AnyRef(value))
 +    }
 +
++    /// The identity of this root registration for an on-demand retaining path.
++    #[doc(hidden)]
++    pub fn ferroscript_root_id(&self) -> GcRootIndex { self.inner }
++
      /// Get the type of this reference.
      ///
      /// # Errors
-@@ -360,31 +417,21 @@
+@@ -360,31 +421,21 @@
              None => bail_bug!("invalid `VMGcKind`"),
          };
 
@@ -18393,3 +18483,22 @@
  /// Performs the compilation phase for a component, translating and
  /// validating the provided wasm binary to machine code.
  ///
+--- a/src/runtime/gc/enabled/rooting.rs
++++ b/src/runtime/gc/enabled/rooting.rs
+@@ -468,6 +468,16 @@
+ }
+
+ impl RootSet {
++    // Same slot order as trace_roots. Matching the registration, rather than
++    // the target, distinguishes two owners rooting the same object.
++    pub(crate) fn diagnostic_indices(&self, store_id: StoreId) -> Vec<GcRootIndex> {
++        self.lifo_roots.iter().enumerate().map(|(i, r)| GcRootIndex {
++            store_id, generation: r.generation, index: PackedIndex::new_lifo(i),
++        }).chain(self.owned_rooted.iter().map(|(id, _)| GcRootIndex {
++            store_id, generation: 0, index: PackedIndex::new_owned(id),
++        })).collect()
++    }
++
+     pub(crate) fn trace_roots(&mut self, gc_roots_list: &mut GcRootsList) {
+         log::trace!("Begin trace user LIFO roots");
+         for root in &mut self.lifo_roots {
