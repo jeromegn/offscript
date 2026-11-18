@@ -421,14 +421,23 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                  local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
                  rd(5), get(1), get(3), rd(5), rd(5), rd(5), rd(5))
     };
-    let copy_args = format!("local.get $pc i32.load8_u offset=7 local.set $count
-                 ref.null any local.get $count array.new $JSArgs local.set $args
-                 i32.const 0 local.set $index
-                 block $args_done loop $copy_args
-                   local.get $index local.get $count i32.ge_u br_if $args_done
-                   local.get $args local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
-                   local.get $index i32.const 1 i32.add local.set $index br $copy_args
-                 end end", rd(5));
+    // Small calls can initialize the final GC array directly. Keep the copying
+    // loop out of the dispatch frame and share it with the other call forms.
+    crate::ecmascript::raw(module, "fs_tier0_call_vector",
+        &[("$first", T::I32), ("$count", T::I32)], Some(T::r#ref("$JSArgs")),
+        &[("$args", T::r#ref("$JSArgs")), ("$i", T::I32)],
+        "local.get $count i32.eqz if global.get $fs_empty_js_args return end
+         local.get $count i32.const 1 i32.eq if
+           local.get $first table.get $fs_tier0_registers array.new_fixed $JSArgs 1 return end
+         local.get $count i32.const 2 i32.eq if
+           local.get $first table.get $fs_tier0_registers
+           local.get $first i32.const 1 i32.add table.get $fs_tier0_registers array.new_fixed $JSArgs 2 return end
+         ref.null any local.get $count array.new $JSArgs local.set $args
+         loop $copy
+           local.get $args local.get $i local.get $first local.get $i i32.add table.get $fs_tier0_registers array.set $JSArgs
+           local.get $i i32.const 1 i32.add local.tee $i local.get $count i32.lt_u br_if $copy
+         end local.get $args");
+    let copy_args = format!("{} local.get $pc i32.load8_u offset=7 call $fs_tier0_call_vector local.set $args", rd(5));
     let array_call = format!(
         "{copy_args} {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args",
         get(1),
@@ -560,6 +569,27 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               ref.null any local.set $lhs ref.null any local.set $call_this ref.null $Function local.set $callee throw_ref
             end end"#, a=get(5), b=format!("{} i32.const 1 i32.add table.get $fs_tier0_registers",rd(5)))
     } else {String::new()};
+    // A scope-free body beginning "Load r; Return" can read its initial
+    // register straight from the caller's argument registers. All arguments
+    // have run. Only omit the unused window when push would fit without
+    // growth (including the 65536-register limit). Heat and the depth guard
+    // precede this check. Receiver conversion can allocate or throw, so keep
+    // it before the entry. The two bytecodes themselves cannot call out.
+    let register_return = format!("block $normal_entry
+        local.get $crecord i32.load8_u offset=36 i32.const {load} i32.ne br_if $normal_entry
+        local.get $crecord i32.load8_u offset=39 i32.const {ret} i32.ne br_if $normal_entry
+        local.get $crecord i32.load offset=20 i32.const -5 i32.and br_if $normal_entry
+        global.get $fs_tier0_top local.get $crecord i32.load i32.add
+        table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
+        local.get $callee ref.as_non_null {this} call $fs_tier0_receiver drop
+        local.get $crecord i32.load16_u offset=37 local.tee $index local.get $crecord i32.load offset=4 i32.lt_u
+        local.get $index local.get $pc i32.load8_u offset=7 i32.lt_u i32.and
+        if (result anyref) {first} local.get $index i32.add table.get $fs_tier0_registers
+        else ref.null any end local.set $acc
+        global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+        ref.null $Function local.set $callee
+        local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
+        load=super::Op::Load as u8, ret=super::Op::Return as u8, this=get(3), first=rd(5));
     let direct_call = if function_tables {
         format!(
             "block $ordinary_call
@@ -580,6 +610,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $crecord i32.load offset=20 i32.const 128 i32.ge_u br_if $ordinary_call
                local.get $crecord i32.load offset=12 i32.const -1 i32.ne
                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
+               {register_return}
                {copy_args}
                local.get $callee ref.as_non_null {this} call $fs_tier0_receiver local.set $call_this
                local.get $crecord i32.load local.tee $csize local.get $csource local.get $crecord call $fs_tier0_push local.set $cbase
@@ -1065,14 +1096,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $pc i32.load offset=10 local.get $pc i32.load offset=14
         local.get $pc i32.load16_u offset=8 call $fs_direct_eval_with_base local.set $acc
         ref.null $JSArgs local.set $args", get(1), get(3));
-    handlers.push(format!("local.get $pc i32.load8_u offset=7 local.set $count
-        ref.null any local.get $count array.new $JSArgs local.set $args
-        i32.const 0 local.set $index
-        block $done loop $copy
-          local.get $index local.get $count i32.ge_u br_if $done
-          local.get $args ref.as_non_null local.get $index {} local.get $index i32.add table.get $fs_tier0_registers array.set $JSArgs
-          local.get $index i32.const 1 i32.add local.set $index br $copy
-        end end {direct_eval}", rd(5)));
+    handlers.push(format!("{copy_args} {direct_eval}"));
     handlers.push(format!("{} {} call $set_timeout local.set $acc", get(1), get(3)));
     handlers.push(format!("{} ref.cast (ref $Array) call $fs_spread_array_to_arguments call $fs_set_timeout_from_arguments local.set $acc", get(1)));
     handlers.push(format!("local.get $pc i32.load8_u offset=1 {} call $fs_tier0_intrinsic local.set $acc", rd(2)));
@@ -1483,6 +1507,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_frame_write drop".into());
     }
     lengths.extend([5, 5, 7, 7, 7]);
+    // A discarded update of a register local has no reference-resolution
+    // side effects. The numeric helper preserves coercions, BigInt and throws.
+    for helper in ["increment_number", "decrement_number"] {
+        handlers.push(format!("{} call ${helper} local.set $acc {} local.get $acc table.set $fs_tier0_registers", get(1), rd(1)));
+        lengths.push(3);
+    }
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next

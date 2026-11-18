@@ -261,6 +261,8 @@ enum Op {
     ReadFrame,
     WriteFrame,
     WriteConstFrame,
+    IncrementLocal,
+    DecrementLocal,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -712,8 +714,13 @@ impl<'a> Emitter<'a, '_> {
     fn discarded(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         if let Expression::UpdateExpression(u) = expr.get_inner_expression() {
             let reference = self.reference(&u.argument, true)?;
+            let increment = u.operator.as_str() == "++";
+            if let Reference::Local(register) = reference {
+                self.reg_op(if increment { Op::IncrementLocal } else { Op::DecrementLocal }, register);
+                return Some(());
+            }
             self.read_reference(&reference);
-            self.op(if u.operator.as_str() == "++" { Op::Increment } else { Op::Decrement });
+            self.op(if increment { Op::Increment } else { Op::Decrement });
             self.write_reference(&reference);
             return Some(());
         }
