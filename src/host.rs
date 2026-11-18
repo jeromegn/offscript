@@ -47,6 +47,14 @@ impl crate::embedding::Host for Host {
         if let Some(probe)=&mut self.fetch_probe {probe.events.push((realm,id,event))}
     }
     #[cfg(test)]
+    fn stream_fetch_upload(&self,_:u64,request:&crate::embedding::FetchRequest)->bool {
+        self.fetch_probe.as_ref().is_some_and(|p|p.stream_uploads)||request.url.ends_with("/stream-upload")
+    }
+    #[cfg(test)]
+    fn fetch_upload_event(&mut self,realm:u64,id:crate::embedding::FetchId,event:crate::embedding::FetchUpload) {
+        if let Some(p)=&mut self.fetch_probe { p.uploads.push((realm,id,event)); }
+    }
+    #[cfg(test)]
     fn fetch_base_url(&self, realm:u64) -> Option<String> {
         let probe=self.fetch_probe.as_ref()?;
         probe.base_calls.set(probe.base_calls.get()+1);
@@ -54,6 +62,8 @@ impl crate::embedding::Host for Host {
     }
     #[cfg(test)]
     fn fetch_upload_limit(&self,_:u64)->usize {self.fetch_probe.as_ref().map_or(0,|p|p.limit)}
+    #[cfg(test)]
+    fn fetch_snapshot_limit(&self,_:u64)->Option<usize> { self.fetch_probe.as_ref()?.snapshot_limit }
     #[cfg(test)]
     fn allow_cross_realm_blob_fetch(&self, realm:u64, url:&str, owner:u64)->bool {
         let Some(p)=&self.fetch_probe else {return false};

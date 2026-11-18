@@ -157,9 +157,18 @@ The new public types and entry points are in `ferroscript::embedding`.
 fn start_fetch(&mut self, realm: RealmId, id: FetchId, request: FetchRequest) -> bool;
 fn fetch_event(&mut self, realm: RealmId, id: FetchId, event: FetchEvent);
 fn fetch_upload_limit(&self, realm: RealmId) -> usize;
+fn fetch_snapshot_limit(&self, realm: RealmId) -> Option<usize>;
+fn stream_fetch_upload(&self, realm: RealmId, request: &FetchRequest) -> bool;
+fn fetch_upload_event(&mut self, realm: RealmId, id: FetchId, event: FetchUpload);
 fn allow_local_fetch(&self, realm: RealmId, url: &str) -> bool;
 fn fetch_base_url(&self, realm: RealmId) -> Option<String>;
 fn allow_cross_realm_blob_fetch(&self, realm: RealmId, url: &str, owner: RealmId) -> bool;
+
+pub fn pull_fetch_upload<T: Host>(
+    store: &mut impl wasmtime::AsContextMut<Data = T>,
+    id: FetchId,
+    credit: usize,
+) -> wasmtime::Result<bool>;
 
 pub fn deliver_fetch<T: Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
@@ -176,7 +185,9 @@ pub fn retire_fetches<T: Host>(
 `start_fetch` transfers an owned FetchRequest to the embedder. Its fields
 are url, method, headers (alternating normalized name/value strings), mode,
 credentials, cache, redirect, referrer, referrer_policy, integrity, keepalive,
-duplex and body (`Option<Vec<u8>>`). Return true to accept a ticket or false
+duplex, body (`Option<Vec<u8>>`) and streaming_body (`bool`). Existing public field types are preserved.
+Code that constructs or exhaustively destructures FetchRequest must account
+for the new field. Return true to accept a ticket or false
 to reject. Enforce network quotas before accepting. The default refuses. Keep the ticket in the network task and
 post replies to the Store's owner. `FetchHead` carries kind, status,
 status_text, url, redirected and name/value header pairs.
@@ -208,65 +219,107 @@ while preserving credit. Unknown or terminal tickets return Ok(false). Guest
 allocation or embedder budget failure is an embedding error; the host can
 deliver NetworkError when a byte allocation fails before dispatch.
 
-The upload limit is per realm and defaults to zero. Known body sources are
-checked against their encoded byte length before Rust receives a buffer.
-For a ReadableStream or a Request whose stream has already materialized,
-Fetch takes a native default reader. It checks each Uint8Array's live length
-against the remaining limit before copying it. Bytes occupy packed arrays
-in the bounded Store GC heap. The first page is sized for the incoming chunk
-with a 1 KiB minimum. Later pages grow up to 64 KiB. All capacities are
-clamped to the remaining quota. Fetch therefore owns at most the limit in
-page capacity plus the current source chunk, including when that chunk
-alone exceeds the limit. A producer's own queues and backing allocations
-are outside this consumer budget.
+### Request metadata
 
-At EOF Rust reserves exactly the initialized byte count and copies each page
-range directly into the request Vec. There is no second contiguous guest
-body. A provisional ticket makes the read visible to realm retirement.
-Exceeding the quota rejects fetch with TypeError and cancels the stream.
-Aborting before dispatch rejects and cancels with the signal's exact reason.
-The network Host gets a start only after a successful read. Abort, rejection,
-retirement and dispatch detach the page list so the guest collector can
-reclaim it. Direct streaming from a page to a Rust network producer remains
-out of scope.
+The bridge encodes request metadata into one packed guest array. Rust borrows
+its bytes while GC is excluded and decodes directly into the public owned
+fields. The little-endian format starts with a header-string count and a
+keepalive byte. Ten length-prefixed UTF-8 strings carry URL, method, mode,
+credentials, cache, redirect, referrer, referrer policy, integrity and duplex.
+Normalized header names and values follow in pairs. Each length is a u32.
+The body travels separately. Buffered stream reads retain these decoded
+fields until the start succeeds or the read ends in failure.
 
-### Request construction costs
+A head starts with a kind/redirect/URL bitfield and a u16 status, followed by
+length-prefixed status text, optional URL and header pairs. Rust reserves the
+exact encoded size once. The guest validates the decoded fields and constructs
+the immutable Headers in the destination realm. Small ASCII fields can share
+the head array. Larger arrays are shared only for fields occupying at least
+one quarter of their storage. Both directions avoid JSON and formatting a
+whole JavaScript record as a string.
 
-A standalone `new Request` can be inspected, cloned or sent from another
-realm after the quota changes. It keeps the normal body snapshot semantics.
-For a buffer view of N valid bytes the constructor allocates and copies
-exactly N payload bytes. If the caller retains a backing buffer of B bytes,
-both B and N can be live. A 16 MiB whole-buffer input therefore leaves up
-to 32 MiB of payload live before any network dispatch. Large snapshots may
-use the runtime's existing linear-memory buffer allocator. If the host later
-accepts this body, a linear or multipart source also needs an N-byte packed
-guest array to assemble the upload, followed by the N-byte Rust Vec. A single
-whole packed part can go directly to the copy-out operation. An existing Blob
-shares immutable parts. A primitive string remains a string until encoded,
-with a possible well-formed UTF-16 replacement of up to two bytes per input
-code unit.
+### Snapshot and upload quotas
 
-For URLSearchParams with C input UTF-16 code units and N serialized bytes,
-the percent encoder may allocate 9C scratch bytes in total across fields.
-It makes an exact-size copy for each escaped field, totaling at most N bytes.
-The serializer then builds the N-byte joined ASCII string, and Fetch makes
-the N-byte snapshot. These are allocation totals across stages.
-FormData holds emitted UTF-8 text, multipart framing
-and references to immutable file parts. If the serialized size is N and
-the shared file payload is F, the multipart snapshot owns N−F payload bytes,
-plus part descriptors and temporary normalized/escaped strings. These
-standalone constructor costs have no transport-quota cap.
+The selected Rust transport has two independent policies. A document can
+permit a standalone Request or Response of N bytes while imposing a smaller
+limit on network uploads. `fetch_snapshot_limit(realm)` returns the maximum
+encoded size for bodies supplied to the constructors. Its default is
+`None`. Existing bodies can still be passed around, inspected, or cloned
+without creating a new snapshot. Streams acquire no constructor payload
+storage. `fetch_upload_limit(realm)` bounds fully buffered network bodies
+and defaults to zero. Finite quotas are clamped to the signed 32-bit guest
+buffer limit (2,147,483,647 bytes). For a direct HTTP(S) fetch with a live signal both
+applicable limits must pass. A pre-aborted fetch follows ordinary constructor
+validation and then rejects with the signal's reason.
 
-HTTP(S) `fetch` reads the realm limit once per upload. When constructing
-its own Request for a live signal, it checks the limit before copying a
-BufferSource. It rejects an over-limit primitive
-string length before well-formed conversion. For form inputs it first sums a
-lower bound from existing string lengths, separators or multipart boundaries,
-filenames, MIME strings and file lengths. This bounds encoding scratch by
-O(quota) even when escaping expands a field. Encoded byte length is the
-final acceptance check. Author conversions/getters and queues may allocate
-independently. A pre-aborted request follows ordinary Request validation and
-then rejects with the abort reason.
+The checks use the actual view range, scalar UTF-8 length, percent escapes,
+multipart framing, normalized line endings, escaped names, filenames and file
+sizes. An excessive snapshot throws TypeError before allocating encoded
+payload storage. Author getters, author string conversions, rope flattening
+and the producer's own stream queue have their own allocation costs.
+
+| Body supplied by the page | Payload traffic through delivery to Rust |
+| --- | --- |
+| String | The constructor retains an immutable USVString. ASCII copies once into the host Vec. Latin-1 and UTF-16 encode directly into that Vec. A lone surrogate can require a well-formed string replacement of up to two bytes per input code unit during Web IDL conversion. |
+| ArrayBuffer view | A standalone constructor copies its live N bytes once for isolation, then dispatch copies N bytes into the Vec. Direct HTTP(S) fetch snapshots the range in the host Vec in one copy. |
+| ArrayBuffer | Same counts as a view over the whole buffer. Holding a 16 MiB caller buffer and a standalone Request needs up to 32 MiB of payload. Dispatch can add a 16 MiB host Vec. |
+| Blob or File | The constructor shares immutable parts. Dispatch gathers their exact packed or linear ranges once into the Vec, including slices and multipart Blobs. |
+| FormData | The constructor writes escaped multipart headers and normalized text directly into their snapshot parts. ASCII text can share suitable backing storage. Files share their immutable parts. Dispatch copies every serialized byte once from these ranges into the Vec. For N total bytes with F bytes of file data, the multipart snapshot owns at most N−F encoded payload bytes plus part descriptors and its content type. |
+| URLSearchParams | The constructor sizes the percent-encoded fields, then writes one exact-size snapshot including separators. Dispatch copies this array into the Vec once. |
+| Buffered ReadableStream | Each received range copies once into bounded guest pages, then once from those pages into the host Vec. A materialized known-source body uses this path and arrives in one buffer. |
+| Incremental ReadableStream | Each received byte copies once into host-owned chunk storage. Credit smaller than the chunk splits that storage by reference. A BYOB producer can write directly into the supplied view. A byte controller serving already queued bytes to a BYOB view can perform a separate Streams-level copy. |
+
+Immutable metadata is separate from payload traffic. Large mutable buffers
+can use the runtime's linear allocator. Neither a linear snapshot nor a
+multipart snapshot needs a contiguous guest staging buffer at dispatch.
+
+### Buffered and incremental streams
+
+With the default policy the runtime reads a stream to EOF using the realm's
+upload quota. Every incoming Uint8Array is checked before it is copied.
+Packed guest pages begin at up to 1 KiB or the incoming chunk size and grow
+to at most 64 KiB, always within the remaining budget. The consumer holds
+at most the quota plus the current source chunk. EOF moves the initialized
+ranges into one exactly reserved Vec and invokes `start_fetch`. Failure and
+excess reject with TypeError. Abort cancels the source with the signal's
+exact reason. Retirement detaches the pages and silently discards pending
+reads. The provisional ticket owns the decoded metadata until dispatch.
+
+To opt in per request, return true from `stream_fetch_upload` for the
+normalized metadata. The hook is called only for a body whose source is a
+stream. Known sources use buffered delivery. `start_fetch` then receives
+`streaming_body == true` and `body == None` before any transport read.
+A script supplying a ReadableStream in RequestInit must specify
+`duplex: "half"`. The embedder can answer before EOF.
+
+Between turns call `pull_fetch_upload` with 1 through 65,536 bytes and perform
+the ordinary job checkpoint. There can be one outstanding credit per ticket.
+Each credit yields at most one nonempty `FetchUpload::Chunk(bytes::Bytes)`,
+or `End` or `Failed`. A smaller chunk consumes the credit. Grant another
+credit to observe EOF. Source errors reject the fetch with TypeError. An
+invalid or overlapping grant returns an error. A closed or stale upload
+returns `Ok(false)`. When a previous chunk has an undelivered suffix the
+callback can run inside the Rust pull call without entering Wasm.
+
+Byte streams receive a BYOB view sized to the credit. A default stream can
+return an arbitrarily sized object from one read. For incremental uploads
+its Uint8Array must fit the 64 KiB chunk bound. A larger chunk or a shared
+view fails the upload and cancels the source with TypeError. Buffered mode
+accepts larger chunks within its configured upload limit. The transport
+retains at most one copied original chunk outside the GC heap. A small view
+over a huge buffer transfers only the view's live bytes. New transport reads
+require credit. The host can enforce a total transfer budget by granting
+credit only for the remaining allowance and delivering a network error to
+terminate an unfinished request. A source's independent high-water mark can still prefill
+its own queue. Charge chunk allocations through `runtime_charge` and budget
+any Bytes retained by the network service independently.
+
+An early response head cancels the unread upload with AbortError. An early
+network failure cancels it with TypeError. Signal abort reports
+`FetchEvent::Aborted` and forwards the exact signal reason to the page.
+Retirement reports `Retired`, closes the private reader, clears queued
+requests and discards partial credit without calling the source or resolving
+the retiring document's promises. No completion is needed for these tickets.
 
 ## 7. Abort, cancellation and collection
 
@@ -287,7 +340,7 @@ concurrent Store access are required.
 Use distinct RealmIds for independently retired documents. Call
 `retire_fetches` before dropping the document roots. It removes matching
 tickets, refunds pending keepalive bytes, unsubscribes the private abort
-algorithm and removes weak body watches using native Wasm operations. It
+algorithm, silently detaches upload readers and removes weak body watches. It
 sends `Retired` to the host for each accepted network task. It also discards
 provisional upload tickets and the retiring realm’s blob directory entries.
 The page's promise handlers and pending reads stay dormant during retirement. Jobs
@@ -307,115 +360,110 @@ identity needs no additional cache-key field or per-realm registration.
 
 ## Transfer measurements
 
-`host_fetch_worker_churn` ran 1,000 and 10,000 requests in separate worker-like
-Script Stores. Each run split evenly between a consumed buffered response,
-network failure, abort before head and collection of an unread streaming
-response. It counted exactly one abort/collection notice for each applicable
-ticket. After collection and checkpoint draining, both Stores had **456,368
-live guest bytes**. The retirement test separately checks the Realm type
-census after dropping two children with blob URLs. One was explicitly retired
-with a pending fetch and an unread head. The other simply lost its last
-document root. Only the parent Realm survived.
+The diagnostic warms the same Script consumer and runs the measured call with
+the mark-compact collector and zero collections. Counts cover temporary Wasm
+GC allocations. Rust calls and requested bytes come from the repository's
+global allocator probe in a separate instrumented test build. They include
+Wasmtime bookkeeping and exclude reserved mappings. The 1 KiB download
+consumer also copies 1,024 bytes to return independent `bytes()` storage.
+The large runs use 256 chunks of 64 KiB. The JavaScript producer/consumer
+uses the built-in hook entirely inside Wasm.
 
-The warm transfer diagnostic ran against the same Script consumer in each
-mode, with a 128 MiB heap growth before the sample and the mark-compact
-collector. It checks the output length and that the measurement interval had
-zero collections. The object count therefore includes temporary guest
-allocations. The 1 KiB consumer called `bytes()`. The 16 MiB consumer used
-a default reader with 256 chunks of 64 KiB.
+| Direction and payload | Transport | Crossings | Guest allocations | Guest bytes | Rust allocator calls | Rust bytes requested | Payload bytes copied |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Download, 1 KiB | JS hook | 0 | 123 | 7,896 | 4 | 392 | 1,024 |
+| Download, 1 KiB | Rust | 2 | 119 | 6,936 | 20 | 514 | 1,024 |
+| Download, 16 MiB | JS hook | 0 | 26,120 | 17,702,808 | 6 | 440 | 0 |
+| Download, 16 MiB | Rust | 515 | 14,518 | 17,282,144 | 23 | 594 | 16,777,216 |
+| Upload, 1 KiB | JS hook | 0 | 237 | 12,096 | 2 | 232 | 2,048 |
+| Upload, 1 KiB | Rust | 4 | 142 | 6,688 | 23 | 1,618 | 1,024 |
+| Upload, 16 MiB | JS hook | 0 | 9,122 | 17,109,248 | 3 | 248 | 0 |
+| Upload, 16 MiB | Rust | 516 | 12,225 | 17,214,944 | 279 | 16,777,928 | 16,777,216 |
 
-| Body | Transport | Fetch transport crossings | Guest allocations | Guest bytes allocated | Payload bytes copied at ingress |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1 KiB | JS hook, guest Uint8Array | 0 | 127 | 7,936 | 1,024 snapshot |
-| 1 KiB | Rust Complete | 2 | 164 | 9,472 | 1,024 Rust to GC |
-| 16 MiB | JS hook, guest byte stream | 0 | 25,610 | 17,686,400 | 0 on transfer of guest-generated chunks |
-| 16 MiB | Rust Head, chunks, End | 515 | 14,554 | 17,284,368 | 16,777,216 Rust to GC |
+The previous 1 KiB Rust response used 164 guest allocations, 9,472 guest bytes
+and 23 Rust allocator calls. The current path uses 119, 6,936 and 20. The
+small JS upload copies the caller's view into its Request and copies again
+when its handler reads the Blob stream. The Rust direct upload uses its final
+Vec as that snapshot. Both 16 MiB upload producers supplied 256 fresh
+Uint8Arrays from a default stream. The JS receiver read those same chunks.
+The Rust receiver took ownership of the copied bytes. The Rust allocations
+for that run include its 256 independently owned payloads.
 
-The transport crossing count follows the exercised protocol. The large Rust
-run made one start, one head delivery, 256 pull notifications, 256 chunk
-deliveries and one end delivery. The JS source produced bytes in Wasm. A
-Rust embedder implementing the JS hook through its own shim would also pay
-its shim's transfer costs. Both small consumers copied another 1,024 bytes
-to return an independently owned `bytes()` result. The default-reader
-stream transfers exact-size backing stores. Header encoding, job checkpoints,
-weak-sentinel imports and author callbacks are outside the transport count.
-These GETs used absolute URLs and had no upload. A relative URL adds one
-base import per input needing a base. A streamed upload adds one quota
-query and two import calls to reserve and release its provisional ticket.
-Appending upload chunks uses guest bulk copies with no per-chunk transport
-crossing. Foreign blob reads check local policy, enter the Store directory
-and perform one guest table probe per candidate until a match.
+On this 64-bit build the lazy Store fetch state occupies 64 bytes, a ticket
+entry 72 bytes, optional incremental reader bookkeeping 40 bytes and a
+FetchRequest 296 bytes. Tree nodes, GC roots, strings, byte storage, network
+queues and allocator capacity are additional. The Rust numbers in the table
+measure requested heap bytes rather than resident memory.
 
-A second isolated run of the same warm consumer used the repository's Rust
-global allocator counter (`examples/tier0/allocation_accounting.rs`). The
-small JS and Rust paths made 4 and 23 allocator calls, requesting 392 and
-1,103 bytes. The large paths made 6 and 25 calls, requesting 440 and 1,151
-bytes. The harness reused its producer slice and notification Vec capacity.
-These counts include Wasmtime's Rust bookkeeping during the measured calls
-and exclude reserved mappings and the Wasm GC objects counted above.
+The Rust download protocol uses start and Complete, or start, head, 256 pulls,
+256 chunks and EOF. The small Rust upload uses a constructor-quota query,
+an upload-quota query, start and Complete. The large Rust upload uses start,
+257 grants, 256 chunks, one EOF and Complete. Each row counts transport and
+quota crossings. Job checkpoints, measurement calls and GC notices are
+outside that count.
 
-A Rust request also owns its strings, header Vec and optional upload Vec.
-On the measured build the lazily allocated Store fetch state is 64 bytes
-and each ticket entry is 56 bytes, excluding its tree node and GC root.
-The bridge temporarily serializes head metadata in a host Vec. Wasmtime
-allocates a host-owned GC root for each live packet. These host allocations,
-heap capacity, compiler memory and executable code are outside the guest
-census. The first use builds the per-Store ABI cache. Per-head JSON
-serialization/parsing is a remaining cost, visible in the small-response
-comparison. At e9de4723 the 1 KiB counts were 125 guest allocations for JS and
-166 for Rust. The separate HTTP service's compact format covers different
-metadata and imposes its own header limits. A direct encoding for this bridge
-remains separate work. No socket, TLS or scheduler time was simulated.
+The mixed worker loop runs with 1,000 and 10,000 requests in separate Stores.
+Each run splits evenly across buffered success, network error, abort before
+head, collection of an unread streamed response and abort after one uploaded
+chunk. It checks terminal notifications and an empty ticket table. After
+collection and job draining, both Stores held **506,872 live guest bytes**
+in the final mark-compact run. The full library run also reached identical
+occupancy in the two Stores (506,952 bytes before the final metadata and
+keepalive allocation changes). The Browser retention test retires a child with a
+pending upload read, an unread response, a pending head and a blob URL.
+The GC realm census finds only its parent after retirement.
 
 ## Empty-runtime startup
 
-The startup probe prepares and instantiates the matching shared runtime before
-enabling instruction counters. It measures `fs_runtime_start` and, for
-Browser, `page_init`, with all the Fetch prerequisites enabled and no author
-work. Both variants used the same Wasmtime Browser engine profile. RssAnon
-is the change across that interval in /proc/self/status. These are medians
-of three fresh processes per configuration. Compilation, native-module
-mapping, linker construction and dynamic-runtime registration are outside
-the interval.
+The startup probe prepares, compiles and instantiates the shared runtime before
+enabling instruction counters. It measures `fs_runtime_start` and Browser
+`page_init`, with all Fetch prerequisites enabled and no author use. RssAnon
+is the change across this interval in /proc/self/status. Each entry is the
+median of three fresh processes. Both revisions used the same engine profile.
+Fetch classes, body storage and per-ticket state materialize on first use.
 
-| Variant and transport | Start instructions | RssAnon increase | Guest heap occupied before GC |
-| --- | ---: | ---: | ---: |
-| Script, 894d700f JS | 7,461,808 | 588 KiB | 469,992 B |
-| Script, e9de4723 Rust | 7,448,644 | 596 KiB | 467,528 B |
-| Script, current JS | 7,454,783 | 596 KiB | 469,336 B |
-| Script, current Rust | 7,436,659 | 600 KiB | 465,608 B |
-| Browser, 894d700f JS | 7,400,488 | 604 KiB | 454,520 B |
-| Browser, e9de4723 Rust | 7,404,168 | 596 KiB | 455,616 B |
-| Browser, current JS | 7,395,901 | 600 KiB | 455,848 B |
-| Browser, current Rust | 7,385,993 | 600 KiB | 450,120 B |
+| Runtime and transport | Startup instructions, base → current | RssAnon increase, KiB | Occupied guest bytes | Native text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Script, JS hook | 7,430,777 → 7,423,686 | 592 → 604 | 468,808 → 467,016 | 7,897,088 → 7,921,664 |
+| Script, Rust | 7,413,347 → 7,431,629 | 600 → 600 | 465,080 → 467,800 | 7,954,432 → 7,991,296 |
+| Browser, JS hook | 7,376,389 → 7,365,040 | 596 → 600 | 455,320 → 450,472 | 7,823,360 → 7,839,744 |
+| Browser, Rust | 7,360,825 → 7,374,287 | 600 → 600 | 449,592 → 452,592 | 7,880,704 → 7,913,472 |
 
-The configurations were interleaved. Compared with e9de4723, the Rust
-transport used 0.16% fewer startup instructions in Script and 0.25% fewer
-in Browser. The median increase in RssAnon was 4 KiB in each runtime. Across
-the three current Rust samples the RssAnon readings spanned 44 KiB in Script
-and 36 KiB in Browser, so this run cannot resolve a 4 KiB difference reliably.
-Fetch classes, request state, upload pages and the blob directory remain
-lazy. The shared linker registers seven private Fetch imports once.
-Wasmtime compiled text grew from 7,921,664 to 7,942,144 bytes (+20 KiB)
-for the selected Script runtime and from 7,843,840 to 7,868,416 bytes
-(+24 KiB) for Browser. Current JavaScript-hook runtime text was 7,888,896
-and 7,811,072 bytes respectively. Reproduce the measured interval with the
-[startup probe](../examples/host_fetch_startup_probe.rs) and the repository's
-perf counter FIFO protocol.
+The base is f11661b3. For native Fetch the measured startup instruction
+changes were +0.25% in Script and +0.18% in Browser. Both RssAnon medians
+stayed at 600 KiB. The pre-GC occupied heap grew by 2,720 and 3,000 bytes,
+respectively, and native text grew by 36 and 32 KiB. The measurements include
+fixed runtime metadata. Tickets, snapshot storage, and upload readers are
+created on use. The probe does not attribute the fixed heap difference to
+individual objects. RssAnon varied by up to 56 KiB among the Browser Rust
+samples. One base Script JS sample released about 16 MiB of anonymous memory
+during the interval. Its other two samples both measured +592 KiB.
 
 ## Verification
 
-The JavaScript regression harness passed all 901 cases. The full library
-suite passed 687 tests and ignored 33. The CLI suite passed all 28 tests.
-After the full library and JavaScript runs, the quota-timing adjustment
-passed all 21 active Fetch-selected library tests, and the lazy blob lookup
-cache passed all nine active Host Fetch tests. The CLI suite, allocation
-diagnostic and startup samples used the final implementation.
-The branch passed `scripts/agents.py check --path .`. The warm transfer
-diagnostic also passed when run explicitly with the mark-compact collector.
-Test262 was excluded as requested.
+The library passed 692 tests and ignored 33, the JavaScript suite passed all
+904 scripts, and the CLI passed all 29 tests. The final focused Fetch run
+passed all 12 tests including the normally ignored transfer diagnostic. It
+ran after the normalized-URL and keepalive allocation changes. The branch
+passed `python3 scripts/agents.py check --path .`. Test262 was excluded.
 
-The performance gate passed against the supplied 894d700f binary with a
-5% Zoo score budget, a 15% compile-time budget and a 2% output-size budget.
-The largest score decrease was 1.66% (splay), the largest compile-time
-increase was 1.43% (crypto), and output size was identical for every workload.
+The full performance gate ran against `target/main-f11661b3-ferroscript`
+with 5% score, 15% compile-time and 2% size budgets. Splay's best-of-five
+wall-clock score was the single failing metric (6,446 → 5,625, −12.7%).
+Its median was 5,672 → 5,607 (−1.1%). Its Wasm was byte-identical, and its
+execution count changed from 664,358,775 to 664,358,885 instructions. Every
+workload produced byte-identical Wasm. All instruction, compile-time,
+output-size and compile-memory checks passed. In a separate timed Splay-only test with one warm-up
+and 12 interleaved samples per binary, best scores were 6,446 → 5,631 and
+medians were 5,729 → 5,578. The .text sections of the cached native guest
+modules were also byte-identical. A three-way control measured best scores
+of 6,413 for the supplied reference, 6,462 for f11661b3 rebuilt in this
+worktree before the edits and 5,667 for the candidate. A diagnostic build
+then toggled registration of the private Fetch imports while running that
+same Splay module. Best scores were 5,615 with registration and 5,634
+without it. Removing the registrations did not recover the difference.
+After removing the diagnostic switch and rebuilding, eight rotating-order
+Splay samples gave best scores of 5,704 for the supplied reference, 5,640
+for the original gate candidate and 5,670 for the rebuild of the same source.
+The reference itself varied substantially across these runs. The cause of
+the difference remains open. The single full gate run failed.

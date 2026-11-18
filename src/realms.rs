@@ -3457,13 +3457,140 @@ mod tests {
         assert_eq!((bytes.len(),bytes[0],bytes[99999]),(100000,42,43));
         f.script("post(makeSource()).then(()=>reason='retired',()=>reason='retired');u.enqueue(new Uint8Array([9]));__fsDrain()");
         assert_eq!(crate::embedding::retire_fetches(&mut f.store,111).unwrap(),3);
-        f.script("u.close();__fsDrain();check(reason==='stopped','retirement')");
+        f.script("let closed=false;try{u.close()}catch(e){closed=true}__fsDrain();check(closed && reason==='stopped','retirement')");
         assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().starts.len(),3);
         let child=f.prepared_child(222);
         f.expose("frame",child);
         f.script("frame.fetch('https://frame.test',{method:'POST',duplex:'half',body:makeSource()});u.enqueue(new Uint8Array([7]));u.close();__fsDrain()");
         let last=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap();
         assert_eq!((last.0,last.2.body.as_deref()),(222,Some(&[7][..])));
+
+    }
+
+    #[test]
+    fn host_fetch_incremental_upload() {
+        use crate::embedding::{pull_fetch_upload,deliver_fetch,retire_fetches,FetchReply,FetchUpload};
+        let mut f=host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        f.store.data_mut().fetch_probe.as_mut().unwrap().stream_uploads=true;
+        f.script(r#"
+            globalThis.begin=function(){
+              globalThis.reads=0;globalThis.cancelReason=undefined;globalThis.outcome=undefined;
+              globalThis.ac=new AbortController();
+              globalThis.stream=new ReadableStream({start(c){globalThis.ctl=c},
+                  pull(){reads++},cancel(reason){cancelReason=reason}},{highWaterMark:0});
+              fetch('https://upload.test',{method:'POST',duplex:'half',body:stream,signal:ac.signal})
+                .then(r=>outcome=r.status,e=>outcome=e);
+            };
+            begin();__fsDrain();check(reads===0 && stream.locked,'stall before first read');
+        "#);
+        let latest=|f:&PolicyFixture| {let start=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap();
+            assert!(start.2.streaming_body && start.2.body.is_none());start.1};
+        let id=latest(&f);
+        assert!(pull_fetch_upload(&mut f.store,id,0).is_err());
+        assert!(pull_fetch_upload(&mut f.store,id,2).unwrap());
+        assert!(pull_fetch_upload(&mut f.store,id,2).is_err());
+        f.script("check(reads===1,'one credit');globalThis.chunk=new Uint8Array([0,1,2,3,4,5]);ctl.enqueue(chunk.subarray(1,5));__fsDrain();chunk.fill(99)");
+        assert!(pull_fetch_upload(&mut f.store,id,5).unwrap());
+        f.script("check(reads===1,'remainder uses no extra read');ctl.close()");
+        assert!(pull_fetch_upload(&mut f.store,id,1).unwrap());
+        f.script("__fsDrain()");
+        let events=&f.store.data().fetch_probe.as_ref().unwrap().uploads;
+        assert!(matches!(&events[..],[(_,_,FetchUpload::Chunk(a)),(_,_,FetchUpload::Chunk(b)),(_,_,FetchUpload::End)] if a[..]==[1,2] && b[..]==[3,4]));
+        assert!(!pull_fetch_upload(&mut f.store,id,1).unwrap());
+        let head=||crate::embedding::FetchHead{kind:crate::embedding::FetchKind::Basic,status:200,status_text:String::new(),url:None,redirected:false,headers:vec![]};
+        deliver_fetch(&mut f.store,id,FetchReply::Complete(head(),None)).unwrap();
+        f.script("__fsDrain();check(outcome===200,'completion');begin()");
+        let id=latest(&f);pull_fetch_upload(&mut f.store,id,1).unwrap();
+        f.script("ac.abort('stop');__fsDrain();check(cancelReason==='stop' && outcome==='stop','abort reason')");
+        assert!(!pull_fetch_upload(&mut f.store,id,1).unwrap());
+        f.script("begin()");let id=latest(&f);
+        deliver_fetch(&mut f.store,id,FetchReply::Head(head())).unwrap();
+        f.script("__fsDrain();check(outcome===200 && cancelReason.name==='AbortError','early head')");
+        deliver_fetch(&mut f.store,id,FetchReply::End).unwrap();
+        f.script("begin()");let id=latest(&f);
+        deliver_fetch(&mut f.store,id,FetchReply::NetworkError).unwrap();
+        f.script("__fsDrain();check(outcome instanceof TypeError && cancelReason instanceof TypeError,'early error');begin()");
+        let id=latest(&f);pull_fetch_upload(&mut f.store,id,1).unwrap();
+        f.script("ctl.enqueue(new Uint8Array(65537));__fsDrain();check(outcome instanceof TypeError && cancelReason instanceof TypeError,'oversized chunk')");
+        assert!(matches!(f.store.data().fetch_probe.as_ref().unwrap().uploads.last().unwrap().2,FetchUpload::Failed));
+        f.script("begin()");let id=latest(&f);pull_fetch_upload(&mut f.store,id,1).unwrap();
+        assert_eq!(retire_fetches(&mut f.store,111).unwrap(),1);
+        f.script("__fsDrain();check(outcome===undefined && cancelReason===undefined && !stream.locked,'silent retirement')");
+        assert!(!pull_fetch_upload(&mut f.store,id,1).unwrap());
+        let memory=wasmtime::Memory::new(&mut f.store,wasmtime::MemoryType::new(1,None)).unwrap();
+        memory.write(&mut f.store,11,&[7,8,9]).unwrap();
+        let ext=crate::embedding::ExternalMemory::new(&mut f.store,f.runtime,memory).unwrap();
+        let buffer=ext.buffer(&mut f.store,f.runtime).unwrap();
+        f.expose("external",wasmtime::Val::AnyRef(Some(buffer)));
+        f.script("begin();ctl.enqueue(new Uint8Array(external,11,3));ctl.close()");
+        let id=latest(&f);pull_fetch_upload(&mut f.store,id,4).unwrap();f.script("__fsDrain()");
+        let event=f.store.data_mut().fetch_probe.as_mut().unwrap().uploads.pop().unwrap();
+        assert!(matches!(event.2,FetchUpload::Chunk(b) if b[..]==[7,8,9]));
+        deliver_fetch(&mut f.store,id,FetchReply::Complete(head(),None)).unwrap();
+        f.script(r#"
+            const bs=new ReadableStream({type:'bytes',pull(c){
+                const q=c.byobRequest;check(q.view.byteLength===3,'BYOB credit');
+                q.view.set([8,9,10]);q.respond(3);c.close();
+            }});
+            fetch('https://upload.test',{method:'POST',duplex:'half',body:bs});
+        "#);
+        let id=latest(&f);
+        pull_fetch_upload(&mut f.store,id,3).unwrap();f.script("__fsDrain()");
+        let event=f.store.data_mut().fetch_probe.as_mut().unwrap().uploads.pop().unwrap();
+        assert!(matches!(event.2,FetchUpload::Chunk(b) if b[..]==[8,9,10]));
+        pull_fetch_upload(&mut f.store,id,1).unwrap();f.script("__fsDrain()");
+        assert!(matches!(f.store.data().fetch_probe.as_ref().unwrap().uploads.last().unwrap().2,FetchUpload::End));
+
+    }
+
+    #[test]
+    fn host_fetch_snapshot_limits_and_ranges() {
+        let mut f=host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        f.store.data_mut().fetch_probe.as_mut().unwrap().snapshot_limit=Some(4);
+        f.script(r#"
+            function trial(b,ok){
+                for(const make of [v=>new Request('https://body.test',{method:'POST',body:v}),v=>new Response(v)]){
+                    let accepted=false;try{make(b);accepted=true}catch(e){check(e instanceof TypeError,'constructor TypeError')}
+                    check(accepted===ok,'snapshot limit');
+                }
+            }
+            trial('🦊',true);trial('🦊a',false);trial(new Uint8Array(5),false);trial(new ArrayBuffer(4),true);
+            trial(new Blob(['12345']),false);trial(new URLSearchParams([['x',' ']]),true);
+            trial(new URLSearchParams([['x','%']]),false);trial(new FormData(),false);
+        "#);
+        let p=f.store.data_mut().fetch_probe.as_mut().unwrap();p.snapshot_limit=None;p.limit=1<<20;
+        f.script(r#"
+            const params=new URLSearchParams([['x','é %'],['🦊','z']]);
+            fetch('https://params.test',{method:'POST',body:params});
+            const large=new Uint8Array(100000);large[5000]=42;large[99998]=77;
+            const blob=new Blob(['hi',new Blob([large]).slice(5000,99999),'end']);
+            fetch('https://parts.test',{method:'POST',body:blob});
+            const form=new FormData();form.append('x"\r','🦊\n');form.append('f',new File(['abc'],'a"b'));
+            fetch('https://form.test',{method:'POST',body:form});
+        "#);
+        let p=f.store.data_mut().fetch_probe.as_mut().unwrap();
+        assert_eq!(p.starts[0].2.body.as_deref(),Some(&b"x=%C3%A9+%25&%F0%9F%A6%8A=z"[..]));
+        let bytes=p.starts[1].2.body.as_ref().unwrap();
+        assert_eq!((&bytes[..3],&bytes[bytes.len()-4..]),(&b"hi*" [..],&b"Mend"[..]));
+        let length=p.starts[2].2.body.as_ref().unwrap().len();
+        p.snapshot_limit=Some(length);p.limit=0;
+        f.script("trial(form,true)");
+        f.store.data_mut().fetch_probe.as_mut().unwrap().snapshot_limit=Some(length-1);
+        f.script("trial(form,false)");
+        let p=f.store.data_mut().fetch_probe.as_mut().unwrap();p.limit=4096;p.snapshot_limit=None;
+        f.script(r#"
+            const text=('x'.repeat(100)+'é🦊'+'y'.repeat(100)).slice(99,105);
+            fetch('https://unicode.test',{method:'PATCH',body:text,headers:[['x-delimiter','a:b|c,é']],integrity:'é'});
+        "#);
+        let request=&f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().2;
+        assert_eq!(request.integrity,"é");assert_eq!(request.method,"PATCH");
+        assert!(request.headers.chunks_exact(2).any(|p|p==["x-delimiter","a:b|c,é"]));
+        assert_eq!(request.body.as_deref(),Some("xé🦊yy".as_bytes()));
+        f.script("const w=new Uint32Array([0x04030201]);fetch('https://view.test',{method:'POST',body:new DataView(w.buffer,1,2)});w.fill(0)");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().2.body.as_deref(),Some(&[2,3][..]));
+
 
     }
 
@@ -3644,7 +3771,7 @@ mod tests {
         use wasmtime::{RootScope,Val};
         let mut f=host_fetch_fixture();
         let runtime=f.runtime;
-        f.script("function startInChild(child){globalThis.frameBlob=child.URL.createObjectURL(new child.Blob(['frame']));child.fetch('https://pending.test');child.fetch('https://unread.test').then(r=>{globalThis.hadHead=true})}");
+        f.script("function startInChild(child){globalThis.frameBlob=child.URL.createObjectURL(new child.Blob(['frame']));child.fetch('https://pending.test');child.fetch('https://unread.test').then(r=>{globalThis.hadHead=true});child.fetch('https://child.test/stream-upload',{method:'POST',duplex:'half',body:new child.ReadableStream({cancel(){throw Error('retire callback')}},{highWaterMark:0})})}");
         f.script("function registerOnly(child){globalThis.orphanURL=child.URL.createObjectURL(new child.Blob(['orphan']))}");
         let parent=f.global();let start=f.get(parent,"startInChild");let register=f.get(parent,"registerOnly");
         let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
@@ -3656,11 +3783,12 @@ mod tests {
             runtime.get_func(&mut s,"func/call_function").unwrap().call(&mut s,&[callback,Val::null_any_ref(),Val::AnyRef(args),Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();
         }
         let starts=&f.store.data().fetch_probe.as_ref().unwrap().starts;
-        assert_eq!(starts.len(),2);let second=starts[1].1;
+        assert_eq!(starts.len(),3);let second=starts[1].1;let upload=starts[2].1;
+        assert!(crate::embedding::pull_fetch_upload(&mut f.store,upload,1).unwrap());
         deliver_fetch(&mut f.store,second,FetchReply::Head(fetch_head(FetchKind::Basic))).unwrap();
         f.call("page_jobs",&[]);
         f.script("if(!globalThis.hadHead)throw Error('missing head')");
-        assert_eq!(retire_fetches(&mut f.store,222).unwrap(),2);
+        assert_eq!(retire_fetches(&mut f.store,222).unwrap(),3);
         for _ in 0..3{f.store.gc(None).unwrap();f.call("page_jobs",&[]);}
         f.store.gc(None).unwrap();
         let rows=f.store.gc_heap_object_statistics().unwrap();

@@ -27,6 +27,7 @@ const ACCESSORS: &str = r#"(module
   (type $bytes (array (mut i8)))
   (import "ferroscript" "memory" (memory $runtime 0))
   (import "external" "memory" (memory $external 0))
+  (export "backing" (memory $external))
   (func (export "resize") (param $length i32) (result i32)
     (local $pages i32)
     (if (i32.or (i32.lt_s (local.get $length) (i32.const 0))
@@ -119,6 +120,15 @@ pub struct ExternalMemory {
     /// The first of the accessors' eight slots in `fs_external_table`.
     base: i32,
     resize: wasmtime::Func,
+}
+
+/// Resolve an external buffer's existing private accessor without keeping another
+/// directory of memories or converting its bytes to a guest staging array.
+pub(crate) fn backing_memory<T:'static>(store:&mut impl AsContextMut<Data=T>, runtime:Instance, slot:u32) -> Option<Memory> {
+    let table=runtime.get_table(&mut *store,TABLE)?;
+    let accessor=table.get(&mut *store,u64::from(slot))?;
+    let instance=accessor.as_func()??.ferroscript_defining_instance(&mut *store)?;
+    instance.get_memory(store,"backing")
 }
 
 impl ExternalMemory {

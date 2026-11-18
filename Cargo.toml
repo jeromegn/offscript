@@ -63,7 +63,7 @@ wasmparser-runtime = { package = "wasmparser", version = "=0.261.0", default-fea
 # the system time zone database, read at run time; nothing is embedded.
 jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
-bytes = { version = "1", optional = true }
+bytes = "1"
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
@@ -103,7 +103,7 @@ probe-native-allocator = []
 # Apply the startup-only glibc preparation profile in the embedding probe.
 probe-glibc-allocator = []
 jemalloc = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-sys"]
-http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest"]
+http = ["wasmtime/call-hook", "dep:wasmtime-environ", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio", "dep:reqwest"]
 http-quickjs = ["http", "dep:rquickjs"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]

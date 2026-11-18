@@ -170,12 +170,16 @@ mod tests {
             let source=format!(r#"
                 (async function(){{
                   for(let i=0;i<{count};i++){{
-                    const kind=i%4;
-                    const c=kind===2?new AbortController():undefined;
-                    const p=fetch('https://churn.test/'+kind,c===undefined?undefined:{{signal:c.signal}});
-                    if(c!==undefined)c.abort('aborted');
+                    const kind=i%5;
+                    const c=kind===2||kind===4?new AbortController():undefined;
+                    let p;if(kind===4){{
+                      let first=true;
+                      const body=new ReadableStream({{pull(sc){{if(first){{first=false;sc.enqueue(new Uint8Array([42]))}}else c.abort('aborted')}}}},{{highWaterMark:0}});
+                      p=fetch('https://churn.test/stream-upload',{{method:'POST',duplex:'half',body,signal:c.signal}});
+                    }}else p=fetch('https://churn.test/'+kind,c===undefined?undefined:{{signal:c.signal}});
+                    if(kind===2)c.abort('aborted');
                     try{{const r=await p;if(kind===0)await r.bytes();else if(kind!==3)throw Error('unexpected response')}}
-                    catch(e){{if(!((kind===1&&e.name==='TypeError')||(kind===2&&e==='aborted')))throw e}}
+                    catch(e){{if(!((kind===1&&e.name==='TypeError')||((kind===2||kind===4)&&e==='aborted')))throw e}}
                   }}
                   console.log('complete');
                 }})();"#);
@@ -194,6 +198,13 @@ mod tests {
                         b'1'=>assert!(deliver_fetch(&mut store,id,NetworkError).unwrap()),
                         b'2'=>assert!(!deliver_fetch(&mut store,id,End).unwrap()),
                         b'3'=>assert!(deliver_fetch(&mut store,id,Head(ok_head())).unwrap()),
+                        b'd'=>{
+                            assert!(crate::embedding::pull_fetch_upload(&mut store,id,1).unwrap());
+                            drain.call(&mut store,()).unwrap();
+                            let event=store.data_mut().fetch_probe.as_mut().unwrap().uploads.pop().unwrap();
+                            assert!(matches!(event.2,crate::embedding::FetchUpload::Chunk(b) if b[..]==[42]));
+                            assert!(crate::embedding::pull_fetch_upload(&mut store,id,1).unwrap());
+                        }
                         _=>unreachable!(),
                     }
                     seen+=1;
@@ -206,8 +217,9 @@ mod tests {
             for (_,_,event) in &store.data().fetch_probe.as_ref().unwrap().events {
                 match event {FetchEvent::Aborted=>aborted+=1,FetchEvent::Collected=>collected+=1,_=>panic!("unexpected {event:?}")}
             }
-            assert_eq!((aborted,collected),(count/4,count/4));
+            assert_eq!((aborted,collected),(2*count/5,count/5));
             assert_eq!(store.data().stdout,b"complete\n");
+            assert_eq!(store.data_mut().embedded.pending_fetches().unwrap().active_count(),0);
             live.push(store.gc_heap_allocated_bytes());
         }
         eprintln!("host fetch mixed 1000/10000 live={live:?}");
@@ -218,12 +230,16 @@ mod tests {
     #[ignore="diagnostic: compare equivalent warm 1 KiB and 16 MiB fetches without collections"]
     fn host_fetch_transfer_costs() {
         use crate::embedding::{deliver_fetch,FetchReply::*};
-        for size in [1024,16*1024*1024] {
+        for (size,upload) in [(1024,false),(16*1024*1024,false),(1024,true),(16*1024*1024,true)] {
             for native in [false,true] {
                 let options=crate::JavascriptOptions{host_fetch:native,..Default::default()};
                 let setup=format!(r#"
-                    const size={size};
-                    if(typeof JAWSM.setFetchHandler==='function')JAWSM.setFetchHandler(function(){{
+                    const size={size},upload={upload};
+                    if(upload && typeof JAWSM.setFetchHandler==='function')JAWSM.setFetchHandler(async function(request){{
+                            let total=0;const reader=request.body.getReader();for(;;){{const r=await reader.read();if(r.done)break;total+=r.value.length}}
+                            if(total!==size)throw Error('upload size');return {{status:200}};
+                    }});
+                    if(!upload && typeof JAWSM.setFetchHandler==='function')JAWSM.setFetchHandler(function(){{
                         if(size===1024)return {{status:200,statusText:'OK',body:new Uint8Array(size)}};
                         let left=size;
                         return {{status:200,statusText:'OK',body:new ReadableStream({{type:'bytes',pull(c){{
@@ -231,6 +247,14 @@ mod tests {
                         }}}})}};
                     }});
                     globalThis.measure=async function(){{
+                        if(upload){{
+                            let left=size;
+                            const body=size===1024?new Uint8Array(size):new ReadableStream({{pull(c){{
+                                c.enqueue(new Uint8Array(65536));left-=65536;if(left===0)c.close()
+                            }}}},{{highWaterMark:0}});
+                            const response=await fetch('https://cost.test/stream-upload',{{method:'POST',duplex:'half',body}});
+                            if(response.status!==200)throw Error('upload response');console.log(size);return;
+                        }}
                         const r=await fetch('https://cost.test');
                         let n=0;if(size===1024)n=(await r.bytes()).length;
                         else{{const reader=r.body.getReader();for(;;){{const item=await reader.read();if(item.done)break;n+=item.value.length}}}}
@@ -239,6 +263,7 @@ mod tests {
                     void fetch;
                 "#);
                 let(mut store,runtime)=script_fetch_driver(options,&setup);
+                store.data_mut().fetch_probe.as_mut().unwrap().limit=size;
                 let global=runtime.get_global(&mut store,"global/global_this").unwrap().get(&mut store);
                 // Resolve the call once, outside the allocation census.
                 let make=runtime.get_func(&mut store,"func/fs_string_from_ascii_bytes").unwrap();
@@ -262,8 +287,22 @@ mod tests {
                     let before=store.data().import_calls;
                     call.call(&mut store,&[function[0],wasmtime::Val::null_any_ref(),args,wasmtime::Val::null_any_ref()],&mut[wasmtime::Val::null_any_ref()]).unwrap();
                     if native{
-                        let (_,id,_)=store.data_mut().fetch_probe.as_mut().unwrap().starts.pop().unwrap();
-                        if size==1024{deliver_fetch(&mut store,id,Complete(ok_head(),Some(&data[..1024]))).unwrap();}
+                        let (_,id,request)=store.data_mut().fetch_probe.as_mut().unwrap().starts.pop().unwrap();
+                        if upload {
+                            if size==1024 {assert_eq!(request.body.unwrap().len(),size);}
+                            else {
+                                let mut n=0;loop {
+                                    assert!(crate::embedding::pull_fetch_upload(&mut store,id,65536).unwrap());
+                                    drain.call(&mut store,()).unwrap();
+                                    match store.data_mut().fetch_probe.as_mut().unwrap().uploads.pop().unwrap().2 {
+                                        crate::embedding::FetchUpload::Chunk(b)=>n+=b.len(),
+                                        crate::embedding::FetchUpload::End=>break,
+                                        crate::embedding::FetchUpload::Failed=>panic!("upload failed"),
+                                    }
+                                }assert_eq!(n,size);
+                            }
+                            deliver_fetch(&mut store,id,Complete(ok_head(),None)).unwrap();
+                        } else if size==1024{deliver_fetch(&mut store,id,Complete(ok_head(),Some(&data[..1024]))).unwrap();}
                         else{
                             deliver_fetch(&mut store,id,Head(ok_head())).unwrap();
                             for _ in 0..size/65536{
@@ -278,7 +317,7 @@ mod tests {
                     store.data_mut().stdout.clear();
                     if round==1 {
                         assert_eq!(collections(&store),gc,"a collection invalidated the allocation census");
-                        eprintln!("fetch-cost host={native} size={size} objects={} guest_bytes={} charged_calls={} pulls={}",
+                        eprintln!("fetch-cost upload={upload} host={native} size={size} objects={} guest_bytes={} charged_calls={} pulls={}",
                             census(&store)-objects,store.gc_heap_allocated_bytes()-occupancy,store.data().import_calls-before,
                             store.data().fetch_probe.as_ref().unwrap().events.len());
                     }

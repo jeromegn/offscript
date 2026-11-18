@@ -317,7 +317,8 @@
     "Owned private author continuations: isolated lazy compiler/provenance, bounded Store-owned leases and stacks, moving-GC tracing/retirement, raw-pointer launch protocol and cold continuation-ID storage. See docs/wasm-jspi.md.",
     "Public JSPI: park suspended GC edges in the awaited Promise reaction, restore through affine leases, and propagate typed stack-capacity errors.",
     "Fetch upload page ranges append directly to a host Vec. Private blob-registry weak guards can be created and inspected through scoped roots without extending JavaScript kept-object lifetimes. See docs/host-fetch.md.",
-    "Optional compiler diagnostics for Intl guest preparation, function compilation and native linking. See docs/intl-cold.md."
+    "Optional compiler diagnostics for Intl guest preparation, function compilation and native linking. See docs/intl-cold.md.",
+    "Borrow checked little-endian integer byte ranges without collection or a temporary Vec while encoding Fetch strings, transferring upload views and decoding metadata."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -382,7 +383,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "604004a5c2bbb7abbd6dac3832e63a8078837d69cacd9bda17c14aa97a8cb19e",
+  "patch_sha256": "88820eceba8ef163f0c1a24178ee24b32b4a7221264fbc5153ee8a887384e25d",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
@@ -400,7 +401,7 @@
     "src/runtime/ferroscript.rs": "008fe2aa28c3eac8846617729ae6c65fc69e0702a3b7310d626ac35a0ef6fb41",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
     "src/runtime/func.rs": "692f3c1c4ec8d920f3ccd353ba309ca5b698ea3b9075c6ec55ff16d3ead214ea",
-    "src/runtime/gc/enabled/arrayref.rs": "99544ec22058a86c0cdb8784422a371d3345256092be7e405f419eac5cb1c191",
+    "src/runtime/gc/enabled/arrayref.rs": "49fb6bcb418c8bc87e445c4c8a8961b46224b7c5dcbb53ea56854bd7a4d1bac4",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
     "src/runtime/instance.rs": "fbfc7a2c71b75ca0ffe8103fd042eb16d6bb7ac8eb60450b3796d0e58e01766b",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",

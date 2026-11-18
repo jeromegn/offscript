@@ -36,7 +36,7 @@ function invokeStream(n,self,arg){return call1(streamMethod(n),self,arg)}
 function unusable(b){if(b===null)return false;if(b.stream!==undefined){const s=streamState(b.stream);return s.disturbed||s.reader!==undefined}return b.used}
 function used(b){return b!==null&&(b.stream!==undefined?streamState(b.stream).disturbed:b.used)}
 function body(source,stream,type){return {source:source,stream:stream,type:type,used:false,known:source!==undefined,length:undefined,fetchCell:undefined}}
-function bodyValue(v){if(v===null||v===undefined||streamState(v)!==undefined)return v;return op(37,v,undefined)}
+function bodyValue(v,limit=undefined){if(v===null||v===undefined||streamState(v)!==undefined)return v;return op(37,v,limit)}
 function extract(v,uploadLimit){
  if(v===null||v===undefined)return null;
  if(streamState(v)!==undefined){if(unusable(body(undefined,v,null)))op(47,'Body stream is disturbed or locked',undefined);return body(undefined,v,null)}
@@ -85,7 +85,7 @@ function readRequestInit(init,directFetch){
   else if(k==='priority')o[k]=op(45,v,priorityValues);
   else if(k==='redirect')o[k]=op(45,v,redirectValues);
   else if(k==='referrerPolicy')o[k]=op(45,v,policyValues);
-  else if(k==='body')o[k]=directFetch&&typeof v==='string'?v:bodyValue(v);
+  else if(k==='body'){if(hostTransport!==undefined&&v!==null&&streamState(v)===undefined){const n=op(95,undefined,undefined);if(n>=0)o.snapshotLimit=n}o[k]=directFetch&&typeof v==='string'?v:bodyValue(v,o.snapshotLimit)}
   else if(k==='headers')o[k]=op(36,v,undefined);
   else if(k==='signal'){if(v!==null)abortOp(2,v,undefined);o[k]=v}
   else if(k==='method')o[k]=op(18,v,undefined);
@@ -109,21 +109,28 @@ class Request {
   if(o.method!==undefined)s.method=op(19,o.method,undefined);
   if(s.mode==='no-cors'&&s.method!=='GET'&&s.method!=='HEAD'&&s.method!=='POST')op(47,'Method is not safelisted',undefined);
   s.headers=o.headers!==undefined?op(35,o.headers,s.mode==='no-cors'?3:2):original!==undefined?op(28,original.headers,s.mode==='no-cors'?3:2):op(0,undefined,s.mode==='no-cors'?3:2);
-  s.signal=op(17,o.signal!==undefined?o.signal:original===undefined?null:original.signal,undefined);
+  const signal=o.signal!==undefined?o.signal:original===undefined?null:original.signal;
+  s.signal=bounded&&signal===null?undefined:op(17,signal,undefined);
   const supplied=o.body!==undefined&&o.body!==null;
   if((s.method==='GET'||s.method==='HEAD')&&(supplied||(original!==undefined&&original.body!==null)))op(47,'GET/HEAD cannot have a body',undefined);
   let uploadLimit;
-  if(bounded&&(s.scheme==='http'||s.scheme==='https')&&(supplied||(original!==undefined&&original.body!==null))&&!abortOp(2,s.signal,undefined)){
+  if(bounded&&(s.scheme==='http'||s.scheme==='https')&&(supplied||(original!==undefined&&original.body!==null))&&(s.signal===undefined||!abortOp(2,s.signal,undefined))){
    const buffered=supplied?streamState(o.body)===undefined:original.body.stream===undefined;
    if(buffered)uploadLimit=op(79,undefined,undefined);
   }
+  if(o.snapshotLimit!==undefined&&(uploadLimit===undefined||o.snapshotLimit<uploadLimit))uploadLimit=o.snapshotLimit;
   if(supplied){
    if(bounded&&typeof o.body==='string'){
     if(uploadLimit!==undefined&&o.body.length>uploadLimit)op(47,'Upload body exceeds the buffer limit',undefined);
-    o.body=bodyValue(o.body);
+    o.body=bodyValue(o.body,uploadLimit);
    }
-   initBody(s,o.body,uploadLimit);if(s.body.known)s.body.length=op(61,s.body.source,undefined);if(s.body.stream!==undefined){if(s.keepalive)op(47,'Stream body cannot use keepalive',undefined);if(o.duplex===undefined)op(47,'Stream body requires duplex half',undefined);if(s.mode!=='same-origin'&&s.mode!=='cors')op(47,'Stream body requires cors or same-origin',undefined)}}
-  else if(original!==undefined&&original.body!==null){if(!original.body.known&&s.mode!=='cors'&&s.mode!=='same-origin')op(47,'Stream body requires cors or same-origin',undefined);if(unusable(original.body))op(47,'Input Request body is disturbed or locked',undefined);s.body=original.body;if(s.body.stream===undefined){s.body=body(original.body.source,undefined,original.body.type);s.body.length=original.body.length;original.body.used=true;original.body.source=undefined}else{const Transform=op(34,0,undefined),transform=new Transform(),ts=streamStateOp(transform,undefined);const proxy=invokeStream(9,original.body.stream,{readable:ts.readable,writable:ts.writable});s.body=body(undefined,proxy,original.body.type);s.body.known=original.body.known;s.body.length=original.body.length}}
+   if(bounded&&uploadLimit!==undefined&&(s.scheme==='http'||s.scheme==='https')&&op(56,o.body,undefined)){
+    // This private Request dispatches synchronously after dictionary conversion.
+    // The host Vec is the independent snapshot of the live BufferSource range.
+    const part=op(105,o.body,uploadLimit);s.body=body(part,undefined,null);s.body.length=op(106,part,undefined);
+   }else{initBody(s,o.body,uploadLimit);if(s.body.known)s.body.length=op(61,s.body.source,undefined)}
+   if(s.body.stream!==undefined){if(s.keepalive)op(47,'Stream body cannot use keepalive',undefined);if(o.duplex===undefined)op(47,'Stream body requires duplex half',undefined);if(s.mode!=='same-origin'&&s.mode!=='cors')op(47,'Stream body requires cors or same-origin',undefined)}}
+  else if(original!==undefined&&original.body!==null){if(!original.body.known&&s.mode!=='cors'&&s.mode!=='same-origin')op(47,'Stream body requires cors or same-origin',undefined);if(unusable(original.body))op(47,'Input Request body is disturbed or locked',undefined);s.body=original.body;if(s.body.stream===undefined){s.body=body(original.body.source,undefined,original.body.type);s.body.length=original.body.length;original.body.used=true;original.body.source=undefined}else if(bounded){s.body=body(undefined,original.body.stream,original.body.type);s.body.length=original.body.length;s.body.known=original.body.known}else{const Transform=op(34,0,undefined),transform=new Transform(),ts=streamStateOp(transform,undefined);const proxy=invokeStream(9,original.body.stream,{readable:ts.readable,writable:ts.writable});s.body=body(undefined,proxy,original.body.type);s.body.known=original.body.known;s.body.length=original.body.length}}
   else s.body=null;
   if(uploadLimit!==undefined&&s.body.length>uploadLimit)op(47,'Upload body exceeds the buffer limit',undefined);
   op(70,this,s);
@@ -135,7 +142,7 @@ function readResponseInit(init){const d=op(44,init,undefined),r=create(null);con
 function responseInit(s,o){if(o.status!==undefined)s.status=o.status;if(o.statusText!==undefined)s.statusText=o.statusText;op(38,s.statusText,undefined);s.headers=o.headers===undefined?op(0,undefined,4):op(35,o.headers,4)}
 function nullStatus(n){return n===101||n===103||n===204||n===205||n===304}
 class Response {
- constructor(value=undefined,init=undefined){value=bodyValue(value);const o=readResponseInit(init),s=responseRecord();responseInit(s,o);if(value!==null&&value!==undefined&&nullStatus(s.status))op(47,'Status cannot have a body',undefined);initBody(s,value);op(70,this,s)}
+ constructor(value=undefined,init=undefined){let limit;if(hostTransport!==undefined&&value!==null&&value!==undefined&&streamState(value)===undefined){const n=op(95,undefined,undefined);if(n>=0)limit=n}value=bodyValue(value,limit);const o=readResponseInit(init),s=responseRecord();responseInit(s,o);if(value!==null&&value!==undefined&&nullStatus(s.status))op(47,'Status cannot have a body',undefined);initBody(s,value,limit);op(70,this,s)}
  clone(){const s=state(this,1);const r=responseRecord();r.type=s.type;r.url=s.url;r.redirected=s.redirected;r.status=s.status;r.statusText=s.statusText;r.headers=op(28,s.headers,op(32,s.headers,undefined));r.body=copyBody(s.body);const result=create(Response.prototype);op(70,result,r);return result}
  get ok(){const s=state(this,1);return s.status>=200&&s.status<=299}
  static error(){const s=responseRecord();s.type='error';s.status=0;s.headers=op(0,undefined,1);const result=create(Response.prototype);op(70,result,s);return result}
@@ -239,8 +246,8 @@ function fetch(input,init=undefined){
  const cell={signal:s.signal,promise:result,token:undefined,finished:false,aborted:false,error:undefined,keepaliveBytes:0,owners:0,watch1:undefined,watch2:undefined,body:undefined,reader:undefined,upstream:undefined,controller:undefined,upload:null,blob:undefined,request:undefined};
  if(hostTransport!==undefined)setPrototype(cell,null);
  cell.upload=s.body===null||s.body.stream===undefined?null:s.body.stream;
- if(abortOp(2,s.signal,undefined)){const error=abortOp(3,s.signal,undefined);if(cell.upload!==null)ignore(op(74,cell.upload,error));rejectPromise(result,error);return result}
- cell.token=abortOp(4,s.signal,fetchAbortCallback(cell));
+ if(s.signal!==undefined&&abortOp(2,s.signal,undefined)){const error=abortOp(3,s.signal,undefined);if(cell.upload!==null)ignore(op(74,cell.upload,error));rejectPromise(result,error);return result}
+ if(s.signal!==undefined)cell.token=abortOp(4,s.signal,fetchAbortCallback(cell));
 
  try{
   if(hostTransport!==undefined&&(s.scheme==='data'||s.scheme==='blob')&&!op(78,s.url,undefined))op(47,'Local fetch refused',undefined);

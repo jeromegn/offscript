@@ -1529,7 +1529,9 @@ of the runtime. A realm with access to JAWSM can replace that shared handler.
 Browser embedders can select `JavascriptOptions.host_fetch` to omit the
 setter entirely and dispatch to Rust with the fetching function's realm ID.
 Rust can supply that realm's current URL base and authorize reads from
-another document's blob URL registry. Streams upload under its byte limit.
+another document's blob URL registry. Constructors support a per-realm snapshot cap.
+Streams upload under a buffering limit by default. A host can select byte-credit
+delivery per request and receive owned chunks between turns.
 See [the Rust fetch contract](host-fetch.md).
 
 The JavaScript setter accepts a function or a nullish value.

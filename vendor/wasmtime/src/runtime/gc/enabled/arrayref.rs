@@ -285,14 +285,8 @@ impl ArrayRef {
     /// Bulk little-endian bytes for a bounded range of a packed i16 array.
     #[doc(hidden)]
     pub fn ferroscript_i16_bytes(&self,mut context:impl AsContextMut,start:u32,count:u32)->Result<Vec<u8>> {
-        let mut store=AutoAssertNoGc::new(context.as_context_mut().0);
-        ensure!(self.field_ty(&store)?.element_type().is_i16(),"expected packed i16 elements");
-        let layout=self.layout(&store)?;let reference=self.arrayref(&store)?.unchecked_copy();let len=reference.len(&store)?;
-        ensure!(u64::from(start)+u64::from(count)<=u64::from(len),"array range out of bounds");
-        let offset=layout.base_size.checked_add(start.checked_mul(2).context("array range overflow")?).context("array offset overflow")?;
-        let bytes=count.checked_mul(2).context("array byte length overflow")?;
-        let data=store.require_gc_store_mut()?.gc_object_data(reference.as_gc_ref())?;
-        Ok(data.slice(offset,bytes)?.to_vec())
+        let end=start.checked_add(count).context("array range overflow")?;
+        self.with_i16_le_range(&mut context,start..end,|bytes|bytes.to_vec())
     }
     /// Bulk write to a mutable packed i16 array, without element boxing.
     #[doc(hidden)]
@@ -870,23 +864,52 @@ impl ArrayRef {
         range: core::ops::Range<u32>,
         dst: &mut Vec<u8>,
     ) -> Result<()> {
+        self.with_i8_range(&mut store, range, |bytes| dst.extend_from_slice(bytes))
+    }
+
+    /// Borrow a checked range of packed bytes for the duration of a synchronous
+    /// read. The callback cannot run the store or retain the GC heap reference.
+    pub fn with_i8_range<R>(&self, store: impl AsContextMut, range: core::ops::Range<u32>,
+        read: impl FnOnce(&[u8]) -> R) -> Result<R> {
+        self.with_packed_range(store, range, 1, read)
+    }
+
+    /// Borrow the little-endian representation of a range of packed i16 elements.
+    pub fn with_i16_le_range<R>(&self, store: impl AsContextMut, range: core::ops::Range<u32>,
+        read: impl FnOnce(&[u8]) -> R) -> Result<R> {
+        self.with_packed_range(store, range, 2, read)
+    }
+
+    /// Borrow a byte range of an integer array's little-endian payload, including
+    /// unaligned byte views of packed words. Reference fields are inaccessible.
+    pub fn with_integer_bytes<R>(&self, store: impl AsContextMut, bytes: core::ops::Range<u32>,
+        read: impl FnOnce(&[u8]) -> R) -> Result<R> {
+        self.with_packed_range(store, bytes, 0, read)
+    }
+
+    fn with_packed_range<R>(&self, mut store: impl AsContextMut, range: core::ops::Range<u32>,
+        width: u32, read: impl FnOnce(&[u8]) -> R) -> Result<R> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        assert!(
-            self.comes_from_same_store(&store),
-            "attempted to use an array with the wrong store"
-        );
-        let field_ty = self.field_ty(&store)?;
-        ensure!(field_ty.element_type().is_i8(), "expected an i8 array");
-        let layout = self.layout(&store)?;
-        let arrayref = self.arrayref(&store)?.unchecked_copy();
-        let len = arrayref.len(&store)?;
-        ensure!(range.start <= range.end && range.end <= len, "i8 array range out of bounds");
-        let start = layout.base_size.checked_add(range.start).context("i8 array offset overflow")?;
-        let data = store
-            .require_gc_store_mut()?
-            .gc_object_data(arrayref.as_gc_ref())?;
-        dst.extend_from_slice(data.slice(start, range.end - range.start)?);
-        Ok(())
+        assert!(self.comes_from_same_store(&store), "attempted to use an array with the wrong store");
+        let field = self.field_ty(&store)?;
+        let element = match field.element_type() {
+            crate::StorageType::I8 => 1,
+            crate::StorageType::I16 => 2,
+            crate::StorageType::ValType(ValType::I32) => 4,
+            crate::StorageType::ValType(ValType::I64) => 8,
+            _ => bail!("expected integer array elements"),
+        };
+        ensure!(width == 0 || element == width, "unexpected packed array element type");
+        let units = width.max(1);
+        let array = self.arrayref(&store)?.unchecked_copy();
+        let size = u64::from(array.len(&store)?) * u64::from(element);
+        ensure!(range.start <= range.end && u64::from(range.end)*u64::from(units) <= size, "packed range out of bounds");
+        let base = self.layout(&store)?.base_size;
+        let offset = range.start.checked_mul(units).and_then(|n| base.checked_add(n))
+            .context("packed array offset overflow")?;
+        let count = (range.end - range.start).checked_mul(units).context("packed byte length overflow")?;
+        let data = store.require_gc_store_mut()?.gc_object_data(array.as_gc_ref())?;
+        Ok(read(data.slice(offset, count)?))
     }
 
     #[inline]

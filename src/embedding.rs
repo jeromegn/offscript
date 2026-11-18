@@ -377,7 +377,7 @@ pub(crate) fn realm_id_from_globals(
 }
 
 pub use crate::host_fetch::{FetchId, FetchRequest, FetchHead, FetchKind, FetchEvent, FetchReply,
-    deliver_fetch, retire_fetches};
+    deliver_fetch, retire_fetches, pull_fetch_upload, FetchUpload};
 
 pub trait Host: 'static {
     fn ferroscript(&self) -> &State;
@@ -393,12 +393,19 @@ pub trait Host: 'static {
     fn allow_web_assembly(&self, _realm: RealmId) -> bool { true }
     /// Start work on this Store's transport. Returning false rejects the fetch.
     fn start_fetch(&mut self, _realm: RealmId, _id: FetchId, _request: FetchRequest) -> bool { false }
+    /// Choose incremental delivery for a stream body. The default buffers up to fetch_upload_limit.
+    fn stream_fetch_upload(&self, _realm: RealmId, _request: &FetchRequest) -> bool { false }
+    /// A credited upload produced bytes or reached a terminal state.
+    fn fetch_upload_event(&mut self, _realm: RealmId, _id: FetchId, _event: FetchUpload) {}
     /// Demand or termination of a previously accepted fetch.
     fn fetch_event(&mut self, _realm: RealmId, _id: FetchId, _event: FetchEvent) {}
     /// Current API base URL for a relative Fetch input in this realm.
     fn fetch_base_url(&self, _realm: RealmId) -> Option<String> { None }
     /// Maximum buffered upload size, checked before copying bytes to the host.
     fn fetch_upload_limit(&self, _realm: RealmId) -> usize { 0 }
+    /// Maximum encoded size of a body snapshot made by Request or Response in this realm.
+    fn fetch_snapshot_limit(&self, _realm: RealmId) -> Option<usize> { None }
+
     /// Extra permission for fetching another document's blob URL. Defaults to same-registry access only.
     fn allow_cross_realm_blob_fetch(&self, _realm: RealmId, _url: &str, _owner: RealmId) -> bool { false }
     /// Check a local URL before its data or owning registry is accessed.

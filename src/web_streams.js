@@ -995,8 +995,21 @@
 
     // One internal body bridge, exposed only under JAWSM. This is not another
     // stream API: it reuses the same controllers, requests and ownership rules.
-    function cancelFetch(input,reason) { return readableCancel(state(input,'readable'),reason); }
-    function readFetch(reader) { return readDefault(state(reader,'reader'), true); }
+    function cancelFetch(input,reason,retire=false) {
+      const s=state(input,'readable');
+      if(!retire)return readableCancel(s,reason);
+      // The document is gone. Discard private read requests without invoking its
+      // source, settling its promises or scheduling author reactions.
+      s.disturbed=true; s.status='closed';
+      const c=s.c;clear(c.queue);if(c.bytes){invalidateBYOB(c);clear(c.pending)}
+      clearReadableAlgorithms(c);
+      if(s.reader!==undefined){const r=state(s.reader);clear(r.requests);r.stream=undefined;s.reader=undefined}
+    }
+    function readFetch(reader,credit=undefined) {
+      const r=state(reader);
+      if(credit!==undefined && r.kind==='byobReader')return readInto(r,new Uint8(credit),undefined,true);
+      return readDefault(r,true);
+    }
     function teeFetch(input, clone) { return tee(state(input,'readable'), input, clone); }
     function consumeFetch(input, action) { return streams('consume', input, action, INTERNAL); }
     function streams(operation, input, action, token = undefined) {
