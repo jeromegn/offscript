@@ -8,3 +8,7 @@ Name representation maintenance in this lane:
 - Adapt IR declaration and operand construction to shared `tarnik_ast::Name`;
   keep temporary-root bookkeeping as shared names. Parsing, JavaScript text,
   and source/layout numbering rules are unchanged (docs/interned-names.md).
+
+The trusted Browser installer lowers declared handles directly to integer
+operands and can evaluate arithmetic on declared tuple fields in f64.
+See [typed Browser bindings](../../docs/typed-bindings.md).

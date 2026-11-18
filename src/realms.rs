@@ -1113,9 +1113,32 @@ mod tests {
                 .status()
                 .unwrap();
             assert!(status.success());
+            let legacy = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "realms::tests::browser_typed_bindings"])
+                .env("FERRO_TYPED_CHILD", "1").env("FERRO_TYPED_LEGACY", "1").status().unwrap();
+            assert!(legacy.success());
             return;
         }
         const OPS: &[Binding] = &[
+            Binding { name: "attrwrite", params: &[Handle,String], results: &[] },
+            Binding { name: "void1", params: &[Number], results: &[] },
+            Binding { name: "void4", params: &[Handle, Number, Number, Number], results: &[] },
+            Binding { name: "void8", params: &[Handle, Number, Number, Number, Number, Number, Number, Number], results: &[] },
+            Binding { name: "number", params: &[Handle], results: &[Number] },
+            Binding { name: "parent", params: &[Handle], results: &[Handle] },
+            Binding { name: "flag", params: &[Handle], results: &[Boolean] },
+            Binding { name: "nullret", params: &[Handle], results: &[Null] },
+            Binding { name: "undefret", params: &[Handle], results: &[Undefined] },
+            Binding { name: "widekey", params: &[I32,Handle,Boolean,Number,I32,I32,I32,I32], results: &[Boolean] },
+            Binding { name: "realmleafconst", params: &[], results: &[Handle] },
+            Binding { name: "voidhandle", params: &[Handle], results: &[] },
+            Binding { name: "realmcaller", params: &[], results: &[Handle] },
+            Binding { name: "realmconst", params: &[], results: &[Handle] },
+            Binding { name: "legacyrealm", params: &[], results: &[Handle] },
+            Binding { name: "discardpair", params: &[Handle], results: &[I32,I32] },
+            Binding { name: "edges", params: &[], results: &[I32,Handle,Boolean,Null,Undefined,Number,Number,I32] },
+            Binding { name: "mixed", params: &[Boolean,I32], results: &[Null,Boolean,I32,Undefined] },
+
             Binding {
                 name: "count",
                 params: &[Handle],
@@ -1158,6 +1181,43 @@ mod tests {
             },
         ];
         const INSTALL: &str = r#"
+                globalThis.attrwrite=function(h,s){__pageHost_attrwrite(h,s);return h};
+                globalThis.controlAttrwrite=function(h,s){return h};
+                globalThis.void1=function(a){return __pageHost_void1(a)};
+                globalThis.void4=function(a,b,c,d){return __pageHost_void4(a,b,c,d)};
+                globalThis.void8=function(a,b,c,d,e,f,g,h){return __pageHost_void8(a,b,c,d,e,f,g,h)};
+                globalThis.controlVoid1=function(a){};
+                globalThis.controlVoid4=function(a,b,c,d){};
+                globalThis.controlVoid8=function(a,b,c,d,e,f,g,h){};
+                globalThis.number=function(h){return __pageHost_number(h)};
+                globalThis.controlNumber=function(h){return 0.5};
+                globalThis.parent=function(h){return __pageHost_parent(h)};
+                globalThis.controlParent=function(h){return h};
+                globalThis.flag=function(h){return __pageHost_flag(h)};
+                globalThis.controlFlag=function(h){return true};
+                globalThis.nullret=function(h){return __pageHost_nullret(h)};
+                globalThis.controlNullret=function(h){return null};
+                globalThis.undefret=function(h){return __pageHost_undefret(h)};
+                globalThis.controlUndefret=function(h){};
+                globalThis.realm=function(){return __pageHost_realm()};
+                globalThis.widekey=function(){return __pageHost_widekey(-7,9007199254740991,true,-0,4,5,6,7)};
+                globalThis.realmleafconst=function(){return __pageHost_realmleafconst()};
+                globalThis.voidhandle=function(h){__pageHost_voidhandle(h);return h};
+                globalThis.controlVoidhandle=function(h){return h};
+                globalThis.realmcaller=function(){return __pageHost_realmcaller()};
+                globalThis.realmconst=function(){return __pageHost_realmconst()};
+                globalThis.legacyrealm=function(){return __pageHost_legacyrealm()};
+                globalThis.controlRealm=globalThis.controlRealmcaller=globalThis.controlRealmconst=globalThis.controlRealmleafconst=globalThis.controlLegacyrealm=function(){return 123};
+                globalThis.discardpair=function(h){__pageHost_discardpair(h);return h};
+                globalThis.controlDiscardpair=function(h){return h};
+                globalThis.pairdrop=function(h){__pageHost_pair(h);return h};
+                globalThis.controlPairdrop=function(h){return h};
+                globalThis.edges=function(){__pageHost_edges();return __pageHost_edges$0()===-2147483648 &&
+                    __pageHost_edges$1()===9007199254740991 && __pageHost_edges$2()===false &&
+                    __pageHost_edges$3()===null && __pageHost_edges$4()===undefined &&
+                    Object.is(__pageHost_edges$5(),-0) && Number.isNaN(__pageHost_edges$6()) && __pageHost_edges$7()===2147483647};
+                globalThis.mixed=function(b,i){__pageHost_mixed(b,i);return __pageHost_mixed$0()===null &&
+                    __pageHost_mixed$1()===b && __pageHost_mixed$2()===i && __pageHost_mixed$3()===undefined};
                 globalThis.count = function(h){return __pageHost_count(h)};
                 globalThis.attr = function(h,s){return __pageHost_attr(h,s)};
                 globalThis.pair = function(h){__pageHost_pair(h);return __pageHost_pair$0()+__pageHost_pair$1()};
@@ -1184,8 +1244,11 @@ mod tests {
                 globalThis.oldPair = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['pair',h])));return a[0]+a[1]};
                 globalThis.oldNode = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['node',h])));return a[0]+a[1]+a[2]+a[3]+a[4]+a[5]+a[6]};
             "#;
-        typed::configure(OPS, INSTALL).unwrap();
-        typed::configure(OPS, INSTALL).unwrap();
+        let direct = std::env::var_os("FERRO_TYPED_LEGACY").is_none();
+        for _ in 0..2 {
+            if direct { typed::configure_direct(OPS, INSTALL, &["realm","widekey"]).unwrap(); }
+            else { typed::configure(OPS, INSTALL).unwrap(); }
+        }
         assert!(typed::configure(&[], "").is_err());
         let snapshot = crate::dynamic::ScriptSnapshot::independent(
             crate::units::Variant::Browser,
@@ -1227,101 +1290,291 @@ mod tests {
                 };
                 if std::env::var_os("FERRO_TYPED_STOCK").is_some() {
                     linker.func_wrap(NS, "count", count).unwrap();
+                } else if direct {
+                    typed::link_with_caller(
+                        linker,
+                        "count",
+                        |h: u64| leaf_count(h as i64),
+                        move |c, h| slow_count(c, h as i64),
+                    )
+                    .unwrap();
                 } else {
                     typed::link_handle_i32(linker, "count", leaf_count, slow_count).unwrap();
                 }
-                let mem = memory.clone();
-                let allocators = std::sync::OnceLock::<typed::Strings>::new();
-                linker
-                    .func_wrap(
-                        NS,
-                        "attr",
-                        move |mut c: Caller,
-                              h: i64,
-                              s: i32,
-                              n: i32|
-                              -> wasmtime::Result<typed::TextResult> {
-                            let m = mem(&mut c);
-                            let input = typed::string_units(m.data(&c), s, n).unwrap();
-                            let known = input.eq("title".encode_utf16());
-                            if h == 0 {
-                                return Ok(None);
-                            }
-                            let rt = c.ferroscript_instance();
-                            let strings =
-                                allocators.get_or_init(|| typed::Strings::new(&mut c, rt).unwrap());
-                            if h == 1 {
-                                return typed::throw_error(&mut c, "SyntaxError", "host error");
-                            }
-                            if h == 2 {
-                                return strings.latin1(&mut c, &[0; 257]);
-                            }
-                            if known {
-                                strings.latin1(&mut c, b"value")
-                            } else {
-                                let [lo, hi] = (n as u16).to_le_bytes();
-                                strings.utf16_le(&mut c, &[lo, hi, 0, 0xd8])
-                            }
+                typed::link(linker, "realmleafconst", |()| 123u64).unwrap();
+                if direct {
+                    assert!(typed::link_with_caller(linker, "pair", |_: i32| Some(2i32), |_, _| Ok(3)).is_err());
+                    typed::link(
+                        linker,
+                        "widekey",
+                        |(r, i, h, b, v, a, c, d, e): (
+                            typed::CallingRealm,
+                            i32,
+                            u64,
+                            bool,
+                            f64,
+                            i32,
+                            i32,
+                            i32,
+                            i32,
+                        )| {
+                            r.0 == u64::MAX
+                                && (i, h, b, v.to_bits(), a, c, d, e)
+                                    == (-7, 9007199254740991, true, (-0.0f64).to_bits(), 4, 5, 6, 7)
                         },
                     )
                     .unwrap();
-                for (op, fields) in [("pair", 2), ("node", 7)] {
-                    let mem = memory.clone();
+                    typed::link(linker, "voidhandle", |h: u64| {
+                        std::hint::black_box(h);
+                    })
+                    .unwrap();
+                } else {
                     linker
-                        .func_wrap(NS, op, move |mut c: Caller, h: i64, p: i32| {
-                            let mut r = Reply::at(mem(&mut c).data_mut(&mut c), p).unwrap();
-                            if fields == 2 {
-                                r.i32(0, h as i32);
-                                r.i32(1, 1);
-                            } else {
-                                r.handle(0, h as u64);
-                                r.i32(1, 1);
-                                r.boolean(2, true);
-                                r.number(3, 0.5);
-                                r.i32(4, 4);
-                                r.i32(5, 5);
-                                r.i32(6, 6);
-                            }
+                        .func_wrap(NS, "widekey", |_: i32, _: i64, _: i32, _: f64, _: i32, _: i32, _: i32, _: i32| 0i32)
+                        .unwrap();
+                    linker
+                        .func_wrap(NS, "voidhandle", |_: Caller, h: i64| {
+                            std::hint::black_box(h);
                         })
                         .unwrap();
                 }
-                linker
-                    .func_wrap(NS, "realm", |mut c: Caller| {
-                        typed::calling_realm(&mut c).unwrap() as i64
-                    })
-                    .unwrap();
-                let cb = callback.clone();
+                typed::link(linker, "void1", |v: f64| {
+                    std::hint::black_box(v);
+                })
+                .unwrap();
+                typed::link(linker, "void4", |v: (u64, f64, f64, f64)| {
+                    std::hint::black_box(v);
+                })
+                .unwrap();
+                typed::link(linker, "void8", |v: (u64, f64, f64, f64, f64, f64, f64, f64)| {
+                    std::hint::black_box(v);
+                })
+                .unwrap();
+                typed::link(linker, "number", |_: u64| 0.5f64).unwrap();
+                typed::link(linker, "parent", |h: u64| h).unwrap();
+                typed::link(linker, "flag", |_: u64| true).unwrap();
+                typed::link(linker, "nullret", |_: u64| typed::Null).unwrap();
+                typed::link(linker, "undefret", |_: u64| typed::Undefined).unwrap();
                 let mem = memory.clone();
-                linker
-                    .func_wrap(
-                        NS,
+                let allocators = std::sync::OnceLock::<typed::Strings>::new();
+                let cached_value = std::sync::OnceLock::<wasmtime::OwnedRooted<wasmtime::AnyRef>>::new();
+                let cached_backing = std::sync::OnceLock::new();
+                let reply =
+                    move |mut c: Caller, h: i64, known: bool, len: usize| -> wasmtime::Result<typed::TextResult> {
+                        if h == 0 {
+                            return Ok(None);
+                        }
+                        if h == 1 {
+                            return typed::throw_error(&mut c, "SyntaxError", "host error");
+                        }
+                        let rt = c.ferroscript_instance();
+                        let strings = allocators.get_or_init(|| typed::Strings::new(&mut c, rt).unwrap());
+                        if h == 2 {
+                            return strings.latin1(&mut c, &[0; 257]);
+                        }
+                        if known {
+                            if h == 21 {
+                                let cached = cached_backing.get_or_init(|| {
+                                    strings.latin1(&mut c, b"value").unwrap().unwrap().to_owned_rooted(&mut c).unwrap()
+                                });
+                                return Ok(Some(cached.to_rooted(&mut c)));
+                            }
+                            if direct && h != 18 {
+                                let cached = cached_value.get_or_init(|| {
+                                    strings.cache(&mut c, rt, typed::ShortText::Latin1(b"value")).unwrap()
+                                });
+                                return Ok(Some(cached.to_rooted(&mut c)));
+                            }
+                            strings.latin1(&mut c, b"value")
+                        } else {
+                            let [lo, hi] = (len as u16).to_le_bytes();
+                            strings.utf16_le(&mut c, &[lo, hi, 0, 0xd8])
+                        }
+                    };
+                let write_mem = memory.clone();
+                if direct {
+                    linker
+                        .func_wrap(
+                            NS,
+                            "attrwrite",
+                            move |mut c: Caller,
+                                  h: i64,
+                                  array: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                  p: i32,
+                                  n: i32|
+                                  -> wasmtime::Result<()> {
+                                if h == 19 {
+                                    return Ok(());
+                                }
+                                let memory = write_mem(&mut c);
+                                if h == 20 {
+                                    assert!(array.is_some(), "flat input was staged");
+                                }
+                                typed::with_string(&mut c, memory, array, p, n, |s| {
+                                    if h == 20 {
+                                        assert!(matches!(s, typed::ShortText::Utf16Le([0, 1, 0, 0xd8])));
+                                    }
+                                    std::hint::black_box(s.eq_ascii(b"title"));
+                                })
+                            },
+                        )
+                        .unwrap();
+                    linker
+                        .func_wrap(
+                            NS,
+                            "attr",
+                            move |mut c: Caller,
+                                  h: i64,
+                                  backing: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                  p: i32,
+                                  len: i32| {
+                                if h == 19 {
+                                    return reply(c, h, true, 5);
+                                }
+                                let memory = mem(&mut c);
+                                let (known, n) = typed::with_string(&mut c, memory, backing, p, len, |text| {
+                                    (text.eq_ascii(b"title"), text.len_units().unwrap())
+                                })?;
+                                reply(c, h, known, n)
+                            },
+                        )
+                        .unwrap();
+                    typed::link(linker, "edges", |()| (i32::MIN, 9007199254740991u64, false,
+                        typed::Null, typed::Undefined, -0.0f64, f64::NAN, i32::MAX)).unwrap();
+                    typed::link(linker, "discardpair", |h: u64| (h as i32, 1i32)).unwrap();
+                    typed::link(linker, "pair", |h: u64| (h as i32, 1i32)).unwrap();
+                    typed::link(linker, "node", |h: u64| (h, 1i32, true, 0.5f64, 4i32, 5i32, 6i32)).unwrap();
+                    typed::link(linker, "mixed", |(b, i): (bool, i32)| (typed::Null, b, i, typed::Undefined)).unwrap();
+                    typed::link(linker, "realm", |id: typed::CallingRealm| id.0).unwrap();
+                    let cb = callback.clone();
+                    typed::link_with_caller(
+                        linker,
                         "react",
-                        move |mut c: Caller, i: i32, out: i32| -> wasmtime::Result<()> {
-                            cb.get().unwrap().call(
-                                &mut c,
-                                &[],
-                                &mut [wasmtime::Val::null_any_ref()],
-                            )?;
+                        |_: i32| None,
+                        move |mut c: Caller, i| {
+                            cb.get().unwrap().call(&mut c, &[], &mut [wasmtime::Val::null_any_ref()])?;
+                            Ok((i, 0i32))
+                        },
+                    )
+                    .unwrap();
+                    typed::link_with_caller(linker, "collect", |()| None, |mut c: Caller, ()| c.gc(None)).unwrap();
+                } else {
+                    linker
+                        .func_wrap(NS, "attrwrite", move |mut c: Caller, h: i64, p: i32, n: i32| {
+                            if h == 19 {
+                                return;
+                            }
+                            let memory = write_mem(&mut c);
+                            std::hint::black_box(
+                                typed::string_units(memory.data(&c), p, n).unwrap().eq("title".encode_utf16()),
+                            );
+                        })
+                        .unwrap();
+                    linker
+                        .func_wrap(NS, "attr", move |mut c: Caller, h: i64, p: i32, len: i32| {
+                            if h == 19 {
+                                return reply(c, h, true, 5);
+                            }
+                            let memory = mem(&mut c);
+                            let known =
+                                typed::string_units(memory.data(&c), p, len).unwrap().eq("title".encode_utf16());
+                            reply(c, h, known, len as usize)
+                        })
+                        .unwrap();
+                    let edge_mem = memory.clone();
+                    linker.func_wrap(NS,"edges", move |mut c: Caller, ptr: i32| {
+                        let mut fields = Reply::at(edge_mem(&mut c).data_mut(&mut c),ptr).unwrap();
+                        fields.i32(0,i32::MIN);
+                        fields.handle(1,9007199254740991);
+                        fields.boolean(2,false);
+                        fields.number(5,-0.0);
+                        fields.number(6,f64::NAN);
+                        fields.i32(7,i32::MAX);
+                    }).unwrap();
+                    let mem = memory.clone();
+                    linker
+                        .func_wrap(NS, "mixed", move |mut c: Caller, b: i32, i: i32, p: i32| {
+                            let mut r = Reply::at(mem(&mut c).data_mut(&mut c), p).unwrap();
+                            r.boolean(1, b != 0);
+                            r.i32(2, i);
+                        })
+                        .unwrap();
+                    // This probe never reads either field. Select the no-write and
+                    // write paths of the same Rust closure using different inputs.
+                    for (op, fields) in [("pair", 2), ("node", 7), ("discardpair", 2)] {
+                        let mem = memory.clone();
+                        linker
+                            .func_wrap(NS, op, move |mut c: Caller, h: i64, p: i32| {
+                                if op == "discardpair" && h == 16 {
+                                    return;
+                                }
+                                let mut r = Reply::at(mem(&mut c).data_mut(&mut c), p).unwrap();
+                                if fields == 2 {
+                                    r.i32(0, h as i32);
+                                    r.i32(1, 1);
+                                } else {
+                                    r.handle(0, h as u64);
+                                    r.i32(1, 1);
+                                    r.boolean(2, true);
+                                    r.number(3, 0.5);
+                                    r.i32(4, 4);
+                                    r.i32(5, 5);
+                                    r.i32(6, 6);
+                                }
+                            })
+                            .unwrap();
+                    }
+                    linker
+                        .func_wrap(NS, "realm", |mut c: Caller| typed::calling_realm(&mut c).unwrap() as i64)
+                        .unwrap();
+                    let cb = callback.clone();
+                    let mem = memory.clone();
+                    linker
+                        .func_wrap(NS, "react", move |mut c: Caller, i: i32, out: i32| -> wasmtime::Result<()> {
+                            cb.get().unwrap().call(&mut c, &[], &mut [wasmtime::Val::null_any_ref()])?;
                             let mut r = Reply::at(mem(&mut c).data_mut(&mut c), out).unwrap();
                             r.i32(0, i);
                             r.i32(1, 0);
                             Ok(())
-                        },
-                    )
-                    .unwrap();
+                        })
+                        .unwrap();
+                    linker.func_wrap(NS, "collect", |mut c: Caller| c.gc(None)).unwrap();
+                }
                 linker
-                    .func_wrap(NS, "collect", |mut c: Caller| c.gc(None))
+                    .func_wrap(NS, "realmcaller", |mut c: Caller| typed::calling_realm(&mut c).unwrap() as i64)
                     .unwrap();
+                linker.func_wrap(NS, "realmconst", |_: Caller| 123i64).unwrap();
                 linker
-                    .func_wrap(
-                        NS,
-                        "values",
-                        |n: f64, b: i32, null: i32, undef: i32, _: i32, len: i32| {
+                    .func_wrap(NS, "legacyrealm", |mut c: Caller| {
+                        let rt = c.ferroscript_instance();
+                        crate::embedding::current_realm_id(&mut c, rt).unwrap() as i64
+                    })
+                    .unwrap();
+                if direct {
+                    linker
+                        .func_wrap(
+                            NS,
+                            "values",
+                            |n: f64,
+                             b: i32,
+                             null: i32,
+                             undef: i32,
+                             _: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                             _: i32,
+                             len: i32| {
+                                assert_eq!((null, undef, len), (2, 0, -1));
+                                if b == 1 { n } else { -n }
+                            },
+                        )
+                        .unwrap();
+                } else {
+                    linker
+                        .func_wrap(NS, "values", |n: f64, b: i32, null: i32, undef: i32, _: i32, len: i32| {
                             assert_eq!((null, undef, len), (2, 0, -1));
                             if b == 1 { n } else { -n }
-                        },
-                    )
-                    .unwrap();
+                        })
+                        .unwrap();
+                }
                 linker.allow_shadowing(true);
                 linker
                     .func_wrap(
@@ -1354,6 +1607,12 @@ mod tests {
         crate::embedding::set_realm_id(&mut f.store, f.runtime, 123).unwrap();
         f.script(r#"
                 function check(x){if(!x)throw Error('typed host assertion')}
+                check(void1(1)===undefined && void4(1,2,3,4)===undefined && void8(1,2,3,4,5,6,7,8)===undefined);
+                check(nullret(3)===null && undefret(3)===undefined && parent(9007199254740991)===9007199254740991);
+                check(edges() && mixed(true,-2147483648) && mixed(false,2147483647) && number(7)===0.5 && flag(7));
+                check(realm()===123 && legacyrealm()===123);
+                globalThis.flatTitle=['ti','tle'].join('');
+                check(attrwrite(20,['\u0100','\ud800'].join(''))===20);
                 check(count(2147483647)===2147483647 && count(2147483648)===-2147483648 && count(9007199254740991)===-1);
                 check(count(42)===42 && attr(42,'title')==='value' && attr(0,'title')===null);
                 check(attr(42,['ti','tle'].join(''))==='value');
@@ -1377,11 +1636,16 @@ mod tests {
                 check(__pageHost_count(42)===99 && count(42)===42);
                 check(count.toString().includes('[native code]') && realmId()===123);
             "#);
+        if direct {
+            crate::embedding::set_realm_id(&mut f.store, f.runtime, u64::MAX).unwrap();
+            f.script("check(widekey())");
+            crate::embedding::set_realm_id(&mut f.store, f.runtime, 123).unwrap();
+        }
         let child = wasmtime::Val::AnyRef(
             crate::embedding::create_realm(&mut f.store, f.runtime, 456).unwrap(),
         );
         f.expose("frame", child);
-        f.script("check(frame.realmId()===456 && realmId()===123 && frame.count(3)===3 && typeof frame.__pageHost_count==='undefined');");
+        f.script("check(frame.realmId()===456 && frame.realmcaller()===456 && realmcaller()===123 && realmId()===123 && frame.count(3)===3 && typeof frame.__pageHost_count==='undefined');");
         let unit = crate::dynamic::compile_script_unit(&mut f.store, "onReaction();").unwrap();
         let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
         callback
@@ -1396,7 +1660,7 @@ mod tests {
         if std::env::var_os("FERRO_TYPED_STOCK").is_none() {
             f.script(r#"
                 caught=null;try{count(5)}catch(e){caught=e}check(caught===token && realmId()===123);
-                globalThis.onReaction=function(){frame.collect();frame.node(11)};
+                globalThis.onReaction=function(){frame.collect();frame.node(11);frame.pair(19)};
                 function scalarKeepsRoot(){const v={x:17};return count(5)+v.x}check(scalarKeepsRoot()===22);
             "#);
         }
@@ -1462,6 +1726,59 @@ mod tests {
                 assert_eq!(run.call(&mut f.store,(17,n)).unwrap(),17*n);
                 eprintln!("page-host raw {label} {} instructions/call",(instructions(&mut counter)-before)/n as u64);
             }
+            for packed in [false, true] {
+                let engine = crate::units::testing::engine();
+                let (results, consume) = if packed {
+                    ("i64", "local.tee $both i32.wrap_i64 local.get $both i64.const 32 i64.shr_u i32.wrap_i64")
+                } else {
+                    ("i32 i32", "")
+                };
+                let module = wasmtime::Module::new(
+                    engine,
+                    format!(
+                        r#"(module
+                (import "bench" "revision" (func $op (param i64) (result {results})))
+                (func (export "run") (param $h i64) (param $n i32) (result i32) (local $sum i32) (local $both i64)
+                  loop $next local.get $sum local.get $h call $op {consume} i32.add i32.add local.set $sum
+                  local.get $n i32.const 1 i32.sub local.tee $n br_if $next end local.get $sum))"#
+                    ),
+                )
+                .unwrap();
+                let mut linker = wasmtime::Linker::<crate::host::Host>::new(engine);
+                use wasmtime::{ValRaw, ValType};
+                let ret = if packed { vec![ValType::I64] } else { vec![ValType::I32; 2] };
+                let ty = wasmtime::FuncType::new(engine, [ValType::I64], ret);
+                // SAFETY: the Wasm signature above selects exactly the slots written here.
+                unsafe {
+                    linker
+                        .ferroscript_scalar_import(
+                            "bench",
+                            "revision",
+                            ty,
+                            move |p| {
+                                let a = (*p).get_i64() as u32;
+                                if packed {
+                                    p.write(ValRaw::u64(u64::from(a) | (1u64 << 32)))
+                                } else {
+                                    p.write(ValRaw::u32(a));
+                                    p.add(1).write(ValRaw::i32(1))
+                                }
+                                true
+                            },
+                            |_, _| unreachable!(),
+                        )
+                        .unwrap();
+                }
+                let instance = linker.instantiate(&mut f.store, &module).unwrap();
+                let run = instance.get_typed_func::<(i64, i32), i32>(&mut f.store, "run").unwrap();
+                assert_eq!(run.call(&mut f.store, (17, 8)).unwrap(), 144);
+                let before = instructions(&mut counter);
+                assert_eq!(run.call(&mut f.store, (17, 65536)).unwrap(), 18 * 65536);
+                eprintln!(
+                    "page-host raw pair-packed={packed} {} instructions/call",
+                    (instructions(&mut counter) - before) / 65536
+                );
+            }
             for (name, args, extra) in [
                 ("Count", "17", ""),
                 ("Attr", "17,'title'", ".length"),
@@ -1469,16 +1786,31 @@ mod tests {
                 ("AttrHit", "17,'title'", "===null"),
                 ("Pair", "17", ""),
                 ("Node", "17", ""),
+                ("Void1","1","===undefined"),("Void4","17,2,3,4","===undefined"),
+                ("Void8","17,2,3,4,5,6,7,8","===undefined"),
+                ("Number","17",""),("Parent","17",""),("Flag","17",""),
+                ("Nullret","17","===null"),("Undefret","17","===undefined"),
+                ("Realm","",""),("Realmcaller","",""),("Realmleafconst","",""),("Voidhandle","17",""),("Realmconst","",""),("Legacyrealm","",""),
+                ("Pairdrop","17",""),("PairNoWrite","16",""),("Discardpair","17",""),
+                ("AttrSkipRead","19,'title'",".length"),("AttrBacking","21,'title'",".length"),
+                ("AttrFlatSkip","19,flatTitle",".length"),("Attrwrite","17,'title'",""),
+                ("AttrWriteSkip","19,'title'",""),("AttrWriteFlat","17,flatTitle",""),("AttrFresh","18,'title'",".length"),("AttrFlat","17,flatTitle",".length"),
                 ("Burst", "17", ""),
             ] {
                 // Identical null tests isolate the incremental string result
                 // cost above the same import and short-string input.
-                let facade = if matches!(name, "AttrMiss" | "AttrHit") { "Attr" } else { name };
+                let facade = match name {
+                    "AttrMiss" | "AttrHit" | "AttrSkipRead" | "AttrBacking" | "AttrFlatSkip" | "AttrFresh" | "AttrFlat" => "Attr",
+                    "PairNoWrite" => "Discardpair",
+                    "AttrWriteSkip" | "AttrWriteFlat" => "Attrwrite",
+                    _ => name,
+                };
                 for (prefix, method) in [
                     ("control", format!("control{facade}")),
                     ("typed", facade.to_ascii_lowercase()),
                     ("text", format!("old{facade}")),
                 ] {
+                    if prefix == "text" && !matches!(name,"Count"|"Attr"|"AttrMiss"|"AttrHit"|"Pair"|"Node") { continue; }
                     if name=="Burst" && prefix!="typed" {continue;}
                     f.script(&format!("globalThis.runCalls=function(n){{var sum=0;for(var i=0;i<n;i++)sum+={method}({args}){extra};return sum}};"));
                     f.script("runCalls(8);runCalls(8);runCalls(8);runCalls(8);");
@@ -1496,7 +1828,7 @@ mod tests {
                         trace_module(prefix, &module);
                     }
                     run.call(&mut f.store, ()).unwrap();
-                    if name == "Pair" || name == "Node" {
+                    if matches!(name, "Pair" | "Node" | "Attr" | "AttrFresh" | "AttrBacking") {
                         let unit = crate::dynamic::compile_script_unit(&mut f.store, "runCalls(128);")
                             .unwrap();
                         let module =
@@ -1505,12 +1837,14 @@ mod tests {
                         let entry =
                             crate::dynamic::link_script_unit(&mut f.store, &unit, &module).unwrap();
                         let mut ids = Vec::new();
-                        for constructor in [
+                        let string_census = matches!(name, "Attr" | "AttrFresh" | "AttrBacking");
+                        let constructors: &[&str] = if string_census { &["func/fs_string_wrap", "func/fs_memory_bytes"] } else { &[
                             "func/create_array",
                             "func/create_object",
                             "func/create_arguments_1",
                             "func/new_number",
-                        ] {
+                        ] };
+                        for &constructor in constructors {
                             let func = f.runtime.get_func(&mut f.store, constructor).unwrap();
                             let ty = func.ty(&f.store).result(0).unwrap();
                             ids.push(
@@ -1532,7 +1866,7 @@ mod tests {
                             .unwrap();
                         let after = census(&f.store);
                         eprintln!(
-                            "page-host census {name} {prefix} 128 calls array/object/args/number {:?}",
+                            "page-host census {name} {prefix} 128 calls {:?}",
                             after
                                 .iter()
                                 .zip(before)

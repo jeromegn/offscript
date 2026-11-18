@@ -1,7 +1,9 @@
 //! Private imports for a Browser runtime. See docs/typed-bindings.md.
+mod scalar;
 use super::data;
 use crate::ecmascript::raw;
 use anyhow::{Result, ensure};
+pub use scalar::{CallingRealm, Null, ScalarList, Undefined, link, link_with_caller};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, sync::OnceLock};
 use tarnik_ast::{Global, Signature, WasmType as T, WatInstruction as W, WatModule};
@@ -49,7 +51,9 @@ impl Binding {
     }
 
     fn accepts_immediate_handle(&self) -> bool {
-        self.handle_i32() && crate::constant_numbers::immediate_integers()
+        self.params == [Scalar::Handle]
+            && (config().direct || self.handle_i32())
+            && crate::constant_numbers::immediate_integers()
     }
 }
 
@@ -58,6 +62,8 @@ pub(crate) struct Config {
     bindings: &'static [Binding],
     pub installer: &'static str,
     pub key: String,
+    direct: bool,
+    realm_ops: &'static [&'static str],
 }
 static CONFIG: OnceLock<Config> = OnceLock::new();
 pub(crate) fn config() -> &'static Config {
@@ -67,6 +73,32 @@ pub(crate) fn config() -> &'static Config {
 /// Configure before compiling, loading or preparing any Browser runtime in
 /// this process. Repeating the same registration is harmless.
 pub fn configure(bindings: &'static [Binding], installer: &'static str) -> Result<()> {
+    configure_abi(bindings, installer, false, &[])
+}
+
+/// Configure direct scalar results, borrowed flat strings and optional realm
+/// parameters. Use the same declaration in compiler and embedding processes.
+pub fn configure_direct(
+    bindings: &'static [Binding],
+    installer: &'static str,
+    realm_ops: &'static [&'static str],
+) -> Result<()> {
+    configure_abi(bindings, installer, true, realm_ops)
+}
+
+fn configure_abi(
+    bindings: &'static [Binding],
+    installer: &'static str,
+    direct: bool,
+    realm_ops: &'static [&'static str],
+) -> Result<()> {
+    let direct = direct && !bindings.is_empty();
+    for (i, name) in realm_ops.iter().enumerate() {
+        ensure!(
+            bindings.iter().any(|b| b.name == *name) && !realm_ops[..i].contains(name),
+            "invalid realm-aware page operation {name}"
+        );
+    }
     ensure!(
         bindings.is_empty() == installer.is_empty(),
         "typed declarations and installer must be supplied together"
@@ -98,7 +130,13 @@ pub fn configure(bindings: &'static [Binding], installer: &'static str) -> Resul
     let current = CONFIG.get_or_init(|| {
         let mut hash = Sha256::new();
         hash.update(b"ferroscript:page-host/v1\0");
+        if direct {
+            hash.update(b"direct-v2\0");
+        }
         for op in bindings {
+            if direct {
+                hash.update([realm_ops.contains(&op.name) as u8]);
+            }
             hash.update((op.name.len() as u64).to_le_bytes());
             hash.update(op.name);
             for list in [op.params, op.results] {
@@ -118,10 +156,17 @@ pub fn configure(bindings: &'static [Binding], installer: &'static str) -> Resul
             bindings,
             installer,
             key,
+            direct,
+            realm_ops,
         }
     });
     ensure!(
-        current.bindings == bindings && current.installer == installer,
+        current.bindings == bindings
+            && current.installer == installer
+            && current.direct == direct
+            && bindings
+                .iter()
+                .all(|b| current.realm_ops.contains(&b.name) == realm_ops.contains(&b.name)),
         "Browser typed bindings already fixed for this process"
     );
     Ok(())
@@ -145,9 +190,12 @@ pub(crate) fn resolve(identifier: &str) -> Option<jawsm::PreludeCall> {
         .iter()
         .enumerate()
         .find(|(_, b)| b.name == op)?;
-    let (target, numeric, numeric_result) = match field {
-        Some(field) => {
-            let slot: usize = field.parse().ok()?;
+    let slot: Option<usize> = match field {
+        Some(f) => Some(f.parse().ok()?),
+        None => None,
+    };
+    let (mut target, operands, numeric_result) = match slot {
+        Some(slot) => {
             if binding.results.len() < 2 || slot >= binding.results.len() {
                 return None;
             }
@@ -159,16 +207,47 @@ pub(crate) fn resolve(identifier: &str) -> Option<jawsm::PreludeCall> {
         }
         None => (
             format!("$bp_typed_call_{i}"),
-            binding.params.iter().map(|t| t.numeric()).collect(),
+            binding
+                .params
+                .iter()
+                .map(|&t| {
+                    if t == Scalar::Handle
+                        && config().direct
+                        && crate::constant_numbers::immediate_integers()
+                    {
+                        jawsm::PreludeOperand::Handle
+                    } else if t.numeric() {
+                        jawsm::PreludeOperand::Number
+                    } else {
+                        jawsm::PreludeOperand::Value
+                    }
+                })
+                .collect(),
             matches!(binding.results,[t] if t.numeric()),
         ),
     };
+    if field.is_none()
+        && config().direct
+        && binding.accepts_immediate_handle()
+        && binding.handle_i32()
+        && !config().realm_ops.contains(&binding.name)
+    {
+        target = format!("$bp_typed_import_{i}");
+    }
+    let direct_field = slot
+        .filter(|_| config().direct)
+        .map(|idx| binding.results[idx]);
     Some(jawsm::PreludeCall {
         target,
-        numeric,
+        operands,
+        direct_field: direct_field.is_some(),
         numeric_result,
-        i32_result: field.is_none() && binding.results == [Scalar::I32],
-        handle_import: (field.is_none() && binding.accepts_immediate_handle())
+        bool_field: direct_field == Some(Scalar::Boolean),
+        i32_result: match field {
+            Some(_) => direct_field == Some(Scalar::I32),
+            None => binding.results == [Scalar::I32],
+        },
+        handle_import: (field.is_none() && !config().direct && binding.accepts_immediate_handle())
             .then(|| format!("$bp_typed_import_{i}")),
     })
 }
@@ -313,6 +392,27 @@ impl Strings {
         let array = wasmtime::ArrayRef::new_from_i16_le_slice(store, &self.units, bytes)?;
         Ok(Some(array.to_anyref()))
     }
+    /// Create one immutable, Store-owned JS string to reuse as a reply.
+    /// Keep the owned root with the host data and drop it on cache eviction.
+    pub fn cache(
+        &self,
+        mut store: impl wasmtime::AsContextMut,
+        runtime: wasmtime::Instance,
+        text: ShortText<'_>,
+    ) -> wasmtime::Result<wasmtime::OwnedRooted<wasmtime::AnyRef>> {
+        let mut scope = wasmtime::RootScope::new(&mut store);
+        let backing = match text {
+            ShortText::Latin1(bytes) => self.latin1(&mut scope, bytes)?,
+            ShortText::Utf16Le(bytes) => self.utf16_le(&mut scope, bytes)?,
+            ShortText::Null => wasmtime::bail!("expected a string to cache"),
+        };
+        let wrap =
+            runtime.get_typed_func::<TextResult, TextResult>(&mut scope, "page_host_wrap_text")?;
+        let string = wrap
+            .call(&mut scope, backing)?
+            .ok_or_else(|| wasmtime::format_err!("missing wrapped string"))?;
+        string.to_owned_rooted(&mut scope)
+    }
     fn oversized(store: impl wasmtime::AsContextMut) -> TextResult {
         Some(wasmtime::AnyRef::from_i31(
             store,
@@ -342,17 +442,90 @@ pub fn string_units(
     )
 }
 
+/// Borrowed encodings of a short guest string.
+pub enum ShortText<'a> {
+    Null,
+    Latin1(&'a [u8]),
+    Utf16Le(&'a [u8]),
+}
+impl ShortText<'_> {
+    /// Compare to an ASCII attribute name without allocating or transcoding.
+    pub fn eq_ascii(&self, name: &[u8]) -> bool {
+        match self {
+            Self::Null => false,
+            Self::Latin1(bytes) => *bytes == name,
+            Self::Utf16Le(bytes) => {
+                bytes.len() == 2 * name.len()
+                    && bytes.chunks_exact(2).zip(name).all(|(u, &b)| u == [b, 0])
+            }
+        }
+    }
+    pub fn len_units(&self) -> Option<usize> {
+        match self {
+            Self::Null => None,
+            Self::Latin1(b) => Some(b.len()),
+            Self::Utf16Le(b) => Some(b.len() / 2),
+        }
+    }
+}
+
+/// Borrow one direct-ABI input for the duration of read. The Store is
+/// unavailable to the callback, so collection and growth cannot move bytes.
+pub fn with_string<R>(
+    mut store: impl wasmtime::AsContextMut,
+    memory: wasmtime::Memory,
+    array: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+    offset: i32,
+    descriptor: i32,
+    read: impl FnOnce(ShortText<'_>) -> R,
+) -> wasmtime::Result<R> {
+    if descriptor == -1 {
+        return Ok(read(ShortText::Null));
+    }
+    let len = descriptor as u32 & !(1 << 30);
+    wasmtime::ensure!(
+        len <= MAX_STRING_UNITS as u32,
+        "invalid short string length"
+    );
+    if len == 0 {
+        return Ok(read(ShortText::Latin1(&[])));
+    }
+    let start = offset as u32;
+    if let Some(array) = array {
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| wasmtime::format_err!("string range overflow"))?;
+        if descriptor & (1 << 30) != 0 {
+            array.with_i8_range(&mut store, start..end, |b| read(ShortText::Latin1(b)))
+        } else {
+            array.with_i16_le_range(&mut store, start..end, |b| read(ShortText::Utf16Le(b)))
+        }
+    } else {
+        let data = memory.data(&store);
+        let bytes = data
+            .get(start as usize..)
+            .and_then(|b| b.get(..2 * len as usize))
+            .ok_or_else(|| wasmtime::format_err!("string outside linear memory"))?;
+        Ok(read(ShortText::Utf16Le(bytes)))
+    }
+}
+
 /// Link a (Handle) -> I32 operation. Return Some from the callerless path
 /// to complete the call. Return None before performing an operation that
 /// requires the calling Store, realm, an exception, or re-entry.
 pub fn link_handle_i32<T: 'static>(
-    linker: &mut wasmtime::Linker<T>, name: &str,
+    linker: &mut wasmtime::Linker<T>,
+    name: &str,
     fast: impl Fn(i64) -> Option<i32> + Send + Sync + 'static,
     slow: impl Fn(wasmtime::Caller<'_, T>, i64) -> wasmtime::Result<i32> + Send + Sync + 'static,
 ) -> wasmtime::Result<()> {
-    wasmtime::ensure!(config().bindings.iter().any(|b|
-        b.name == name && b.handle_i32()),
-        "expected a declared (Handle) -> I32 operation");
+    wasmtime::ensure!(
+        config()
+            .bindings
+            .iter()
+            .any(|b| b.name == name && b.handle_i32()),
+        "expected a declared (Handle) -> I32 operation"
+    );
     linker.ferroscript_scalar_i64_i32(IMPORT_MODULE, name, fast, slow)?;
     Ok(())
 }
@@ -363,6 +536,9 @@ pub fn calling_realm<T: 'static>(
     caller: &mut wasmtime::Caller<'_, T>,
 ) -> Result<crate::embedding::RealmId> {
     use anyhow::Context;
+    if let Some(realm) = caller.ferroscript_page_realm_id() {
+        return Ok(realm);
+    }
     let realm = caller
         .get_export("global/fs_realm")
         .and_then(|e| e.into_global())
@@ -385,7 +561,8 @@ pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
     if bindings.is_empty() {
         return (0, String::new());
     }
-    let tuple_bytes = if bindings.iter().any(|op| op.results.len() > 1) {
+    install_realm_key(m);
+    let tuple_bytes = if !config().direct && bindings.iter().any(|op| op.results.len() > 1) {
         REPLY_BYTES
     } else {
         0
@@ -434,10 +611,31 @@ pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
         "local.get $v ref.test (ref $Number) i32.eqz if call $bp_typed_invalid end
          local.get $v ref.cast (ref $Number) struct.get $Number $value",
     );
-    if bindings.iter().any(Binding::accepts_immediate_handle) {
-        raw(m, "bp_typed_wide_handle", &[("$v", T::Anyref)], Some(T::I64),
-            &[("$n", T::F64), ("$handle", T::I64)], &format!(
-                "local.get $v call $bp_typed_number local.set $n {}", checked_handle("local.get $n")));
+    if bindings.iter().any(|b| {
+        b.accepts_immediate_handle()
+            || (config().direct
+                && crate::constant_numbers::immediate_integers()
+                && b.params.contains(&Scalar::Handle))
+    }) {
+        raw(
+            m,
+            "bp_typed_float_handle",
+            &[("$n", T::F64)],
+            Some(T::I64),
+            &[("$handle", T::I64)],
+            &checked_handle("local.get $n"),
+        );
+        raw(
+            m,
+            "bp_typed_wide_handle",
+            &[("$v", T::Anyref)],
+            Some(T::I64),
+            &[("$n", T::F64), ("$handle", T::I64)],
+            &format!(
+                "local.get $v call $bp_typed_number local.set $n {}",
+                checked_handle("local.get $n")
+            ),
+        );
     }
     install_text(m);
     install_errors(m);
@@ -460,10 +658,13 @@ pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
         );
         m.add_export("page_host_string_types", "func", "$bp_typed_string_types");
         raw(m,"bp_typed_wrap_text",&[("$v",T::Anyref)],Some(T::Anyref),&[],"
+            local.get $v ref.test (ref $String) if
+              local.get $v ref.cast (ref $String) struct.get $String $length call $bp_typed_length drop local.get $v return end
             local.get $v ref.test (ref i31) if i32.const 257 call $bp_typed_length drop end
             local.get $v ref.test (ref $StringBytes) local.get $v ref.test (ref $StringChars) i32.or i32.eqz
             if call $bp_typed_invalid end
             local.get $v local.get $v ref.cast (ref array) array.len call $bp_typed_length i32.const 0 call $fs_string_wrap");
+        m.add_export("page_host_wrap_text", "func", "$bp_typed_wrap_text");
     }
     for (i, binding) in bindings.iter().enumerate() {
         install_op(m, i, binding, tuple_bytes);
@@ -554,22 +755,96 @@ fn checked_handle(v: &str) -> String {
         local.get $handle f64.convert_i64_s {v} f64.ne i32.or if call $bp_typed_invalid end local.get $handle ")
 }
 
+fn wasm_scalar(ty: Scalar) -> T {
+    match ty {
+        Scalar::Handle => T::I64,
+        Scalar::Number => T::F64,
+        Scalar::I32 | Scalar::Boolean | Scalar::Null | Scalar::Undefined => T::I32,
+        _ => unreachable!("text in scalar tuple"),
+    }
+}
+
+fn slot_name(slot: usize, ty: &T) -> String {
+    format!("$bp_typed_slot_{slot}_{ty}")
+}
+
+fn scalar_global(m: &mut WatModule, name: &str, ty: T) {
+    let init = match ty {
+        T::I64 => W::I64Const(0),
+        T::F64 => W::F64Const(0.0),
+        _ => W::i32_const(0),
+    };
+    m.globals.entry(name.into()).or_insert_with(|| Global {
+        name: name.into(),
+        ty,
+        mutable: true,
+        init: vec![init],
+    });
+}
+
+fn install_realm_key(m: &mut WatModule) {
+    const KEY: &str = "$bp_typed_active_realm";
+    scalar_global(m, KEY, T::I64);
+    m.add_export("page_host_realm_key", "global", KEY);
+    // Only configured Browser modules need the mirror. Realm creation can
+    // restore its parent on either the normal or the exceptional arm.
+    fn mirror(list: &mut Vec<W>) {
+        for i in (0..list.len()).rev() {
+            crate::late_cleanup::for_each_list(&list[i], mirror);
+            if list[i] == W::global_set("$fs_realm") {
+                list.splice(
+                    i + 1..i + 1,
+                    [W::call("$fs_realm_host_id"), W::global_set(KEY)],
+                );
+            }
+        }
+    }
+    for name in ["fs_realm_enter", "fs_realm_create_with_host_id"] {
+        mirror(&mut m.get_function(name).unwrap().body.borrow_mut());
+    }
+    m.get_function("fs_realm_set_host_id")
+        .unwrap()
+        .body
+        .borrow_mut()
+        .splice(0..0, [W::local_get("$id"), W::global_set(KEY)]);
+}
+
 fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
     let mut host_types = Vec::new();
     let mut params = Vec::new();
     let mut body = String::new();
     let mut text_slot = 0;
+    let direct = config().direct;
+    if config().realm_ops.contains(&op.name) {
+        body.push_str("global.get $bp_typed_active_realm ");
+        host_types.push((None, T::I64));
+    }
     for (j, ty) in op.params.iter().enumerate() {
         let arg = format!("$arg{j}");
         let v = format!("local.get {arg}");
-        params.push((arg, if ty.numeric() { T::F64 } else { T::Anyref }));
+        let checked =
+            direct && *ty == Scalar::Handle && crate::constant_numbers::immediate_integers();
+        params.push((
+            arg,
+            if checked {
+                T::I64
+            } else if ty.numeric() {
+                T::F64
+            } else {
+                T::Anyref
+            },
+        ));
         let param = match ty {
             Scalar::Number => {
                 write!(body, "{v} ").unwrap();
                 T::F64
             }
             Scalar::Handle => {
-                body.push_str(&checked_handle(&v));
+                if checked {
+                    write!(body, "{v} ").unwrap();
+                } else {
+                    body.push_str(&checked_handle(&v));
+                }
                 T::I64
             }
             Scalar::I32 => {
@@ -596,17 +871,37 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
             Scalar::String | Scalar::StringOrNull => {
                 let offset = tuple_bytes + text_slot * TEXT_BYTES;
                 text_slot += 1;
+                if direct {
+                    host_types.push((None, T::ref_null("array")));
+                    body.push_str("ref.null array local.set $backing ");
+                }
                 if *ty == Scalar::StringOrNull {
                     write!(body,"{v} ref.test (ref i31) if (result i32) {v} ref.cast (ref i31) i31.get_u i32.const 2 i32.eq else i32.const 0 end if i32.const 0 local.set $ptr i32.const -1 local.set $len else ").unwrap();
                 }
+                let copy = format!(
+                    "{v} {p} i32.const {offset} i32.add local.tee $ptr call $bp_typed_copy",
+                    p = scratch()
+                );
+                let dynamic = if direct {
+                    format!("{v} ref.cast (ref $String) struct.get $String $data local.tee $result ref.test (ref array) if
+                      local.get $result ref.cast (ref array) local.set $backing
+                      {v} ref.cast (ref $String) struct.get $String $info i32.const 536870911 i32.and local.set $ptr
+                      local.get $result ref.test (ref $StringBytes) if local.get $len i32.const 1073741824 i32.or local.set $len end
+                    else {copy} end")
+                } else {
+                    copy
+                };
                 write!(body,"{v} ref.test (ref $StaticString) if
                     {v} ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $ptr
                     {v} ref.cast (ref $StaticString) struct.get $StaticString $length call $bp_typed_length local.set $len
                     else {v} ref.test (ref $String) i32.eqz if call $bp_typed_invalid end
                     {v} ref.cast (ref $String) struct.get $String $length call $bp_typed_length local.set $len
-                    {v} {p} i32.const {offset} i32.add local.tee $ptr call $bp_typed_copy end ",p=scratch()).unwrap();
+                    {dynamic} end ").unwrap();
                 if *ty == Scalar::StringOrNull {
                     body.push_str("end ");
+                }
+                if direct {
+                    body.push_str("local.get $backing ");
                 }
                 body.push_str("local.get $ptr local.get $len ");
                 host_types.push((None, T::I32));
@@ -621,6 +916,9 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
         [Scalar::I32 | Scalar::Boolean] => Some(T::I32),
         [Scalar::String | Scalar::StringOrNull] => Some(T::Anyref),
         [] | [Scalar::Undefined | Scalar::Null] => None,
+        fields if direct => Some(T::Results(
+            fields.iter().copied().map(wasm_scalar).collect(),
+        )),
         _ => {
             host_types.push((None, T::I32));
             write!(body, "{} ", scratch()).unwrap();
@@ -650,15 +948,44 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
             Scalar::Undefined => "ref.null any",
         });
     } else {
+        if direct {
+            for (slot, &ty) in op.results.iter().enumerate().rev() {
+                let ty = wasm_scalar(ty);
+                let name = slot_name(slot, &ty);
+                scalar_global(m, &name, ty);
+                write!(body, "global.set {name} ").unwrap();
+            }
+        }
         body.push_str("ref.null any");
         for (slot, ty) in op.results.iter().enumerate() {
+            let field_ty = if direct && matches!(ty, Scalar::I32 | Scalar::Boolean) {
+                T::I32
+            } else if ty.numeric() {
+                T::F64
+            } else {
+                T::Anyref
+            };
+            let code = if direct {
+                let slot = slot_name(slot, &wasm_scalar(*ty));
+                match ty {
+                    Scalar::Handle => format!(
+                        "global.get {slot} i64.const 9007199254740992 i64.ge_u if call $bp_typed_invalid end global.get {slot} f64.convert_i64_s"
+                    ),
+                    Scalar::Boolean => format!("global.get {slot} i32.eqz i32.eqz"),
+                    Scalar::Undefined => "ref.null any".into(),
+                    Scalar::Null => "i32.const 2 ref.i31".into(),
+                    _ => format!("global.get {slot}"),
+                }
+            } else {
+                result_code(*ty, slot)
+            };
             raw(
                 m,
                 &format!("bp_typed_read_{i}_{slot}"),
                 &[],
-                Some(if ty.numeric() { T::F64 } else { T::Anyref }),
+                Some(field_ty),
                 &[],
-                &result_code(*ty, slot),
+                &code,
             );
         }
     }
@@ -678,6 +1005,7 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
         }),
         &[
             ("$result", T::Anyref),
+            ("$backing", T::ref_null("array")),
             ("$ptr", T::I32),
             ("$len", T::I32),
             ("$int", T::I32),

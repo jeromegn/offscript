@@ -6,84 +6,94 @@ The custom-target API constructs standalone modules. Before this interface, a pa
 
 ## Registering the interface
 
-Call `browser::typed::configure(&'static [Binding], &'static str)` before linking typed operations or preparing, compiling or loading Browser code in **each compiler and embedding process**. Registration freezes on first use. Repeating identical registration succeeds. The installer is a separate classic script, compiled into the runtime prelude after any scripts supplied to `page::configure_bindings`. Keep existing text shims there. Register typed shims in the new installer.
+Call `browser::typed::configure_direct(bindings, installer, realm_ops)` before linking typed operations or preparing, compiling or loading Browser code in **each compiler and embedding process**. Registration freezes on first use. Repeating identical registration succeeds. The installer is a separate classic script, compiled into the runtime prelude after any scripts supplied to `page::configure_bindings`. Keep existing text shims there. Register typed shims in the new installer.
 
-Define each operation on the Wasmtime linker under `typed::IMPORT_MODULE` (`ferroscript:page-host/v1`) and its declared name. Use the normal page compilation, linkage and start sequence. Assign the root policy key with `embedding::set_realm_id` before starting the runtime if installation itself needs that key. The runtime runs the installer before author code in each fresh Store and in every `embedding::create_realm`. Use that creation path for an initial blank frame. Workers get their own Store, linker imports and host state. The declaration, its order and the installer bytes participate in the Browser runtime identity.
+Define each operation on the Wasmtime linker under `typed::IMPORT_MODULE` (`ferroscript:page-host/v1`) and its declared name. Use the normal page compilation, linkage and start sequence. Assign the root policy key with `embedding::set_realm_id` before starting the runtime if installation itself needs that key. The runtime runs the installer before author code in each fresh Store and in every `embedding::create_realm`. Use that creation path for an initial blank frame. Workers get their own Store, linker imports and host state. The declaration, its order, ABI version, per-operation realm flags and installer bytes participate in the Browser runtime and code-cache identities.
 
 Inside the installer, `__pageHost_NAME(a, b)` is a compiler intrinsic. Use the exact declared number of positional arguments. Names consist of ASCII letters, digits and underscores. Reserve the `__pageHost_` prefix in the installer and use direct calls. No global, lexical function object or operations table is created. There is nothing for the installer to delete. The grant belongs to this compilation position. Author scripts, eval, function constructors and separately linked units use ordinary JavaScript identifier lookup, even for identical source. The installer chooses which public methods and validation to expose. Replacing an exposed method only changes calls through that public property. A reference to the original method retains its compiled import.
 
-## Signatures and ownership
+## Direct registration
 
-Each declaration has up to eight arguments and eight results. These operations expect primitives. Invalid argument types, fractional integer inputs, and integers outside their declared range throw a TypeError. Perform any desired Web IDL coercion in the trusted shim before calling.
-
-| Scalar | JavaScript value | Wasm import parameter |
-| --- | --- | --- |
-| `I32` | Signed 32-bit integer | `i32` |
-| `Handle` | Integer from 0 through 9,007,199,254,740,991 | `i64` |
-| `Number` | IEEE double, including signed zero, infinities and NaN | `f64` |
-| `Boolean` | Boolean | `i32` containing 0 or 1 |
-| `Null`, `Undefined` | The declared singleton | `i32` containing 2 or 0 respectively |
-| `String`, `StringOrNull` | Up to 256 UTF-16 code units, including isolated surrogates | `i32 ptr, i32 units`. A nullable input uses `(0, -1)` for null |
-
-Single-result imports return the declared scalar directly. Their Wasm results are `i32` for I32 and Boolean, `i64` for Handle, `f64` for Number and `anyref` for strings. Null and Undefined use a void import with the singleton supplied by the declaration. A zero-result operation also uses void and returns undefined. For example, a count import is exactly `(i64) -> i32`. Its successful Rust path can run without accessing the Store, linear memory, or the realm key.
-
-A tuple can carry I32, Handle, Number, Boolean, Null and Undefined. Only a tuple import takes a final `i32 out` and returns void. Write each field using `Reply::at(memory.data_mut(&mut caller), out)`. Each scalar occupies the low bytes of an eight-byte little-endian slot. Write every nonconstant field on each successful call. Null and Undefined fields need no write.
-
-A call with two or more results returns undefined. Read its fields with `__pageHost_NAME$0()`, `__pageHost_NAME$1()` and so on. **Read all needed fields into locals before another typed call or any code that might make one**, including invoking a getter, calling a visitor, yielding or awaiting. Slots belong to the Store and are shared across its realms. The tuple has no JS identity and needs no array or object. Returning an aggregate to an application remains a choice for the shim.
-
-For string inputs, borrow `typed::string_units(memory.data(&caller), ptr, units)` to iterate the original code units. Static literals point directly at immutable runtime data. Other strings copy once into bounded staging memory. A rope is visited leaf by leaf. For a string result, the import returns `wasmtime::Result<typed::TextResult>` (`anyref` in Wasm). Cache a `typed::Strings::new(&mut store, runtime)?` per runtime instance and Store. Its `latin1` and `utf16_le` methods copy from the host slice directly into the final guest backing array. The guest wraps that array as an immutable string. Rust `Ok(None)` returns null for `StringOrNull`. Oversized input or output throws RangeError. Use the existing text or bulk interface for longer values. There is no truncation.
-
-For example, the import for a string getter has the Wasm signature `(i64, i32, i32) -> anyref`. With cached `memory: Memory` and `strings: Strings`, a host can implement it as follows. A one-runtime-per-linker host can capture these handles or obtain them lazily from the first Caller.
+Register an infallible operation with an ordinary Rust closure. For example, given a declared `[Handle] -> [I32, I32]` and a store-appropriate captured revision table:
 
 ```rust
-fn get_attribute(
-    mut caller: wasmtime::Caller<'_, PageState>,
-    handle: i64, ptr: i32, len: i32,
+typed::link(&mut linker, "revisions", move |h: u64| -> (i32, i32) {
+    revisions.read_pair(h)
+})?;
+```
+
+`typed::link_with_caller(linker, name, fast, slow)` accepts the same signatures. The first closure consumes a Rust value or tuple and returns `Some(result)` on success. Return `None` before work that needs the Store. The second closure receives a rooted `Caller` and the original arguments, and returns `wasmtime::Result<R>`. It can throw, collect or run script. All arguments are evaluated once. Hooks that deny host entry run before either closure.
+
+Both functions use one generic registration. A sealed scalar trait and macro-generated tuple implementations cover the eight public arguments, the optional ninth realm key, and up to eight results. Rust monomorphizes the slot loads and stores. Registration checks the complete Rust signature against the declaration, including signed integers versus handles, booleans, singleton results and the realm flag. A mismatch is a link error. Wasmtime's general-purpose `func_wrap` also accepts the Wasm signature. Its closure type alone cannot establish that success needs no Store access, roots or fallible result handling.
+
+| Declared scalar | JS value | Rust type for `link` | Wasm |
+| --- | --- | --- | --- |
+| `I32` | Signed 32-bit integer | `i32` | `i32` |
+| `Handle` | Integer from 0 through 9,007,199,254,740,991 | `u64` | `i64` |
+| `Number` | IEEE double, including signed zero, infinities and NaN | `f64` | `f64` |
+| `Boolean` | Boolean | `bool` | `i32`, 0 or 1 |
+| `Null`, `Undefined` | Declared singleton | `typed::Null`, `typed::Undefined` | `i32` in parameters and tuples, void as a single result |
+| No parameters or results | An operation with no result returns undefined | `()` | Empty list |
+| `String`, `StringOrNull` | At most 256 UTF-16 code units, including isolated surrogates | Use `func_wrap` and the short string API below | Three input values or one `anyref` result |
+
+Nonintegral integers, invalid primitive types and out-of-range integer inputs throw TypeError. The trusted shim performs any desired Web IDL coercion first. For a realm-aware declaration, list its name in `realm_ops`. Its Rust input starts with `typed::CallingRealm` and its Wasm signature starts with `i64`. This full-width policy key is independent of the JavaScript safe-integer limit. The JS call expression takes only its declared public arguments.
+
+### Tuple lifetime
+
+A Rust tuple becomes a Wasm multi-value return. After the import returns successfully, the guest publishes its fields in private, unboxed Wasm globals. Slots of the same index and Wasm type are shared across operations and realms of the runtime instance. Only field/type combinations actually used by the declarations have storage. There is no linear-memory out-pointer or JS result object. Private field readers recover the original scalar types. Arithmetic on these statically known numeric and boolean fields preserves JS evaluation order and IEEE arithmetic and can keep intermediates unboxed.
+
+The installation script calls `__pageHost_NAME(args)`, which returns undefined, then reads `__pageHost_NAME$0()`, `__pageHost_NAME$1()` and so on. **Copy every field you need into a JS local before another typed call, a getter, a visitor, an await or a yield.** Nested callbacks can use the slots themselves. The outer call publishes all of its results after its last callback returns.
+
+### Short strings
+
+A direct string argument occupies `(ref null array), i32 offset, i32 descriptor`. Use `typed::with_string(&mut caller, memory, backing, offset, descriptor, read)`. The closure receives `ShortText::Latin1(&[u8])`, `Utf16Le(&[u8])` or `Null`. Static strings borrow immutable UTF-16 in linear memory. A dynamic flat string or slice borrows the checked range of its original packed GC array, in its original width. A rope is copied leaf by leaf into bounded UTF-16 staging. Each string position of the widest declared signature reserves 512 bytes of staging for this case. None of these inputs are transcoded to UTF-8.
+
+The descriptor contains the code-unit count, with bit 30 set for Latin-1 array backing. A null reference selects linear memory, except that descriptor −1 denotes JS null. The offset is in array elements for GC storage and bytes for linear memory. The callback's borrow ends before the host can re-enter the Store. Oversized input or output throws RangeError.
+
+The Wasm result is `anyref`. For a fresh result, `Strings::latin1` or `utf16_le` copies into the final packed array. For a repeated result, create the complete immutable guest string once with `strings.cache(&mut store, runtime, ShortText::Latin1(bytes))?` or the UTF-16 equivalent. Keep the resulting `OwnedRooted<AnyRef>` with that Store. Release it on cache eviction or teardown. The engine keeps no unbounded intern table. The example assumes `PageState` holds the runtime memory handle and one precreated string for the common title value.
+
+```rust
+use ferroscript::browser::typed;
+use wasmtime::{ArrayRef, Caller, Rooted};
+
+fn attribute(
+    mut c: Caller<'_, PageState>, h: i64, backing: Option<Rooted<ArrayRef>>,
+    offset: i32, descriptor: i32,
 ) -> wasmtime::Result<typed::TextResult> {
-    let memory = caller.data().memory;
-    let is_title = typed::string_units(memory.data(&caller), ptr, len)
-        .unwrap().eq("title".encode_utf16());
-    if handle == 0 {
-        return typed::throw_error(&mut caller, "TypeError", "Invalid node");
-    }
-    if !is_title { return Ok(None); }
-    let strings = caller.data().strings.clone(); // Arc<typed::Strings>
-    strings.latin1(&mut caller, b"document")
+    let memory = c.data().memory;
+    let title = typed::with_string(&mut c, memory, backing, offset, descriptor,
+        |key| key.eq_ascii(b"title"))?;
+    if h == 0 { return typed::throw_error(&mut c, "TypeError", "Invalid node"); }
+    if !title { return Ok(None); }
+    let value = c.data().title_value.clone();
+    Ok(Some(value.to_rooted(&mut c)))
 }
+// During link setup:
+// linker.func_wrap(typed::IMPORT_MODULE, "attribute", attribute)?;
 ```
 
-### Callerless handle lookups
+### Existing registrations
 
-For a declared `[Handle] -> [I32]`, use `typed::link_handle_i32` when the successful lookup can use state captured at registration. The first closure returns `Some(value)` to finish the operation. Return `None` before doing any work that needs the current realm, a collection, a callback or an exception. The second closure receives a normal `Caller` and the same handle. The guest evaluates its argument once.
-
-```rust
-// counts is an embedder-owned, immutable table of store-independent handles.
-// Link a Store-specific table on that Store's linker if handles are local.
-typed::link_handle_i32(&mut linker, "count",
-    move |h| counts.get(&h).copied(),
-    |mut c, _| typed::throw_error(&mut c, "TypeError", "Unknown node"),
-)?;
-```
-
-A lookup that always needs the calling realm can continue to use ordinary `func_wrap`. Both registrations satisfy the same Wasm import and cache identity.
+`typed::configure(bindings, installer)` selects the original signature convention. Its string inputs use two linear-memory words and `typed::string_units`. Tuple imports take an `i32 out`, return void and write a 64-byte block through `Reply::at`. Existing `func_wrap`, `link_handle_i32`, closure captures and the fixed JSON bindings keep their signatures. Switching a configured runtime to `configure_direct` requires updating its tuple and text imports. Both interfaces preserve the private installer grant.
 
 ## Errors, re-entry and rooting
 
 Return `typed::throw_error(&mut caller, name, message)` from a fallible Wasmtime import. The helper roots the UTF-8 bytes of the message and any custom name, then enters the runtime on failure. The engine throws an ordinary JS exception in the executing realm. TypeError, RangeError, SyntaxError, ReferenceError, EvalError and URIError select their intrinsic prototypes. Error and custom names use Error.prototype, with an own name for a custom error. Exception names and messages can exceed the short-string limit and are subject to the Store’s normal allocation limits.
 
-Read the realm key on demand with `typed::calling_realm(&mut caller)`, or use `embedding::current_realm_id` with the runtime instance. It is the realm of the executing public shim, including a method borrowed from a child frame. The import receives no implicit realm argument. As on the text path, the host validates handles, origin, quotas and operation-specific policy.
+Read the realm key on demand with `typed::calling_realm(&mut caller)`, or use `embedding::current_realm_id` with the runtime instance. It is the realm of the executing public shim, including a method borrowed from a child frame. A direct operation listed in `realm_ops` receives the key as its first argument. Other imports omit it. A configured Browser runtime mirrors the record on entry, creation, restoration and host ID reassignment. The mirror is a private mutable i64. `calling_realm` resolves its typed offset once per compiled module on each thread and loads the value from the live calling instance. The one-entry cache retains only a compiled module ID and offset across calls. Store reuse, module switches and moving GC cannot leave it pointing into a dead instance. Older runtime modules use the record-based query. As on the text path, the host validates handles, origin, quotas and operation-specific policy.
 
 A host import may call back into script synchronously through the normal JS call protocol on the same Store, and may collect. Copy any input bytes that you need after re-entry into host-owned storage. Drop linear-memory borrows before calling Wasm, acquire memory again on return, and **write the complete reply after the last callback**. When a nested call throws, propagate the Wasmtime error directly with `?` to preserve the pending JS exception and its identity. Normal guest call frontends restore the executing realm on return or a JS throw. An unhandled Wasmtime trap is a host execution failure.
 
-Numeric Rust locals have no GC lifetime. Guest locals and Wasm operands are traced across imports. Keep guest references in Wasmtime rooted handles scoped to the active call. Use an owned root for a reference the host must retain beyond that scope and release it when finished. Keep a string backing array immutable after handing it to the guest. A `Memory` handle can survive growth, while a borrowed address or slice is valid only for the current borrow. The reply block and argument staging hold no GC references. One configured Store adds 64 bytes to the requested bridge allocation if it uses tuples, plus 512 bytes for each string argument of the widest string-argument signature. The allocator rounds the combined request to its own block size.
+Numeric Rust locals have no GC lifetime. Guest locals and Wasm operands are traced across imports. Keep guest references in Wasmtime rooted handles scoped to the active call. Use an owned root for a reference the host must retain beyond that scope and release it when finished. Keep a string backing array immutable after handing it to the guest. A `Memory` handle can survive growth, while a borrowed address or slice is valid only for the current borrow. Direct tuple slots and string argument staging hold no GC references. The allocator rounds the combined staging request to its own block size.
 
 ## Two DOM operations
 
-The following examples share one registration. The linker code uses an embedder-owned `PageState` with the runtime's cached `wasmtime::Memory` handle and its document registry. The registry checks the supplied realm and handle, then returns copied scalar data. The same Rust closures can be installed on each worker linker.
+In this example `Documents::revisions` and `snapshot` look up a handle in the supplied realm. They return `None` when the caller lacks access or the node no longer exists. The registry is shared, while each worker Store has its own runtime instance and typed imports.
 
 ```rust
-use ferroscript::browser::typed::{self, Binding, Reply, Scalar::*};
-use wasmtime::{Caller, Linker};
+use ferroscript::browser::typed::{self, Binding, CallingRealm, Scalar::*};
+use std::sync::Arc;
+use wasmtime::Linker;
 
 static DOM: &[Binding] = &[
     Binding { name: "revisions", params: &[Handle], results: &[I32, I32] },
@@ -94,45 +104,23 @@ static DOM: &[Binding] = &[
 ];
 
 fn configure_compiler() -> anyhow::Result<()> {
-    typed::configure(DOM, include_str!("dom-install.js"))
+    typed::configure_direct(DOM, include_str!("dom-install.js"), &["revisions", "node"])
 }
 
-fn link_dom(linker: &mut Linker<PageState>) -> wasmtime::Result<()> {
-    linker.func_wrap(typed::IMPORT_MODULE, "revisions",
-        |mut c: Caller<'_, PageState>, h: i64, out: i32| -> wasmtime::Result<()> {
-            let realm = typed::calling_realm(&mut c)
-                .map_err(|e| wasmtime::format_err!("{e}"))?;
-            let revisions = c.data().documents.revisions(realm, h as u64);
-            let Some((tree, style)) = revisions else {
-                return typed::throw_error(&mut c, "TypeError", "Invalid node");
-            };
-            let memory = c.data().memory;
-            let mut r = Reply::at(memory.data_mut(&mut c), out).unwrap();
-            r.i32(0, tree);
-            r.i32(1, style);
-            Ok(())
-        })?;
-
-    linker.func_wrap(typed::IMPORT_MODULE, "node",
-        |mut c: Caller<'_, PageState>, h: i64, out: i32| -> wasmtime::Result<()> {
-            let realm = typed::calling_realm(&mut c)
-                .map_err(|e| wasmtime::format_err!("{e}"))?;
-            let node = c.data().documents.snapshot(realm, h as u64);
-            let Some(n) = node else {
-                return typed::throw_error(&mut c, "NodeError", "Node removed");
-            };
-            let memory = c.data().memory;
-            let mut r = Reply::at(memory.data_mut(&mut c), out).unwrap();
-            r.handle(0, n.parent);
-            r.handle(1, n.owner_document);
-            r.i32(2, n.node_type);
-            r.boolean(3, n.connected);
-            r.i32(4, n.child_count);
-            r.i32(5, n.revision);
-            r.number(6, n.layout_width);
-            Ok(())
-        })?;
-    Ok(())
+fn link_dom(linker: &mut Linker<PageState>, docs: Arc<Documents>) -> wasmtime::Result<()> {
+    let revisions = docs.clone();
+    typed::link_with_caller(linker, "revisions",
+        move |(realm, h): (CallingRealm, u64)| revisions.revisions(realm.0, h),
+        |mut c, _| typed::throw_error(&mut c, "TypeError", "Invalid node"),
+    )?;
+    typed::link_with_caller(linker, "node",
+        move |(realm, h): (CallingRealm, u64)| {
+            let n = docs.snapshot(realm.0, h)?;
+            Some((n.parent, n.owner_document, n.node_type, n.connected,
+                  n.child_count, n.revision, n.layout_width))
+        },
+        |mut c, _| typed::throw_error(&mut c, "NodeError", "Node removed"),
+    )
 }
 ```
 
@@ -154,7 +142,87 @@ globalThis.visitNode = function (handle, visit) {
 };
 ```
 
-## Measured cost
+## Direct signatures, tuples and short strings at 527b93cc
+
+The revision read now takes **320 promoted instructions**, 17 more than the scalar count. The seven-field read takes **408** and the cached literal attribute read takes **1,332**. Against the previous counts of 681, 1,279 and 2,242, the savings are 361, 871 and 910 instructions per operation. At 279,000 revision reads, the first change alone saves about **101 million user instructions per iteration** of the reported workload. This estimate excludes DOM work.
+
+Each cell gives **complete instructions per operation (difference from its JavaScript control)**. The control uses the same call site, consumes the same result and calls a JS shim with no import. The one-argument drawing command takes a Number. The four- and eight-argument commands take a Handle followed by Numbers. The Rust drawing callbacks consume all inputs. The attribute getter reads `title` and returns a cached `value`. The attribute setter reads its short key and returns void.
+
+| Signature | Interpreter | Promoted | Eager native |
+| --- | ---: | ---: | ---: |
+| Number → void | 1,652 (+75) | 841 (+75) | 785 (+75) |
+| Handle, 3 Numbers → void | 1,947 (+132) | 874 (+132) | 853 (+132) |
+| Handle, 7 Numbers → void | 2,738 (+192) | 1,091 (+193) | 1,197 (+192) |
+| Handle → I32 | 1,083 (+76) | 303 (+76) | 372 (+76) |
+| Handle → Number | 1,136 (+102) | 342 (+102) | 411 (+102) |
+| Handle → Handle | 1,097 (+90) | 317 (+90) | 386 (+90) |
+| Handle → Boolean | 1,462 (+71) | 774 (+71) | 843 (+71) |
+| Handle → Null | 1,586 (+65) | 733 (+65) | 802 (+65) |
+| Handle → Undefined | 1,642 (+65) | 831 (+65) | 775 (+65) |
+| Handle → two I32s | 1,100 (+56) | 320 (+56) | 389 (+56) |
+| Handle → seven fields | 1,202 (−359) | 408 (−359) | 477 (−359) |
+| Handle, short string → string or null | 2,390 (+1,064) | 1,332 (+1,100) | 1,402 (+1,100) |
+| Handle, short string → void | 1,681 (+583) | 814 (+583) | 883 (+583) |
+| Implicit realm key → Handle | 1,009 (+84) | 276 (+84) | 345 (+84) |
+
+Each additional numeric argument costs roughly 15–19 instructions in these drawings. JS inputs need tag inspection and conversion to the declared primitive, and the Wasmtime array trampoline marshals one native stack slot per operand. The promoted count and pair use different JS controls (227 and 264 instructions). The seven-field control costs 767. Its equivalent JS sum uses generic additions, whereas the trusted installer can add statically typed fields without intermediate boxes or dynamic coercions. That specialization accounts for the negative difference. Over 128 promoted calls, the pair created zero JS arrays, objects, argument vectors or boxed numbers. The node read created 128 boxed final sums and zero of the other three, matching its control.
+
+| Complete operation through the existing JSON binding | Interpreter | Promoted | Eager native |
+| --- | ---: | ---: | ---: |
+| Handle → I32 | 9,796 | 9,021 | 9,098 |
+| Handle, short string → string or null | 12,281 | 11,200 | 11,280 |
+| Handle → two I32s | 11,334 | 10,566 | 10,645 |
+| Handle → seven fields | 15,689 | 14,921 | 15,002 |
+
+The two tables use the pinned-core PMU procedure described below. The library fixture is `realms::tests::browser_typed_bindings`. Set `FERRO_TYPED_CHILD=1` for one configured runtime per process. Two independent processes at each threshold reproduced every cell in both tables. The promoted driver recorded 69 installations. Setting `FERRO_TYPED_LEGACY=1` selects the old ABI in the expanded fixture.
+
+### What the revision pair cost
+
+The original 681-instruction read was 378 instructions above the 303-instruction count. In the expanded fixture the same legacy read takes 683. The following promoted controls isolate the stages, including the small differences in Rust closure bodies. They measure whole operations.
+
+| Legacy path or control | Instructions | Change from previous row |
+| --- | ---: | ---: |
+| Specialized scalar count | 303 | |
+| Ordinary rooted import, one handle, void, shim returns input | 473 | +170 |
+| Rooted import also receives the tuple out-pointer, skips writes | 507 | +34 |
+| Same conditional import obtains memory, bounds-checks and writes both fields | 658 | +151 |
+| Unconditional ordinary pair import, fields discarded | 648 | −10 |
+| Same pair import, read both fields through the two intrinsics and add | 683 | +35 |
+
+The conditional out-pointer control measures both marshalling and its branch. Moving back to the unconditional closure removes the ten-instruction difference. The largest costs were the ordinary rooted crossing and host-side staging. On the direct path, discarding the pair costs 295 and reading and adding it costs 320. The raw Wasm loop takes 55 for the scalar, 58 for a two-result import and 61 for an import returning two I32s packed into one I64.
+
+The compiled x86-64 pair import returns its two fields in EAX and ECX. Immediately after the call, the caller restores the runtime context register and stores ECX and EAX into the two private globals. The Wasmtime array trampoline still uses native-stack slots to exchange values with Rust. The seven-field fixture also returned all seven fields in registers on this host. Its seven private stores publish the result after execution of the callback. Neither operation uses the previous linear-memory reply block.
+
+### What a short string costs
+
+| Promoted attribute getter, consuming the result length | Instructions | Guest strings / backing arrays allocated in 128 reads |
+| --- | ---: | ---: |
+| Literal argument, complete cached result, skip inspecting the name | 1,108 | |
+| Literal argument, read the name, complete cached result | 1,332 | 0 / 0 |
+| Same read, return cached backing array and wrap in guest | 1,420 | 128 / 0 |
+| Same read, allocate and fill fresh backing and wrap in guest | 2,206 | 128 / 128 |
+| Dynamic flat argument, complete cached result, skip inspecting the name | 1,296 | |
+| Dynamic flat argument, read the name, complete cached result | 1,927 | |
+
+The literal's byte transfer costs zero copies. The host's memory/range checks and ASCII comparison add 224 instructions. The remaining 876 over the 232-instruction JS control on the skipped-read path include argument validation, Wasmtime's rooted reference crossing in both directions, returning a scoped guest reference and checking the result type. Reusing the complete string saves 88 instructions for its wrapper and another 786 for constructing, copying and rooting fresh backing. Using identical null-test consumers, a cached hit takes 1,767 and a miss 1,334. The 433 difference includes handling the successful reference result.
+
+A flat argument also crosses without copying. Against separate JS controls of 244 for flat and 232 for static, staging the checked GC reference and slice descriptor adds 176 instructions over passing the literal when the read is skipped. Inspecting the flat name adds 631, including the checked packed-array borrow. A dynamic flat write takes 1,502 versus 814 for the literal. In the same fixture the legacy ABI takes 1,143 for this five-unit flat write. At that length borrowing costs 359 more instructions than copying to staging, even though the new path transfers zero bytes. The literal write improved from 910 to 814. Short strings of either width can cross safely even if the host subsequently collects or re-enters. A rope still needs one bounded copy to present contiguous code units. The regular Wasmtime reference ABI and its roots remain the largest opportunity here. The previous published literal read was 2,242. With the additional comparison branches in this round's fixture the legacy ABI measures 2,322 for the literal and 2,575 for the flat input.
+
+### Cost of the calling realm
+
+A direct realm-aware constant-result import takes 276 promoted instructions versus 271 for the same registration returning the constant without a key. The **five-instruction increment** holds in all three tiers and includes passing the value. The guest reads one i64 at a fixed offset in its instance. Imports without the flag omit that load. A host that already requested a Caller can instead use `typed::calling_realm`. In the promoted fixture this costs 547 versus 487 for the stock constant (60 additional). Looking up both exports and reading the GC realm record in that fixture costs 3,899 (3,412 additional). The latter lookup varies across processes. The declared direct key avoids export lookup on every call.
+
+### Verification against f52589c1
+
+The library suite passed 704 tests with 33 ignored. All 906 JavaScript regressions, all 29 CLI tests and the agent path check passed. The focused Browser fixture passed with both ABIs and with immediate integers disabled. The additional call-hook build passed its panic, interruption and hook regression. The first library run caught an eight-byte increase in the compiler's Wasm type enum. Keeping the multi-value list in a boxed slice restored the checked layouts of 24 bytes for a type, 40 for a struct field and 40 for an instruction. Wasmtime vendor replay verified 254 pristine files, 266 files after applying the patch, and all 73 patched-file hashes.
+
+The gate against the supplied main binary passed 52 of 54 rows. RayTrace's best score went from 5,470 to 5,101 (−6.75%) and Splay's from 4,323 to 3,846 (−11.03%), both outside the 5% budget. Their median scores rose from 4,698 to 4,722 and from 2,738 to 2,996, respectively. Their execution instruction counts fell by 0.165% and 0.043%. All seven Wasm digests exactly match this branch's round-two gate artifacts. Each output is 194 bytes smaller than the separate main reference, which includes two commits after the merge base. The two best-score misses stand. All instruction, compile and size thresholds passed.
+
+Both linked interpreter corpus runs passed all 1,812 cases with encoding checks. With promotion disabled the run recorded 26,807,617 interpreter entries and zero compilations. At threshold two it recorded 132,360 entries and 9,654 compilations.
+
+Three alternating warm process starts measured the empty Browser runtime against the retained stage binary at `46405c47`. Median startup instructions went from 11,346,911 to 11,346,933 (+22). The ranges overlapped at 11,346,772–11,348,065 and 11,346,828–11,347,172. The median paired increase in RssAnon was 868 KiB for both binaries. Median process RssAnon before and after startup was 6,872 and 7,736 KiB for the stage binary and 6,888 and 7,756 KiB for this build. Unconfigured window Wasm (2,127,910 bytes) and serialized native code (14,821,920 bytes) were byte-identical. The configured fixture including its expanded correctness and measurement installer occupies 2,152,003 Wasm bytes and 15,007,944 serialized bytes.
+
+## Crossing measurements at 6e0d9f79
 
 The handle-to-i32 operation adds **76 user-mode instructions** over the equivalent JavaScript control in the interpreter, promoted code and eager native code. The original `func_wrap` implementation added 339. That saves 263 million instructions for a million successful small-handle counts with this callback.
 

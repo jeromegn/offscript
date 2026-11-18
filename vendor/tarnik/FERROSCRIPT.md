@@ -18,3 +18,5 @@ Local changes:
 - Quote shared `tarnik_ast::Name` operands and declaration names as string
   literals, using the AST's host-only `tokens` feature; construct concrete
   names directly without intermediate owned Strings.
+- Quote multi-value import result lists and enforce single-value operands
+  for arithmetic and casts. See [typed Browser bindings](../../docs/typed-bindings.md).

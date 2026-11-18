@@ -562,7 +562,39 @@ impl<T> Linker<T> {
     where
         T: 'static,
     {
-        let func = HostFunc::scalar_i64_i32(&self.engine, fast, slow)?;
+        let ty = crate::FuncType::try_new(&self.engine, [crate::ValType::I64], [crate::ValType::I32])?;
+        // SAFETY: both adapters read the declared i64 and publish one i32.
+        unsafe {
+            self.ferroscript_scalar_import(module, name, ty, move |p| {
+                if let Some(value) = fast((*p).get_i64()) {
+                    p.write(crate::ValRaw::i32(value));
+                    return true;
+                }
+                false
+            }, move |c, p| {
+                p.write(crate::ValRaw::i32(slow(c, (*p).get_i64())?));
+                Ok(())
+            })
+        }
+    }
+
+    /// Register monomorphized numeric slot adapters. Returning false leaves
+    /// the inputs intact for the rooted fallback.
+    ///
+    /// # Safety
+    /// The type must belong to this engine and contain only numeric values.
+    /// The callbacks may read only initialized input slots using their exact
+    /// declared types. On success they must initialize all result slots.
+    /// Neither callback may retain or share the pointer after it returns.
+    #[cfg(feature = "std")]
+    pub unsafe fn ferroscript_scalar_import(
+        &mut self, module: &str, name: &str, ty: crate::FuncType,
+        fast: impl Fn(*mut crate::ValRaw) -> bool + Send + Sync + 'static,
+        slow: impl Fn(Caller<'_, T>, *mut crate::ValRaw) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<&mut Self>
+    where T: 'static,
+    {
+        let func = unsafe { HostFunc::scalar_import(&self.engine, ty, fast, slow)? };
         self.func_insert(module, name, func)
     }
 

@@ -322,7 +322,8 @@
     "Expose selected collector paths with typed edges, rooted node values and exact root registration identities for on-demand embedding diagnostics.",
     "Trace weak-table values only after both the key backing and collection are reachable, forward surviving pairs and remove dead entries during collection.",
     "Initialize packed i16 GC arrays directly from little-endian UTF-16 bytes for typed Browser string replies.",
-    "Provide an opt-in scalar i64-to-i32 host entry with callerless success, stock unwind and hook handling, and a rooted re-entry fallback."
+    "Provide an opt-in scalar i64-to-i32 host entry with callerless success, stock unwind and hook handling, and a rooted re-entry fallback.",
+    "Specialize numeric host slot adapters across scalar signatures, read a checked Browser realm-key offset, and borrow packed text ranges from their physical array layout."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -389,7 +390,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "3fce6af0617416b25453fbd0afa0db764b4551e08e8671fc7468a1e2c79d120c",
+  "patch_sha256": "a3685efad8cab835a38b0bafbf6bac913cff1e3ffb84e15e9a0a20743779bb4c",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
@@ -406,8 +407,8 @@
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
     "src/runtime/ferroscript.rs": "43d6c0e8a6c3d2ba134289ae48f1542becea2f2c6878ef25b13887a1facb4ae4",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
-    "src/runtime/func.rs": "ac4c57556f2d619514d5cc98b09395bcc6c1d8cff0afb4f44c2df18c1bdebc07",
-    "src/runtime/gc/enabled/arrayref.rs": "450ebed026df91baa77ffaba4f5c324d39d7c7554928deb22b704851e6f834d6",
+    "src/runtime/func.rs": "3a33e20374cd35729d024b528c31a354987346efd7f691cb39b59f8b2aa00908",
+    "src/runtime/gc/enabled/arrayref.rs": "d779b219a942b3d0063cfd9a34411b1accd80ca661169e7ab59897c0815aa3e5",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
     "src/runtime/instance.rs": "fbfc7a2c71b75ca0ffe8103fd042eb16d6bb7ac8eb60450b3796d0e58e01766b",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
@@ -433,7 +434,7 @@
     "src/runtime/vm/gc/gc_runtime.rs.orig": "74c103744546298b7098c74785ada608da775153d4540b1483786db8454becfd",
     "src/runtime/vm/gc.rs": "9333c03c7e1b6b998d84a3cd981bde4497f0b16951627680b9465d394c1c0989",
     "src/runtime/vm/gc.rs.orig": "faa0aa607e4205b68ea3c2b10f7f99288ad6fdfede5ef1018a5492c7b4c4f748",
-    "src/runtime/vm/instance.rs": "cc313974b2ec2ee1100c2d570b73bc2911fed3a2b2330b5586b51067f2af25d2",
+    "src/runtime/vm/instance.rs": "0b44362039a50d045c2f189367143cf539a3c562e6b612fc44e0e950a53f1023",
     "src/runtime/vm/libcalls.rs": "efec80b04ac5a352772805ac10032c90d59092031f7310a228e9902b3e0ac45f",
     "src/runtime/vm/memory/shared_memory.rs": "4de476350468a2542bea02e8166885b29e87e76e9c2f5697737c4e3f4e88ad9a",
     "src/runtime/vm/memory.rs": "3e581445fedaa5b21336b501677cda8547fb342541133b90e242ea04fee4ebab",
@@ -463,7 +464,7 @@
     "src/runtime/vm/store_box.rs": "3386a1f6dd3e8af343136ea2126aae5a9d3f6df707218f57bff63b2e6f4849e7",
     "src/runtime/gc/enabled/rooting.rs": "7fea84f50781d653ded456bf1e51a09398a63f96a211064c95d04793caf7a65e",
     "src/runtime/vm/gc/ephemerons.rs": "1d1602b5c41cbc3581a2faef68ef62f545ddb52db6f2bacd1f7fb5ee39c8cc44",
-    "src/runtime/linker.rs": "fb0530327db7423e8819954ffbf8aaa19a4aac90effa3630fed3f2f860d898bb"
+    "src/runtime/linker.rs": "d5b30795104345214a7131f59cac869b87a7638a05103a47e3c47961e86a7d6d"
   },
   "added_files": [
     "src/runtime/ferroscript.rs",

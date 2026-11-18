@@ -906,20 +906,28 @@ impl ArrayRef {
         width: u32, read: impl FnOnce(&[u8]) -> R) -> Result<R> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
         assert!(self.comes_from_same_store(&store), "attempted to use an array with the wrong store");
-        let field = self.field_ty(&store)?;
-        let element = match field.element_type() {
-            crate::StorageType::I8 => 1,
-            crate::StorageType::I16 => 2,
-            crate::StorageType::ValType(ValType::I32) => 4,
-            crate::StorageType::ValType(ValType::I64) => 8,
-            _ => bail!("expected integer array elements"),
+        let layout = self.layout(&store)?;
+        let element = if width != 0 {
+            // Packed i8/i16 are the only Wasm storage types smaller than i32.
+            // The validated physical layout suffices without constructing and
+            // rooting a public ArrayType for every borrowed string.
+            ensure!(!layout.elems_are_gc_refs && layout.elem_size == width, "unexpected packed array element type");
+            width
+        } else {
+            let field = self.field_ty(&store)?;
+            match field.element_type() {
+                crate::StorageType::I8 => 1,
+                crate::StorageType::I16 => 2,
+                crate::StorageType::ValType(ValType::I32) => 4,
+                crate::StorageType::ValType(ValType::I64) => 8,
+                _ => bail!("expected integer array elements"),
+            }
         };
-        ensure!(width == 0 || element == width, "unexpected packed array element type");
         let units = width.max(1);
         let array = self.arrayref(&store)?.unchecked_copy();
         let size = u64::from(array.len(&store)?) * u64::from(element);
         ensure!(range.start <= range.end && u64::from(range.end)*u64::from(units) <= size, "packed range out of bounds");
-        let base = self.layout(&store)?.base_size;
+        let base = layout.base_size;
         let offset = range.start.checked_mul(units).and_then(|n| base.checked_add(n))
             .context("packed array offset overflow")?;
         let count = (range.end - range.start).checked_mul(units).context("packed byte length overflow")?;

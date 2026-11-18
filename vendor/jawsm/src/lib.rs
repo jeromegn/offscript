@@ -572,11 +572,17 @@ fn push_data_number(out: &mut Vec<u8>, value: f64) {
 
 /// A direct call available only while lowering a trusted embedding prelude.
 /// Numeric operands remain f64 until the ABI wrapper checks their range.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PreludeOperand { Value, Number, Handle }
+
 pub struct PreludeCall {
     pub target: String,
-    pub numeric: Vec<bool>,
+    pub operands: Vec<PreludeOperand>,
     pub numeric_result: bool,
     pub i32_result: bool,
+    /// A tuple field reader with an unboxed i32 Boolean result.
+    pub bool_field: bool,
+    pub direct_field: bool,
     /// Direct import accepting a checked i64 handle from a single JS operand.
     pub handle_import: Option<String>,
 }

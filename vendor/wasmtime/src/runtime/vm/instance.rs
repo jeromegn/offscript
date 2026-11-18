@@ -535,6 +535,35 @@ impl Instance {
         }
     }
 
+    /// Read the Browser's private i64 mirror in the calling instance. Only
+    /// the layout offset is cached. A different Store or a recycled instance
+    /// of the same compiled module always uses its own live VMContext.
+    #[cfg(feature = "std")]
+    pub(crate) fn page_realm_id(&self) -> Option<u64> {
+        use crate::vm::CompiledModuleId;
+        std::thread_local! {
+            static LAST: core::cell::Cell<Option<(CompiledModuleId, u32)>> = const { core::cell::Cell::new(None) };
+        }
+        let id = self.runtime_module()?.id();
+        let offset = match LAST.get() {
+            Some((previous, offset)) if previous == id => offset,
+            _ => {
+                let module = self.env_module();
+                let name = module.strings.get_atom("page_host_realm_key")?;
+                let EntityIndex::Global(index) = *module.exports.get(&name)? else { return None };
+                if module.globals[index].wasm_ty != wasmtime_environ::WasmValType::I64 { return None; }
+                let index = module.defined_global_index(index)?;
+                let offset: u32 = self.offsets().globals().at(index).into();
+                LAST.set(Some((id, offset)));
+                offset
+            }
+        };
+        // SAFETY: the unique live module determines the immutable VMContext
+        // layout. The resolved global is locally defined and contains an i64.
+        let ptr = unsafe { self.vmctx_plus_offset_raw::<VMGlobalDefinition>(offset) };
+        Some(unsafe { *ptr.as_ref().as_i64() as u64 })
+    }
+
     /// Return the indexed `VMGlobalDefinition`.
     pub fn global_ptr(&self, index: DefinedGlobalIndex) -> NonNull<VMGlobalDefinition> {
         unsafe { self.vmctx_plus_offset_raw(self.offsets().globals().at(index)) }

@@ -1468,6 +1468,7 @@ fn translate_binary(
         }
         syn::BinOp::Eq(_) => {
             let instruction = match ty {
+                WasmType::Results(_) => unreachable!("result list used as an operand"),
                 WasmType::I32 => WatInstruction::I32Eq,
                 WasmType::I64 => WatInstruction::I64Eq,
                 WasmType::F32 => WatInstruction::F32Eq,
@@ -1521,6 +1522,7 @@ fn translate_binary(
         }
         syn::BinOp::Ne(_) => {
             let instruction = match ty {
+                WasmType::Results(_) => unreachable!("result list used as an operand"),
                 WasmType::I32 => WatInstruction::I32Ne,
                 WasmType::I64 => WatInstruction::I64Ne,
                 WasmType::F32 => WatInstruction::F32Ne,
@@ -2893,6 +2895,7 @@ fn translate_expression(
                     .ok_or(syn::Error::new_spanned(&expr_cast.ty, "Uknown type"))?;
 
                 match last_ty {
+                WasmType::Results(_) => unreachable!("result list used as an operand"),
                     WasmType::I32 => match target_type {
                         WasmType::I32 => {}
                         WasmType::I64 => current_block.push(WatInstruction::I64ExtendI32S),
@@ -3018,6 +3021,7 @@ fn translate_expression(
                     WasmType::Func { .. } => todo!("as func"),
                     WasmType::Tag { .. } => todo!("as tag"),
                     WasmType::NullRef => match &target_type {
+                WasmType::Results(_) => unreachable!("result list used as an operand"),
                         WasmType::I32 => todo!(),
                         WasmType::I64 => todo!(),
                         WasmType::F32 => todo!(),
@@ -3361,6 +3365,10 @@ struct OurWatInstruction(WatInstruction);
 impl ToTokens for OurWasmType {
     fn to_tokens(&self, tokens: &mut TokenStream2) {
         let tokens_str = match &self.0 {
+            WasmType::Results(types) => {
+                let types = types.iter().cloned().map(OurWasmType);
+                quote! { tarnik_ast::WasmType::Results(vec![#(#types),*].into_boxed_slice()) }
+            }
             WasmType::I32 => quote! { tarnik_ast::WasmType::I32 },
             WasmType::I64 => quote! { tarnik_ast::WasmType::I64 },
             WasmType::F32 => quote! { tarnik_ast::WasmType::F32 },

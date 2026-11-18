@@ -643,6 +643,39 @@ pub(crate) fn leaf_arrow(f: &ArrowFunctionExpression<'_>) -> bool {
     !children.0 && supports(&arrow_function(f)) && !has_direct_eval(&arrow_function(f))
 }
 
+/// A tuple field has a known primitive representation. Keep arithmetic on
+/// fields in f64 until the enclosing JS expression needs its tagged result.
+/// Arguments, optional calls and user bindings take the usual lowering.
+fn prelude_arithmetic(expr: &Expression<'_>, lookup: fn(&str) -> Option<crate::PreludeCall>,
+    code: &mut InstructionsList) -> Option<bool> {
+    match expr.get_inner_expression() {
+        Expression::CallExpression(call) if !call.optional && call.arguments.is_empty() => {
+            let Expression::Identifier(id) = call.callee.get_inner_expression() else { return None };
+            if !id.name.contains('$') { return None; }
+            let field = lookup(id.name.as_str())?;
+            if !field.direct_field || (!field.numeric_result && !field.bool_field) { return None; }
+            code.push(W::call(field.target));
+            if field.i32_result || field.bool_field { code.push(W::F64ConvertI32S); }
+            Some(true)
+        }
+        Expression::NumericLiteral(n) => {
+            code.push(W::F64Const(n.value));
+            Some(false)
+        }
+        Expression::BinaryExpression(b) => {
+            let op = match b.operator {
+                B::Addition => W::F64Add, B::Subtraction => W::F64Sub,
+                B::Multiplication => W::F64Mul, B::Division => W::F64Div, _ => return None,
+            };
+            let left = prelude_arithmetic(&b.left, lookup, code)?;
+            let right = prelude_arithmetic(&b.right, lookup, code)?;
+            code.push(op);
+            Some(left || right)
+        }
+        _ => None,
+    }
+}
+
 fn binary(op: B) -> Option<&'static str> {
     Some(match op {
         B::Addition => "$add",
@@ -4709,14 +4742,16 @@ impl WasmTranslator {
         }
         if let Expression::Identifier(id) = e.callee.get_inner_expression() {
             if let Some(mut binding) = self.prelude_call.and_then(|lookup| lookup(id.name.as_str())) {
-                if e.optional || binding.numeric.len() != e.arguments.len()
+                if e.optional || binding.operands.len() != e.arguments.len()
                     || e.arguments.iter().any(|arg| arg.as_expression().is_none()) {
-                    self.prelude_call_error = Some(format!("{} expects {} positional arguments", id.name, binding.numeric.len()));
+                    self.prelude_call_error = Some(format!("{} expects {} positional arguments", id.name, binding.operands.len()));
                     return vec![W::ref_null_any()];
                 }
                 let mut code = Vec::new();
                 let mut operands = Vec::new();
-                for (arg, numeric) in e.arguments.iter().zip(binding.numeric) {
+                for (arg, operand) in e.arguments.iter().zip(binding.operands) {
+                    let numeric = operand != crate::PreludeOperand::Value;
+                    let handle = operand == crate::PreludeOperand::Handle;
                     let mut value = self.oxc_expression(arg.as_expression().unwrap());
                     let unboxed = numeric && value.last() == Some(&W::call("$new_number"));
                     if unboxed { value.pop(); }
@@ -4732,8 +4767,10 @@ impl WasmTranslator {
                             operands.extend([W::ref_null_any(), W::local_set(local)]);
                         }
                     }
-                    if numeric && !unboxed {
-                        if let Some(import) = binding.handle_import.take() {
+                    if handle && unboxed {
+                        operands.push(W::call("$bp_typed_float_handle"));
+                    } else if numeric && !unboxed {
+                        if handle || binding.handle_import.is_some() {
                             // Preserve the integer representation all the way to the import.
                             // Only a wide, negative or nonnumeric operand needs the full check.
                             let value = self.current_function().add_local("$host_value", WasmType::Anyref);
@@ -4751,7 +4788,9 @@ impl WasmTranslator {
                                 W::local_get(&value), W::call("$bp_typed_wide_handle"), W::local_set(&handle)]));
                             operands.push(W::local_get(handle));
                             operands.extend([W::ref_null_any(), W::local_set(value)]);
-                            binding.target = import;
+                            if let Some(import) = binding.handle_import.take() {
+                                binding.target = import;
+                            }
                         } else {
                             operands.push(W::call("$bp_typed_number"));
                         }
@@ -4759,6 +4798,7 @@ impl WasmTranslator {
                 }
                 code.extend(operands);
                 code.push(W::call(binding.target));
+                if binding.bool_field { code.push(W::call("$new_boolean")); }
                 if binding.i32_result { code.push(W::F64ConvertI32S); }
                 if binding.numeric_result { code.push(W::call("$new_number")); }
                 if tail.is_some() { code.push(W::r#return()); }
@@ -5284,7 +5324,14 @@ impl WasmTranslator {
             }
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
-            Expression::BinaryExpression(e) => {
+            original @ Expression::BinaryExpression(e) => {
+                if let Some(lookup) = self.prelude_call {
+                    let mut fields = Vec::new();
+                    if prelude_arithmetic(original, lookup, &mut fields) == Some(true) {
+                        fields.push(W::call("$new_number"));
+                        return fields;
+                    }
+                }
                 // `typeof x === "number"` (or ==, !=, !==; either side): the
                 // kind test without typeof's string or a string comparison.
                 if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {

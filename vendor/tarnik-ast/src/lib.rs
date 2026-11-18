@@ -137,6 +137,8 @@ pub enum WasmType {
         name: Name,
         signature: Box<Signature>,
     },
+    /// An import result list. Never a local, parameter or field type.
+    Results(Box<[WasmType]>),
 }
 
 impl WasmType {
@@ -242,6 +244,13 @@ impl WasmType {
 impl fmt::Display for WasmType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            WasmType::Results(results) => {
+                for (i, ty) in results.iter().enumerate() {
+                    if i != 0 { write!(f, " ")?; }
+                    write!(f, "{ty}")?;
+                }
+                Ok(())
+            }
             WasmType::I32 => write!(f, "i32"),
             WasmType::I64 => write!(f, "i64"),
             WasmType::F32 => write!(f, "f32"),

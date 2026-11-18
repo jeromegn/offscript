@@ -2045,6 +2045,12 @@ impl<T> Caller<'_, T> {
     /// The returned handle belongs to this caller's store.
     pub fn ferroscript_instance(&self) -> Instance { self.caller }
 
+    /// Read a compiled Browser instance's private realm key, if it exports one.
+    #[cfg(feature = "std")]
+    pub fn ferroscript_page_realm_id(&self) -> Option<u64> {
+        self.caller.id.get(self.store.0).page_realm_id()
+    }
+
     fn sub_caller(&mut self) -> Caller<'_, T> {
         Caller {
             store: self.store.as_context_mut(),
@@ -2298,21 +2304,18 @@ enum ScalarFallback {
 }
 
 impl HostFunc {
-    /// Register an i64 -> i32 import with a callerless success path. Returning
-    /// None delegates the operation to the normal host context. Both closures
-    /// are owned by the linker entry and may be used by multiple Stores.
     #[cfg(feature = "std")]
-    pub(crate) fn scalar_i64_i32<T, F, S>(
+    pub(crate) unsafe fn scalar_import<T, F, S>(
         engine: &Engine,
+        ty: FuncType,
         fast: F,
         slow: S,
     ) -> Result<Self, OutOfMemory>
     where
         T: 'static,
-        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
-        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
+        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
     {
-        let ty = FuncType::try_new(engine, [ValType::I64], [ValType::I32])?;
         let index = ty.type_index();
         let state = try_new::<Box<_>>(HostFuncState {
             func: (fast, slow),
@@ -2330,19 +2333,17 @@ impl HostFunc {
         callee: NonNull<VMOpaqueContext>,
         caller: NonNull<VMContext>,
         args: NonNull<ValRaw>,
-        len: usize,
+        _len: usize,
     ) -> bool
     where
         T: 'static,
-        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
-        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
+        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
     {
-        debug_assert!(len >= 1);
-        // SAFETY: scalar_i64_i32 installs this entry only with a (F,S)
-        // HostFuncState and exactly one i64 input and one i32 output.
+        // SAFETY: scalar_import pairs this entry with the exact (F,S) state.
+        // The adapters obey the slot layout of its registered FuncType.
         let ctx = unsafe { VMArrayCallHostFuncContext::from_opaque(callee).as_ref() };
         let state = unsafe { &*(ctx.host_state() as *const _ as *const HostFuncState<(F, S)>) };
-        let input = unsafe { args.as_ref().get_i64() };
         #[cfg(feature = "call-hook")]
         let hooked = unsafe { vm::Instance::scalar_call_has_hooks::<T>(caller) };
         #[cfg(not(feature = "call-hook"))]
@@ -2353,17 +2354,14 @@ impl HostFunc {
         let fallback = if hooked {
             ScalarFallback::Hooked
         } else {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(input))) {
-                Ok(Some(value)) => {
-                    unsafe { args.write(ValRaw::i32(value)) };
-                    return true;
-                }
-                Ok(None) => ScalarFallback::NeedsCaller,
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(args.as_ptr()))) {
+                Ok(true) => return true,
+                Ok(false) => ScalarFallback::NeedsCaller,
                 Err(panic) => ScalarFallback::Panic(panic),
             }
         };
         // SAFETY: the import and Caller were paired with T at registration.
-        unsafe { Self::scalar_fallback(caller, args, input, state, fallback) }
+        unsafe { Self::scalar_fallback(caller, args, state, fallback) }
     }
 
     #[cold]
@@ -2371,14 +2369,13 @@ impl HostFunc {
     unsafe fn scalar_fallback<T, F, S>(
         caller: NonNull<VMContext>,
         args: NonNull<ValRaw>,
-        input: i64,
         state: &HostFuncState<(F, S)>,
         fallback: ScalarFallback,
     ) -> bool
     where
         T: 'static,
-        F: Fn(i64) -> Option<i32>,
-        S: Fn(Caller<'_, T>, i64) -> Result<i32>,
+        F: Fn(*mut ValRaw) -> bool,
+        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()>,
     {
         // SAFETY: same Store, calling instance and value slot as the array
         // entry. No guest reference escaped the callerless path.
@@ -2386,8 +2383,7 @@ impl HostFunc {
             vm::Instance::enter_host_from_wasm(caller, |store, id| -> Result<()> {
                 match fallback {
                     ScalarFallback::Hooked => {
-                        if let Some(value) = (state.func.0)(input) {
-                            args.write(ValRaw::i32(value));
+                        if (state.func.0)(args.as_ptr()) {
                             return Ok(());
                         }
                     }
@@ -2404,13 +2400,10 @@ impl HostFunc {
                     caller: instance,
                     store: scope.as_context_mut(),
                 };
-                let value = (state.func.1)(caller, input)?;
-                args.write(ValRaw::i32(value));
-                Ok(())
+                (state.func.1)(caller, args.as_ptr())
             })
         }
     }
-
 
     /// Requires that the signature in `ctx` is already registered
     /// within `Engine`, which is done by [`Self::vmctx_sync`] and
