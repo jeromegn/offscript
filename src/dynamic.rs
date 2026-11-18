@@ -1854,7 +1854,7 @@ fn root_entry<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, r
     if state.eval_entry.is_none() {
         let runtime = state.runtime;
         let global = runtime.get_global(&mut *caller, "global/fs_tier0_root_record").context("eval root record")?;
-        let entry = runtime.get_func(&mut *caller, "func/fs_tier0_eval_data").context("eval root entry")?;
+        let entry = runtime.get_cached_func(&mut *caller, export_key!("func/fs_tier0_eval_data")).context("eval root entry")?;
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().eval_entry = Some(Box::new((global, entry)));
     }
     let &(global, entry) = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_entry.as_deref().unwrap();
@@ -1939,7 +1939,12 @@ const RELEASE_MIN_WEIGHT: usize = 8 << 20;
 const FUNCTION_CODE_FIELD: usize = 1;
 /// The runtime's tables that units append their functions to, all indexed by
 /// the same code index.
-const CODE_TABLES: [&str; 4] = ["table/fs_js_code_table", "table/fs_scalar_code_table", "table/fs_typed_code_table", "table/fs_wide_code_table"];
+const CODE_TABLES: [wasmtime::ExportKey; 4] = [
+    export_key!("table/fs_js_code_table"),
+    export_key!("table/fs_scalar_code_table"),
+    export_key!("table/fs_typed_code_table"),
+    export_key!("table/fs_wide_code_table"),
+];
 
 fn release_min_weight() -> usize {
     #[cfg(test)]
@@ -2086,7 +2091,7 @@ pub fn enable<T: crate::embedding::Host>(
                 Err(Failure::Report(code)) => {
                     let runtime = caller.data().ferroscript().dynamic.as_ref().map(|state| state.runtime);
                     if let Some(runtime) = runtime {
-                        if let Some(global) = runtime.get_global(&mut caller, "global/fs_dynamic_error") {
+                        if let Some(global) = runtime.get_cached_global(&mut caller, export_key!("global/fs_dynamic_error")) {
                             global.set(&mut caller, wasmtime::Val::I32(code))?;
                         }
                     }
@@ -2211,7 +2216,7 @@ fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
 /// The host linker touches a closed set of runtime globals on every script.
 /// Enum slots avoid formatting names and resolving Wasmtime export atoms on
 /// each access. The array is allocated on first use and belongs to one State;
-/// a different runtime instance always uses the ordinary export lookup.
+/// a different runtime instance uses its own entry cache.
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum RuntimeGlobal {
@@ -2242,31 +2247,31 @@ enum RuntimeGlobal {
 const RUNTIME_GLOBAL_COUNT: usize = RuntimeGlobal::StrictMode as usize + 1;
 
 impl RuntimeGlobal {
-    fn export(self) -> &'static str {
+    fn export(self) -> wasmtime::ExportKey {
         match self {
-            Self::DataOffsetsOffset => "global/data_offsets_offset",
-            Self::ArenaEnd => "global/fs_arena_end",
-            Self::ArenaStart => "global/fs_arena_start",
-            Self::RuntimeNameCount => "global/fs_runtime_name_count",
-            Self::RuntimeNameUnits => "global/fs_runtime_name_units",
-            Self::StringIndexOffset => "global/fs_string_index_offset",
-            Self::StringIndexSize => "global/fs_string_index_size",
-            Self::Tier0Background => "global/fs_tier0_background",
-            Self::Tier0Count => "global/fs_tier0_count",
-            Self::Tier0Directory => "global/fs_tier0_directory",
-            Self::Tier0EvalActive => "global/fs_tier0_eval_active",
-            Self::Tier0PolicyThreshold => "global/fs_tier0_policy_threshold",
-            Self::Tier0Top => "global/fs_tier0_top",
-            Self::UnitDataStart => "global/fs_unit_data_start",
-            Self::UnitIndexCount => "global/fs_unit_index_count",
-            Self::UnitIndexOffset => "global/fs_unit_index_offset",
-            Self::UnitIndexSize => "global/fs_unit_index_size",
-            Self::UnitNames => "global/fs_unit_names",
-            Self::UnitNamesCapacity => "global/fs_unit_names_capacity",
-            Self::Realm => "global/fs_realm",
-            Self::RealmTag => "global/fs_realm_tag",
-            Self::FirstRealmHostId => "global/fs_first_realm_host_id",
-            Self::StrictMode => "global/global_strict_mode",
+            Self::DataOffsetsOffset => export_key!("global/data_offsets_offset"),
+            Self::ArenaEnd => export_key!("global/fs_arena_end"),
+            Self::ArenaStart => export_key!("global/fs_arena_start"),
+            Self::RuntimeNameCount => export_key!("global/fs_runtime_name_count"),
+            Self::RuntimeNameUnits => export_key!("global/fs_runtime_name_units"),
+            Self::StringIndexOffset => export_key!("global/fs_string_index_offset"),
+            Self::StringIndexSize => export_key!("global/fs_string_index_size"),
+            Self::Tier0Background => export_key!("global/fs_tier0_background"),
+            Self::Tier0Count => export_key!("global/fs_tier0_count"),
+            Self::Tier0Directory => export_key!("global/fs_tier0_directory"),
+            Self::Tier0EvalActive => export_key!("global/fs_tier0_eval_active"),
+            Self::Tier0PolicyThreshold => export_key!("global/fs_tier0_policy_threshold"),
+            Self::Tier0Top => export_key!("global/fs_tier0_top"),
+            Self::UnitDataStart => export_key!("global/fs_unit_data_start"),
+            Self::UnitIndexCount => export_key!("global/fs_unit_index_count"),
+            Self::UnitIndexOffset => export_key!("global/fs_unit_index_offset"),
+            Self::UnitIndexSize => export_key!("global/fs_unit_index_size"),
+            Self::UnitNames => export_key!("global/fs_unit_names"),
+            Self::UnitNamesCapacity => export_key!("global/fs_unit_names_capacity"),
+            Self::Realm => export_key!("global/fs_realm"),
+            Self::RealmTag => export_key!("global/fs_realm_tag"),
+            Self::FirstRealmHostId => export_key!("global/fs_first_realm_host_id"),
+            Self::StrictMode => export_key!("global/global_strict_mode"),
         }
     }
 }
@@ -2283,8 +2288,9 @@ fn runtime_global<T: crate::embedding::Host>(
     {
         return Ok(global);
     }
-    let global = runtime.get_global(&mut *caller, name.export())
-        .with_context(|| format!("runtime global {}", name.export()))?;
+    let key = name.export();
+    let global = runtime.get_cached_global(&mut *caller, key)
+        .with_context(|| format!("runtime global {}", key.name()))?;
     if let Some(state) = caller.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut()
         .filter(|state| state.runtime == runtime)
     {
@@ -2329,7 +2335,7 @@ fn compile<T: crate::embedding::Host>(
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     if kind == -2 {
         prepare_realm_gc_caches(caller,runtime)?;
-        return runtime.get_func(&mut *caller,"func/fs_realm_supported").context("realm cache hook result").map_err(Failure::Trap);
+        return runtime.get_cached_func(&mut *caller,export_key!("func/fs_realm_supported")).context("realm cache hook result").map_err(Failure::Trap);
     }
     background::poll_tier_up(caller)?;
     let kind_and_flags = kind;
@@ -2347,7 +2353,7 @@ fn compile<T: crate::embedding::Host>(
         return Err(Failure::Report(UNSUPPORTED));
     }
     let memory = runtime
-        .get_memory(&mut *caller, "memory")
+        .get_cached_memory(&mut *caller, export_key!("memory"))
         .context("runtime memory")?;
     let (at, parameters, body) = (at as usize, parameters as usize, body as usize);
     let (key, parameters, body) = {
@@ -2446,12 +2452,12 @@ fn compile<T: crate::embedding::Host>(
                     // Build the final null-prototype record directly. A tuple
                     // plus JS-side copy would add a transient array and make
                     // every ordinary JS answer pay a discriminator call.
-                    let create = runtime.get_func(&mut *caller, "func/fs_new_object").context("module result object")?;
+                    let create = runtime.get_cached_func(&mut *caller, export_key!("func/fs_new_object")).context("module result object")?;
                     let mut record = [wasmtime::Val::AnyRef(None)];
                     create.call(&mut *caller, &[wasmtime::Val::AnyRef(None), wasmtime::Val::AnyRef(None)], &mut record)
                         .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-                    let set = runtime.get_func(&mut *caller, "func/fs_define_literal_property").context("module result property")?;
-                    let number = runtime.get_typed_func::<f64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut *caller, "func/new_number")
+                    let set = runtime.get_cached_func(&mut *caller, export_key!("func/fs_define_literal_property")).context("module result property")?;
+                    let number = runtime.get_cached_typed_func::<f64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut *caller, export_key!("func/new_number"))
                         .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
                     let status = number.call(&mut *caller, if failed { -1.0 } else { 0.0 }).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
                     for (name, value) in [("key", key_value), ("source", wasmtime::Val::AnyRef(source)),
@@ -2521,7 +2527,7 @@ fn compile<T: crate::embedding::Host>(
         (state.id, state.names_generation)
     };
     let table_length = runtime
-        .get_table(&mut *caller, "table/fs_js_code_table")
+        .get_cached_table(&mut *caller, export_key!("table/fs_js_code_table"))
         .map_or(0, |table| table.size(&*caller) as usize);
     // Dynamic data goes to the arena: memory the host grows, beyond anything
     // the runtime's allocators hand out. Reserve generously first: a unit's
@@ -2634,7 +2640,7 @@ struct Switched { top: (u32, u32), region: (u32, u32), placed: Option<u32>, left
 fn switch_to_free_region<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, reserve: usize, below_floor: bool,
 ) -> std::result::Result<bool, Failure> {
-    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     let floor = if below_floor { 0 } else { name_floor(caller, runtime, memory)? };
     let Some(region) = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.take(reserve, floor) else { return Ok(false) };
     let top = arena_bounds(caller, runtime)?;
@@ -2840,9 +2846,9 @@ fn census_types<T: crate::embedding::Host>(
         },
         _ => None,
     };
-    let with_site = runtime.get_func(&mut *caller, "func/fs_function_with_site")?;
+    let with_site = runtime.get_cached_func(&mut *caller, export_key!("func/fs_function_with_site"))?;
     let function = concrete(with_site.ty(&*caller).params().next())?;
-    let new_site = runtime.get_func(&mut *caller, "func/fs_new_site")?;
+    let new_site = runtime.get_cached_func(&mut *caller, export_key!("func/fs_new_site"))?;
     let new_site = concrete(new_site.ty(&*caller).results().next())?;
     let fields: Vec<_> = function.fields().map(|field| field.element_type().clone()).collect();
     let i32 = |field: &StorageType| matches!(field, StorageType::ValType(ValType::I32));
@@ -2898,7 +2904,7 @@ fn release_units<T: crate::embedding::Host>(
         debug_assert!(state.releasable.is_empty());
         state.releasable = units;
     };
-    let (Some((ty, new_site)), Some(table)) = (ty, runtime.get_table(&mut *caller, CODE_TABLES[0])) else {
+    let (Some((ty, new_site)), Some(table)) = (ty, runtime.get_cached_table(&mut *caller, CODE_TABLES[0])) else {
         restore(caller, units);
         return Ok(());
     };
@@ -2923,7 +2929,7 @@ fn release_units<T: crate::embedding::Host>(
             global_i32(caller, runtime, RuntimeGlobal::Tier0EvalActive)? as u32
         } else { 0 };
         if active != 0 {
-            let registers = runtime.get_table(&mut *caller, "table/fs_tier0_registers").context("tier0 registers")?;
+            let registers = runtime.get_cached_table(&mut *caller, export_key!("table/fs_tier0_registers")).context("tier0 registers")?;
             let mut records = std::collections::HashSet::new();
             while active != 0 {
                 let mut word = |slot: u32| -> Result<u32> {
@@ -2961,7 +2967,7 @@ fn release_units<T: crate::embedding::Host>(
         // reachability channel, including descriptors emitted by promoted code.
         let mut source_live = std::collections::HashSet::new();
         if units.iter().any(|unit| unit.identity.is_some()) {
-            let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+            let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
             let data = memory.data(&*caller);
             if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 8, |source| {
                 let Some(at) = usize::try_from(source).ok().filter(|at| *at != 0) else { return; };
@@ -2992,7 +2998,7 @@ fn release_units<T: crate::embedding::Host>(
         }
         let candidates: Vec<usize> = (0..units.len()).filter(|&i| !blocked.contains(&units[i].key)).collect();
         let instances: Vec<_> = candidates.iter().filter_map(|&i| units[i].instance).collect();
-        let clear: Vec<_> = CODE_TABLES.iter().filter_map(|name| runtime.get_table(&mut *caller, name)).collect();
+        let clear: Vec<_> = CODE_TABLES.iter().filter_map(|&key| runtime.get_cached_table(&mut *caller, key)).collect();
         // SAFETY: the candidates' code indices are in no Function object
         // (above) and so in nothing else; Wasmtime checks the rest.
         let released = if instances.is_empty() {
@@ -3061,7 +3067,7 @@ fn clear_lazy_bodies<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, ranges: &[(u32, u32)],
 ) -> Result<()> {
     if ranges.is_empty() { return Ok(()); }
-    let Some(clear) = runtime.get_func(&mut *store, "func/fs_lazy_clear_range") else { return Ok(()) };
+    let Some(clear) = runtime.get_cached_func(&mut *store, export_key!("func/fs_lazy_clear_range")) else { return Ok(()) };
     let clear = clear.typed::<(i32, i32), ()>(&*store).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     for &(base, count) in ranges {
         clear.call(&mut *store, (base as i32, count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
@@ -3077,7 +3083,7 @@ fn frame_type<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> Option<wasmtime::StructType> {
     use wasmtime::{HeapType, StorageType, ValType};
-    let new = runtime.get_func(&mut *caller, "func/fs_tier0_new_frame")?;
+    let new = runtime.get_cached_func(&mut *caller, export_key!("func/fs_tier0_new_frame"))?;
     let ty = match new.ty(&*caller).results().next()? {
         ValType::Ref(reference) => match reference.heap_type() { HeapType::ConcreteStruct(ty) => ty.clone(), _ => return None },
         _ => return None,
@@ -3091,7 +3097,7 @@ fn static_string_type<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance,
 ) -> Option<wasmtime::StructType> {
     use wasmtime::{HeapType, StorageType, ValType};
-    let new = runtime.get_func(&mut *caller, "func/new_static_string")?;
+    let new = runtime.get_cached_func(&mut *caller, export_key!("func/new_static_string"))?;
     let ty = match new.ty(&*caller).results().next()? {
         ValType::Ref(reference) => match reference.heap_type() { HeapType::ConcreteStruct(ty) => ty.clone(), _ => return None },
         _ => return None,
@@ -3159,7 +3165,7 @@ fn reclaim_regions<T: crate::embedding::Host>(
     // Without a census, regions that may hold text or frames stay pending.
     let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
     if freed.is_empty() { return Ok(()); }
-    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     for &(start, end) in &freed {
         // Arena memory starts zeroed, and placed data relies on it.
         memory.data_mut(&mut *caller).get_mut(start as usize..end as usize).context("freed region out of bounds")?.fill(0);
@@ -3217,7 +3223,7 @@ pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::
         state.lazy_next, state.tier0_capacity,
         state.expressions.as_ref().map_or(0, |cache| cache.entries.len()), state.expressions.as_ref().map_or(0, |cache| cache.bytes), s.segment_bytes, s.segment_overflows, s.inline_retries);
     let arena = arena_bounds(store, runtime).map_or(String::new(), |(start, end)| format!(" arena_start={start} arena_end={end}"));
-    let table = runtime.get_table(&mut *store, "table/fs_tier0_constants").map_or(0, |table| table.size(&*store));
+    let table = runtime.get_cached_table(&mut *store, export_key!("table/fs_tier0_constants")).map_or(0, |table| table.size(&*store));
     eprintln!("{line}{arena} tier0_constants={table}");
 }
 
@@ -3228,7 +3234,7 @@ fn emit_tier0<T: crate::embedding::Host>(
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let _phase = crate::timings::phase("tier0 first-call emission");
     let started = caller.data().ferroscript().lazy_profiles.is_some().then(std::time::Instant::now);
-    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     let (program, local_id) = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
         let at = state.lazy_scripts.partition_point(|script| script.base <= id);
@@ -3326,7 +3332,7 @@ fn emit_tier0<T: crate::embedding::Host>(
         totals.bytecode_translation_ms += translation_ms;
         totals.bytecode_link_ms += started.elapsed().as_secs_f64() * 1000. - translation_ms;
     }
-    runtime.get_func(&mut *caller, "func/fs_tier0_eval_data").context("deferred compiler result").map_err(Into::into)
+    runtime.get_cached_func(&mut *caller, export_key!("func/fs_tier0_eval_data")).context("deferred compiler result").map_err(Into::into)
 }
 
 /// Compile and link the batch holding lazy function `id` of the store's
@@ -3347,9 +3353,9 @@ fn compile_lazy<T: crate::embedding::Host>(
     demand: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let started = std::time::Instant::now();
-    let memory = runtime.get_memory(&mut *caller, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
     let key = runtime
-        .get_global(&mut *caller, "global/fs_lazy_key")
+        .get_cached_global(&mut *caller, export_key!("global/fs_lazy_key"))
         .context("runtime without lazy compilation")?
         .get(&mut *caller)
         .i64()
@@ -3390,7 +3396,7 @@ fn compile_lazy<T: crate::embedding::Host>(
         (end - start) as usize
     }).sum();
     let table_length = runtime
-        .get_table(&mut *caller, "table/fs_js_code_table")
+        .get_cached_table(&mut *caller, export_key!("table/fs_js_code_table"))
         .map_or(0, |table| table.size(&*caller) as usize);
     let mut reserve = 16 * 1024 + 3 * text;
     // Probe before materializing compiler names or a compiler RuntimeView.
@@ -3403,7 +3409,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     // The directory is authoritative even for independently linked namespaces
     // and native-only function bodies (which have no preparation context tag).
     let heat_promotion = if profiling || crate::lazy::stats() {
-        runtime.get_global(&mut *caller, "global/fs_tier0_directory")
+        runtime.get_cached_global(&mut *caller, export_key!("global/fs_tier0_directory"))
             .and_then(|global| global.get(&mut *caller).i32())
             .filter(|&directory| directory > 0)
             .and_then(|directory| memory.data(&*caller).get(directory as usize + id as usize * 4..directory as usize + id as usize * 4 + 4))
@@ -3729,14 +3735,14 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
 pub(crate) fn prepare_realm_gc_caches<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance)->Result<()> {
     if store.as_context().data().ferroscript().dynamic.as_ref().is_some_and(|s|s.realm_caches_ready){return Ok(())}
-    if let Some(make)=runtime.get_func(&mut *store,"func/fs_new_site") {
+    if let Some(make)=runtime.get_cached_func(&mut *store,export_key!("func/fs_new_site")) {
         if let Some(wasmtime::ValType::Ref(reference))=make.ty(&*store).results().next() {
             if let wasmtime::HeapType::ConcreteStruct(ty)=reference.heap_type() {
                 wasmtime::ferroscript::register_struct_gc_caches(&mut *store,runtime,ty).map_err(|e|anyhow::anyhow!("runtime NewSite cache: {e:#}"))?;
             }
         }
     }
-    if runtime.get_global(&mut *store,"global/fs_holder_refs").is_some() {
+    if runtime.get_cached_global(&mut *store,export_key!("global/fs_holder_refs")).is_some() {
         wasmtime::ferroscript::register_gc_cache_arrays(&mut *store,runtime,&[("global/fs_holder_refs",None),("global/fs_global_read_properties",Some("global/fs_global_read_epoch"))]).map_err(|e|anyhow::anyhow!("lookup caches: {e:#}"))?;
     }
     if let Some(state)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut(){state.realm_caches_ready=true;}
@@ -3833,9 +3839,9 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
     // Scalar module keys/URLs need not accumulate after their realm dies.
     // The current tag also covers the pre-record singleton state.
-    let current_tag=runtime.get_global(&mut *store,"global/fs_realm_tag").and_then(|g|g.get(&mut *store).i32()).unwrap_or(0);
+    let current_tag=runtime.get_cached_global(&mut *store,export_key!("global/fs_realm_tag")).and_then(|g|g.get(&mut *store).i32()).unwrap_or(0);
     let mut live_module_realms = None;
-    if let Some(global)=runtime.get_global(&mut *store,"global/fs_realm") {
+    if let Some(global)=runtime.get_cached_global(&mut *store,export_key!("global/fs_realm")) {
         if let wasmtime::ValType::Ref(reference)=global.ty(&*store).content() {
             if let wasmtime::HeapType::ConcreteStruct(realm)=reference.heap_type() {
                 if matches!(realm.field(0).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {
@@ -3854,7 +3860,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         assert_script_retirement_invariants(store)?;
         return Ok(binary_released)
     }
-    let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function type")?
+    let function=runtime.get_cached_func(&mut *store,export_key!("func/fs_function_with_site")).context("Function type")?
         .ty(&*store).params().next().context("Function parameter")?;
     let wasmtime::ValType::Ref(reference)=function else {return Ok(binary_released)};
     let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(binary_released)};
@@ -3863,8 +3869,8 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|index|{if let Ok(index)=u32::try_from(index){live.insert(index);}}).map_err(|e|anyhow::anyhow!("{e:#}"))? {return Ok(binary_released)}
     // A lazy Function's code field can still name the shared trampoline.
     // Its source descriptor, not that code index, protects installed bodies.
-    let frame=runtime.get_func(&mut *store,"func/fs_tier0_new_frame").and_then(|make|make.ty(&*store).results().next()).and_then(|value|match value {wasmtime::ValType::Ref(reference)=>match reference.heap_type(){wasmtime::HeapType::ConcreteStruct(frame)=>Some(frame.clone()),_=>None},_=>None});
-    let memory=runtime.get_memory(&mut *store,"memory").context("runtime memory")?;
+    let frame=runtime.get_cached_func(&mut *store,export_key!("func/fs_tier0_new_frame")).and_then(|make|make.ty(&*store).results().next()).and_then(|value|match value {wasmtime::ValType::Ref(reference)=>match reference.heap_type(){wasmtime::HeapType::ConcreteStruct(frame)=>Some(frame.clone()),_=>None},_=>None});
+    let memory=runtime.get_cached_memory(&mut *store,export_key!("memory")).context("runtime memory")?;
     let data=memory.data(&*store);let mut source_live=std::collections::HashSet::new();
     let mut record_source=|source:i32| {
         let Some(at)=usize::try_from(source).ok().filter(|&at|at!=0)else{return};
@@ -3929,7 +3935,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         };
         !kept && live.range(code.clone()).next().is_none()
     }).map(|(instance, _, _)| *instance).collect();
-    let clear:Vec<_>=CODE_TABLES.iter().filter_map(|name|runtime.get_table(&mut *store,name)).collect();
+    let clear:Vec<_>=CODE_TABLES.iter().filter_map(|&key|runtime.get_cached_table(&mut *store,key)).collect();
     // SAFETY: host-owned script handles were discarded by the caller; JS code
     // indices are absent from Function objects. Wasmtime checks stack/other refs.
     let released=unsafe{wasmtime::ferroscript::release_instances(&mut *store,&instances,&clear)}.map_err(|e|anyhow::anyhow!("{e:#}"))?;
@@ -3954,19 +3960,19 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
 pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<()> {
     let runtime=store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
-    if let Some(compiler)=runtime.get_global(&mut *store,"global/fs_dynamic_compiler").and_then(|g|g.get(&mut *store).funcref().flatten().copied()) {
+    if let Some(compiler)=runtime.get_cached_global(&mut *store,export_key!("global/fs_dynamic_compiler")).and_then(|g|g.get(&mut *store).funcref().flatten().copied()) {
         compiler.typed::<(i32,i32,i32,i32),Option<wasmtime::Func>>(&*store).map_err(|e|anyhow::anyhow!("dynamic compiler signature after maintenance: {e:#}"))?;
     }
-    let Some(table)=runtime.get_table(&mut *store,"table/fs_js_code_table") else {return Ok(())};
-    let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function factory")?.ty(&*store).params().next();
+    let Some(table)=runtime.get_cached_table(&mut *store,export_key!("table/fs_js_code_table")) else {return Ok(())};
+    let function=runtime.get_cached_func(&mut *store,export_key!("func/fs_function_with_site")).context("Function factory")?.ty(&*store).params().next();
     let Some(wasmtime::ValType::Ref(reference))=function else {return Ok(())};
     let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(())};
     let mut codes=Vec::new();let mut sites=Vec::new();
     ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|code|codes.push(code)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"Function census unavailable");
     ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,|site|sites.push(site)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"source census unavailable");
     ensure!(codes.len()==sites.len(),"Function census changed without guest execution");
-    let trampoline=runtime.get_func(&mut *store,"func/fs_lazy_trampoline").map(|f|f.to_raw(&mut *store));
-    let memory=runtime.get_memory(&mut *store,"memory").context("runtime memory")?;
+    let trampoline=runtime.get_cached_func(&mut *store,export_key!("func/fs_lazy_trampoline")).map(|f|f.to_raw(&mut *store));
+    let memory=runtime.get_cached_memory(&mut *store,export_key!("memory")).context("runtime memory")?;
     for (code,site) in codes.into_iter().zip(sites) {
         let code=u32::try_from(code).context("negative Function code")?;
         let entry=table.get(&mut *store,code as u64).and_then(|r|r.as_func().flatten().copied()).with_context(||format!("live Function points at cleared code {code}"))?;
@@ -3989,7 +3995,7 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
     // Every published numeric body is non-owning, but must still name live
     // native code. Retired bodies must be cleared before their instance goes.
     let mut scope=wasmtime::RootScope::new(store);
-    if let Some(directory)=runtime.get_global(&mut scope,"global/fs_lazy_bodies").and_then(|g|g.get(&mut scope).any_ref().flatten().copied()) {
+    if let Some(directory)=runtime.get_cached_global(&mut scope,export_key!("global/fs_lazy_bodies")).and_then(|g|g.get(&mut scope).any_ref().flatten().copied()) {
         let directory=directory.unwrap_array(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))?;
         for page in 0..directory.len(&scope).map_err(|e|anyhow::anyhow!("{e:#}"))? {
             let value=directory.get(&mut scope,page).map_err(|e|anyhow::anyhow!("{e:#}"))?;
@@ -4092,10 +4098,10 @@ fn link_state<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<(wasmtime::Instance, wasmtime::Memory, [u8; 32], u32, u32)> {
     let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
-    let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
     let digest = names_digest(store, runtime, memory)?;
     let table_length = runtime
-        .get_table(&mut *store, "table/fs_js_code_table")
+        .get_cached_table(&mut *store, export_key!("table/fs_js_code_table"))
         .map_or(0, |table| table.size(&*store) as u32);
     let data_start = u32::try_from(memory.data_size(&*store))?;
     Ok((runtime, memory, digest, data_start, table_length))
@@ -4247,7 +4253,7 @@ pub(crate) fn enable_native_extensions<T:crate::embedding::Host>(c:&mut wasmtime
 /// This does not evaluate author JavaScript or use its dynamic compiler hook.
 pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::Caller<'_,T>)->Result<wasmtime::Func> {
     if let Some(instance) = crate::web_assembly::esm_unit(c) {
-        return instance.get_func(&mut *c,"func/fs_web_asm_namespace_get").context("native namespace getter");
+        return instance.get_cached_func(&mut *c,export_key!("func/fs_web_asm_namespace_get")).context("native namespace getter");
     }
     let snapshot=snapshot_script_unit(c,"")?;
     let disk=c.data().dynamic_disk_cache();
@@ -4257,7 +4263,7 @@ pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::
     let engine=c.engine().clone();
     let module=if disk {crate::units::cached_module(&engine,&unit.wasm)?}else {crate::units::script_module(&engine,&unit.wasm,true)?};
     let runtime=c.data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
-    let memory=runtime.get_memory(&mut *c,"memory").context("runtime memory")?;
+    let memory=runtime.get_cached_memory(&mut *c,export_key!("memory")).context("runtime memory")?;
     let previous=arena_bounds(c,runtime)?;
     let pages=unit.data.len().div_ceil(65_536).max(1) as u64;
     let start=memory.grow(&mut *c,pages).map_err(|e|anyhow::anyhow!("{e:#}"))?;
@@ -4269,7 +4275,7 @@ pub(crate) fn web_assembly_namespace<T:crate::embedding::Host>(c:&mut wasmtime::
     })?;
     entry.typed::<(),Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&*c).and_then(|f|f.call(&mut *c,())).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     crate::web_assembly::remember_unit(c, instance);
-    instance.get_func(&mut *c,"func/fs_web_asm_namespace_get").context("native namespace getter")
+    instance.get_cached_func(&mut *c,export_key!("func/fs_web_asm_namespace_get")).context("native namespace getter")
 }
 
 pub fn compile_script_unit<T: crate::embedding::Host>(
@@ -4355,9 +4361,9 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     ensure!(!unit.wasm.is_empty() || unit.cache_ownership.is_some(),"script unit lacks cache ownership metadata");
     if unit.position_independent {
         let runtime = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?.runtime;
-        let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
+        let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
         let data_start = u32::try_from(memory.data_size(&*store))?;
-        let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
+        let table_length = runtime.get_cached_table(&mut *store, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*store) as u32);
         return link_independent_script(store, runtime, memory, data_start, table_length, unit, module, lazy, None, InstanceOwner::script(lazy.map(|(_,base)|base)));
     }
     ensure!(lazy.is_none_or(|(lazy, _)| lazy.placed.is_none()), "a unit placed from its file must be position independent");
@@ -4599,9 +4605,9 @@ fn link_tier_up_unit<T: crate::embedding::Host>(
     let state = context.data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     let runtime = state.runtime;
     let promotion = state.eval_key(base).map(|_| base);
-    let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
+    let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
     let data_start = u32::try_from(memory.data_size(&*store))?;
-    let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
+    let table_length = runtime.get_cached_table(&mut *store, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*store) as u32);
     link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion, InstanceOwner::Lazy(base))
 }
 
@@ -4879,7 +4885,7 @@ fn module_unit<T: crate::embedding::Host>(
     };
     if let Some(digest) = digest { module_cache::keep(digest, shared.clone()); }
     let data_start = u32::try_from(memory.data_size(&*caller)).context("memory size")?;
-    let table_length = runtime.get_table(&mut *caller, "table/fs_js_code_table").map_or(0, |table| table.size(&*caller) as u32);
+    let table_length = runtime.get_cached_table(&mut *caller, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*caller) as u32);
     let entry = link_independent_script(caller, runtime, memory, data_start, table_length, &shared.0, &shared.1, None, None, InstanceOwner::Module(module_realm))?;
     // Its text for Function.prototype.toString, its name for stack traces.
     let identity = jawsm::script_identity(source);
@@ -4887,7 +4893,7 @@ fn module_unit<T: crate::embedding::Host>(
     crate::script_sources::set_name(identity, key);
     let units: Vec<u16> = key.encode_utf16().collect();
     let name = host_string(caller, runtime, &units)?;
-    runtime.get_global(&mut *caller, "global/fs_module_pending_key").context("runtime module key")?
+    runtime.get_cached_global(&mut *caller, export_key!("global/fs_module_pending_key")).context("runtime module key")?
         .set(&mut *caller, name).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     Ok(entry)
 }
@@ -4897,7 +4903,7 @@ fn host_string<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, units: &[u16],
 ) -> std::result::Result<wasmtime::Val, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
-    let create = runtime.get_func(&mut *caller, "func/fs_string_from_units").context("runtime fs_string_from_units")?;
+    let create = runtime.get_cached_func(&mut *caller, export_key!("func/fs_string_from_units")).context("runtime fs_string_from_units")?;
     let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
         return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units parameter")));
     };
@@ -4921,7 +4927,7 @@ fn module_failure_entry<T: crate::embedding::Host>(
     // Regex flags are strings; an internal i31 tags a module-load exception.
     // The null-flags path for ordinary literals stays exactly as before.
     let tag = wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(0));
-    runtime.get_global(&mut *caller, "global/fs_dynamic_flags").context("literal flags")?
+    runtime.get_cached_global(&mut *caller, export_key!("global/fs_dynamic_flags")).context("literal flags")?
         .set(&mut *caller, wasmtime::Val::AnyRef(Some(tag)))
         .map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     Ok(entry)
@@ -4933,17 +4939,6 @@ fn literal_entry<T: crate::embedding::Host>(
     literal: Literal,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
-    let call = |caller: &mut wasmtime::Caller<'_, T>,
-                name: &str,
-                arguments: &[wasmtime::Val]|
-     -> std::result::Result<wasmtime::Val, Failure> {
-        let function = runtime
-            .get_func(&mut *caller, name)
-            .with_context(|| format!("runtime {name}"))?;
-        let mut result = [wasmtime::Val::AnyRef(None)];
-        function.call(&mut *caller, arguments, &mut result).map_err(convert)?;
-        Ok(result[0].clone())
-    };
     let i31 = |caller: &mut wasmtime::Caller<'_, T>, value: u32| {
         wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(value))
     };
@@ -4955,7 +4950,7 @@ fn literal_entry<T: crate::embedding::Host>(
         // Arbitrary UTF-16 units: the runtime stores them one-byte when they
         // allow it (docs/strings.md).
         let create = runtime
-            .get_func(&mut *caller, "func/fs_string_from_units")
+            .get_cached_func(&mut *caller, export_key!("func/fs_string_from_units"))
             .context("runtime fs_string_from_units")?;
         let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
             return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units parameter")));
@@ -4967,16 +4962,24 @@ fn literal_entry<T: crate::embedding::Host>(
             units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
         let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
         let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
-        call(caller, "func/fs_string_from_units", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
+        let mut result = [wasmtime::Val::AnyRef(None)];
+        create.call(caller, &[wasmtime::Val::AnyRef(Some(data.to_anyref()))], &mut result).map_err(convert)?;
+        Ok(result[0].clone())
     };
     let value = match literal {
         Literal::Value(value) => value,
-        Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
+        Literal::Number(number) => {
+            let make = runtime.get_cached_func(&mut *caller, export_key!("func/new_number"))
+                .context("runtime func/new_number")?;
+            let mut result = [wasmtime::Val::AnyRef(None)];
+            make.call(&mut *caller, &[wasmtime::Val::F64(number.to_bits())], &mut result).map_err(convert)?;
+            result[0].clone()
+        }
         Literal::String(units) => string(caller, &units)?,
         Literal::RegExp(pattern, flags) => {
             let flags = string(caller, &flags)?;
             runtime
-                .get_global(&mut *caller, "global/fs_dynamic_flags")
+                .get_cached_global(&mut *caller, export_key!("global/fs_dynamic_flags"))
                 .context("runtime literal flags")?
                 .set(&mut *caller, flags)
                 .map_err(convert)?;
@@ -4987,12 +4990,12 @@ fn literal_entry<T: crate::embedding::Host>(
         Literal::Null => wasmtime::Val::AnyRef(Some(i31(caller, 2))),
     };
     runtime
-        .get_global(&mut *caller, "global/fs_dynamic_value")
+        .get_cached_global(&mut *caller, export_key!("global/fs_dynamic_value"))
         .context("runtime literal value")?
         .set(&mut *caller, value)
         .map_err(convert)?;
     runtime
-        .get_func(&mut *caller, "func/fs_dynamic_literal")
+        .get_cached_func(&mut *caller, export_key!("func/fs_dynamic_literal"))
         .context("runtime literal entry")
         .map_err(Failure::Trap)
 }

@@ -626,7 +626,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
             // Kind -1 is a dead large ArrayBuffer's run of the runtime's
             // memory (docs/memory.md): return its pages to the system now.
             if kind == -1 && cell & (1u64 << 40) == 0
-                && let Some(memory) = caller.get_export("memory").and_then(|export| export.into_memory())
+                && let Some(memory) = caller.get_cached_export(export_key!("memory")).and_then(|export| export.into_memory())
                 && discard_linear_run(&mut caller, memory, cell) != 0 {
                 return cell as f64 + (1u64 << 40) as f64;
             }

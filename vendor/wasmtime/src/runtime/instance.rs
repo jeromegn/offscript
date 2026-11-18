@@ -13,10 +13,52 @@ use crate::{
     StoreContext, StoreContextMut, Table, Tag, TypedFunc,
 };
 use alloc::sync::Arc;
+use core::hash::{Hash, Hasher};
 use core::ptr::NonNull;
 use wasmtime_environ::{
     EntityIndex, EntityType, FuncIndex, GlobalIndex, MemoryIndex, TableIndex, TagIndex, TypeTrace,
 };
+
+/// A fixed runtime export name for repeated host entry. Construct it in a
+/// const expression to precompute the hash.
+#[derive(Clone, Copy)]
+pub struct ExportKey {
+    name: &'static str,
+    hash: u64,
+}
+
+impl ExportKey {
+    /// Construct a key for an export with a fixed name.
+    pub const fn new(name: &'static str) -> Self {
+        let mut hash = 0xcbf29ce484222325u64;
+        let bytes = name.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            hash = (hash ^ bytes[i] as u64).wrapping_mul(0x100000001b3);
+            i += 1;
+        }
+        Self { name, hash }
+    }
+
+    /// The export's name.
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+}
+
+impl Hash for ExportKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl PartialEq for ExportKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && (core::ptr::eq(self.name, other.name) || self.name == other.name)
+    }
+}
+
+impl Eq for ExportKey {}
 
 /// An instantiated WebAssembly module.
 ///
@@ -602,10 +644,76 @@ impl Instance {
     /// mutable context.
     pub fn get_export(&self, mut store: impl AsContextMut, name: &str) -> Option<Extern> {
         let store = store.as_context_mut().0;
+        self.get_export_by_name(store, name)
+    }
+
+    fn get_export_by_name(&self, store: &mut StoreOpaque, name: &str) -> Option<Extern> {
         let module = store[self.id].env_module();
         let name = module.strings.get_atom(name)?;
         let entity = *module.exports.get(&name)?;
         Some(self._get_export(store, entity))
+    }
+
+    /// Resolve a fixed runtime export once for this instance. The cache
+    /// belongs to the instance and is discarded with it. Beyond 256 cached
+    /// keys per instance, further keys use ordinary lookup. Dynamic names
+    /// should use [`Instance::get_export`].
+    #[inline]
+    pub fn get_cached_export(&self, mut store: impl AsContextMut, key: ExportKey) -> Option<Extern> {
+        let store = store.as_context_mut().0;
+        if let Some(export) = store.cached_instance_export(self.id, key) {
+            return export;
+        }
+        self.cache_export(store, key)
+    }
+
+    #[cold]
+    fn cache_export(&self, store: &mut StoreOpaque, key: ExportKey) -> Option<Extern> {
+        let export = self.get_export_by_name(store, key.name);
+        store.cache_instance_export(self.id, key, export.clone());
+        export
+    }
+
+    /// Function handle corresponding to [`Instance::get_cached_export`].
+    #[inline]
+    pub fn get_cached_func(&self, store: impl AsContextMut, key: ExportKey) -> Option<Func> {
+        self.get_cached_export(store, key)?.into_func()
+    }
+
+    /// Typed function corresponding to [`Instance::get_cached_export`].
+    /// The signature is checked against the cached function on each call.
+    #[inline]
+    pub fn get_cached_typed_func<Params, Results>(
+        &self,
+        mut store: impl AsContextMut,
+        key: ExportKey,
+    ) -> Result<TypedFunc<Params, Results>>
+    where
+        Params: crate::WasmParams,
+        Results: crate::WasmResults,
+    {
+        let f = self.get_cached_func(store.as_context_mut(), key)
+            .ok_or_else(|| format_err!("failed to find function export `{}`", key.name))?;
+        f.typed(store)
+            .with_context(|| format!("failed to convert function `{}` to given type", key.name))
+    }
+
+    /// Global handle corresponding to [`Instance::get_cached_export`].
+    #[inline]
+    pub fn get_cached_global(&self, store: impl AsContextMut, key: ExportKey) -> Option<Global> {
+        self.get_cached_export(store, key)?.into_global()
+    }
+
+    /// Linear-memory handle corresponding to [`Instance::get_cached_export`].
+    #[inline]
+    pub fn get_cached_memory(&self, store: impl AsContextMut, key: ExportKey) -> Option<Memory> {
+        self.get_cached_export(store, key)?.into_memory()
+    }
+
+    /// Table handle corresponding to [`Instance::get_cached_export`].
+    #[inline]
+    pub fn get_cached_table(&self, store: impl AsContextMut, key: ExportKey) -> Option<Table> {
+        self.get_cached_export(store, key)?.into_table()
     }
 
     /// Looks up an exported [`Extern`] value by a [`ModuleExport`] value.

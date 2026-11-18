@@ -2090,6 +2090,12 @@ impl<T> Caller<'_, T> {
         self.caller.get_export(&mut self.store, name)
     }
 
+    /// Resolve a fixed host import's export once on the calling instance.
+    #[inline]
+    pub fn get_cached_export(&mut self, key: crate::instance::ExportKey) -> Option<Extern> {
+        self.caller.get_cached_export(&mut self.store, key)
+    }
+
     /// Looks up an exported [`Extern`] value by a [`ModuleExport`] value.
     ///
     /// This is similar to [`Self::get_export`] but uses a [`ModuleExport`]

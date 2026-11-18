@@ -794,7 +794,7 @@ pub(crate) fn link<T: crate::embedding::Host>(linker: &mut wasmtime::Linker<T>) 
                 return Ok(-1);
             };
             let memory = caller
-                .get_export("memory")
+                .get_cached_export(export_key!("memory"))
                 .and_then(|export| export.into_memory())
                 .context("script source memory")?;
             // Write straight into guest memory: no intermediate buffer.

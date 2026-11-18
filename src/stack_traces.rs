@@ -521,7 +521,7 @@ fn capture<T: crate::embedding::Host>(
         &mut more
     };
     let memory = if count > 0 || skip != 0 {
-        caller.get_export("memory").and_then(|export| export.into_memory())
+        caller.get_cached_export(export_key!("memory")).and_then(|export| export.into_memory())
     } else {
         None
     };
@@ -678,7 +678,7 @@ fn format<T: crate::embedding::Host>(
             units.extend_from_slice(line);
         }
     }
-    let memory = caller.get_export("memory").and_then(|export| export.into_memory());
+    let memory = caller.get_cached_export(export_key!("memory")).and_then(|export| export.into_memory());
     let Some(memory) = memory else { return Ok(0) };
     let Some(out) = memory
         .data_mut(caller.as_context_mut())

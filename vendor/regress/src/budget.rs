@@ -20,6 +20,10 @@ pub(crate) fn step() -> bool {
         }
     })
 }
+pub(crate) fn exhausted() -> bool {
+    EXHAUSTED.with(Cell::get)
+}
+
 pub(crate) fn run<T>(limit: usize, f: impl FnOnce() -> T) -> Result<T, ()> {
     struct Restore(Option<usize>, bool, Option<std::time::Instant>);
     impl Drop for Restore {
@@ -39,7 +43,7 @@ pub(crate) fn run<T>(limit: usize, f: impl FnOnce() -> T) -> Result<T, ()> {
         }),
     );
     let value = f();
-    if EXHAUSTED.with(Cell::get) {
+    if exhausted() {
         Err(())
     } else {
         Ok(value)

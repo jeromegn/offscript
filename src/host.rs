@@ -301,7 +301,7 @@ pub fn set_microtask_budget<T>(
     runtime: &Instance,
     budget: u32,
 ) -> wasmtime::Result<bool> {
-    let Some(set) = runtime.get_func(&mut *store, MICROTASK_BUDGET_EXPORT) else {
+    let Some(set) = runtime.get_cached_func(&mut *store, export_key!(MICROTASK_BUDGET_EXPORT)) else {
         return Ok(false);
     };
     let budget = i32::try_from(budget).unwrap_or(i32::MAX);
@@ -326,7 +326,7 @@ pub fn set_max_call_depth<T>(
     runtime: &Instance,
     depth: u32,
 ) -> wasmtime::Result<bool> {
-    let Some(set) = runtime.get_func(&mut *store, MAX_CALL_DEPTH_EXPORT) else {
+    let Some(set) = runtime.get_cached_func(&mut *store, export_key!(MAX_CALL_DEPTH_EXPORT)) else {
         return Ok(false);
     };
     let depth = i32::try_from(depth).unwrap_or(i32::MAX);
@@ -888,7 +888,7 @@ fn run_module_preloaded(
                 crate::timings::runtime_names_report(&mut store, &runtime);
                 crate::dynamic::retention_report(&mut store);
                 if std::env::var_os("FERROSCRIPT_FAULT_RANGES").is_some() {
-                    if let Some(memory) = runtime.get_memory(&mut store, "memory") {
+                    if let Some(memory) = runtime.get_cached_memory(&mut store, export_key!("memory")) {
                         eprintln!("ferroscript-fault runtime linear range: {:#x} + {:#x}", memory.data_ptr(&store) as usize, memory.data_size(&store));
                     }
                     eprintln!("ferroscript-fault GC base: {:#x}, space ranges: {:?}", store.gc_heap_base_address(), store.gc_heap_space_ranges());
@@ -1324,7 +1324,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
                 "invalid fd_write arguments"
             );
             let memory = caller
-                .get_export("memory")
+                .get_cached_export(export_key!("memory"))
                 .and_then(|e| e.into_memory())
                 .context("missing guest memory")?;
             let data = memory.data(&caller);
@@ -2056,23 +2056,38 @@ mod mark_compact_collector {
     #[test]
     fn retire_unused_same_module_copies_and_unregister_after_last() -> wasmtime::Result<()> {
         let engine=Engine::default();
-        let module=Module::new(&engine,"(module (func (export \"n\") (result i32) i32.const 42))")?;
+        let module = Module::new(&engine, r#"(module
+            (global $n (export "value") (mut i32) (i32.const 42))
+            (func (export "n") (result i32) global.get $n))"#)?;
         let mut store=Store::new(&engine,());
         let a=Instance::new(&mut store,&module,&[])?;
         let b=Instance::new(&mut store,&module,&[])?;
         let c=Instance::new(&mut store,&module,&[])?;
-        // No exported handles or guest functions escaped these instances.
+        let read = |store: &mut Store<()>, instance: Instance| {
+            instance.get_cached_typed_func::<(), i32>(&mut *store, export_key!("n"))?.call(store, ())
+        };
+        a.get_cached_global(&mut store, export_key!("value")).unwrap().set(&mut store, Val::I32(11))?;
+        assert_eq!(read(&mut store, a)?, 11);
+        assert_eq!(read(&mut store, b)?, 42);
+        assert_eq!(read(&mut store, a)?, 11);
+        assert!(c.get_cached_export(&mut store, export_key!("only_fresh")).is_none());
+        // Only the instance-owned cache still contains exported handles.
         unsafe {
             assert!(wasmtime::ferroscript::release_instances(&mut store,&[a,a],&[]).is_err());
             assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[a,b],&[])?,[true,true]);
         }
-        assert_eq!(c.get_typed_func::<(),i32>(&mut store,"n")?.call(&mut store,())?,42);
+        assert_eq!(read(&mut store, c)?, 42);
         unsafe {
             assert_eq!(wasmtime::ferroscript::release_instances(&mut store,&[c],&[])?,[true]);
         }
         assert_eq!(wasmtime::ferroscript::instance_retention_statistics(&store).instances,0);
-        let fresh=Instance::new(&mut store,&module,&[])?;
-        assert_eq!(fresh.get_typed_func::<(),i32>(&mut store,"n")?.call(&mut store,())?,42);
+        let other = Module::new(&engine, r#"(module
+            (func (export "n") (result i32) i32.const 7)
+            (func (export "only_fresh")))"#)?;
+        let fresh = Instance::new(&mut store, &other, &[])?;
+        assert_eq!(fresh, c, "exercise reuse of the same instance slot");
+        assert_eq!(read(&mut store, fresh)?, 7);
+        assert!(fresh.get_cached_func(&mut store, export_key!("only_fresh")).is_some());
         Ok(())
     }
 

@@ -356,7 +356,7 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, request
     // Keep the engine index ABI for hosts that provide their own loader.
     // They can ignore the temporary hint and install the ordinary guest.
     let batch = if index == INTL_BASE {
-        caller.get_export("global/fs_intl_base")
+        caller.get_cached_export(export_key!("global/fs_intl_base"))
             .and_then(wasmtime::Extern::into_global)
             .and_then(|slot| slot.get(&mut *caller).i32())
             .map(|value| !value)

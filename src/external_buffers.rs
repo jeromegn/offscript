@@ -125,10 +125,10 @@ pub struct ExternalMemory {
 /// Resolve an external buffer's existing private accessor without keeping another
 /// directory of memories or converting its bytes to a guest staging array.
 pub(crate) fn backing_memory<T:'static>(store:&mut impl AsContextMut<Data=T>, runtime:Instance, slot:u32) -> Option<Memory> {
-    let table=runtime.get_table(&mut *store,TABLE)?;
+    let table=runtime.get_cached_table(&mut *store,export_key!(TABLE))?;
     let accessor=table.get(&mut *store,u64::from(slot))?;
     let instance=accessor.as_func()??.ferroscript_defining_instance(&mut *store)?;
-    instance.get_memory(store,"backing")
+    instance.get_cached_memory(store,export_key!("backing"))
 }
 
 impl ExternalMemory {
@@ -142,8 +142,8 @@ impl ExternalMemory {
         memory: Memory,
     ) -> Result<Self> {
         let mut store = store.as_context_mut();
-        let own = runtime.get_memory(&mut store, "memory").context("runtime memory")?;
-        let table = runtime.get_table(&mut store, TABLE).context("this runtime has no external buffers")?;
+        let own = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
+        let table = runtime.get_cached_table(&mut store, export_key!(TABLE)).context("this runtime has no external buffers")?;
         Self::from_exports(store, own, table, memory)
     }
 
@@ -183,7 +183,7 @@ impl ExternalMemory {
     ) -> Result<Rooted<AnyRef>> {
         let mut store = store.as_context_mut();
         let create = runtime
-            .get_func(&mut store, "func/fs_external_buffer")
+            .get_cached_func(&mut store, export_key!("func/fs_external_buffer"))
             .context("this runtime has no external buffers")?;
         self.buffer_with(store, create)
     }
@@ -215,7 +215,7 @@ pub fn detach_external_buffer<T: 'static>(
 ) -> Result<bool> {
     let mut store = store.as_context_mut();
     let detach = runtime
-        .get_func(&mut store, "func/fs_external_detach")
+        .get_cached_func(&mut store, export_key!("func/fs_external_detach"))
         .context("this runtime has no external buffers")?;
     let mut detached = [Val::I32(0)];
     detach

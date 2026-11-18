@@ -58,7 +58,7 @@ pub(super) fn install<T:crate::embedding::Host>(store:&mut wasmtime::Store<T>,ru
     let callback=wasmtime::Func::wrap(&mut *store,|mut caller:wasmtime::Caller<'_,T>,id:i32,stage:i32,value:Option<wasmtime::Func>| {
         failed(&mut caller,id as u32,stage,value);
     });
-    runtime.get_global(&mut *store,"global/fs_lazy_cast_diagnostic").context("lazy diagnostic global")?
+    runtime.get_cached_global(&mut *store,export_key!("global/fs_lazy_cast_diagnostic")).context("lazy diagnostic global")?
         .set(store,wasmtime::Val::FuncRef(Some(callback))).map_err(|e|anyhow::anyhow!("{e:#}"))
 }
 fn failed<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,id:u32,stage:i32,value:Option<wasmtime::Func>){
@@ -67,14 +67,14 @@ fn failed<T:crate::embedding::Host>(caller:&mut wasmtime::Caller<'_,T>,id:u32,st
         let ty=f.ty(&*caller);
         let signature=format!("{:?} -> {:?}",ty.params().collect::<Vec<_>>(),ty.results().collect::<Vec<_>>());
         let owner=f.ferroscript_defining_instance(&mut *caller);
-        let acknowledge=runtime.get_func(&mut *caller,"func/fs_lazy_compile").is_some_and(|a|a.to_raw(&mut *caller)==f.to_raw(&mut *caller));
+        let acknowledge=runtime.get_cached_func(&mut *caller,export_key!("func/fs_lazy_compile")).is_some_and(|a|a.to_raw(&mut *caller)==f.to_raw(&mut *caller));
         (signature,owner,acknowledge)
     });
-    let realm=runtime.get_global(&mut *caller,"global/fs_realm_tag").and_then(|g|g.get(&mut *caller).i32());
-    let directory=runtime.get_global(&mut *caller,"global/fs_tier0_directory").and_then(|g|g.get(&mut *caller).i32());
-    let count=runtime.get_global(&mut *caller,"global/fs_tier0_count").and_then(|g|g.get(&mut *caller).i32());
-    let key=runtime.get_global(&mut *caller,"global/fs_lazy_key").and_then(|g|g.get(&mut *caller).i64());
-    let header=runtime.get_memory(&mut *caller,"memory").and_then(|memory|{
+    let realm=runtime.get_cached_global(&mut *caller,export_key!("global/fs_realm_tag")).and_then(|g|g.get(&mut *caller).i32());
+    let directory=runtime.get_cached_global(&mut *caller,export_key!("global/fs_tier0_directory")).and_then(|g|g.get(&mut *caller).i32());
+    let count=runtime.get_cached_global(&mut *caller,export_key!("global/fs_tier0_count")).and_then(|g|g.get(&mut *caller).i32());
+    let key=runtime.get_cached_global(&mut *caller,export_key!("global/fs_lazy_key")).and_then(|g|g.get(&mut *caller).i64());
+    let header=runtime.get_cached_memory(&mut *caller,export_key!("memory")).and_then(|memory|{
         let bytes=memory.data(&*caller);
         let word=|at:usize|bytes.get(at..at.checked_add(4)?).map(|b|u32::from_le_bytes(b.try_into().unwrap()));
         let directory=u32::try_from(directory?).ok()?;

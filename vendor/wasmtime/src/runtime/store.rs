@@ -94,7 +94,7 @@ use crate::trampoline::VMHostGlobalContext;
 #[cfg(feature = "debug")]
 use crate::{BreakpointState, DebugHandler, FrameDataCache};
 use crate::{Engine, Module, Val, ValRaw, module::ModuleRegistry};
-use crate::{Global, Instance, Table};
+use crate::{Extern, Global, Instance, Table, instance::ExportKey};
 use core::convert::Infallible;
 use core::fmt;
 #[cfg(any(feature = "async", feature = "gc"))]
@@ -704,6 +704,8 @@ impl Drop for AutoAssertNoGc<'_> {
 struct StoreInstance {
     handle: InstanceHandle,
     kind: StoreInstanceKind,
+    /// Fixed host entry points, populated only by explicit cached lookups.
+    entry_exports: Option<Box<TryHashMap<ExportKey, Option<Extern>>>>,
     /// Stable backing definitions for immutable i32 imports that this
     /// instance cannot export. Drop them only after deallocating its VMContext.
     #[cfg(feature = "gc")]
@@ -730,6 +732,35 @@ enum StoreInstanceKind {
     /// holds an instance of the empty module (allocated on demand, like a
     /// dummy) until a new instance reuses the slot.
     Released,
+}
+
+impl StoreOpaque {
+    #[inline]
+    pub(crate) fn cached_instance_export(
+        &self,
+        id: StoreInstanceId,
+        key: ExportKey,
+    ) -> Option<Option<Extern>> {
+        id.assert_belongs_to(self.id());
+        self.instances[id.instance()].entry_exports.as_ref()?.get(&key).cloned()
+    }
+
+    pub(crate) fn cache_instance_export(
+        &mut self,
+        id: StoreInstanceId,
+        key: ExportKey,
+        value: Option<Extern>,
+    ) {
+        let exports = &mut self.instances[id.instance()].entry_exports;
+        if exports.is_none() {
+            *exports = try_new::<Box<_>>(TryHashMap::new()).ok();
+        }
+        // Static host call sites are finite. Bound retention even when an
+        // embedder uses this API for entries outside the runtime interface.
+        if let Some(cache) = exports.as_mut().filter(|cache| cache.len() < 256) {
+            let _ = cache.insert(key, value);
+        }
+    }
 }
 
 impl<T> Store<T> {
@@ -2379,6 +2410,7 @@ at https://bytecodealliance.org/security.
                 StoreInstance {
                     handle,
                     kind: StoreInstanceKind::Real { module_id },
+                    entry_exports: None,
                     #[cfg(feature = "gc")]
                     private_i32_imports: None,
                 }
@@ -2391,6 +2423,7 @@ at https://bytecodealliance.org/security.
                 StoreInstance {
                     handle,
                     kind: StoreInstanceKind::Dummy,
+                    entry_exports: None,
                     #[cfg(feature = "gc")]
                     private_i32_imports: None,
                 }
@@ -2458,6 +2491,7 @@ at https://bytecodealliance.org/security.
         Ok(StoreInstance {
             handle,
             kind: StoreInstanceKind::Released,
+            entry_exports: None,
             private_i32_imports: None,
         })
     }

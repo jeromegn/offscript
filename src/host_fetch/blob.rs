@@ -33,7 +33,7 @@ fn lookup_function<T: Host>(c: &mut Caller<'_, T>, runtime: Instance) -> wasmtim
             return Ok(cached.lookup.clone());
         }
     }
-    let lookup: Lookup = runtime.get_typed_func(&mut *c, "ferroscript.fetch.blob_lookup")?;
+    let lookup: Lookup = runtime.get_cached_typed_func(&mut *c, export_key!("ferroscript.fetch.blob_lookup"))?;
     c.data_mut().ferroscript_mut().init_fetches().blob_lookup = Some(Box::new(CachedLookup {
         runtime,
         lookup: lookup.clone(),

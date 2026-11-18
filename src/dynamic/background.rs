@@ -281,7 +281,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
     // The asynchronous caller discards the protocol's funcref result. Reuse
     // a runtime handle instead of allocating and calling a second host thunk.
     let acknowledge = runtime
-        .get_func(&mut *store, "func/fs_lazy_compile")
+        .get_cached_func(&mut *store, export_key!("func/fs_lazy_compile"))
         .context("lazy compiler entry")?;
     set_global_i32(store, runtime, RuntimeGlobal::Tier0Background, 1)?;
     store
@@ -536,7 +536,7 @@ fn take_requests<T: crate::embedding::Host>(
         return Ok(Vec::new());
     }
     let memory = runtime
-        .get_memory(&mut store, "memory")
+        .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
     let stable = store.data().ferroscript().dynamic.as_ref().unwrap()
         .background.as_ref().unwrap().stable_names.clone();
@@ -549,7 +549,7 @@ fn take_requests<T: crate::embedding::Host>(
     };
     let data_start = u32::try_from(memory.data_size(&store))?;
     let table_length = runtime
-        .get_table(&mut store, "table/fs_js_code_table")
+        .get_cached_table(&mut store, export_key!("table/fs_js_code_table"))
         .map_or(0, |t| t.size(&store) as usize);
     let directory = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory)? as usize;
     let (data, host) = memory.data_and_store_mut(&mut store);
@@ -618,9 +618,9 @@ fn take_requests<T: crate::embedding::Host>(
     // The memory/Host borrows above end before these Store-thread queries.
     // Resolve the already-published scalar proof once per distinct installed
     // target, never per JS call. Nothing rooted is attached to a request.
-    let peek = runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_scalar_code").ok();
+    let peek = runtime.get_cached_typed_func::<i32, i32>(&mut store, export_key!("func/fs_lazy_scalar_code")).ok();
     let construct_peek = requests.iter().any(|r| !r.request.compiled_construct_targets.is_empty())
-        .then(|| runtime.get_typed_func::<i32, i32>(&mut store, "func/fs_lazy_construct_scalar_code").ok()).flatten();
+        .then(|| runtime.get_cached_typed_func::<i32, i32>(&mut store, export_key!("func/fs_lazy_construct_scalar_code")).ok()).flatten();
     for request in &mut requests {
         let diagnostic = tier_stats();
         let installed = diagnostic.then(|| request.request.compiled_call_targets.clone());
@@ -718,7 +718,7 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     // Managed requests use a finite polling threshold. Cancellation must
     // suppress retries just as it does for manually dispatched requests.
     if let Ok(directory) = global_i32(&mut store, runtime, RuntimeGlobal::Tier0Directory) {
-        if let Some(memory) = runtime.get_memory(&mut store, "memory") {
+        if let Some(memory) = runtime.get_cached_memory(&mut store, export_key!("memory")) {
             for batch in &pending.batches {
                 for id in pending.program.batch(*batch as usize).unwrap().iter() {
                     if let Ok(record) = read_u32(memory.data(&store), directory as usize + (pending.base + id) as usize * 4) {
@@ -787,7 +787,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     if compiled.cached {
         // A stored batch may embed canonical-name offsets this store assigned
         // differently: compile it afresh instead (the functions keep polling).
-        let memory = runtime.get_memory(&mut store, "memory").context("runtime memory")?;
+        let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let dependencies = compiled.unit.dependencies.iter().map(|(offset, text)| (*offset, text.as_slice()));
         if !validate_native_names(&mut store, runtime, memory, std::iter::empty(), dependencies)? {
             let queue = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().background.as_mut().unwrap();
@@ -803,7 +803,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         }
     }
     if store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().stable_names.is_none() {
-        let memory = runtime.get_memory(&mut store, "memory").context("runtime memory")?;
+        let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let names = link_names(&mut store, runtime, memory)?;
         let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
         let generation = state.names_generation;
@@ -832,7 +832,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
         .unwrap();
     let pending = queue.pending.remove(at);
     let memory = runtime
-        .get_memory(&mut store, "memory")
+        .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
     // Every body in a coalesced batch is now installed, including siblings that
     // have not crossed their threshold. Old active/suspended frames stay tier 0.

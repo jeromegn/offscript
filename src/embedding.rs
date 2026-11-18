@@ -73,9 +73,9 @@ pub fn trim_memory<T: Host>(
     if let Some(state) = store.as_context().data().ferroscript().dynamic.as_ref() {
         anyhow::ensure!(state.runtime() == runtime, "memory trim requires this Store's runtime instance");
     }
-    anyhow::ensure!(runtime.get_func(&mut *store, "ferroscript.microtask_budget").is_some(),
+    anyhow::ensure!(runtime.get_cached_func(&mut *store, export_key!("ferroscript.microtask_budget")).is_some(),
         "memory trim requires a Ferroscript runtime instance");
-    let memory = runtime.get_memory(&mut *store, "memory")
+    let memory = runtime.get_cached_memory(&mut *store, export_key!("memory"))
         .ok_or_else(|| anyhow::anyhow!("runtime memory is missing"))?;
     let resident_before_bytes = store_resident(store, runtime);
     let gc_heap_bytes = reclaim_gc_memory(store, level, 0)?;
@@ -331,7 +331,7 @@ pub type RealmId = u64;
 pub fn set_realm_id<T: Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, id: RealmId,
 ) -> anyhow::Result<()> {
-    runtime.get_typed_func::<i64, ()>(&mut *store, "func/fs_realm_set_host_id").map_err(|e| anyhow::anyhow!("{e:#}"))?
+    runtime.get_cached_typed_func::<i64, ()>(&mut *store, export_key!("func/fs_realm_set_host_id")).map_err(|e| anyhow::anyhow!("{e:#}"))?
         .call(store, id as i64).map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
@@ -343,8 +343,8 @@ pub fn create_realm<T: Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance, id: RealmId,
 ) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
     crate::dynamic::prepare_realm_gc_caches(store,runtime)?;
-    runtime.get_typed_func::<i64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
-        &mut *store, "func/fs_realm_create_with_host_id").map_err(|e| anyhow::anyhow!("{e:#}"))?
+    runtime.get_cached_typed_func::<i64, Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
+        &mut *store, export_key!("func/fs_realm_create_with_host_id")).map_err(|e| anyhow::anyhow!("{e:#}"))?
         .call(store, id as i64).map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
@@ -353,9 +353,9 @@ pub fn create_realm<T: Host>(
 pub fn current_realm_id<T: Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>, runtime: wasmtime::Instance,
 ) -> anyhow::Result<RealmId> {
-    let realm = runtime.get_global(&mut *store, "global/fs_realm")
+    let realm = runtime.get_cached_global(&mut *store, export_key!("global/fs_realm"))
         .ok_or_else(|| anyhow::anyhow!("missing runtime realm"))?;
-    let first = runtime.get_global(&mut *store, "global/fs_first_realm_host_id")
+    let first = runtime.get_cached_global(&mut *store, export_key!("global/fs_first_realm_host_id"))
         .ok_or_else(|| anyhow::anyhow!("missing first realm identity"))?;
     realm_id_from_globals(store, realm, first)
 }
@@ -558,8 +558,8 @@ fn module_host<T: Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, operation: i32,
     argument: Option<wasmtime::Rooted<wasmtime::AnyRef>>,
 ) -> anyhow::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
-    let call = runtime.get_typed_func::<(i32, Option<wasmtime::Rooted<wasmtime::AnyRef>>), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
-        &mut *store, "func/fs_module_host").map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let call = runtime.get_cached_typed_func::<(i32, Option<wasmtime::Rooted<wasmtime::AnyRef>>), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(
+        &mut *store, export_key!("func/fs_module_host")).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     call.call(&mut *store, (operation, argument)).map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
@@ -586,7 +586,7 @@ fn guest_string<T: Host>(
 ) -> anyhow::Result<wasmtime::Rooted<wasmtime::AnyRef>> {
     use anyhow::Context as _;
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    let make = runtime.get_func(&mut *store, "func/fs_string_from_units").context("runtime string constructor")?;
+    let make = runtime.get_cached_func(&mut *store, export_key!("func/fs_string_from_units")).context("runtime string constructor")?;
     let units_type = make.ty(&*store).param(0).and_then(|ty| ty.as_ref()?.heap_type().as_concrete_array().cloned())
         .context("runtime string units type")?;
     let pre = wasmtime::ArrayRefPre::new(&mut *store, units_type);
@@ -602,9 +602,9 @@ fn host_string<T: Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, value: wasmtime::Rooted<wasmtime::AnyRef>,
 ) -> anyhow::Result<String> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    let length = runtime.get_typed_func::<Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32>(&mut *store, "func/fs_regex_string_length")
+    let length = runtime.get_cached_typed_func::<Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32>(&mut *store, export_key!("func/fs_regex_string_length"))
         .map_err(convert)?.call(&mut *store, Some(value)).map_err(convert)?;
-    let unit = runtime.get_typed_func::<(Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32), i32>(&mut *store, "func/fs_regex_string_code")
+    let unit = runtime.get_cached_typed_func::<(Option<wasmtime::Rooted<wasmtime::AnyRef>>, i32), i32>(&mut *store, export_key!("func/fs_regex_string_code"))
         .map_err(convert)?;
     let mut units = Vec::with_capacity(length.max(0) as usize);
     for index in 0..length {

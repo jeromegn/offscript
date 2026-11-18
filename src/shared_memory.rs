@@ -159,7 +159,7 @@ impl SharedBufferTransfer {
     /// Extract a transfer payload from this runtime's actual SAB wrapper.
     pub fn from_buffer<T:Host>(context:&mut impl AsContextMut<Data=T>,runtime:Instance,buffer:Rooted<AnyRef>)->Result<Self> {
         let mut scope=wasmtime::RootScope::new(context);let s=&mut scope.as_context_mut();
-        let function=runtime.get_func(&mut *s,"func/fs_shared_record").context("runtime shared buffer record")?;
+        let function=runtime.get_cached_func(&mut *s,export_key!("func/fs_shared_record")).context("runtime shared buffer record")?;
         let mut result=[Val::AnyRef(None)];native(function.call(&mut *s,&[Val::AnyRef(Some(buffer))],&mut result))?;
         let record=result[0].unwrap_anyref().context("shared buffer record")?;
         let record=native(record.as_struct(&*s))?.context("shared buffer record type")?;
@@ -177,12 +177,14 @@ impl SharedBufferTransfer {
             // HOST_BASE requires the new wrapper's a=1 handshake before any
             // foreign header access; older precompiled runtimes fail cleanly.
         }
-        let globals=[ALLOC_EXPORT,HOST_EXPORT,MEMORY_EXPORT,COPY_EXPORT].map(|n|runtime.get_global(&mut *s,n));
+        let globals = [export_key!(ALLOC_EXPORT), export_key!(HOST_EXPORT),
+            export_key!(MEMORY_EXPORT), export_key!(COPY_EXPORT)]
+            .map(|key| runtime.get_cached_global(&mut *s, key));
         let [Some(a),Some(h),Some(m),Some(c)]=globals else{anyhow::bail!("runtime shared globals")};
         enable_globals(s,[a,h,m,c])?;
         let handle=handle(s,self.block.clone())?;
-        let prototype=runtime.get_global(&mut *s,"global/global_sharedarraybuffer_prototype").context("runtime shared prototype")?.get(&mut *s);
-        let wrap=runtime.get_func(&mut *s,"func/fs_shared_wrap").context("runtime shared wrapper")?;
+        let prototype=runtime.get_cached_global(&mut *s,export_key!("global/global_sharedarraybuffer_prototype")).context("runtime shared prototype")?.get(&mut *s);
+        let wrap=runtime.get_cached_func(&mut *s,export_key!("func/fs_shared_wrap")).context("runtime shared wrapper")?;
         let mut result=[Val::AnyRef(None)];native(wrap.call(&mut *s,&[Val::AnyRef(handle),prototype],&mut result))?;
         let buffer=result[0].unwrap_anyref().context("runtime shared wrapper result")?;
         native(buffer.to_owned_rooted(s))
@@ -1088,12 +1090,12 @@ fn host<T: Host>(mut caller: Caller<'_, T>, op: i32, handle: Option<Rooted<AnyRe
 /// Modules without the globals (older output) are left alone; nothing is
 /// allocated until a program creates a SharedArrayBuffer.
 pub(crate) fn enable<T: Host>(store: &mut Store<T>, instance: &Instance) -> Result<()> {
-    let Some(alloc_global) = instance.get_global(&mut *store, ALLOC_EXPORT) else {
+    let Some(alloc_global) = instance.get_cached_global(&mut *store, export_key!(ALLOC_EXPORT)) else {
         return Ok(());
     };
-    let host_global = instance.get_global(&mut *store, HOST_EXPORT).context("shared host global")?;
-    let memory_global = instance.get_global(&mut *store, MEMORY_EXPORT);
-    let copy_global = instance.get_global(&mut *store, COPY_EXPORT);
+    let host_global = instance.get_cached_global(&mut *store, export_key!(HOST_EXPORT)).context("shared host global")?;
+    let memory_global = instance.get_cached_global(&mut *store, export_key!(MEMORY_EXPORT));
+    let copy_global = instance.get_cached_global(&mut *store, export_key!(COPY_EXPORT));
     let state = &mut store.data_mut().shared_memory_state();
     state.memory_global = memory_global;
     state.copy_global = copy_global;

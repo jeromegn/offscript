@@ -544,7 +544,7 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
         super::arena_moved(store, memory, (arena_start, arena_end), superseded);
         directory = start;
         set_arena(store, runtime, start + capacity * 4, end)?;
-        runtime.get_global(&mut *store, "global/fs_tier0_directory").context("tier0 directory")?
+        runtime.get_cached_global(&mut *store, export_key!("global/fs_tier0_directory")).context("tier0 directory")?
             .set(&mut *store, wasmtime::Val::I32(directory as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tier0_capacity = capacity;
     }
@@ -554,7 +554,7 @@ pub(super) fn register_tier0_data<T: crate::embedding::Host>(
     let source = data_start as usize + tier0.directory as usize;
     let destination = directory as usize + base as usize * 4;
     data.copy_within(source..source + tier0.count as usize * 4, destination);
-    runtime.get_global(&mut *store, "global/fs_tier0_count").context("tier0 count")?
+    runtime.get_cached_global(&mut *store, export_key!("global/fs_tier0_count")).context("tier0 count")?
         .set(&mut *store, wasmtime::Val::I32(count as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     Ok(())
 }

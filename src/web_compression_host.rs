@@ -542,7 +542,7 @@ fn process<T: Host>(
     if size > CHUNK {
         return Ok(None);
     }
-    let Some(memory) = caller.get_export("memory").and_then(|e| e.into_memory()) else {
+    let Some(memory) = caller.get_cached_export(export_key!("memory")).and_then(|e| e.into_memory()) else {
         return Ok(None);
     };
     let start = offset as u32 as usize;

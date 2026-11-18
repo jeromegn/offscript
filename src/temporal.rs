@@ -745,7 +745,7 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
     use wasmtime::{Caller, Memory};
     fn memory<T: crate::embedding::Host>(caller: &mut Caller<'_, T>) -> wasmtime::Result<Memory> {
         caller
-            .get_export(MEMORY_EXPORT)
+            .get_cached_export(export_key!(MEMORY_EXPORT))
             .and_then(|export| export.into_memory())
             .ok_or_else(|| wasmtime::format_err!("missing Temporal engine memory"))
     }

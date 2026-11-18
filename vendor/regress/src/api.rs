@@ -1142,3 +1142,22 @@ pub fn escape(text: &str) -> String {
 
     result
 }
+
+#[cfg(all(test, feature = "budget"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backtracking_work_limit() {
+        for pattern in [r"^(a+)+$", r"^(?!(a+)+$).*$", r"(a+)+$"] {
+            let regex = Regex::new(pattern).unwrap();
+            let input = "aaaaaaaaaaaaaaaaaaaaaaaa!";
+            for steps in 0..100 {
+                assert!(regex.find_with_limit(input, steps).is_err(), "{pattern}: {steps}");
+            }
+        }
+        let regex = Regex::new(r"^(a+)+$").unwrap();
+        assert!(regex.find_with_limit("aaa", 100).unwrap().is_some());
+        assert!(regex.find_with_limit("b", 100).unwrap().is_none());
+    }
+}

@@ -1,4 +1,10 @@
 //! A deliberately small, checked TypeScript → Wasm experiment using JAWSM's runtime.
+macro_rules! export_key {
+    ($name:expr) => {
+        const { wasmtime::ExportKey::new($name) }
+    };
+}
+
 mod addition_pairs;
 mod allocator;
 #[cfg(test)]

@@ -154,7 +154,7 @@ fn bridge<T: Host>(c: &mut Caller<'_, T>) -> wasmtime::Result<Arc<Bridge>> {
         }
     }
     let f = runtime
-        .get_func(&mut *c, "ferroscript.fetch.deliver")
+        .get_cached_func(&mut *c, export_key!("ferroscript.fetch.deliver"))
         .ok_or_else(|| wasmtime::format_err!("missing Fetch completion"))?;
     let ty = f
         .ty(&*c)
@@ -215,7 +215,7 @@ fn with_storage<T: Host>(
         "invalid Fetch linear range"
     );
     if memory.is_none() {
-        *memory = runtime.get_memory(&mut *c, "memory");
+        *memory = runtime.get_cached_memory(&mut *c, export_key!("memory"));
     }
     let memory = memory.ok_or_else(|| wasmtime::format_err!("missing runtime memory"))?;
     let bytes = memory

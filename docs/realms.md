@@ -369,6 +369,44 @@ raytrace +0.2%, richards +0.1%, navier-stokes -0.0%, deltablue -0.2%,
 splay -0.2%, crypto +0.2%; outputs +0.3% (crypto +2.0%, a doubled string
 index).
 
+## Runtime export handles
+
+The Rust host entry paths use Wasmtime's `get_cached_*` methods for fixed
+export names. The first lookup for a key resolves the name through the
+module's export table. The instance keeps the resulting function, global,
+memory or table handle, or records that the export is absent. A realm switch
+changes the values held by the globals and can reuse the same handles. A
+second instance in the same Store has its own handles, and releasing an
+instance drops its cache before its slot is reused. The cache occupies one
+pointer slot per instance, allocates on first use and holds up to 256 entries.
+The names have static storage and a cache hit allocates nothing. The typed
+lookup still checks the signature.
+
+Browser embedders can use the same methods for their fixed entries, including
+`func/fs_realm_enter_probe`, `func/fs_realm_restore`, `func/call_function` and
+`page_jobs`. Construct keys in a const expression so the name hash is computed
+at build time. Host imports can use `Caller::get_cached_export` when they need an
+export of the immediately calling instance.
+
+```rust
+const PAGE_JOBS: wasmtime::ExportKey = wasmtime::ExportKey::new("page_jobs");
+let jobs = runtime.get_cached_typed_func::<(), i32>(&mut store, PAGE_JOBS)?;
+jobs.call(&mut store, ())?;
+```
+
+Median user-space instructions per operation on CPU 2, using a Browser
+runtime in the `test262` build profile, with 500,000 operations in each of
+three runs per path. The same probe measured ordinary Wasmtime name lookups
+and warmed cached lookups. The measurements exclude runtime compilation,
+instantiation, realm creation and cache population.
+
+| Operation | Name lookup | Cached handle | Change |
+| --- | ---: | ---: | ---: |
+| Enter a child realm and restore the previous realm | 11,211 | 8,683 | −22.5% |
+| Call a JavaScript function returning a small integer | 6,309 | 5,045 | −20.0% |
+| Drain jobs with an empty queue | 4,496 | 3,267 | −27.3% |
+| Host import reads `fs_first_realm_host_id` | 2,047 | 1,796 | −12.3% |
+
 ## Next
 
 - Errors that [[Construct]] throws after the callee returns, in the

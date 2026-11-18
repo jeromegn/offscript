@@ -2024,7 +2024,7 @@ fn bootstrap<T: Host>(mut c: Caller<'_, T>, kind: i32) -> wasmtime::Result<i32> 
         _ => Func::wrap(&mut c, service::<T>),
     };
     let table = c
-        .get_export("table/fs_external_table")
+        .get_cached_export(export_key!("table/fs_external_table"))
         .and_then(Extern::into_table)
         .ok_or_else(|| wasmtime::format_err!("external table"))?;
     Ok(table.grow(&mut c, 1, Ref::Func(Some(service)))? as i32)
@@ -2046,14 +2046,14 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
 {
     if esm_unit(c).is_none() {
         let runtime = c.data().ferroscript().dynamic.as_ref().ok_or_else(|| anyhow::anyhow!("module runtime"))?.runtime();
-        let function = runtime.get_func(&mut *c, "func/fs_module_native").ok_or_else(|| anyhow::anyhow!("module dispatcher"))?;
+        let function = runtime.get_cached_func(&mut *c, export_key!("func/fs_module_native")).ok_or_else(|| anyhow::anyhow!("module dispatcher"))?;
         let ty = function.ty(&*c).params().nth(2).ok_or_else(|| anyhow::anyhow!("module arguments type"))?;
         let wasmtime::HeapType::ConcreteArray(array) = ty.as_ref().unwrap().heap_type() else { anyhow::bail!("module arguments array") };
         let array = ArrayRefPre::new(&mut *c, array.clone());
-        let op = runtime.get_typed_func::<f64, Js>(&mut *c, "func/new_number").map_err(|e|anyhow::anyhow!("{e:#}"))?
+        let op = runtime.get_cached_typed_func::<f64, Js>(&mut *c, export_key!("func/new_number")).map_err(|e|anyhow::anyhow!("{e:#}"))?
             .call(&mut *c, 7.0).map_err(|e|anyhow::anyhow!("{e:#}"))?;
         let arguments = ArrayRef::new_fixed(&mut *c, &array, &[Val::AnyRef(op)]).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-        let scope = runtime.get_global(&mut *c, "global/global_scope").ok_or_else(||anyhow::anyhow!("global scope"))?.get(&mut *c);
+        let scope = runtime.get_cached_global(&mut *c, export_key!("global/global_scope")).ok_or_else(||anyhow::anyhow!("global scope"))?.get(&mut *c);
         function.call(&mut *c, &[scope, Val::AnyRef(None), Val::AnyRef(Some(arguments.to_anyref())), Val::AnyRef(None)], &mut [Val::AnyRef(None)])
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     }
@@ -2101,13 +2101,13 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
         Err(Failure::Api(kind, _)) => (i32::from(kind), None),
         Err(Failure::Host(error)) => return Err(anyhow::anyhow!("{error:#}")),
     };
-    let value = unit.get_typed_func::<(i32, Js), Js>(&mut *c, "func/fs_web_asm_import_source")
+    let value = unit.get_cached_typed_func::<(i32, Js), Js>(&mut *c, export_key!("func/fs_web_asm_import_source"))
         .map_err(|e| anyhow::anyhow!("{e:#}"))?
         .call(&mut *c, (kind, value)).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     // A realm-owned private JS-ABI bridge reuses Core's existing call type.
     // No ESM-only function signature or guest root is installed in Core.
     let bridge = if kind < 0 {
-        unit.get_typed_func::<(), Js>(&mut *c, "func/fs_web_asm_esm_function")
+        unit.get_cached_typed_func::<(), Js>(&mut *c, export_key!("func/fs_web_asm_esm_function"))
             .map_err(|e| anyhow::anyhow!("{e:#}"))?.call(&mut *c, ()).map_err(|e|anyhow::anyhow!("{e:#}"))?
     } else { None };
     Ok((value, kind >= 0, bridge, cache))
@@ -2180,7 +2180,7 @@ fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime
     let runtime = c.ferroscript_instance();
     if c.data().ferroscript().dynamic.is_none() {
         let memory = c
-            .get_export("memory")
+            .get_cached_export(export_key!("memory"))
             .and_then(Extern::into_memory)
             .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
         let bytes = memory
@@ -2201,7 +2201,7 @@ fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime
         );
     }
     let memory = c
-        .get_export("memory")
+        .get_cached_export(export_key!("memory"))
         .and_then(Extern::into_memory)
         .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
     let slot = memory
@@ -2213,7 +2213,7 @@ fn load_namespace<T: Host>(c: &mut Caller<'_, T>, options_at: usize) -> wasmtime
     let entry =
         crate::dynamic::web_assembly_namespace(c).map_err(|e| wasmtime::format_err!("{e:#}"))?;
     let table = c
-        .get_export("table/fs_external_table")
+        .get_cached_export(export_key!("table/fs_external_table"))
         .and_then(Extern::into_table)
         .ok_or_else(|| wasmtime::format_err!("external table"))?;
     let slot = table.grow(&mut *c, 1, Ref::Func(Some(entry)))? as i32;

@@ -588,7 +588,8 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     }
 
     /// Attempt to backtrack.
-    /// \return true if we backtracked, false if we exhaust the backtrack stack.
+    /// Returns true if we backtracked. On failure, only this attempt's
+    /// Exhausted entry remains on the stack.
     fn try_backtrack<Dir: Direction>(
         &mut self,
         input: &Input,
@@ -598,7 +599,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
     ) -> bool {
         loop {
             #[cfg(feature = "budget")]
-            if !crate::budget::step() { return false; }
+            if !crate::budget::step() {
+                self.bts.truncate(self.base + 1);
+                return false;
+            }
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
             debug_assert!(!self.bts.is_empty(), "Backtrack stack should not be empty");
@@ -1110,7 +1114,7 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
             if self.try_backtrack(input, &mut ip, &mut pos, dir) {
                 continue 'nextinsn;
             } else {
-                // We have exhausted the backtracking stack.
+                // Backtracking ended, either at Exhausted or at the work limit.
                 debug_assert!(
                     self.bts.len() == self.base + 1,
                     "Should have exhausted backtrack stack"
@@ -1401,6 +1405,10 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                     *next_start = inp.next_right_pos(end);
                 }
                 return Some(self.successful_match(pos, end));
+            }
+            #[cfg(feature = "budget")]
+            if crate::budget::exhausted() {
+                return None;
             }
             // Didn't find it at this position, try the next one.
             pos = inp.next_right_pos(pos)?;

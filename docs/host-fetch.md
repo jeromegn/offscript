@@ -395,6 +395,43 @@ Immutable metadata is separate from payload traffic. Large mutable buffers
 can use the runtime's linear allocator. Neither a linear snapshot nor a
 multipart snapshot needs a contiguous guest staging buffer at dispatch.
 
+### Proposal for large known-source uploads
+
+The Rust transport charges the entire encoded body through `runtime_charge`
+before copying it into a host Vec in the `start` import. A 100 MiB body
+therefore exceeds a 32 MiB per-turn transfer allowance even when the
+document has room under its 256 MiB in-flight limit. The incremental
+ReadableStream path already transfers bounded chunks as the host grants
+credit.
+
+One option is a separate host charge for a known-source upload. Give the host
+the realm and exact encoded byte count before the copy, and default to the
+current `runtime_charge` behavior. An opting-in host could check interruption
+and reserve the bytes against the document's upload allowance. For a hard
+aggregate cap, the reservation would need to survive the copy and move with the
+accepted request into the network task. A failed copy or refused dispatch
+would release it immediately, and an accepted request would release it when
+the task frees the body. Metadata would still use the ordinary turn charge.
+This keeps the single copy or encode into the final Vec and lets a 100 MiB
+body use 100 MiB of the in-flight allowance. It still allocates the full Vec
+and processes every byte in one turn.
+
+Another option is to extend pull credit to known sources. Retain the body
+snapshot and a cursor, then copy or encode the next slice on each grant.
+This bounds work and host chunk storage across turns, provided the host
+also bounds its own queue. At 64 KiB per grant, a 100 MiB payload needs at
+least 1,600 grants. The engine would have to retain snapshots while waiting
+for credit, track offsets across multipart parts and UTF-8 encoding, and
+clean up the new state on failure, abort and retirement. Mutable inputs
+would need a private snapshot before returning from `fetch()` to preserve
+their bytes. The source would keep its known-source metadata for CORS
+and redirects.
+
+Prefer the separate charge when the host can tolerate a large synchronous
+copy and is trying to enforce an aggregate upload allowance. Use pull
+credit when the host also needs to bound work per turn. These options
+leave the existing constructor and per-request upload limits in place.
+
 ### Buffered and incremental streams
 
 With the default policy the runtime reads a stream to EOF using the realm's

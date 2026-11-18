@@ -323,7 +323,8 @@
     "Trace weak-table values only after both the key backing and collection are reachable, forward surviving pairs and remove dead entries during collection.",
     "Initialize packed i16 GC arrays directly from little-endian UTF-16 bytes for typed Browser string replies.",
     "Provide an opt-in scalar i64-to-i32 host entry with callerless success, stock unwind and hook handling, and a rooted re-entry fallback.",
-    "Specialize numeric host slot adapters across scalar signatures, read a checked Browser realm-key offset, and borrow packed text ranges from their physical array layout."
+    "Specialize numeric host slot adapters across scalar signatures, read a checked Browser realm-key offset, and borrow packed text ranges from their physical array layout.",
+    "Resolve fixed runtime export handles once per instance through const export keys, keep at most 256 per instance and release them with it. See docs/realms.md."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -390,7 +391,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "a3685efad8cab835a38b0bafbf6bac913cff1e3ffb84e15e9a0a20743779bb4c",
+  "patch_sha256": "8d050fcd559c4175a978bf7df6a36c3da4e33461816f39601e14902b93df3675",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
@@ -407,10 +408,10 @@
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
     "src/runtime/ferroscript.rs": "43d6c0e8a6c3d2ba134289ae48f1542becea2f2c6878ef25b13887a1facb4ae4",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
-    "src/runtime/func.rs": "3a33e20374cd35729d024b528c31a354987346efd7f691cb39b59f8b2aa00908",
+    "src/runtime/func.rs": "92396b097a4366addff89d2f5a7bb5b6d789c1de0e7473332eee480df2a01861",
     "src/runtime/gc/enabled/arrayref.rs": "d779b219a942b3d0063cfd9a34411b1accd80ca661169e7ab59897c0815aa3e5",
     "src/runtime/gc/enabled/exnref.rs": "3d25cdb2fcf9ef51735211a0cc27cf902842d92b6d9b47d9974a322cc140765b",
-    "src/runtime/instance.rs": "fbfc7a2c71b75ca0ffe8103fd042eb16d6bb7ac8eb60450b3796d0e58e01766b",
+    "src/runtime/instance.rs": "73abe42516e95b2d47aebfe53ff0926ce9ff4ee6eee88399cbf540eed2a2b80f",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
     "src/runtime/memory.rs": "3e6a0cb4ae2d10fa9b213d744a05b90a092370a045e2e793a5c6c36e5b57d6ac",
     "src/runtime/module/registry.rs": "7a25ce87f975166d91765f3264f20dea047d28e0bae86d759c0545491858219a",
@@ -420,7 +421,7 @@
     "src/runtime/store/gc.rs": "c569972787039f9427ff07a6f97d62fc10e13f78d06e8dad3892620a9c5c45ac",
     "src/runtime/store/gc.rs.orig": "a7ffa13f48a127403302f28b8cb3b35f6c1541c05a278346f03fc0925e4dd8d2",
     "src/runtime/store/release.rs": "536f166fa3eff9711fe022ea12cf3030634fc41a9e87393e2c61e439f05c15b2",
-    "src/runtime/store.rs": "2c8cb6d539fed8b6fd579580b758c804fc02901c025a3b9512bd9205c81a4e76",
+    "src/runtime/store.rs": "19bb9985cfda9d8b3995f0181f656e55965ef4a677ecab3c5c4f0aba443f5543",
     "src/runtime/trap.rs": "f6fa55c4d6144d8eaa1c9db49078f8a7ada7a27b513af5c679e7a99a6b222c5d",
     "src/runtime/type_registry.rs": "7e582d22b9a8b08c1e439bd7521d7dd26af3eca27a06881bda3136ef6518708b",
     "src/runtime/vm/component.rs": "8c3fcbd11946b90bee7ef0b81a3af96c71ce961489623616afb1b251c881d79d",
@@ -447,7 +448,7 @@
     "src/runtime/vm/vmcontext/vm_host_func_context.rs": "a659c8902e20280a78ee4834a8b43521aafaa2a39c4d3faf8e1e3c7a5f7ad7dc",
     "src/runtime/vm/vmcontext.rs": "dfb05ee3262d94230715c89871c458ae372ec2da0f280baca18a2fbf104899f6",
     "src/runtime/vm.rs": "be6fa798f7c2eddfe16ca6a2e9cdb6733713d01d08815220b779410a2f113705",
-    "src/runtime.rs": "606fbb1f9e84258ad49322cdd936dde226ea0a4416f9e3ec7aabddb925a150c4",
+    "src/runtime.rs": "8abc05345ce18b5bf7852533927ae0a02d69e9f3afbe73fe1ebcd41cc2f25d56",
     "src/sync_nostd.rs": "676ae7c1e4c1b6744c07c948402432a71d5791ccc0e7507b66651c5d56790d53",
     "src/sync_std.rs": "3d01d1b6c082eadb35e1dfc2d954ca4bed93d7064b77c7632854004f19e61469",
     "src/runtime/gc/enabled/anyref.rs": "b9e0d4cd226fe9ae18c7dcab8c87af487640e2d5e131bd29215d4e856b9249d2",

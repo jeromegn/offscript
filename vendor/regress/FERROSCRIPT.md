@@ -91,3 +91,9 @@ program (docs/regexp-engine.md). Local changes:
   `BATCH` const parameter so that the single and batched entries each get
   their own inlined copy; `with_scratch`, `into_scratch` and `may_start_at`
   are always inlined.
+- When the work budget runs out (`budget::step` fails in `try_backtrack`),
+  the attempt drops its backtrack entries down to its own `Exhausted` entry,
+  as an attempt that fails does, and the executor's scan over start
+  positions stops (`budget::exhausted`) instead of trying the next one, so
+  `find_with_limit` returns its error at once. `api::tests` covers nested
+  quantifiers, with and without a lookahead around them.

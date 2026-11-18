@@ -1010,7 +1010,7 @@ pub(crate) fn run_inline_script(
     source: &str,
 ) -> wasmtime::Result<bool> {
     let memory = runtime
-        .get_memory(&mut *store, "memory")
+        .get_cached_memory(&mut *store, export_key!("memory"))
         .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
     let ascii = source.is_ascii();
     let units = if ascii { source.len() } else { source.encode_utf16().count() };
@@ -1028,7 +1028,7 @@ pub(crate) fn run_inline_script(
             bytes.copy_from_slice(&unit.to_le_bytes());
         }
     }
-    let inline = page.get_typed_func::<(i32, i32), i32>(&mut *store, PAGE_INLINE)?;
+    let inline = page.get_cached_typed_func::<(i32, i32), i32>(&mut *store, export_key!(PAGE_INLINE))?;
     let length = i32::try_from(units).map_err(|_| wasmtime::format_err!("inline script too long"))?;
     Ok(inline.call(&mut *store, (i32::try_from(at)?, length))? != 0)
 }
