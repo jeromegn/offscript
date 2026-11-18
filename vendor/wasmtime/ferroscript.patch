@@ -2108,7 +2108,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,465 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2417,6 +2417,162 @@
 +    }
 +    clear_kept_objects(&mut store);
 +    true
++}
++
++/// Link the runtime's private weak-table publisher. Publication cannot run
++/// Wasm or collect, so after validating the layout on first use the import
++/// can borrow its arguments for this call without creating four host roots.
++#[cfg(feature = "gc-copying")]
++pub fn link_weak_table_publisher<T: 'static>(
++    linker: &mut crate::Linker<T>,
++    charge: impl Fn(&mut T) -> Result<()> + Send + Sync + 'static,
++) -> Result<()> {
++    let ty = crate::FuncType::new(linker.engine(), core::iter::repeat_n(crate::ValType::ANYREF, 4), []);
++    // SAFETY: the signature initializes precisely four nullable anyrefs and
++    // has no results. The arguments are used only with their calling store.
++    unsafe {
++        linker.func_new_unchecked("ferroscript:weak", "publish", ty, move |mut caller, args| {
++            charge(caller.data_mut())?;
++            let raw: [u32; 4] = core::array::from_fn(|i| args[i].assume_init_ref().get_anyref());
++            let context = caller.as_context_mut();
++            let gc = context.0.require_gc_store_mut()?;
++            if let Some(tables) = gc.ephemerons.as_ref() {
++                // The owner and empty array are layout exemplars on the
++                // first call only. Both offsets kept here are checked.
++                for (arg, ty) in [(raw[0], tables.ty), (raw[1], tables.array_ty)] {
++                    let operand = crate::vm::VMGcRef::from_raw_u32(arg)
++                        .filter(|r| !r.is_i31())
++                        .ok_or_else(|| crate::format_err!("expected weak table heap operand"))?;
++                    crate::ensure!(gc.header(&operand)?.ty() == Some(ty), "weak table layout changed");
++                }
++                // Neither the header reads nor publication can move a GC
++                // object. Only the registry's host Vec may allocate here.
++                return gc.ephemerons.as_mut().unwrap().publish(&mut *gc.gc_heap, raw[0], raw[1]);
++            }
++            let mut scope = crate::RootScope::new(&mut caller);
++            let [Some(table), Some(slots), Some(owner), Some(empty)] =
++                raw.map(|r| crate::AnyRef::from_raw(&mut scope, r)) else {
++                    crate::bail!("missing weak table operand");
++                };
++            initialize_weak_table(&mut scope, table, slots, owner, empty)
++        })?;
++    }
++    Ok(())
++}
++
++/// Register a mutable nullable-anyref array for conditional tracing. Each
++/// even element is the weak owner of the following value. An unreachable
++/// owner clears both cells. The table, backing and exemplar are validated
++/// once per layout; the registry contains only checked heap references.
++#[cfg(feature = "gc-copying")]
++fn initialize_weak_table(
++    mut store: impl AsContextMut,
++    table: crate::Rooted<crate::AnyRef>,
++    backing: crate::Rooted<crate::AnyRef>,
++    owner: crate::Rooted<crate::AnyRef>,
++    empty: crate::Rooted<crate::AnyRef>,
++) -> Result<()> {
++    use crate::vm::ephemerons::Tables;
++    use wasmtime_environ::GcLayout;
++    let store = store.as_context_mut();
++    let at = table.try_gc_ref(store.0)?.unchecked_copy();
++    let array = backing.try_gc_ref(store.0)?.unchecked_copy();
++    let owner_ref = owner.try_gc_ref(store.0)?.unchecked_copy();
++    let empty_ref = empty.try_gc_ref(store.0)?.unchecked_copy();
++    crate::ensure!(
++        !at.is_i31() && !array.is_i31() && !owner_ref.is_i31() && !empty_ref.is_i31(),
++        "expected heap references"
++    );
++    let gc = store.0.require_gc_store_mut()?;
++    let ty = gc
++        .header(&at)?
++        .ty()
++        .ok_or_else(|| crate::format_err!("missing weak table type"))?;
++    let array_ty = gc
++        .header(&array)?
++        .ty()
++        .ok_or_else(|| crate::format_err!("missing weak backing type"))?;
++    let owner_ty = gc
++        .header(&owner_ref)?
++        .ty()
++        .ok_or_else(|| crate::format_err!("missing weak collection type"))?;
++    crate::ensure!(
++        matches!(
++            store.engine().get_collector(),
++            Some(
++                crate::Collector::Copying
++                    | crate::Collector::MarkCompact
++                    | crate::Collector::Generational
++            )
++        ),
++        "unsupported weak table collector"
++    );
++    let registry = store.engine().signatures();
++    let Some(GcLayout::Struct(layout)) = registry.layout(ty) else {
++        crate::bail!("invalid weak table layout")
++    };
++    let Some(GcLayout::Struct(collection)) = registry.layout(owner_ty) else {
++        crate::bail!("invalid weak collection layout")
++    };
++    let Some(GcLayout::Array(array_layout)) = registry.layout(array_ty) else {
++        crate::bail!("invalid weak backing layout")
++    };
++    let st = table
++        .as_struct(&store)?
++        .ok_or_else(|| crate::format_err!("expected a weak table struct"))?
++        .ty(&store)?;
++    let arr = backing
++        .as_array(&store)?
++        .ok_or_else(|| crate::format_err!("expected a weak backing array"))?
++        .ty(&store)?;
++    let ot = owner
++        .as_struct(&store)?
++        .ok_or_else(|| crate::format_err!("expected a collection struct"))?
++        .ty(&store)?;
++    let zero = empty
++        .as_array(&store)?
++        .ok_or_else(|| crate::format_err!("expected an empty array"))?;
++    crate::ensure!(
++        zero.len(&store)? == 0 && crate::ArrayType::eq(&zero.ty(&store)?, &arr),
++        "invalid empty weak backing"
++    );
++    let array_ref = crate::StorageType::ValType(crate::ValType::Ref(crate::RefType::new(
++        false,
++        crate::HeapType::ConcreteArray(arr.clone()),
++    )));
++    let i32_field = crate::StorageType::ValType(crate::ValType::I32);
++    crate::ensure!(
++        layout.fields.len() == 3
++            && crate::StorageType::eq(st.field(0).unwrap().element_type(), &array_ref)
++            && st.field(0).unwrap().mutability().is_var()
++            && st.field(1).unwrap().mutability().is_var()
++            && crate::StorageType::eq(st.field(1).unwrap().element_type(), &i32_field)
++            && ot
++                .field(0)
++                .is_some_and(|f| crate::StorageType::eq(f.element_type(), &i32_field))
++            && arr.mutability().is_var()
++            && crate::StorageType::eq(
++                &arr.element_type(),
++                &crate::StorageType::ValType(crate::ValType::ANYREF)
++            )
++            && array_layout.elems_are_gc_refs
++            && !array_layout.ferroscript_wrapper
++            && array_layout.elem_size == 4,
++        "unexpected weak table layout"
++    );
++    let fields = core::array::from_fn(|i| layout.fields[i].offset);
++    store.0.require_gc_store_mut()?.ephemerons = Some(alloc::boxed::Box::new(Tables::new(
++        ty,
++        array_ty,
++        owner_ty,
++        array_layout,
++        fields,
++        collection.fields[0].offset,
++        empty_ref,
++    )));
++    let gc = store.0.require_gc_store_mut()?;
++    let tables = gc.ephemerons.as_mut().unwrap();
++    tables.publish(&mut *gc.gc_heap, at.as_raw_u32(), array.as_raw_u32())
 +}
 --- /dev/null
 +++ b/src/runtime/ferroscript_quota.rs
@@ -4502,17 +4658,22 @@
          Ok(())
      }
 
-@@ -753,6 +1256,9 @@
+@@ -753,6 +1256,14 @@
          }
 
          self.trace_pending_exception_roots(gc_roots_list);
 +        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
 +            weak_refs.trace_kept(gc_roots_list);
 +        }
++
++        #[cfg(feature = "gc-copying")]
++        if let Some(tables) = self.gc_store.as_mut().and_then(|gc| gc.ephemerons.as_deref_mut()) {
++            tables.trace_empty(gc_roots_list);
++        }
 
          log::trace!("End trace GC roots")
      }
-@@ -843,6 +1349,39 @@
+@@ -843,6 +1354,39 @@
      }
 
      #[cfg(feature = "stack-switching")]
@@ -4552,7 +4713,7 @@
      fn trace_wasm_continuation_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          use crate::vm::{VMPayloads, VMStackState, ValRaw};
 
-@@ -907,7 +1446,9 @@
+@@ -907,7 +1451,9 @@
 
      fn trace_vmctx_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          log::trace!("Begin trace GC roots :: vmctx");
@@ -4563,7 +4724,7 @@
          self.for_each_table(|store, table| table.trace_roots(store, gc_roots_list));
          log::trace!("End trace GC roots :: vmctx");
      }
-@@ -966,6 +1507,19 @@
+@@ -966,6 +1512,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
 
@@ -4583,7 +4744,7 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1707,7 @@
+@@ -1153,6 +1712,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -4591,7 +4752,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
 
-@@ -1194,14 +1749,57 @@
+@@ -1194,14 +1754,57 @@
 
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -4653,7 +4814,7 @@
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
 
      #[test]
-@@ -1254,3 +1852,239 @@
+@@ -1254,3 +1857,275 @@
          Ok(())
      }
  }
@@ -4806,6 +4967,11 @@
 +            weak_refs.trace_kept(&mut list);
 +            take(&mut list,"WeakRef kept object",None)?;
 +        }
++        #[cfg(feature = "gc-copying")]
++        if let Some(tables) = self.gc_store.as_mut().and_then(|gc| gc.ephemerons.as_deref_mut()) {
++            tables.trace_empty(&mut list);
++            take(&mut list,"weak table empty backing",None)?;
++        }
 +        self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception",None)?;
 +        for id in self.instances.keys() {
 +            let env = self.instance(id).env_module().clone();
@@ -4850,13 +5016,19 @@
 +        let heap=gc.gc_heap.heap_slice();
 +        let mut types=BTreeMap::new();
 +        ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
++        // Once all conditional owners are known, an ordinary BFS returns
++        // shortest paths independently of the order in which owners arrived.
++        let mut allowed: Option<alloc::collections::BTreeSet<u32>> = None;
++        loop {
++        let mut saw_weak = false;
 +        let mut parents=BTreeMap::<u32,(u32,PathEdge)>::new();let mut queue=VecDeque::new();
-+        for (raw,label) in roots {
-+            if types.contains_key(&raw) && !parents.contains_key(&raw) {
-+                parents.insert(raw,(0,label));queue.push_back(raw);
++        for (raw,label) in &roots {
++            if types.contains_key(raw) && !parents.contains_key(raw) {
++                parents.insert(*raw,(0,label.clone()));queue.push_back(*raw);
 +            }
 +        }
 +        let mut paths=Vec::new();
++        let mut waiting = BTreeMap::<u32, Vec<(u32,u32,PathEdge)>>::new();
 +        while let Some(at)=queue.pop_front() {
 +            let ty=types[&at];
 +            if ty.is_some_and(|ty|ty.bits()==target) {
@@ -4869,6 +5041,7 @@
 +                Ok(u32::from_le_bytes(heap.get(i..i+4).ok_or_else(||crate::format_err!("diagnostic edge outside heap"))?.try_into().unwrap()))
 +            };
 +            let mut edges=Vec::new();
++            let mut conditional = waiting.remove(&at).unwrap_or_default();
 +            if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
 +                match layout {
 +                    GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
@@ -4879,18 +5052,42 @@
 +                        if layout.elems_are_gc_refs {
 +                            let raw=VMGcRef::from_raw_u32(at).unwrap();
 +                            let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
-+                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
++                            let n = gc.gc_heap.array_len(array)?;
++                            #[cfg(not(feature = "gc-copying"))]
++                            let weak = false;
++                            #[cfg(feature = "gc-copying")]
++                            let weak = gc.ephemerons.as_ref().is_some_and(|tables| Some(tables.array_ty) == ty)
++                                && raw.gc_header(&*gc.gc_heap).is_some_and(|h| h.reserved_u26() == wasmtime_environ::copying::InlineTraceInfo::NO_GC_EDGES.encode());
++                            if weak {
++                                saw_weak = true;
++                                for i in (0..n).step_by(2) {
++                                    let owner = word(layout.elem_offset(i).unwrap())?;
++                                    let child = word(layout.elem_offset(i+1).unwrap())?;
++                                    if !types.contains_key(&child) { continue; }
++                                    let edge = (at, child, PathEdge::Element(i+1));
++                                    if allowed.as_ref().map_or_else(|| parents.contains_key(&owner), |live| live.contains(&owner)) {
++                                        conditional.push(edge);
++                                    } else if allowed.is_none() { waiting.entry(owner).or_default().push(edge); }
++                                }
++                            } else {
++                                for i in 0..n {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
++                            }
 +                        }
 +                    }
 +                }
 +            } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
 +                edges.push((word(16)?,PathEdge::Private("private JS box payload")));
 +            }
-+            for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
-+                parents.insert(raw,(at,label));queue.push_back(raw);
++            for (parent,raw,label) in edges.into_iter().map(|(r,l)| (at,r,l)).chain(conditional) {if types.contains_key(&raw) && !parents.contains_key(&raw) {
++                parents.insert(raw,(parent,label));queue.push_back(raw);
 +            }}
 +        }
-+        Ok(paths)
++        if saw_weak && allowed.is_none() {
++            allowed = Some(parents.keys().copied().collect());
++        } else {
++            return Ok(paths);
++        }
++        }
 +    }
 +}
 --- /dev/null
@@ -7649,7 +7846,7 @@
          }
 --- a/src/runtime/vm/gc/enabled/copying.rs
 +++ b/src/runtime/vm/gc/enabled/copying.rs
-@@ -22,14 +22,33 @@
+@@ -22,15 +22,34 @@
      alloc::Layout, any::Any, mem, num::NonZeroU32, ptr::NonNull, sync::atomic::AtomicUsize,
  };
  use wasmtime_environ::copying::{
@@ -7665,7 +7862,7 @@
 
  #[expect(clippy::cast_possible_truncation, reason = "known to not overflow")]
  const GC_REF_ARRAY_ELEMS_OFFSET: u32 = ARRAY_LENGTH_OFFSET + (mem::size_of::<u32>() as u32);
-+
+
 +/// Offsets within a `VMCopyingHeader` that the collection loops read directly.
 +pub(super) const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
 +pub(super) const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
@@ -7682,9 +7879,10 @@
 +    assert!(ARRAY_LENGTH_OFFSET + 4 <= MIN_OBJECT_SIZE);
 +    assert!(ALIGN.is_multiple_of(8) && MIN_OBJECT_SIZE.is_multiple_of(8));
 +};
-
++
  /// The copying collector.
  #[derive(Default)]
+ pub struct CopyingCollector {
 @@ -69,76 +88,14 @@
      fn copied(&self) -> bool {
          self.header.reserved_u26() & HEADER_COPIED_BIT != 0
@@ -7702,8 +7900,8 @@
 -    fn inline_trace_info(&self) -> InlineTraceInfo {
 -        InlineTraceInfo::decode(self.header.reserved_u26())
 -    }
--}
--
+ }
+
 -/// A copying collector header together with a forwarding reference.
 -///
 -/// During collection, after an object has been copied to the new semi-space,
@@ -7755,8 +7953,6 @@
 -}
 -
 -/// The header for an array in the copying collector.
-+}
-+
 +/// The header for an array in the copying collector. The length is the
 +/// `u32` at `ARRAY_LENGTH_OFFSET`, which can be inside the Rust struct's
 +/// trailing padding (see `HEADER_SIZE`), so it is read and written by offset.
@@ -7799,17 +7995,17 @@
  }
 
  unsafe impl GcHeapObject for VMCopyingExternRef {
-@@ -169,6 +134,10 @@
-         header.kind() == Some(VMGcKind::ExternRef)
+@@ -170,6 +135,10 @@
      }
  }
-+
+
 +const _: () = assert!(
 +    mem::offset_of!(VMCopyingExternRef, host_data) >= FORWARDING_REF_OFFSET as usize + 4
 +);
-
++
  /// A [`VMCopyingHeapData`] as this heap owns it.
  ///
+ /// Compiled Wasm holds a pointer to the inner `VMCopyingHeapData` and bumps its
 @@ -179,43 +148,44 @@
  /// generated one.
  #[derive(Default)]
@@ -7841,7 +8037,12 @@
 +    pub(super) fn set_active_space_end(&mut self, val: u32) {
          self.inner.get_mut().active_space_end = val;
      }
-+
+-}
+
+-/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
+-fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
+-    debug_assert!(!gc_ref.is_i31());
+-    gc_ref.as_typed_unchecked()
 +    /// Ferroscript: the generational collector's card table, biased by the
 +    /// heap's base (see `VMCopyingHeapData::card_table_biased`), which
 +    /// compiled code reads from here.
@@ -7850,19 +8051,14 @@
 +    }
  }
 
- /// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
--fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
+-/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
+-fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
++/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
 +pub(super) fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
  }
 
--/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
--fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
--    debug_assert!(!gc_ref.is_i31());
--    gc_ref.as_typed_unchecked()
--}
--
 -fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
 +pub(super) fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
      let gc_ref = externref.as_gc_ref();
@@ -7954,7 +8150,18 @@
 -
 -        if self.worklist_ptr == self.bump_ptr() {
 -            return Ok(None);
--        }
++    /// The heap's bytes and the collection's space bounds, for the scan and
++    /// copy loops below. Ferroscript: read once per collection increment
++    /// rather than once per access; see `RawSpaces`.
++    fn raw_spaces(&self) -> RawSpaces {
++        let vmmemory = self.vmmemory.as_ref().unwrap();
++        RawSpaces {
++            base: vmmemory.base.as_ptr(),
++            len: vmmemory.current_length(),
++            idle_start: self.idle_space_start,
++            idle_size: self.idle_space_end - self.idle_space_start,
++            active_end: self.active_space_end(),
+         }
 -
 -        let result = self.worklist_ptr;
 -        let result = match NonZeroU32::new(result) {
@@ -7972,8 +8179,8 @@
 -        debug_assert!(self.worklist_ptr <= self.bump_ptr());
 -
 -        Ok(Some(result))
--    }
--
+     }
+
 -    /// Insert `gc_ref`, which points to a grey object, into the worklist.
 -    fn worklist_insert(&self, gc_ref: &VMGcRef) -> Result<()> {
 -        // This is a no-op: insertion happens implicitly in `copy` when
@@ -7982,39 +8189,6 @@
 -        // debug assertions.
 -        if !cfg!(debug_assertions) {
 -            return Ok(());
--        }
--
--        let index = gc_ref.heap_index()?.get();
--        debug_assert!(self.is_in_active_space(index));
--        let obj_size = self.index(copying_ref(gc_ref))?.object_size();
--        debug_assert_eq!(index + obj_size, self.bump_ptr());
--        debug_assert!(self.worklist_ptr <= index);
--        Ok(())
--    }
--
--    /// Get-or-create the location of this idle-space ref in the new active
--    /// semi-space.
--    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
--        debug_assert!(!from_ref.is_i31());
--        debug_assert!(self.is_in_idle_space(from_ref.heap_index()?.get()));
--
--        if let Some(to_ref) = self
--            .index(header_and_forwarding_ref(from_ref))?
--            .forwarding_ref()?
-+    /// The heap's bytes and the collection's space bounds, for the scan and
-+    /// copy loops below. Ferroscript: read once per collection increment
-+    /// rather than once per access; see `RawSpaces`.
-+    fn raw_spaces(&self) -> RawSpaces {
-+        let vmmemory = self.vmmemory.as_ref().unwrap();
-+        RawSpaces {
-+            base: vmmemory.base.as_ptr(),
-+            len: vmmemory.current_length(),
-+            idle_start: self.idle_space_start,
-+            idle_size: self.idle_space_end - self.idle_space_start,
-+            active_end: self.active_space_end(),
-+        }
-+    }
-+
 +    /// Get-or-create the location of the idle-space object `from` in the new
 +    /// active semi-space. `bump` is the active space's allocation pointer.
 +    #[inline(always)]
@@ -8029,10 +8203,26 @@
 +                bail_bug!("should always have a forwarding ref if the copied bit is set");
 +            }
 +            return Ok(forwarded);
-+        }
+         }
+-
+-        let index = gc_ref.heap_index()?.get();
+-        debug_assert!(self.is_in_active_space(index));
+-        let obj_size = self.index(copying_ref(gc_ref))?.object_size();
+-        debug_assert_eq!(index + obj_size, self.bump_ptr());
+-        debug_assert!(self.worklist_ptr <= index);
+-        Ok(())
 +        self.copy_raw(spaces, bump, from, word)
-+    }
-+
+     }
+
+-    /// Get-or-create the location of this idle-space ref in the new active
+-    /// semi-space.
+-    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
+-        debug_assert!(!from_ref.is_i31());
+-        debug_assert!(self.is_in_idle_space(from_ref.heap_index()?.get()));
+-
+-        if let Some(to_ref) = self
+-            .index(header_and_forwarding_ref(from_ref))?
+-            .forwarding_ref()?
 +    /// Copy the idle-space object `from`, whose header word is `word`, into
 +    /// the active semi-space and leave a forwarding reference behind.
 +    #[inline(always)]
@@ -8050,7 +8240,8 @@
 +            || end > spaces.active_end
          {
 -            return Ok(to_ref);
--        }
++            bail_bug!("corrupt GC object size {size:#x} at {from:#x}");
+         }
 -        self.copy(from_ref)
 -    }
 -
@@ -8071,8 +8262,6 @@
 -there should always be enough room in the active semi-space for objects that \
 -survived collection, since the active space is the same size as the idle space",
 -                )
-+            bail_bug!("corrupt GC object size {size:#x} at {from:#x}");
-+        }
 +        let source = spaces.check(from, size)?;
 +        let destination = spaces.check(to, size)?;
 +        // Safety: both ranges are inside the heap (checked above), and they
@@ -8124,13 +8313,12 @@
 -                .is_none()
 -        {
 -            bail_bug!("corrupt gc heap");
--        }
+         }
 -        heap.copy_within(from_start..from_start + size_usize, to_start);
 -
 -        // Set the forwarding ref in the old (idle-space) object.
 -        self.index_mut(header_and_forwarding_ref(from_ref))?
 -            .set_forwarding_ref(to_ref.unchecked_copy());
-+        }
 +        *bump = end;
 +        spaces.write_u32(from, word | HEADER_COPIED_BIT)?;
 +        spaces.write_u32(from + FORWARDING_REF_OFFSET, to)?;
@@ -8151,21 +8339,13 @@
                  .next_extern_ref = old_head;
 -            self.active_extern_ref_set_head =
 -                Some(to_ref.unchecked_copy().into_externref_unchecked());
--        }
--
--        self.worklist_insert(&to_ref)?;
--        Ok(to_ref)
--    }
--
--    /// Trace a grey object's outgoing edges, copying their referents into the
--    /// new semi-space if necessary, and updating the object's references with
--    /// their forwarded locations in the new semi-space.
--    fn scan(
 +            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
-+        }
+         }
 +        Ok(to)
 +    }
-+
+
+-        self.worklist_insert(&to_ref)?;
+-        Ok(to_ref)
 +    /// Forward the reference stored at heap offset `field`, if it is one.
 +    #[inline(always)]
 +    fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
@@ -8175,8 +8355,12 @@
 +        }
 +        let forwarded = self.forward_raw(spaces, bump, raw)?;
 +        spaces.write_u32(field, forwarded)
-+    }
-+
+     }
+
+-    /// Trace a grey object's outgoing edges, copying their referents into the
+-    /// new semi-space if necessary, and updating the object's references with
+-    /// their forwarded locations in the new semi-space.
+-    fn scan(
 +    /// Forward a root, which may be an `i31ref`.
 +    fn forward_root(&mut self, gc_ref: &VMGcRef) -> Result<VMGcRef> {
 +        let spaces = self.raw_spaces();
@@ -8209,11 +8393,6 @@
 -        debug_assert!(!gc_ref.is_i31());
 -        let index = gc_ref.heap_index()?.get();
 -        debug_assert!(self.is_in_active_space(index));
--
--        let inline_info = self.index(copying_ref(gc_ref))?.inline_trace_info();
--        let object_start = usize::try_from(index)?;
--
--        match inline_info {
 +    ) -> Result<bool> {
 +        let spaces = self.raw_spaces();
 +        let mut bump = self.bump_ptr();
@@ -8236,7 +8415,9 @@
 +        self.set_bump_ptr(bump);
 +        result
 +    }
-+
+
+-        let inline_info = self.index(copying_ref(gc_ref))?.inline_trace_info();
+-        let object_start = usize::try_from(index)?;
 +    // Only author arrays have out-of-line trace metadata. Keep their loop
 +    // out of the always-inlined ordinary object scanner.
 +    #[cold]
@@ -8250,7 +8431,8 @@
 +        }
 +        Ok(())
 +    }
-+
+
+-        match inline_info {
 +    /// Scan the grey object at `at`; returns its size.
 +    #[inline(always)]
 +    fn scan_object(
@@ -8335,8 +8517,10 @@
              }
          }
 -        Ok(())
--    }
--
++        Ok(size)
+     }
++}
+
 -    #[inline]
 -    fn scan_field(&mut self, object_start: usize, offset: u32) -> Result<()> {
 -        let offset = usize::try_from(offset)?;
@@ -8366,10 +8550,6 @@
 -            self.heap_slice_mut()[field_start..field_end].copy_from_slice(&new_raw);
 -        }
 -
-+        Ok(size)
-+    }
-+}
-+
 +/// A raw view of the GC heap for one collection increment: the memory's base
 +/// and length (which cannot change while the collector runs) and the space
 +/// bounds. Every read and write is bounds-checked against `len`.
@@ -8461,7 +8641,7 @@
 
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,13 +1003,115 @@
+@@ -934,15 +1003,117 @@
 
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
@@ -8474,8 +8654,8 @@
 
      fn allocated_bytes(&self) -> usize {
          usize::try_from(self.bump_ptr() - self.active_space_start).unwrap()
-+    }
-+
+     }
+
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        Some([
 +            (
@@ -8577,9 +8757,11 @@
 +        // Every live byte also needs room in the other semi-space. Match the
 +        // units used by alloc_raw's bytes_needed and the physical heap capacity.
 +        allocated_bytes.saturating_mul(2)
-     }
-
++    }
++
      fn gc<'a, 'b>(
+         &'a mut self,
+         roots: GcRootsIter<'a>,
 @@ -1003,9 +1174,11 @@
      }
 
@@ -8604,7 +8786,7 @@
              root.set(new_ref);
          }
          log::trace!("End processing GC roots");
-@@ -1083,28 +1254,16 @@
+@@ -1083,26 +1254,25 @@
          // error would permanently empty the heap's table and leave the GC in
          // an inconsistent state.
          let mut trace_infos = mem::take(&mut self.heap.trace_infos);
@@ -8613,36 +8795,40 @@
 -            let has_more = loop {
 -                if count >= OBJECTS_PER_INCREMENT {
 -                    break true;
-+        let result = self
-+            .heap
-+            .scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)
-+            .map(|has_more| {
-+                if !has_more {
-+                    self.phase = CopyingCollectionPhase::SweepExternRefs;
-                 }
+-                }
 -                match self.heap.worklist_pop()? {
 -                    Some(gc_ref) => {
 -                        debug_assert!(self.heap.is_in_active_space(gc_ref.heap_index()?.get()));
 -                        self.heap
 -                            .scan(&gc_ref, &mut trace_infos, self.trace_state)?;
 -                        count += 1;
--                    }
++        let result = (|| -> Result<GcProgress> {
++            if !self.heap.scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)? {
++                if self.trace_state.ephemerons.is_some() {
++                    let spaces = self.heap.raw_spaces();
++                    let forwarded = |at: u32| -> Result<u32> {
++                        if spaces.read_u32(at)? & HEADER_COPIED_BIT == 0 { Ok(0) }
++                        else { spaces.read_u32(at + FORWARDING_REF_OFFSET) }
++                    };
++                    let values = super::mark_compact::copying_conditional_values(self.heap.heap_slice(), self.trace_state, &mut trace_infos, forwarded)?;
++                    if !values.is_empty() {
++                        let mut bump = self.heap.bump_ptr();
++                        for value in values { self.heap.forward_raw(&spaces, &mut bump, value)?; }
++                        self.heap.set_bump_ptr(bump);
++                        return Ok(GcProgress::Continue);
+                     }
 -                    None => break false,
--                }
++                    self.trace_state.ephemerons.as_deref_mut().unwrap().resolve(|at| spaces.read_u32(at), |at,v| spaces.write_u32(at,v), forwarded, true)?;
+                 }
 -            };
 -            if !has_more {
--                self.phase = CopyingCollectionPhase::SweepExternRefs;
--            }
+                 self.phase = CopyingCollectionPhase::SweepExternRefs;
+             }
 -            log::trace!("End processing worklist increment (has_more={has_more})");
--            Ok(GcProgress::Continue)
--        })();
-+                log::trace!("End processing worklist increment (has_more={has_more})");
-+                GcProgress::Continue
-+            });
+             Ok(GcProgress::Continue)
+         })();
          self.heap.trace_infos = trace_infos;
-         result
-     }
-@@ -1155,6 +1314,16 @@
+@@ -1155,6 +1325,16 @@
          );
 
          self.sweep_extern_refs()?;
@@ -8659,7 +8845,7 @@
          self.heap.resize_semi_spaces();
 
          debug_assert_eq!(
-@@ -1218,9 +1387,13 @@
+@@ -1218,9 +1398,13 @@
 
      #[test]
      fn vm_copying_header_size_align() {
@@ -8676,7 +8862,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1406,7 @@
+@@ -1233,7 +1417,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -8685,7 +8871,7 @@
          );
      }
 
-@@ -1249,8 +1422,12 @@
+@@ -1249,8 +1433,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -10009,7 +10195,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,4196 @@
+@@ -0,0 +1,4290 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -11495,14 +11681,29 @@
 +
 +        // The promoted objects, which promote what they refer to in turn.
 +        let mut scan = old_end;
-+        while scan < promoter.to {
-+            let view = RawHeap {
-+                end: promoter.to,
-+                ..raw
++        loop {
++            while scan < promoter.to {
++                let view = RawHeap {
++                    end: promoter.to,
++                    ..raw
++                };
++                let header = view.object(scan)?;
++                for_each_gc_ref_slot(&view, scan, header, trace_infos, trace_state, &mut promoter)?;
++                scan += header.1;
++            }
++
++            if trace_state.ephemerons.is_none() { break; }
++            let forwarded = |at: u32| -> Result<u32> {
++                if !promoter.is_young(at) { Ok(at) }
++                else if raw.read_u32(at)? & HEADER_COPIED_BIT == 0 { Ok(0) }
++                else { raw.read_u32(at + FORWARDING_REF_OFFSET) }
 +            };
-+            let header = view.object(scan)?;
-+            for_each_gc_ref_slot(&view, scan, header, trace_infos, trace_state, &mut promoter)?;
-+            scan += header.1;
++            let values = raw.conditional_values(trace_state, trace_infos, forwarded)?;
++            if values.is_empty() {
++                trace_state.ephemerons.as_deref_mut().unwrap().resolve(|at| raw.read_u32(at), |at,v| raw.write_u32(at,v), forwarded, true)?;
++                break;
++            }
++            for value in values { promoter.forward(value)?; }
 +        }
 +
 +        // Young `externref`s are all promoted, reachable or not, and join the
@@ -11988,6 +12189,13 @@
 +        Ok(!self.stack.is_empty())
 +    }
 +
++    fn conditional_values(&self, state: &mut GcStoreTraceState<'_>, infos: &mut TraceInfos) -> Result<Vec<u32>> {
++        self.heap.conditional_values(state, infos, |at| {
++            let bit = (at >> GRANULE_SHIFT) as usize;
++            Ok(if self.live.get(bit/64).is_some_and(|w| w & (1 << (bit%64)) != 0) {at} else {0})
++        })
++    }
++
 +    /// Whether the tracing loops prefetch (`Prefetcher`).
 +    fn prefetches(&self) -> bool {
 +        self.heap.end >= sweep_policy().prefetch_min_heap
@@ -12176,6 +12384,63 @@
 +        for offset in (base_size..bytes as u32).step_by(4){f(at+offset)?;}
 +    }
 +    Ok(())
++}
++
++// The slow ephemeron fixpoint uses exactly the collector's strong-edge
++// scanner, including private wrappers and out-of-line exception layouts.
++// Only unmarked (therefore still unforwarded) objects enter this walk.
++impl RawHeap {
++    fn conditional_values(
++        &self,
++        state: &mut GcStoreTraceState<'_>,
++        infos: &mut TraceInfos,
++        location: impl Fn(u32) -> Result<u32>,
++    ) -> Result<Vec<u32>> {
++        let mut values = Vec::new();
++        let Some(tables) = state.ephemerons.take() else {
++            return Ok(values);
++        };
++        struct Children<'a>(RawHeap, &'a mut Vec<u32>);
++        impl SlotVisitor for Children<'_> {
++            fn visit(&mut self, field: u32) -> Result<()> {
++                let child = self.0.read_u32(field)?;
++                if child != 0 && child & VMGcRef::NOT_IN_HEAP_BITS == 0 { self.1.push(child); }
++                Ok(())
++            }
++        }
++        let result = tables.activate(
++            |at| self.read_u32(at),
++            location,
++            |at, children| {
++                for_each_gc_ref_slot(
++                    self,
++                    at,
++                    self.object(at)?,
++                    infos,
++                    state,
++                    &mut Children(*self, children),
++                )
++            },
++            &mut values,
++        );
++        state.ephemerons = Some(tables);
++        result?;
++        Ok(values)
++    }
++}
++pub(super) fn copying_conditional_values(
++    bytes: &[u8],
++    state: &mut GcStoreTraceState<'_>,
++    infos: &mut TraceInfos,
++    location: impl Fn(u32) -> Result<u32>,
++) -> Result<Vec<u32>> {
++    // conditional_values only reads this heap view.
++    let raw = RawHeap {
++        base: bytes.as_ptr().cast_mut(),
++        len: bytes.len(),
++        end: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
++    };
++    raw.conditional_values(state, infos, location)
 +}
 +
 +/// Visit the heap offset of each reference field of the object at `at`,
@@ -13568,13 +13833,15 @@
 +                marker.mark(gc_ref.as_raw_u32())?;
 +            }
 +        }
-+        let result = loop {
-+            match marker.drain(usize::MAX, &mut trace_infos, self.trace_state) {
-+                Ok(true) => continue,
-+                Ok(false) => break Ok(()),
-+                Err(e) => break Err(e),
++        if let Some(tables) = self.trace_state.ephemerons.as_deref_mut() { tables.restart_marking(); }
++        let result = (|| -> Result<()> {
++            loop {
++                if marker.drain(usize::MAX, &mut trace_infos, self.trace_state)? { continue; }
++                let values = marker.conditional_values(self.trace_state, &mut trace_infos)?;
++                if values.is_empty() { return Ok(()); }
++                for value in values { marker.mark(value)?; }
 +            }
-+        };
++        })();
 +        heap.trace_infos = trace_infos;
 +        result?;
 +        for (word, (&full, &incremental)) in scratch.iter().zip(&heap.live).enumerate() {
@@ -13598,6 +13865,13 @@
 +        let result = marker.drain(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state);
 +        self.heap.trace_infos = trace_infos;
 +        if !result? {
++            if self.trace_state.ephemerons.is_some() {
++                let values = marker.conditional_values(self.trace_state, &mut self.heap.trace_infos)?;
++                if !values.is_empty() {
++                    for value in values { marker.mark(value)?; }
++                    return Ok(GcProgress::Continue);
++                }
++            }
 +            self.phase = Phase::Forward;
 +        }
 +        Ok(GcProgress::Continue)
@@ -13736,6 +14010,12 @@
 +            },
 +        };
 +
++        if let Some(tables) = self.trace_state.ephemerons.as_deref_mut() {
++            tables.resolve(|at| raw.read_u32(at), |at,v| raw.write_u32(at,v), |at| {
++                let bit = (at >> GRANULE_SHIFT) as usize;
++                if live.get(bit/64).is_some_and(|w| w & (1 << (bit%64)) != 0) { forward(at) } else { Ok(0) }
++            }, false)?;
++        }
 +        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
 +            weak_refs.sweep(|at| {
 +                let granule = (at >> GRANULE_SHIFT) as usize;
@@ -15332,28 +15612,32 @@
 +}
 --- a/src/runtime/vm/gc.rs
 +++ b/src/runtime/vm/gc.rs
-@@ -16,6 +16,10 @@
+@@ -16,6 +16,12 @@
  mod gc_runtime;
  mod host_data;
  mod i31;
 +#[cfg(feature = "gc")]
 +mod weak_refs;
++#[cfg(feature = "gc-copying")]
++pub(crate) mod ephemerons;
 +#[cfg(feature = "gc")]
 +pub(crate) use weak_refs::{WeakRefs, WeakTarget};
- 
+
  #[cfg(feature = "stack-switching")]
  pub use cont_ref::*;
-@@ -56,13 +60,13 @@
+@@ -56,13 +62,15 @@
      /// The `externref` host data table for this GC heap.
      pub host_data_table: ExternRefHostDataTable,
- 
+
 +    /// Allocated only when the first WeakRef is created.
 +    #[cfg(feature = "gc")]
 +    pub(crate) weak_refs: Option<Box<WeakRefs>>,
++    #[cfg(feature = "gc-copying")]
++    pub(crate) ephemerons: Option<Box<ephemerons::Tables>>,
 +
      /// The function-references table for this GC heap.
      pub func_ref_table: FuncRefTable,
- 
+
 -    /// The continuation references table for this GC heap.
 -    #[cfg(feature = "stack-switching")]
 -    pub cont_ref_table: ContRefTable,
@@ -15361,40 +15645,44 @@
      /// The total allocated bytes recorded after the last GC collection.
      /// `None` if no collection has been performed yet. Used by the
      /// grow-or-collect heuristic.
-@@ -90,6 +94,8 @@
+@@ -90,6 +98,10 @@
      /// The backing data of `externref`s, deleted from when a GC reference is
      /// reclaimed, for example.
      pub host_data_table: &'a mut ExternRefHostDataTable,
 +    #[cfg(feature = "gc")]
 +    pub(crate) weak_refs: Option<&'a mut WeakRefs>,
++    #[cfg(feature = "gc-copying")]
++    pub(crate) ephemerons: Option<&'a mut ephemerons::Tables>,
      /// All known modules in this store.
      pub modules: &'a ModuleRegistry,
      /// All known host-registered types in this store.
-@@ -105,8 +111,6 @@
+@@ -105,8 +117,6 @@
      ) -> Self {
          let host_data_table = ExternRefHostDataTable::default();
          let func_ref_table = FuncRefTable::default();
 -        #[cfg(feature = "stack-switching")]
 -        let cont_ref_table = ContRefTable::default();
- 
+
          let _ = &gc_zeal_alloc_counter;
- 
-@@ -114,9 +118,9 @@
+
+@@ -114,9 +124,11 @@
              allocation_index,
              gc_heap,
              host_data_table,
 +            #[cfg(feature = "gc")]
 +            weak_refs: None,
++            #[cfg(feature = "gc-copying")]
++            ephemerons: None,
              func_ref_table,
 -            #[cfg(feature = "stack-switching")]
 -            cont_ref_table,
              last_post_gc_allocated_bytes: None,
              #[cfg(gc_zeal)]
              gc_zeal_alloc_counter,
-@@ -135,6 +139,18 @@
+@@ -135,6 +147,18 @@
          self.gc_heap.heap_slice().len()
      }
- 
+
 +    /// Capacity needed by the last live set, including collector reserves.
 +    pub fn last_post_gc_capacity_required(&self) -> usize {
 +        self.gc_heap
@@ -15410,7 +15698,7 @@
      /// Asynchronously perform garbage collection within this heap.
      pub async fn gc(
          &mut self,
-@@ -144,15 +160,23 @@
+@@ -144,15 +168,30 @@
          gc_host_alloc_types: &StoreGcHostAllocTypes,
          yield_fn: impl AsyncFn(),
      ) -> Result<()> {
@@ -15424,18 +15712,25 @@
              host_data_table: &mut self.host_data_table,
 +            #[cfg(feature = "gc")]
 +            weak_refs: self.weak_refs.as_deref_mut(),
++            #[cfg(feature = "gc-copying")]
++            ephemerons: self.ephemerons.as_deref_mut(),
              modules,
              gc_host_alloc_types,
          };
          let collection = self.gc_heap.gc(roots, &mut trace_state);
          collect_async(collection, asyncness, yield_fn).await?;
++        #[cfg(feature = "gc-copying")]
++        if let Some(tables) = self.ephemerons.as_mut() {
++            tables.after_collection(&mut *self.gc_heap)?;
++            if tables.is_empty() { self.ephemerons = None; }
++        }
          self.last_post_gc_allocated_bytes = Some({
 -            let size = self.gc_heap.allocated_bytes();
 +            let size = self.gc_heap.post_gc_live_bytes();
              log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
              size
          });
-@@ -444,6 +468,10 @@
+@@ -444,6 +483,10 @@
              allow(dead_code, reason = "easier not to cfg on/off")
          )]
          gc_ref_elems: bool,
@@ -15444,9 +15739,9 @@
 +        /// Trace the private author wrapper at offset 16.
 +        ferroscript_wrapper: bool,
      },
- 
+
      /// How to trace a struct.
-@@ -459,6 +487,8 @@
+@@ -459,6 +502,8 @@
          match gc_layout {
              GcLayout::Array(l) => TraceInfo::Array {
                  gc_ref_elems: l.elems_are_gc_refs,
@@ -18502,3 +18797,401 @@
      pub(crate) fn trace_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          log::trace!("Begin trace user LIFO roots");
          for root in &mut self.lifo_roots {
+--- /dev/null
++++ b/src/runtime/vm/gc/ephemerons.rs
+@@ -0,0 +1,395 @@
++//! Registered array elements are ephemerons: only the collector may trace
++//! their owner/value edges. Offsets in the registry are weak and are never
++//! supplied by Wasm. Obsolete arrays stay registered if separately rooted.
++
++use crate::{
++    prelude::*,
++    vm::{GcHeap, VMGcRef},
++};
++use wasmtime_environ::copying::{ARRAY_LENGTH_OFFSET, InlineTraceInfo};
++use wasmtime_environ::{GcArrayLayout, VMGcKind, VMSharedTypeIndex};
++
++fn word(bytes: &[u8], at: u32) -> Result<u32> {
++    let i = at as usize;
++    Ok(u32::from_le_bytes(
++        bytes
++            .get(i..i + 4)
++            .ok_or_else(|| crate::format_err!("invalid weak-table offset"))?
++            .try_into()
++            .unwrap(),
++    ))
++}
++fn put(bytes: &mut [u8], at: u32, value: u32) -> Result<()> {
++    let i = at as usize;
++    bytes
++        .get_mut(i..i + 4)
++        .ok_or_else(|| crate::format_err!("invalid weak-table offset"))?
++        .copy_from_slice(&value.to_le_bytes());
++    Ok(())
++}
++fn object(raw: u32) -> bool {
++    raw != 0 && raw & VMGcRef::NOT_IN_HEAP_BITS == 0
++}
++
++// table's low bit is available between resolve and after_collection.
++#[derive(Clone, Copy)]
++struct Entry {
++    table: u32,
++    backing: u32,
++}
++
++pub(crate) struct Tables {
++    pub(crate) ty: VMSharedTypeIndex,
++    pub(crate) array_ty: VMSharedTypeIndex,
++    pub(crate) owner_ty: VMSharedTypeIndex,
++    array: GcArrayLayout,
++    // Byte offsets of WeakTable.slots and WeakTable.count.
++    fields: [u32; 2],
++    slot_offset: u32,
++    // The only strong reference here is an empty array with no operands.
++    empty: VMGcRef,
++    entries: Vec<Entry>,
++    needs_cleanup: bool,
++    all_activated: bool,
++    passes: u8,
++}
++impl Tables {
++    pub(crate) fn new(
++        ty: VMSharedTypeIndex,
++        array_ty: VMSharedTypeIndex,
++        owner_ty: VMSharedTypeIndex,
++        array: GcArrayLayout,
++        fields: [u32; 2],
++        slot_offset: u32,
++        empty: VMGcRef,
++    ) -> Self {
++        Self {
++            ty,
++            array_ty,
++            owner_ty,
++            array,
++            fields,
++            slot_offset,
++            empty,
++            entries: Vec::new(),
++            needs_cleanup: false,
++            all_activated: false,
++            passes: 0,
++        }
++    }
++    pub(crate) fn trace_empty(&mut self, roots: &mut crate::vm::GcRootsList) {
++        // SAFETY: this is an actual strong root to a validated zero-length
++        // array. Its enclosing Box cannot move while the Store is collecting.
++        unsafe {
++            roots.add_vmgcref_root(
++                crate::vm::SendSyncPtr::from(core::ptr::NonNull::from(&mut self.empty)),
++                "weak table empty backing",
++            )
++        };
++    }
++    pub(crate) fn is_empty(&self) -> bool {
++        self.entries.is_empty()
++    }
++
++    pub(crate) fn publish(
++        &mut self,
++        heap: &mut dyn GcHeap,
++        table: u32,
++        backing: u32,
++    ) -> Result<()> {
++        let bytes = heap.heap_slice_mut();
++        let len = word(bytes, backing + ARRAY_LENGTH_OFFSET)?;
++        ensure!(
++            len >= 4 && len.is_power_of_two(),
++            "invalid weak backing length"
++        );
++        let header = word(bytes, backing)?;
++        ensure!(
++            header & VMGcKind::UNUSED_MASK
++                == InlineTraceInfo::Array {
++                    elems_are_gc_refs: true
++                }
++                .encode(),
++            "weak backing already registered"
++        );
++        self.entries.try_reserve(1)?;
++        self.entries.push(Entry { table, backing });
++        put(
++            bytes,
++            backing,
++            (header & VMGcKind::MASK) | InlineTraceInfo::NO_GC_EDGES.encode(),
++        )
++    }
++
++    /// Called when the ordinary work queue drains. `location` resolves an
++    /// old reference to its readable address, or zero if not yet traced.
++    pub(crate) fn activate(
++        &mut self,
++        read: impl Fn(u32) -> Result<u32>,
++        location: impl Fn(u32) -> Result<u32>,
++        children: impl FnMut(u32, &mut Vec<u32>) -> Result<()>,
++        values: &mut Vec<u32>,
++    ) -> Result<()> {
++        if self.all_activated {
++            return Ok(());
++        }
++        let mut unresolved = false;
++        for e in &self.entries {
++            let array = location(e.backing)?;
++            if array == 0 {
++                unresolved = true;
++                continue;
++            }
++            let n = read(array + ARRAY_LENGTH_OFFSET)? / 2;
++            let base = array + self.array.base_size;
++            for i in 0..n {
++                let owner = read(base + i * 8)?;
++                let value = read(base + i * 8 + 4)?;
++                if object(owner) && object(value) && location(value)? == 0 {
++                    if location(owner)? != 0 {
++                        values.push(value);
++                    } else {
++                        unresolved = true;
++                    }
++                }
++            }
++        }
++        self.all_activated = !unresolved;
++        if !values.is_empty() {
++            self.passes = self.passes.saturating_add(1);
++            if self.passes >= 3 {
++                self.activate_chains(read, location, children, values)?;
++            }
++        }
++        Ok(())
++    }
++
++    fn activate_chains(
++        &self,
++        read: impl Fn(u32) -> Result<u32>,
++        location: impl Fn(u32) -> Result<u32>,
++        mut children: impl FnMut(u32, &mut Vec<u32>) -> Result<()>,
++        values: &mut Vec<u32>,
++    ) -> Result<()> {
++        // Avoid rescanning every table for every link of a long chain.
++        // Index unresolved prerequisites once, then visit just the new
++        // strong subgraph. The ordinary collector moves/marks the
++        // unlocked values after this read-only walk.
++        use crate::{hash_map::HashMap, hash_set::HashSet};
++        let mut waiting = HashMap::<u32, Vec<usize>>::default();
++        let mut pending = Vec::new();
++        for entry in &self.entries {
++            let moved = location(entry.backing)?;
++            let array = if moved != 0 { moved } else { entry.backing };
++            let n = read(array + ARRAY_LENGTH_OFFSET)? / 2;
++            let base = array + self.array.base_size;
++            for i in 0..n {
++                let owner = read(base + i * 8)?;
++                let value = read(base + i * 8 + 4)?;
++                if !object(owner) || !object(value) || location(value)? != 0 {
++                    continue;
++                }
++                let owner_missing = location(owner)? == 0;
++                let missing = u8::from(owner_missing) + u8::from(moved == 0);
++                if missing == 0 {
++                    continue;
++                }
++                let idx = pending.len();
++                if moved == 0 {
++                    waiting.entry(entry.backing).or_default().push(idx);
++                }
++                if owner_missing {
++                    waiting.entry(owner).or_default().push(idx);
++                }
++                pending.push((missing, value));
++            }
++        }
++        let mut queue = values.clone();
++        let mut seen = HashSet::<u32>::default();
++        while let Some(at) = queue.pop() {
++            if !object(at) || location(at)? != 0 || !seen.insert(at) {
++                continue;
++            }
++            if let Some(ready) = waiting.remove(&at) {
++                for i in ready {
++                    let (missing, value) = &mut pending[i];
++                    *missing -= 1;
++                    if *missing == 0 {
++                        values.push(*value);
++                        queue.push(*value);
++                    }
++                }
++            }
++            children(at, &mut queue)?;
++        }
++        Ok(())
++    }
++
++    /// The slab of a copying collector already holds new copies, whereas
++    /// mark/compact writes forwarded references at their old addresses and
++    /// moves the slab afterwards. Word reads/writes use the same heap view.
++    pub(crate) fn resolve(
++        &mut self,
++        read: impl Fn(u32) -> Result<u32>,
++        write: impl Fn(u32, u32) -> Result<()>,
++        forward: impl Fn(u32) -> Result<u32>,
++        moved: bool,
++    ) -> Result<()> {
++        self.needs_cleanup = false;
++        for e in &mut self.entries {
++            let old = e.backing;
++            e.backing = forward(old)?;
++            if e.backing == 0 {
++                self.needs_cleanup = true;
++                continue;
++            }
++            let array = if moved { e.backing } else { old };
++            e.table = if e.table == 0 { 0 } else { forward(e.table)? };
++            let n = read(array + ARRAY_LENGTH_OFFSET)? / 2;
++            let base = array + self.array.base_size;
++            let mut dead = false;
++            for i in 0..n {
++                let p = base + i * 8;
++                let original_owner = read(p)?;
++                let original_value = read(p + 4)?;
++                if original_owner == 0 && original_value == 0 {
++                    continue;
++                }
++                let owner = if object(original_owner) {
++                    forward(original_owner)?
++                } else {
++                    0
++                };
++                let value = if owner == 0 {
++                    0
++                } else if object(original_value) {
++                    let live = forward(original_value)?;
++                    ensure!(live != 0, "missing conditional value after tracing");
++                    live
++                } else {
++                    original_value
++                };
++                dead |= owner == 0;
++                if original_owner != owner {
++                    write(p, owner)?;
++                }
++                if original_value != value {
++                    write(p + 4, value)?;
++                }
++            }
++            if dead {
++                e.table |= 1;
++                self.needs_cleanup = true;
++            }
++        }
++        self.restart_marking();
++        Ok(())
++    }
++
++    pub(crate) fn restart_marking(&mut self) {
++        self.passes = 0;
++        self.all_activated = false;
++    }
++
++    pub(crate) fn after_collection(&mut self, heap: &mut dyn GcHeap) -> Result<()> {
++        // A start-mark pause only seeds incremental marking.
++        if !core::mem::take(&mut self.needs_cleanup) {
++            return Ok(());
++        }
++        self.entries.retain(|e| e.backing != 0);
++        let mut kept = Vec::<(u32, u32)>::new();
++        for e in &mut self.entries {
++            if e.table & 1 == 0 {
++                continue;
++            }
++            e.table &= !1;
++            let owns =
++                e.table != 0 && word(heap.heap_slice(), e.table + self.fields[0])? == e.backing;
++            let original = e.backing;
++            let len = word(heap.heap_slice(), original + ARRAY_LENGTH_OFFSET)?;
++            let base = original + self.array.base_size;
++            kept.clear();
++            for i in 0..len / 2 {
++                let owner = word(heap.heap_slice(), base + i * 8)?;
++                let value = word(heap.heap_slice(), base + i * 8 + 4)?;
++                if owner != 0 {
++                    kept.push((owner, value));
++                }
++            }
++            heap.heap_slice_mut()[base as usize..base as usize + len as usize * 4].fill(0);
++            let count = u32::try_from(kept.len())?;
++            if owns {
++                put(heap.heap_slice_mut(), e.table + self.fields[1], count)?;
++                if count == 0 {
++                    put(
++                        heap.heap_slice_mut(),
++                        e.table + self.fields[0],
++                        self.empty.as_raw_u32(),
++                    )?;
++                    heap.reference_stored(&VMGcRef::from_raw_u32(e.table).unwrap(), self.fields[0]);
++                }
++            }
++            // An alias held across a resize still gets a valid array. If we
++            // replace its storage all its elements are already null, so its
++            // ordinary trace descriptor can be restored immediately.
++            let mut capacity = len / 2;
++            if owns && count > 0 && capacity > 2 && count <= capacity / 8 {
++                let smaller = (count * 2).next_power_of_two().max(2);
++                if let Ok(array) =
++                    heap.alloc_uninit_array(self.array_ty, smaller * 2, &self.array)?
++                {
++                    let new = array.as_gc_ref().as_raw_u32();
++                    let b = new as usize + self.array.base_size as usize;
++                    heap.heap_slice_mut()[b..b + smaller as usize * 8].fill(0);
++                    let header = word(heap.heap_slice(), new)?;
++                    put(
++                        heap.heap_slice_mut(),
++                        new,
++                        (header & VMGcKind::MASK) | InlineTraceInfo::NO_GC_EDGES.encode(),
++                    )?;
++                    put(heap.heap_slice_mut(), e.table + self.fields[0], new)?;
++                    heap.reference_stored(&VMGcRef::from_raw_u32(e.table).unwrap(), self.fields[0]);
++                    e.backing = new;
++                    capacity = smaller;
++                }
++            }
++            if original != e.backing || count == 0 {
++                let header = word(heap.heap_slice(), original)?;
++                put(
++                    heap.heap_slice_mut(),
++                    original,
++                    (header & VMGcKind::MASK)
++                        | InlineTraceInfo::Array {
++                            elems_are_gc_refs: true,
++                        }
++                        .encode(),
++                )?;
++                if count == 0 {
++                    e.backing = 0;
++                    continue;
++                }
++            }
++            let base = e.backing + self.array.base_size;
++            for &(owner, value) in &kept {
++                // Only a validated collection struct has a slot field.
++                let ty = word(heap.heap_slice(), owner + 4)?;
++                let slot = if ty == self.owner_ty.bits() {
++                    word(heap.heap_slice(), owner + self.slot_offset)?
++                } else {
++                    0
++                };
++                let mut i = (slot ^ (slot >> 5) ^ (slot >> 11)) & (capacity - 1);
++                while word(heap.heap_slice(), base + i * 8)? != 0 {
++                    i = (i + 1) & (capacity - 1);
++                }
++                put(heap.heap_slice_mut(), base + i * 8, owner)?;
++                put(heap.heap_slice_mut(), base + i * 8 + 4, value)?;
++            }
++        }
++        self.entries.retain(|e| e.backing != 0);
++        if self.entries.capacity() > self.entries.len().saturating_mul(2).max(16) {
++            self.entries.shrink_to_fit();
++        }
++        Ok(())
++    }
++}

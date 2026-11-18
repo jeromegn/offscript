@@ -643,18 +643,6 @@ mod weak_entry_collection {
         (store.gc_heap_allocated_bytes(), capacity, output)
     }
 
-    /// Touch every key once more after a collection, so each table drops the
-    /// pairs of collections the collector has found dead (the work tables
-    /// otherwise do lazily, the next time they are used).
-    const SETTLE: &str = r#"
-        function settle(keys) {
-          JAWSM.collectGarbage();
-          var probe = new WeakSet();
-          for (var i = 0; i < keys.length; i++) probe.add(keys[i]);
-          return probe;
-        }
-    "#;
-
     // The pattern that leaked before sentinels: a collection created per call
     // over keys that outlive the call.
     const WALK: &str = r#"
@@ -676,13 +664,13 @@ mod weak_entry_collection {
 
     #[test]
     fn a_collection_per_call_over_long_lived_keys_stays_bounded() {
-        let (empty, _, _) = run(&format!("{SETTLE}{WALK}var keep = settle(nodes);"));
+        let (empty, _, _) = run(&format!("{WALK}JAWSM.collectGarbage();"));
         let (walked, capacity, _) = run(&format!(
-            "{SETTLE}{WALK}var total = 0; for (var call = 0; call < 6000; call++) total += walk(nodes[call % 500]);\n\
-             if (total !== 3000000) throw new Error('walk ' + total);\nvar keep = settle(nodes);"
+            "{WALK}var total = 0; for (var call = 0; call < 6000; call++) total += walk(nodes[call % 500]);\n\
+             if (total !== 3000000) throw new Error('walk ' + total);\nJAWSM.collectGarbage();"
         ));
         // 3,000,000 insertions into 500 tables: the entries of the 6,000 dead
-        // sets are gone once the tables are touched again.
+        // sets are gone without touching those keys again.
         eprintln!("walk: live {walked} bytes, {empty} without the calls, capacity {capacity}");
         assert!(walked <= empty + 128 * 1024, "{walked} bytes live, {empty} without the calls");
         assert!(capacity <= 16 * 1024 * 1024, "the GC heap grew to {capacity} bytes");
@@ -691,9 +679,9 @@ mod weak_entry_collection {
     #[test]
     fn dead_collections_leave_nothing_on_a_live_key() {
         let program = |count: usize| format!(
-            "{SETTLE}var key = {{}}; for (var i = 0; i < {count}; i++) new WeakSet([key]); var keep = settle([key]);"
+            "var key = {{}}; for (var i = 0; i < {count}; i++) new WeakSet([key]); JAWSM.collectGarbage();"
         );
-        let (base, _, _) = run(&format!("{SETTLE}var key = {{}}; var keep = settle([key]);"));
+        let (base, _, _) = run("var key = {}; JAWSM.collectGarbage();");
         let (some, _, _) = run(&program(20_000));
         let (more, _, _) = run(&program(40_000));
         // What remains is the slot table, sized by the collections that were

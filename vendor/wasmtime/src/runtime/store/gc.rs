@@ -1260,6 +1260,11 @@ impl StoreOpaque {
             weak_refs.trace_kept(gc_roots_list);
         }
 
+        #[cfg(feature = "gc-copying")]
+        if let Some(tables) = self.gc_store.as_mut().and_then(|gc| gc.ephemerons.as_deref_mut()) {
+            tables.trace_empty(gc_roots_list);
+        }
+
         log::trace!("End trace GC roots")
     }
 
@@ -2001,6 +2006,11 @@ impl StoreOpaque {
             weak_refs.trace_kept(&mut list);
             take(&mut list,"WeakRef kept object",None)?;
         }
+        #[cfg(feature = "gc-copying")]
+        if let Some(tables) = self.gc_store.as_mut().and_then(|gc| gc.ephemerons.as_deref_mut()) {
+            tables.trace_empty(&mut list);
+            take(&mut list,"weak table empty backing",None)?;
+        }
         self.trace_pending_exception_roots(&mut list); take(&mut list,"pending exception",None)?;
         for id in self.instances.keys() {
             let env = self.instance(id).env_module().clone();
@@ -2045,13 +2055,19 @@ impl StoreOpaque {
         let heap=gc.gc_heap.heap_slice();
         let mut types=BTreeMap::new();
         ensure!(gc.gc_heap.visit_objects(&mut |at,ty|{types.insert(at,ty);})?,"collector cannot enumerate heap");
+        // Once all conditional owners are known, an ordinary BFS returns
+        // shortest paths independently of the order in which owners arrived.
+        let mut allowed: Option<alloc::collections::BTreeSet<u32>> = None;
+        loop {
+        let mut saw_weak = false;
         let mut parents=BTreeMap::<u32,(u32,PathEdge)>::new();let mut queue=VecDeque::new();
-        for (raw,label) in roots {
-            if types.contains_key(&raw) && !parents.contains_key(&raw) {
-                parents.insert(raw,(0,label));queue.push_back(raw);
+        for (raw,label) in &roots {
+            if types.contains_key(raw) && !parents.contains_key(raw) {
+                parents.insert(*raw,(0,label.clone()));queue.push_back(*raw);
             }
         }
         let mut paths=Vec::new();
+        let mut waiting = BTreeMap::<u32, Vec<(u32,u32,PathEdge)>>::new();
         while let Some(at)=queue.pop_front() {
             let ty=types[&at];
             if ty.is_some_and(|ty|ty.bits()==target) {
@@ -2064,6 +2080,7 @@ impl StoreOpaque {
                 Ok(u32::from_le_bytes(heap.get(i..i+4).ok_or_else(||crate::format_err!("diagnostic edge outside heap"))?.try_into().unwrap()))
             };
             let mut edges=Vec::new();
+            let mut conditional = waiting.remove(&at).unwrap_or_default();
             if let Some(layout)=ty.and_then(|ty|self.engine().signatures().layout(ty)) {
                 match layout {
                     GcLayout::Struct(layout)=>for (i,field) in layout.fields.iter().enumerate() {
@@ -2074,17 +2091,41 @@ impl StoreOpaque {
                         if layout.elems_are_gc_refs {
                             let raw=VMGcRef::from_raw_u32(at).unwrap();
                             let array=raw.as_arrayref(&*gc.gc_heap).ok_or_else(||crate::format_err!("array layout on non-array"))?;
-                            for i in 0..gc.gc_heap.array_len(array)? {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
+                            let n = gc.gc_heap.array_len(array)?;
+                            #[cfg(not(feature = "gc-copying"))]
+                            let weak = false;
+                            #[cfg(feature = "gc-copying")]
+                            let weak = gc.ephemerons.as_ref().is_some_and(|tables| Some(tables.array_ty) == ty)
+                                && raw.gc_header(&*gc.gc_heap).is_some_and(|h| h.reserved_u26() == wasmtime_environ::copying::InlineTraceInfo::NO_GC_EDGES.encode());
+                            if weak {
+                                saw_weak = true;
+                                for i in (0..n).step_by(2) {
+                                    let owner = word(layout.elem_offset(i).unwrap())?;
+                                    let child = word(layout.elem_offset(i+1).unwrap())?;
+                                    if !types.contains_key(&child) { continue; }
+                                    let edge = (at, child, PathEdge::Element(i+1));
+                                    if allowed.as_ref().map_or_else(|| parents.contains_key(&owner), |live| live.contains(&owner)) {
+                                        conditional.push(edge);
+                                    } else if allowed.is_none() { waiting.entry(owner).or_default().push(edge); }
+                                }
+                            } else {
+                                for i in 0..n {edges.push((word(layout.elem_offset(i).unwrap())?,PathEdge::Element(i)));}
+                            }
                         }
                     }
                 }
             } else if VMGcRef::from_raw_u32(at).unwrap().gc_header(&*gc.gc_heap).is_some_and(|h|h.ferroscript_js_box()) {
                 edges.push((word(16)?,PathEdge::Private("private JS box payload")));
             }
-            for (raw,label) in edges {if types.contains_key(&raw) && !parents.contains_key(&raw) {
-                parents.insert(raw,(at,label));queue.push_back(raw);
+            for (parent,raw,label) in edges.into_iter().map(|(r,l)| (at,r,l)).chain(conditional) {if types.contains_key(&raw) && !parents.contains_key(&raw) {
+                parents.insert(raw,(parent,label));queue.push_back(raw);
             }}
         }
-        Ok(paths)
+        if saw_weak && allowed.is_none() {
+            allowed = Some(parents.keys().copied().collect());
+        } else {
+            return Ok(paths);
+        }
+        }
     }
 }

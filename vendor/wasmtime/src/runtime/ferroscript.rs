@@ -307,3 +307,159 @@ pub fn clear_kept_objects_at_host_boundary(mut store: impl AsContextMut) -> bool
     clear_kept_objects(&mut store);
     true
 }
+
+/// Link the runtime's private weak-table publisher. Publication cannot run
+/// Wasm or collect, so after validating the layout on first use the import
+/// can borrow its arguments for this call without creating four host roots.
+#[cfg(feature = "gc-copying")]
+pub fn link_weak_table_publisher<T: 'static>(
+    linker: &mut crate::Linker<T>,
+    charge: impl Fn(&mut T) -> Result<()> + Send + Sync + 'static,
+) -> Result<()> {
+    let ty = crate::FuncType::new(linker.engine(), core::iter::repeat_n(crate::ValType::ANYREF, 4), []);
+    // SAFETY: the signature initializes precisely four nullable anyrefs and
+    // has no results. The arguments are used only with their calling store.
+    unsafe {
+        linker.func_new_unchecked("ferroscript:weak", "publish", ty, move |mut caller, args| {
+            charge(caller.data_mut())?;
+            let raw: [u32; 4] = core::array::from_fn(|i| args[i].assume_init_ref().get_anyref());
+            let context = caller.as_context_mut();
+            let gc = context.0.require_gc_store_mut()?;
+            if let Some(tables) = gc.ephemerons.as_ref() {
+                // The owner and empty array are layout exemplars on the
+                // first call only. Both offsets kept here are checked.
+                for (arg, ty) in [(raw[0], tables.ty), (raw[1], tables.array_ty)] {
+                    let operand = crate::vm::VMGcRef::from_raw_u32(arg)
+                        .filter(|r| !r.is_i31())
+                        .ok_or_else(|| crate::format_err!("expected weak table heap operand"))?;
+                    crate::ensure!(gc.header(&operand)?.ty() == Some(ty), "weak table layout changed");
+                }
+                // Neither the header reads nor publication can move a GC
+                // object. Only the registry's host Vec may allocate here.
+                return gc.ephemerons.as_mut().unwrap().publish(&mut *gc.gc_heap, raw[0], raw[1]);
+            }
+            let mut scope = crate::RootScope::new(&mut caller);
+            let [Some(table), Some(slots), Some(owner), Some(empty)] =
+                raw.map(|r| crate::AnyRef::from_raw(&mut scope, r)) else {
+                    crate::bail!("missing weak table operand");
+                };
+            initialize_weak_table(&mut scope, table, slots, owner, empty)
+        })?;
+    }
+    Ok(())
+}
+
+/// Register a mutable nullable-anyref array for conditional tracing. Each
+/// even element is the weak owner of the following value. An unreachable
+/// owner clears both cells. The table, backing and exemplar are validated
+/// once per layout; the registry contains only checked heap references.
+#[cfg(feature = "gc-copying")]
+fn initialize_weak_table(
+    mut store: impl AsContextMut,
+    table: crate::Rooted<crate::AnyRef>,
+    backing: crate::Rooted<crate::AnyRef>,
+    owner: crate::Rooted<crate::AnyRef>,
+    empty: crate::Rooted<crate::AnyRef>,
+) -> Result<()> {
+    use crate::vm::ephemerons::Tables;
+    use wasmtime_environ::GcLayout;
+    let store = store.as_context_mut();
+    let at = table.try_gc_ref(store.0)?.unchecked_copy();
+    let array = backing.try_gc_ref(store.0)?.unchecked_copy();
+    let owner_ref = owner.try_gc_ref(store.0)?.unchecked_copy();
+    let empty_ref = empty.try_gc_ref(store.0)?.unchecked_copy();
+    crate::ensure!(
+        !at.is_i31() && !array.is_i31() && !owner_ref.is_i31() && !empty_ref.is_i31(),
+        "expected heap references"
+    );
+    let gc = store.0.require_gc_store_mut()?;
+    let ty = gc
+        .header(&at)?
+        .ty()
+        .ok_or_else(|| crate::format_err!("missing weak table type"))?;
+    let array_ty = gc
+        .header(&array)?
+        .ty()
+        .ok_or_else(|| crate::format_err!("missing weak backing type"))?;
+    let owner_ty = gc
+        .header(&owner_ref)?
+        .ty()
+        .ok_or_else(|| crate::format_err!("missing weak collection type"))?;
+    crate::ensure!(
+        matches!(
+            store.engine().get_collector(),
+            Some(
+                crate::Collector::Copying
+                    | crate::Collector::MarkCompact
+                    | crate::Collector::Generational
+            )
+        ),
+        "unsupported weak table collector"
+    );
+    let registry = store.engine().signatures();
+    let Some(GcLayout::Struct(layout)) = registry.layout(ty) else {
+        crate::bail!("invalid weak table layout")
+    };
+    let Some(GcLayout::Struct(collection)) = registry.layout(owner_ty) else {
+        crate::bail!("invalid weak collection layout")
+    };
+    let Some(GcLayout::Array(array_layout)) = registry.layout(array_ty) else {
+        crate::bail!("invalid weak backing layout")
+    };
+    let st = table
+        .as_struct(&store)?
+        .ok_or_else(|| crate::format_err!("expected a weak table struct"))?
+        .ty(&store)?;
+    let arr = backing
+        .as_array(&store)?
+        .ok_or_else(|| crate::format_err!("expected a weak backing array"))?
+        .ty(&store)?;
+    let ot = owner
+        .as_struct(&store)?
+        .ok_or_else(|| crate::format_err!("expected a collection struct"))?
+        .ty(&store)?;
+    let zero = empty
+        .as_array(&store)?
+        .ok_or_else(|| crate::format_err!("expected an empty array"))?;
+    crate::ensure!(
+        zero.len(&store)? == 0 && crate::ArrayType::eq(&zero.ty(&store)?, &arr),
+        "invalid empty weak backing"
+    );
+    let array_ref = crate::StorageType::ValType(crate::ValType::Ref(crate::RefType::new(
+        false,
+        crate::HeapType::ConcreteArray(arr.clone()),
+    )));
+    let i32_field = crate::StorageType::ValType(crate::ValType::I32);
+    crate::ensure!(
+        layout.fields.len() == 3
+            && crate::StorageType::eq(st.field(0).unwrap().element_type(), &array_ref)
+            && st.field(0).unwrap().mutability().is_var()
+            && st.field(1).unwrap().mutability().is_var()
+            && crate::StorageType::eq(st.field(1).unwrap().element_type(), &i32_field)
+            && ot
+                .field(0)
+                .is_some_and(|f| crate::StorageType::eq(f.element_type(), &i32_field))
+            && arr.mutability().is_var()
+            && crate::StorageType::eq(
+                &arr.element_type(),
+                &crate::StorageType::ValType(crate::ValType::ANYREF)
+            )
+            && array_layout.elems_are_gc_refs
+            && !array_layout.ferroscript_wrapper
+            && array_layout.elem_size == 4,
+        "unexpected weak table layout"
+    );
+    let fields = core::array::from_fn(|i| layout.fields[i].offset);
+    store.0.require_gc_store_mut()?.ephemerons = Some(alloc::boxed::Box::new(Tables::new(
+        ty,
+        array_ty,
+        owner_ty,
+        array_layout,
+        fields,
+        collection.fields[0].offset,
+        empty_ref,
+    )));
+    let gc = store.0.require_gc_store_mut()?;
+    let tables = gc.ephemerons.as_mut().unwrap();
+    tables.publish(&mut *gc.gc_heap, at.as_raw_u32(), array.as_raw_u32())
+}

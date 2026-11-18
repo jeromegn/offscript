@@ -18,6 +18,8 @@ mod host_data;
 mod i31;
 #[cfg(feature = "gc")]
 mod weak_refs;
+#[cfg(feature = "gc-copying")]
+pub(crate) mod ephemerons;
 #[cfg(feature = "gc")]
 pub(crate) use weak_refs::{WeakRefs, WeakTarget};
 
@@ -63,6 +65,8 @@ pub struct GcStore {
     /// Allocated only when the first WeakRef is created.
     #[cfg(feature = "gc")]
     pub(crate) weak_refs: Option<Box<WeakRefs>>,
+    #[cfg(feature = "gc-copying")]
+    pub(crate) ephemerons: Option<Box<ephemerons::Tables>>,
 
     /// The function-references table for this GC heap.
     pub func_ref_table: FuncRefTable,
@@ -96,6 +100,8 @@ pub struct GcStoreTraceState<'a> {
     pub host_data_table: &'a mut ExternRefHostDataTable,
     #[cfg(feature = "gc")]
     pub(crate) weak_refs: Option<&'a mut WeakRefs>,
+    #[cfg(feature = "gc-copying")]
+    pub(crate) ephemerons: Option<&'a mut ephemerons::Tables>,
     /// All known modules in this store.
     pub modules: &'a ModuleRegistry,
     /// All known host-registered types in this store.
@@ -120,6 +126,8 @@ impl GcStore {
             host_data_table,
             #[cfg(feature = "gc")]
             weak_refs: None,
+            #[cfg(feature = "gc-copying")]
+            ephemerons: None,
             func_ref_table,
             last_post_gc_allocated_bytes: None,
             #[cfg(gc_zeal)]
@@ -170,11 +178,18 @@ impl GcStore {
             host_data_table: &mut self.host_data_table,
             #[cfg(feature = "gc")]
             weak_refs: self.weak_refs.as_deref_mut(),
+            #[cfg(feature = "gc-copying")]
+            ephemerons: self.ephemerons.as_deref_mut(),
             modules,
             gc_host_alloc_types,
         };
         let collection = self.gc_heap.gc(roots, &mut trace_state);
         collect_async(collection, asyncness, yield_fn).await?;
+        #[cfg(feature = "gc-copying")]
+        if let Some(tables) = self.ephemerons.as_mut() {
+            tables.after_collection(&mut *self.gc_heap)?;
+            if tables.is_empty() { self.ephemerons = None; }
+        }
         self.last_post_gc_allocated_bytes = Some({
             let size = self.gc_heap.post_gc_live_bytes();
             log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");

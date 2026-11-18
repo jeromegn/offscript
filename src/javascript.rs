@@ -608,6 +608,7 @@ pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime:
             Ok(Some(wasmtime::AnyRef::convert_extern(&mut caller, extern_ref)?))
         },
     )?;
+    wasmtime::ferroscript::link_weak_table_publisher(linker, |state| state.runtime_charge(0))?;
     linker.func_wrap(
         "ferroscript:weak",
         "pop_slot",

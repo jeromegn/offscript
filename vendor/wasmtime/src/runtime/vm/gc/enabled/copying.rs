@@ -1254,16 +1254,27 @@ impl CopyingCollection<'_, '_> {
         // error would permanently empty the heap's table and leave the GC in
         // an inconsistent state.
         let mut trace_infos = mem::take(&mut self.heap.trace_infos);
-        let result = self
-            .heap
-            .scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)
-            .map(|has_more| {
-                if !has_more {
-                    self.phase = CopyingCollectionPhase::SweepExternRefs;
+        let result = (|| -> Result<GcProgress> {
+            if !self.heap.scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)? {
+                if self.trace_state.ephemerons.is_some() {
+                    let spaces = self.heap.raw_spaces();
+                    let forwarded = |at: u32| -> Result<u32> {
+                        if spaces.read_u32(at)? & HEADER_COPIED_BIT == 0 { Ok(0) }
+                        else { spaces.read_u32(at + FORWARDING_REF_OFFSET) }
+                    };
+                    let values = super::mark_compact::copying_conditional_values(self.heap.heap_slice(), self.trace_state, &mut trace_infos, forwarded)?;
+                    if !values.is_empty() {
+                        let mut bump = self.heap.bump_ptr();
+                        for value in values { self.heap.forward_raw(&spaces, &mut bump, value)?; }
+                        self.heap.set_bump_ptr(bump);
+                        return Ok(GcProgress::Continue);
+                    }
+                    self.trace_state.ephemerons.as_deref_mut().unwrap().resolve(|at| spaces.read_u32(at), |at,v| spaces.write_u32(at,v), forwarded, true)?;
                 }
-                log::trace!("End processing worklist increment (has_more={has_more})");
-                GcProgress::Continue
-            });
+                self.phase = CopyingCollectionPhase::SweepExternRefs;
+            }
+            Ok(GcProgress::Continue)
+        })();
         self.heap.trace_infos = trace_infos;
         result
     }

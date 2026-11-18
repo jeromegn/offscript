@@ -849,7 +849,7 @@ artifact can declare, through the same host functions the CLI links
 | Imports | When |
 | --- | --- |
 | `ferroscript:js` `now`, `random`, the 19 unary Math functions, `atan2`, `pow`, `hypot` | always |
-| `ferroscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect` | always; kept on `embedding::State`, whose weak-record quota bounds them |
+| `ferroscript:weak` `sentinel`, `pop_slot`, `pop_cell`, `collect`, `publish` | The weak-record quota on `embedding::State` bounds sentinels. `publish` registers a key’s backing for conditional tracing in the Store. |
 | `ferroscript:js` `script_source` | when the target does not embed its own sources (`Translation::embed_script_sources`): returns -1, so `toString` shows native code and never another program's text |
 | `ferroscript:temporal` (8) and `ferroscript:intl` (4) | when the program uses Temporal or Intl |
 

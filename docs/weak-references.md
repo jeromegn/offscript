@@ -1,13 +1,12 @@
 # Weak references
 
 Wasm GC has no weak-reference instructions. Ferroscript implements weak
-collections in the JavaScript runtime and weak targets in the collector.
+collection lookups in the JavaScript runtime. The collector determines the liveness of both weak targets and weak collection entries.
 
 1. [WeakMap and WeakSet: entries stored on the key](#weakmap-and-weakset-entries-stored-on-the-key)
    (implemented), including the choice of where the per-key slot lives and the
    measurements behind it.
-2. [Dead collections: the sentinel](#dead-collections-the-sentinel) (implemented):
-   how entries of a collection that died before its keys are dropped.
+2. [Dead collections and surviving keys](#dead-collections-and-surviving-keys) covers conditional tracing, slot reuse and diagnosing a retained frame.
 3. [FinalizationRegistry](#finalizationregistry) (implemented): cleanup jobs
    for targets the collector found dead.
 4. [WeakRef](#weakref) and the lifetime of targets returned by `deref()`.
@@ -19,12 +18,11 @@ collections in the JavaScript runtime and weak targets in the collector.
 
 A `WeakMap` or `WeakSet` is only an identity (`WeakCollection`: a slot number
 and generation, a kind and a sentinel). It references no key and no value.
-Every entry lives in a hidden table on its key (`WeakTable`): open-addressed
-`(slot, generation, value)` triples, found by the collection's slot. An entry
-is therefore reachable
-exactly as long as its key is, which is ephemeron behavior for the common shape
-(a long-lived map and short-lived keys). A memoization cache keyed by request
-or node objects no longer retains them, or their values, after the keys die.
+Each key has a lazily allocated `WeakTable` with open-addressed
+`(collection record, value)` pairs. The runtime hashes the collection's slot
+and compares records by identity. The collector traces a value when both
+its key's backing and its collection record are reachable. A value can make
+another key or collection reachable.
 `get`, `set`, `has` and `delete` are expected O(1) in the number of entries and
 in the number of collections a key belongs to. The methods are runtime builtins
 (`WeakMap_get` and friends in `vendor/jawsm/src/wasm.rs`); `src/collections.js`
@@ -161,84 +159,185 @@ heap stays at its initial 8 MiB. `weak-keys.js` in `tests/js` covers every key
 kind, frozen, sealed and non-extensible keys, Proxy keys (no trap runs),
 symbols, invisibility and a randomized comparison against `Map`.
 
-## Dead collections: the sentinel
+## Dead collections and surviving keys
 
-A key's table is reachable from the key, never from the collection, so the
-first design had a reverse leak: **a collection that became unreachable before
-its keys left its entries on them for as long as they lived.** Trunk frees
-them with the collection. The pattern
+On `e7cb8abd`, a key's table stored its values as ordinary strong Wasm
+references. After a collection's sentinel died, the host queued its numeric
+slot for reuse. A subsequent poll advanced the generation, and only a later
+access to the key purged the obsolete triples. An idle key could retain its
+value for its entire lifetime. When the value reached the map through a
+closure or a realm, it also kept the sentinel alive. Polling and touching the
+key could never break that cycle.
 
-```js
-function walk(root) {
-  const seen = new WeakSet();       // dies on return
-  visit(root, seen);                // adds every node of a long-lived graph
-}
+### What the collector traces
+
+The runtime publishes a new backing after copying its pairs. The host checks
+the Wasm types and the collector registers two weak offsets, one for the
+table and one for its backing. The backing remains an array of mutable
+nullable references. Its collector trace descriptor delegates its edges to
+the ephemeron pass. Other arrays of the same Wasm type keep their ordinary
+tracing behavior. The table's FinalizationRegistry registrations retain
+their usual strong tracing.
+
+After the ordinary work queue drains, a live backing and a separately live
+collection activate the value between them. Tracing those values can activate
+further pairs. Long chains use an index of their outstanding prerequisites
+after three productive passes. The collector follows newly reachable strong
+edges and wakes each waiting pair once per prerequisite. A cycle with no
+incoming live edge has no way to start this process.
+
+| Collection | Evidence of liveness and action |
+| --- | --- |
+| Copying | The forwarding pointer identifies a surviving owner or backing. Newly activated values enter the same Cheney work queue as other references. |
+| Mark-compact | The mark bitmap identifies survivors. After the fixpoint, the collector updates references before sliding the objects. |
+| Generational minor | Old objects conservatively survive until a major. Nursery owners and backings need a forwarding pointer. A live old key and old collection can promote a young value. |
+| Generational incremental major | Conditional array edges stay hidden during incremental marking and card rescans. The final pause closes the fixpoint and resolves the pairs before the mutator resumes. The full-mark verifier includes the same conditional edges. Objects conservatively marked earlier in a cycle can survive that cycle. |
+
+The collector removes dead pairs, rehashes survivors and updates the count
+before returning to the caller. An emptied table immediately switches to a
+shared zero-length array. A table at or below one eighth occupancy tries a
+smaller backing without recursively collecting. If the heap cannot satisfy
+that allocation, the remaining pairs stay in the cleared original backing.
+A replaced array already counted as live in this collection can be reclaimed
+by the next one. Neither removing pairs nor reclaiming storage requires
+another JavaScript access to the key.
+
+The numeric slot and generation still identify the collection in a
+diagnostic. The sentinel sends its slot back to `fs_weak_poll` for recycling
+when the next collection binds. Lookups compare the actual collection
+record, so reusing a slot cannot return another collection's value. Existing
+embedders can continue to use their usual checkpoint, root release and
+between-turn maintenance. Rebuild runtime Wasm with the engine and use the
+standard embedding linker. It supplies the private `ferroscript:weak/publish`
+import whenever a backing is allocated or resized.
+
+### Browser reproductions
+
+The Browser fixture loads the map into the child as a script variable. The
+value's own prototype carries `frameHandler`, whose scope reaches the child.
+Holding just the private collection record is a positive control. Its only
+outgoing heap edge is its sentinel. The named report then shows these two
+routes to realm 256 (host ID 742):
+
+```text
+parent global → property ["sharedKey"] → key → WeakTable.slots → weak value
+  → own_prototype → property ["onmessage"] → Function frameHandler → scope → child Realm
+
+host root → parent closure → binding "m" → Map entry 0 value → key
+  → WeakTable.slots → weak value → own_prototype → property ["onmessage"]
+  → Function frameHandler → scope → child Realm
 ```
 
-left one 8-byte pair and a 32-byte identity object per `(call, node)`. Six
-thousand calls over 500 nodes, 3,000,000 insertions, left 33,365,232 bytes
-live and grew the GC heap to 128 MiB; a dead `WeakSet` over one live key left
-45.1 bytes (902,256 bytes for 20,000).
+| Case | Observation |
+| --- | --- |
+| Map dies with the child, either key owner | The original reproduction counted two Realm records. After the checkpoint, teardown and a full GC, the new physical census has one for each key owner. Keeping the collection record alive preserves the child. |
+| Dead map in a surviving realm | A WeakRef to a value pointing back to its map clears at the full GC after the job ends. The live key is untouched. |
+| Many maps sharing a key | Of 257 entries, one deliberately live map survives. Its backing shrinks from at least 512 buckets to two and its value still reads as 42. |
+| WeakSet | All 256 dead memberships disappear and the idle key's backing length becomes zero. The presence marker is an immediate value and carries no realm. |
+| Engine-private brand | The agent owns the DOMException brand across realms. Its entry survives for a live exception and still supplies the name and message after an unrelated public map on that key dies. When a separate exception key is dropped, a collector weak handle to its private data clears while the brand stays live. |
+| Dependent keys and collections | A 512-map chain preserves its tail with a live seed. Dropping the first map releases the tail even with the first key still live. An old key's new object value survives nursery promotion. |
 
-Wasm GC cannot tell the guest that a collection died, but Wasmtime tells the
-host: when the collector finds an `externref` unreachable it drops the
-`externref`'s host data inside that collection. A throwaway probe confirmed it
-(a `Drop` counter on an `externref` held by a Wasm struct becomes 1 in the
-`Store::gc` after the struct is dropped), and `Sentinel` in `src/host.rs` is
-that mechanism:
+**Inference about the editor log.** Both captured paths are consistent with a
+dead map retaining a frame. The numeric paths identify a key and a value but
+do not establish the map's liveness. A live page map, binding map or private
+brand could produce the same suffix. To distinguish them, capture named
+paths for both `Realm` and `WeakCollection` immediately after a full GC on
+the updated engine. Include the slot and generation, the path to the
+collection itself, the retaining property or Map entry, and labels for
+long-lived browser roots. The diagnostic follows a weak value only once its
+owner is reachable and never uses that pair as a route to the owner.
+Compare captures before and after dropping the frame. No extra browser
+teardown call is needed.
 
-1. When a collection stores its first entry, it acquires a **slot** number and
-   a **generation** (`fs_weak_bind`) and creates a sentinel with the host
-   import `ferroscript:weak`/`sentinel`. The host returns an `externref`
-   (converted to `anyref`) whose host data is a `Sentinel { kind, id, deaths }`.
-   The collection's own record is the only thing that references the sentinel,
-   and only the `WeakMap` object references that record, so the sentinel dies
-   with the collection.
-2. Tables name a collection by two `i31` integers, its slot and generation, not
-   by a reference. They hold nothing that reaches the collection or its
-   sentinel (a table that held the collection would keep the sentinel alive
-   through any live key).
-3. When the collector sweeps the sentinel, its `Drop` pushes the slot onto a
-   host list (`WeakDeaths`). It runs inside the collection and cannot touch the
-   store, so it only records. The list holds at most one id per live slot, and
-   the guest drains it each time it creates a sentinel, so it is bounded by
-   the number of collections that have entries.
-4. The guest drains the list at `fs_weak_poll` (when a collection binds, and
-   when a table is about to grow): each dead slot's generation is incremented,
-   the slot goes on a free stack, and a global **epoch** changes. A pair whose
-   generation differs from its slot's belongs to a dead collection. Slots
-   are reused; a slot whose generations are used up (they must fit an `i31`) is
-   retired, never wrapped, so a stale pair can never match a later collection.
-5. A table remembers the epoch at which it last dropped dead pairs. Any access
-   to a key's table (`get`, `has`, `set`, `delete`, `getOrInsert`) compares the
-   epoch and, if it changed, drops the dead pairs first (`fs_weak_purge`, an
-   in-place backward-shift pass over the table). Growth polls first, so it
-   drops dead pairs instead of growing when they are the reason it is full. A
-   pair left by a dead collection in the same slot as a new one is simply
-   replaced by it.
+### Storage and operations
 
-Cost: one host call at a collection's first entry (an `externref`, a 32-byte
-GC object, and about 70 bytes of host memory for the box and slab slot), one
-atomic load per poll, and a pass over a table only when deaths happened since
-it was last touched. `weak_collection_death.js` and `weak-keys.js` check that
-live entries survive purges, that a reused slot never shows a dead
-collection's entries, and a randomized workload against `Map` models with
-collections coming and going.
+An empty collection allocates no key table. Each occupied bucket now uses
+two 4-byte references instead of three 4-byte words. The table loses one
+4-byte scalar and its alignment padding (32 → 24 bytes). For a key's initial
+two buckets, the array shrinks from 40 to 32 bytes. The collector uses eight
+host bytes per registered backing before vector capacity. It drops dead
+registrations at collection, trims excess capacity above twice the live
+count (with a 16-entry allowance), and drops the registry when empty.
+An old backing separately held across a resize stays registered while live.
+The only strong root in the registry is an empty array. Ordinary GC objects
+acquire no new header or field. Temporary fixpoint and rehash worklists end
+with the collection.
 
-Results (`src/collections.rs`, `weak_entry_collection`): the walk pattern now
-leaves 419,520 bytes live against 419,408 without the calls (+112 bytes) and
-the heap stays at 8 MiB. Dead collections leave a fixed 33,344 bytes
-for any count (20,000 or 40,000): the slot table, sized by the collections that
-were unreachable at the same time between two collections. The walk loop costs
-159.8 billion instructions against 156.2 for the leaking design (+2.3%): a
-host call and a purge per call, against table growth that was unbounded.
+`get`, `has`, overwriting `set`, and deletion still probe by the collection's
+slot. A hit compares the owner by reference and needs no epoch check or
+host call. First insertion and resize publish the new backing once. The
+typed Wasm import passes actual references from the calling Store. The
+publisher checks the layouts on first use. Later calls borrow the table
+and backing for a type check and an append to the host registry. No Wasm
+allocation or collection can run during that append. This avoids creating
+four temporary host roots on every first insertion.
+`dead_weak_maps*` and `weak_ref_generational_pressure` in the existing
+realm test module cover these cases. The earlier weak-collection churn
+regressions now collect without touching the keys again.
 
-What stays: purging is lazy, so a key's table that is never touched again keeps
-the pairs of collections that died before the last touch (12 bytes each, and a
-WeakMap's value), until the key dies. The bound is the dead collections that
-shared the key between its last two accesses, not the number of calls. A program
-that stops creating collections stops polling, so a table that is idle when the
-last collections die is purged only when something next touches it.
+### Measured collection and operation costs
+
+The comparison uses the `e7cb8abd` reference and the generational collector,
+with 100,000 ordinary keys and 100,000 holders kept alive. After one full
+collection, each process times 40 further full collections. Seven paired
+runs alternate binary order on CPU 3. The table gives median wall time.
+For user CPU time and retired instructions, subtract the corresponding
+process with zero timed collections to remove setup. The empty-set and
+one-entry set rows use the same heap shapes as the earlier
+`sentinel_collection_cost` workload.
+
+| Holder for each key | Wall ms/GC, before → after | Added wall ns/key/GC | User CPU ms/GC, before → after | Instructions/key/GC, before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary object, no weak table | 12.075 → 12.400 | +3.25 | 11.973 → 11.879 | 2,472.30 → 2,472.32 |
+| Empty WeakSet, no weak table | 12.250 → 11.925 | −3.25 | 12.038 → 11.809 | 2,417.80 → 2,417.82 |
+| WeakSet with a live entry | 21.125 → 24.400 | +32.75 | 20.898 → 24.273 | 4,118.51 → 4,069.95 |
+| WeakMap with a live object value | 29.375 → 38.300 | +89.25 | 29.782 → 38.029 | 5,592.42 → 5,656.77 |
+
+With no weak tables, the two wall-clock deltas have opposite signs, CPU
+time falls slightly and the instruction deltas are below 0.001%. With
+100,000 occupied tables, visiting the conditional references adds 3.275 ms
+per full collection for sets and 8.925 ms for object-valued maps. These
+deltas include finding the independently live owners and forwarding the
+references. The set's immediate value adds no objects to the mark queue.
+
+| WeakMap operation on object keys | Retired instructions, before → after |
+| --- | ---: |
+| `get` | 737 → 706 |
+| `has` | 1,163 → 1,131 |
+| Overwriting `set` | 830 → 772 |
+| First `set` on a fresh key | 2,420 → 1,278 |
+| `delete` | 1,114 → 1,078 |
+| Delete and reinsert | 1,492 → 1,393 |
+
+The warm measurements divide the difference between 310,000 and 10,000
+evaluations over 1,000 keys by 300,000. Fresh insertion and deletion use
+51,000 precreated keys and subtract a 1,000-operation run. Both binaries
+include the same JavaScript loop and indexing. The first insertion
+installs the table directly on an ordinary object with empty cold state
+and borrows the table and backing during publication.
+
+The original churn fixtures still fit in an 8 MiB heap. The 300,000
+dropped keys leave 864 bytes over the empty program. After 6,000 walks
+over 500 live keys, the measured excess is 16,280 bytes. Creating 20,000
+or 40,000 dead sets on one live key leaves the same 65,808 bytes in each
+run. These measurements include arrays already marked before GC replaced
+their backing. The earlier sentinel measurements below explicitly touched
+keys to purge them. The current runs never touch those keys after the
+collections die.
+
+### Verification on the dead-collection change
+
+The JavaScript regressions passed 904 cases. The library passed 697 tests
+with 33 ignored, and the CLI passed 29. Both interpreter-corpus runs passed
+1,808 cases with encoding checks enabled. The threshold-two run compiled
+9,646 functions and the interpreter-only run compiled zero. The agent
+check passed.
+
+All six Zoo workloads passed the gate against `e7cb8abd`. In gate order,
+the score changes were raytrace +2.2%, richards −3.8%, navier-stokes
++0.4%, deltablue −0.9%, splay +0.4% and crypto −3.3%. The largest
+absolute run-instruction change was under 0.013%. Every emitted module,
+including the minimal program, shrank by 506 bytes.
 
 ## FinalizationRegistry
 
@@ -452,6 +551,8 @@ passed. Raw counters and gate output are under `target/weakref-weak/`,
 including `instructions.json`, `slots.json`, and `check-perf-final-main.log`.
 
 ## Measurements
+
+The following tables record the earlier sentinel implementation, before collector ephemerons.
 
 Ryzen 9 7950X, `test262` profile, `perf stat -e instructions:u` (deterministic
 to 0.01% for one binary), GC bytes after a full collection. The tests are in

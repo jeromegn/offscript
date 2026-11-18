@@ -490,9 +490,14 @@ impl<T: Host> Reader<'_, '_, T> {
         )
     }
     fn weak_entry(&mut self, array: Value, index: u32) -> Option<String> {
-        let base = index / 3 * 3;
-        let slot = self.i31(array, base)?;
-        let generation = self.i31(array, base + 1)?;
+        let packed = self.names.declarations.iter().any(|d| d.name == "WeakTable" && d.children.len() == 3);
+        let (slot, generation, role) = if packed {
+            let owner = self.index(array, index & !1)?;
+            (self.int(owner, 0)? as u32, self.int(owner, 1)? as u32, ["collection","value"][(index % 2) as usize])
+        } else {
+            let base = index / 3 * 3;
+            (self.i31(array, base)?, self.i31(array, base+1)?, ["slot","generation","value"][(index % 3) as usize])
+        };
         let current = self.generations.and_then(|g| self.elem(g, slot)?.i32());
         let pending = self
             .store
@@ -510,7 +515,7 @@ impl<T: Host> Reader<'_, '_, T> {
         };
         Some(format!(
             "weak collection slot {slot}, generation {generation}, {state}, {}",
-            ["slot", "generation", "value"][(index % 3) as usize]
+            role
         ))
     }
     fn function(&mut self, f: Value) -> String {

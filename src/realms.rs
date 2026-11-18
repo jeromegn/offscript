@@ -2440,7 +2440,8 @@ mod tests {
         let mut fixture = PolicyFixture::new();
         fixture.script(r#"
             function __ferroJobs() { __fsDrain(); }
-            var weak, strong, keep = [], discarded = [];
+            var weak, strong, keep = [], discarded = [], oldMap = new WeakMap(), oldKey = {};
+            oldMap.set(oldKey, {});
             (function () {
                 strong = {number: 42};
                 weak = new WeakRef(strong);
@@ -2454,6 +2455,7 @@ mod tests {
         fixture.store.gc(None).unwrap();
         fixture.script(r#"
             discarded = null;
+            oldMap.set(oldKey, {young:42});
             (function () {
                 var young = {target: strong};
                 globalThis.youngWeak = new WeakRef(young);
@@ -2468,6 +2470,7 @@ mod tests {
                     }
                 })();
                 if (weak.deref() !== strong) throw Error('live target lost under allocation pressure');
+                if (oldMap.get(oldKey).young !== 42) throw Error('lost young value in old key table');
             "#);
             fixture.call("page_jobs", &[]);
         }
@@ -2562,6 +2565,284 @@ mod tests {
         runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap().call(&mut scope, &object, &mut previous).unwrap();
         body(&mut scope);
         runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
+    }
+
+    #[test]
+    fn dead_weak_maps_release_frame_values_on_surviving_keys() {
+        use crate::embedding::{RetainingPathLabels, named_retaining_paths};
+        use wasmtime::{RootScope, Val};
+
+        let artifact =
+            crate::units::runtime(crate::units::Variant::Browser, Default::default()).unwrap();
+        for host_closure in [false, true] {
+            let mut f = PolicyFixture::new();
+            let runtime = f.runtime;
+            let parent = f.global();
+            let object = f.text("Object");
+            let shared = f.text("sharedKey");
+            let map_name = f.text("frameMap");
+            let mut guard = None;
+            {
+                let mut scope = RootScope::new(&mut f.store);
+                let init = if host_closure {
+                    "globalThis.sharedKey={}; globalThis.owner=(function(){const m=new Map([[1,globalThis.sharedKey]]);return ()=>m.get(1)})()"
+                } else {
+                    "globalThis.sharedKey={}"
+                };
+                retention_script(&mut scope, init, None);
+            }
+            // Keep only the returned closure in the host's outer root scope.
+            if host_closure {
+                let _closure = f.get(parent, "owner");
+                let mut scope = RootScope::new(&mut f.store);
+                retention_script(&mut scope, "delete globalThis.owner", None);
+            }
+            retention_child(&mut f, object, 742, |scope| {
+                let child = runtime
+                    .get_global(&mut *scope, "global/global_this")
+                    .unwrap()
+                    .get(&mut *scope);
+                let mut key = [Val::null_any_ref()];
+                runtime
+                    .get_func(&mut *scope, "func/get_property_value_str")
+                    .unwrap()
+                    .call(&mut *scope, &[parent, shared], &mut key)
+                    .unwrap();
+                runtime
+                    .get_func(&mut *scope, "func/set_property_value_str")
+                    .unwrap()
+                    .call(&mut *scope, &[child, shared, key[0]], &mut [])
+                    .unwrap();
+                retention_script(
+                    scope,
+                    "var frameMap=new WeakMap();frameMap.set(sharedKey,Object.create({onmessage:function frameHandler(){}}))",
+                    None,
+                );
+                // Positive control: keep just the collection identity alive.
+                // It has no route to the child's realm except the conditional
+                // edge from the surviving key to this collection's value.
+                let mut map = [Val::null_any_ref()];
+                runtime
+                    .get_func(&mut *scope, "func/get_property_value_str")
+                    .unwrap()
+                    .call(&mut *scope, &[child, map_name], &mut map)
+                    .unwrap();
+                let object = map[0]
+                    .unwrap_anyref()
+                    .unwrap()
+                    .as_struct(&*scope)
+                    .unwrap()
+                    .unwrap();
+                let owner = object.field(&mut *scope, 8).unwrap();
+                guard = Some(
+                    owner
+                        .unwrap_anyref()
+                        .unwrap()
+                        .to_owned_rooted(&mut *scope)
+                        .unwrap(),
+                );
+                runtime
+                    .get_func(&mut *scope, "page_jobs")
+                    .unwrap()
+                    .call(&mut *scope, &[], &mut [Val::I32(0)])
+                    .unwrap();
+            });
+            if host_closure {
+                let mut scope = RootScope::new(&mut f.store);
+                retention_script(&mut scope, "delete globalThis.sharedKey", None);
+            }
+            f.store.gc(None).unwrap();
+            let positive = named_retaining_paths(
+                &mut f.store,
+                runtime,
+                &artifact.wasm,
+                "Realm",
+                &RetainingPathLabels::default(),
+            )
+            .unwrap();
+            let path = positive.iter().find(|p| p.contains("host ID 742")).unwrap();
+            let holder = if host_closure {
+                "Map entry 0 value"
+            } else {
+                "sharedKey"
+            };
+            assert!(
+                path.contains(holder)
+                    && path.contains("frameHandler")
+                    && path.contains("current generation, value"),
+                "{path}"
+            );
+            eprintln!("live collection, host closure={host_closure}: {path}");
+            drop(guard);
+            unsafe {
+                crate::embedding::release_unused_script_units(&mut f.store).unwrap();
+            }
+            f.store.gc(None).unwrap();
+            let paths = named_retaining_paths(
+                &mut f.store,
+                runtime,
+                &artifact.wasm,
+                "Realm",
+                &RetainingPathLabels::default(),
+            )
+            .unwrap();
+            let ty = runtime
+                .get_global(&mut f.store, "global/fs_realm")
+                .unwrap()
+                .ty(&f.store);
+            let realm_id = f
+                .store
+                .gc_heap_type_id(ty.content().unwrap_ref().heap_type())
+                .unwrap();
+            let stats = f.store.gc_heap_object_statistics().unwrap();
+            let count = stats.iter().find(|row| row.0 == realm_id).unwrap().1;
+            assert_eq!(
+                count,
+                1,
+                "host closure={host_closure}\n{}",
+                paths.join("\n")
+            );
+            assert_eq!(paths.len(), 1);
+        }
+    }
+
+    // Read the actual occupancy and backing length without any WeakMap
+    // operation (in particular, without an opportunity to poll or purge).
+    fn weak_table_size(f: &mut PolicyFixture, key: &str) -> (i32, u32) {
+        let parent = f.global();
+        let value = f.get(parent, key);
+        let table = f.call("func/fs_weak_map_table", &[value])[0]
+            .unwrap_anyref()
+            .unwrap()
+            .as_struct(&f.store)
+            .unwrap()
+            .unwrap();
+        let backing = table
+            .field(&mut f.store, 0)
+            .unwrap()
+            .unwrap_anyref()
+            .unwrap()
+            .as_array(&f.store)
+            .unwrap()
+            .unwrap();
+        (
+            table.field(&mut f.store, 1).unwrap().unwrap_i32(),
+            backing.len(&f.store).unwrap(),
+        )
+    }
+
+    #[test]
+    fn dead_weak_maps_shrink_idle_keys_and_preserve_platform_brands() {
+        let mut f = PolicyFixture::new();
+        f.script(
+            r#"
+            var key = {}, setKey = {}, errorKey = new DOMException('message', 'AbortError'),
+                live = new WeakMap, held = [];
+            for (let i=0; i<256; i++) {
+                const m=new WeakMap; m.set(key, {i}); held.push(m);
+                const s=new WeakSet; s.add(setKey); held.push(s);
+            }
+            live.set(key, 42);
+            new WeakMap().set(errorKey, {});
+            void 0; // The embedding call cannot return and root the map.
+        "#,
+        );
+        let (before, large) = weak_table_size(&mut f, "key");
+        assert_eq!(before, 257);
+        f.script("held=null;");
+        f.call("page_jobs", &[]);
+        f.store.gc(None).unwrap();
+        let (after, small) = weak_table_size(&mut f, "key");
+        assert_eq!(after, 1);
+        assert!(small < large && small <= 4, "{large} -> {small}");
+        assert_eq!(weak_table_size(&mut f, "setKey"), (0, 0));
+        assert_eq!(weak_table_size(&mut f, "errorKey").0, 1);
+        f.script("if (errorKey.message!=='message' || errorKey.name!=='AbortError' || live.get(key)!==42) throw Error('live owner lost');");
+        // Observe the private record itself. No host reference to its key or
+        // value escapes the scope. The agent still owns the brand after GC.
+        f.script("var privateOnly = new DOMException('separate'); void 0;");
+        let name = f.text("privateOnly");
+        let parent = f.global();
+        let guard = {
+            use wasmtime::Val;
+            let rt = f.runtime;
+            let mut scope = wasmtime::RootScope::new(&mut f.store);
+            let mut key = [Val::null_any_ref()];
+            rt.get_func(&mut scope, "func/get_property_value_str").unwrap()
+                .call(&mut scope, &[parent, name], &mut key).unwrap();
+            let brand = rt.get_global(&mut scope, "global/fs_web_exc_brand").unwrap().get(&mut scope);
+            let mut record = [Val::null_any_ref()];
+            rt.get_func(&mut scope, "func/fs_weak_lookup").unwrap()
+                .call(&mut scope, &[brand, key[0], Val::null_any_ref()], &mut record).unwrap();
+            wasmtime::ferroscript::weak_ref_new_scoped(&mut scope, *record[0].unwrap_anyref().unwrap())
+                .unwrap().to_owned_rooted(&mut scope).unwrap()
+        };
+        f.script("privateOnly=null;");
+        f.call("page_jobs", &[]);
+        f.store.gc(None).unwrap();
+        let guard = guard.to_rooted(&mut f.store);
+        assert!(wasmtime::ferroscript::weak_ref_get_scoped(&mut f.store, guard).unwrap().is_none());
+        // Reuse an emptied and a trimmed backing, including recycled slots.
+        f.script("var again=new WeakSet; again.add(setKey); if (!again.has(setKey) || live.delete(key)!==true) throw Error('reuse');");
+    }
+
+    #[test]
+    fn dead_weak_maps_and_ephemeron_chains() {
+        let mut f = PolicyFixture::new();
+        f.script(
+            r#"
+            var key = {}, first = new WeakMap(), watch, garbage;
+            (function () {
+                const next = new WeakMap(), middle = {}, last = {};
+                // Keeping the first value makes both another key and its map live.
+                first.set(key, {middle, next}); next.set(middle, last);
+                watch = new WeakRef(last);
+                const dead = new WeakMap(), self = {dead};
+                dead.set(key, self); garbage = new WeakRef(self);
+                for (let i=0; i<256; ++i) new WeakMap().set(key, {i});
+                new WeakSet().add(key);
+            })();
+        "#,
+        );
+        f.call("page_jobs", &[]);
+        f.store.gc(None).unwrap();
+        f.script(r#"
+            if (garbage.deref() !== undefined) throw Error('dead collection retained its value');
+            const pair=first.get(key);
+            if (!watch.deref() || pair.next.get(pair.middle) !== watch.deref()) throw Error('ephemeron chain lost');
+        "#);
+    }
+
+    #[test]
+    fn dead_weak_maps_long_chain_closes_without_a_self_supporting_cycle() {
+        let mut f = PolicyFixture::new();
+        f.script(
+            r#"
+            var seed = {}, weakChain, weakTail;
+            (function () {
+                const root = new WeakMap(), keys = [seed], owners = [root];
+                weakChain = root;
+                for (let i=1; i<512; i++) { keys.push({}); owners.push(new WeakMap); }
+                const tail = {v:512}; weakTail = new WeakRef(tail);
+                for (let i=511; i>=0; --i) {
+                    owners[i].set(keys[i], i===511 ? tail : {key:keys[i+1], map:owners[i+1]});
+                }
+            })();
+        "#,
+        );
+        f.call("page_jobs", &[]);
+        f.store.gc(None).unwrap();
+        f.script(r#"
+            (function () {
+                let key=seed, map=weakChain;
+                for (let i=0; i<511; i++) { const next=map.get(key); key=next.key; map=next.map; }
+                if (map.get(key)!==weakTail.deref() || map.get(key).v!==512) throw Error('lost chain');
+            })();
+            weakChain = null;
+        "#);
+        f.call("page_jobs", &[]);
+        f.store.gc(None).unwrap();
+        f.script("if (weakTail.deref() !== undefined) throw Error('retained chain');");
     }
 
     #[test]

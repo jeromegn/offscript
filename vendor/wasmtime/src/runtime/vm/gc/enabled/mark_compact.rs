@@ -1483,14 +1483,29 @@ impl MarkCompactHeap {
 
         // The promoted objects, which promote what they refer to in turn.
         let mut scan = old_end;
-        while scan < promoter.to {
-            let view = RawHeap {
-                end: promoter.to,
-                ..raw
+        loop {
+            while scan < promoter.to {
+                let view = RawHeap {
+                    end: promoter.to,
+                    ..raw
+                };
+                let header = view.object(scan)?;
+                for_each_gc_ref_slot(&view, scan, header, trace_infos, trace_state, &mut promoter)?;
+                scan += header.1;
+            }
+
+            if trace_state.ephemerons.is_none() { break; }
+            let forwarded = |at: u32| -> Result<u32> {
+                if !promoter.is_young(at) { Ok(at) }
+                else if raw.read_u32(at)? & HEADER_COPIED_BIT == 0 { Ok(0) }
+                else { raw.read_u32(at + FORWARDING_REF_OFFSET) }
             };
-            let header = view.object(scan)?;
-            for_each_gc_ref_slot(&view, scan, header, trace_infos, trace_state, &mut promoter)?;
-            scan += header.1;
+            let values = raw.conditional_values(trace_state, trace_infos, forwarded)?;
+            if values.is_empty() {
+                trace_state.ephemerons.as_deref_mut().unwrap().resolve(|at| raw.read_u32(at), |at,v| raw.write_u32(at,v), forwarded, true)?;
+                break;
+            }
+            for value in values { promoter.forward(value)?; }
         }
 
         // Young `externref`s are all promoted, reachable or not, and join the
@@ -1976,6 +1991,13 @@ impl<'h> Marker<'h> {
         Ok(!self.stack.is_empty())
     }
 
+    fn conditional_values(&self, state: &mut GcStoreTraceState<'_>, infos: &mut TraceInfos) -> Result<Vec<u32>> {
+        self.heap.conditional_values(state, infos, |at| {
+            let bit = (at >> GRANULE_SHIFT) as usize;
+            Ok(if self.live.get(bit/64).is_some_and(|w| w & (1 << (bit%64)) != 0) {at} else {0})
+        })
+    }
+
     /// Whether the tracing loops prefetch (`Prefetcher`).
     fn prefetches(&self) -> bool {
         self.heap.end >= sweep_policy().prefetch_min_heap
@@ -2164,6 +2186,63 @@ fn for_each_author_array_slot(heap:&RawHeap,at:u32,size:u32,gc_ref_elems:bool,ba
         for offset in (base_size..bytes as u32).step_by(4){f(at+offset)?;}
     }
     Ok(())
+}
+
+// The slow ephemeron fixpoint uses exactly the collector's strong-edge
+// scanner, including private wrappers and out-of-line exception layouts.
+// Only unmarked (therefore still unforwarded) objects enter this walk.
+impl RawHeap {
+    fn conditional_values(
+        &self,
+        state: &mut GcStoreTraceState<'_>,
+        infos: &mut TraceInfos,
+        location: impl Fn(u32) -> Result<u32>,
+    ) -> Result<Vec<u32>> {
+        let mut values = Vec::new();
+        let Some(tables) = state.ephemerons.take() else {
+            return Ok(values);
+        };
+        struct Children<'a>(RawHeap, &'a mut Vec<u32>);
+        impl SlotVisitor for Children<'_> {
+            fn visit(&mut self, field: u32) -> Result<()> {
+                let child = self.0.read_u32(field)?;
+                if child != 0 && child & VMGcRef::NOT_IN_HEAP_BITS == 0 { self.1.push(child); }
+                Ok(())
+            }
+        }
+        let result = tables.activate(
+            |at| self.read_u32(at),
+            location,
+            |at, children| {
+                for_each_gc_ref_slot(
+                    self,
+                    at,
+                    self.object(at)?,
+                    infos,
+                    state,
+                    &mut Children(*self, children),
+                )
+            },
+            &mut values,
+        );
+        state.ephemerons = Some(tables);
+        result?;
+        Ok(values)
+    }
+}
+pub(super) fn copying_conditional_values(
+    bytes: &[u8],
+    state: &mut GcStoreTraceState<'_>,
+    infos: &mut TraceInfos,
+    location: impl Fn(u32) -> Result<u32>,
+) -> Result<Vec<u32>> {
+    // conditional_values only reads this heap view.
+    let raw = RawHeap {
+        base: bytes.as_ptr().cast_mut(),
+        len: bytes.len(),
+        end: u32::try_from(bytes.len()).unwrap_or(u32::MAX),
+    };
+    raw.conditional_values(state, infos, location)
 }
 
 /// Visit the heap offset of each reference field of the object at `at`,
@@ -3556,13 +3635,15 @@ impl MarkCompactCollection<'_, '_> {
                 marker.mark(gc_ref.as_raw_u32())?;
             }
         }
-        let result = loop {
-            match marker.drain(usize::MAX, &mut trace_infos, self.trace_state) {
-                Ok(true) => continue,
-                Ok(false) => break Ok(()),
-                Err(e) => break Err(e),
+        if let Some(tables) = self.trace_state.ephemerons.as_deref_mut() { tables.restart_marking(); }
+        let result = (|| -> Result<()> {
+            loop {
+                if marker.drain(usize::MAX, &mut trace_infos, self.trace_state)? { continue; }
+                let values = marker.conditional_values(self.trace_state, &mut trace_infos)?;
+                if values.is_empty() { return Ok(()); }
+                for value in values { marker.mark(value)?; }
             }
-        };
+        })();
         heap.trace_infos = trace_infos;
         result?;
         for (word, (&full, &incremental)) in scratch.iter().zip(&heap.live).enumerate() {
@@ -3586,6 +3667,13 @@ impl MarkCompactCollection<'_, '_> {
         let result = marker.drain(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state);
         self.heap.trace_infos = trace_infos;
         if !result? {
+            if self.trace_state.ephemerons.is_some() {
+                let values = marker.conditional_values(self.trace_state, &mut self.heap.trace_infos)?;
+                if !values.is_empty() {
+                    for value in values { marker.mark(value)?; }
+                    return Ok(GcProgress::Continue);
+                }
+            }
             self.phase = Phase::Forward;
         }
         Ok(GcProgress::Continue)
@@ -3724,6 +3812,12 @@ impl MarkCompactCollection<'_, '_> {
             },
         };
 
+        if let Some(tables) = self.trace_state.ephemerons.as_deref_mut() {
+            tables.resolve(|at| raw.read_u32(at), |at,v| raw.write_u32(at,v), |at| {
+                let bit = (at >> GRANULE_SHIFT) as usize;
+                if live.get(bit/64).is_some_and(|w| w & (1 << (bit%64)) != 0) { forward(at) } else { Ok(0) }
+            }, false)?;
+        }
         if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
             weak_refs.sweep(|at| {
                 let granule = (at >> GRANULE_SHIFT) as usize;
