@@ -3281,6 +3281,21 @@ impl Config {
         Ok(Some(compiler))
     }
 
+    /// Build a separate non-inlining compiler only for private continuation
+    /// adapters. The Engine's ordinary validation and compiler stay unchanged.
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    pub(crate) fn prepare_owned_continuation_compiler(&self, tunables: &Tunables, features: WasmFeatures)
+        -> Result<Box<dyn wasmtime_environ::CompilerBuilder>>
+    {
+        ensure!(cfg!(all(unix, target_arch = "x86_64")), "private continuation adapters require x86-64 Unix");
+        let mut config = self.clone();
+        config.compiler_inlining(Inlining::No);
+        let mut tunables = tunables.clone();
+        tunables.inlining = Inlining::No;
+        let (_, compiler) = config.prepare_compiler(&mut tunables, features | WasmFeatures::STACK_SWITCHING)?;
+        Ok(compiler)
+    }
+
     /// Internal setting for whether adapter modules for components will have
     /// extra WebAssembly instructions inserted performing more debug checks
     /// then are necessary.

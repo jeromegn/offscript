@@ -57,6 +57,10 @@ pub(crate) mod resources;
 pub(crate) mod store;
 pub(crate) mod trampoline;
 pub(crate) mod trap;
+#[cfg(all(feature = "stack-switching", feature = "gc"))]
+mod owned_continuation;
+#[cfg(all(feature = "stack-switching", feature = "gc"))]
+pub use owned_continuation::{OwnedContinuation, OwnedContinuationLimit, OwnedContinuationUsage};
 #[cfg(feature = "component-model-async")]
 pub(crate) mod try_mutex;
 pub(crate) mod type_registry;

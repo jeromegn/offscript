@@ -750,6 +750,19 @@ impl GcRootsList {
         }
     }
 
+    #[cfg(all(feature = "gc", feature = "stack-switching"))]
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(all(feature = "gc", feature = "stack-switching"))]
+    pub(crate) fn into_stack_slots(self) -> Result<Box<[SendSyncPtr<u32>]>> {
+        self.0.into_iter().map(|root| match root {
+            RawGcRoot::Stack(slot) => Ok(slot),
+            _ => bail_bug!("invalid suspended stack root"),
+        }).collect()
+    }
+
     /// Is this list empty?
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

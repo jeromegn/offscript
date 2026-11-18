@@ -584,7 +584,13 @@ pub struct Program {
 
 impl Program {
     pub(crate) fn bind(self: &Arc<Self>, id_base: u32, mut address: impl FnMut(i32) -> Result<i32>) -> Result<Arc<Self>> {
-        let free = self.all_free().iter().map(|(key, placed)| Ok((address(key)?, placed))).collect::<Result<Vec<_>>>()?;
+        // The validated table supplies the exact capacity. A fallible collect
+        // loses that size hint and can also leave an iterator call per row.
+        let bindings = self.all_free();
+        let mut free = Vec::with_capacity(bindings.len());
+        for (key, placed) in bindings.iter() {
+            free.push((address(key)?, placed));
+        }
         let original = match &self.tables {
             Tables::Bound { original, .. } => original.clone(),
             _ => self.clone(),

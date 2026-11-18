@@ -127,9 +127,12 @@ impl<'a> CodeBuilder<'a> {
         if let Some(limit)=self.code_limit {
             let wasm=self.get_wasm()?;
             let dwarf=self.get_dwarf_package();
-            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit),self.author_gc)?;
+            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit),self.author_gc,#[cfg(feature = "stack-switching")] self.owned_continuations)?;
             let code=publish_mmap(self.engine,mmap.0)?;
-            return Module::from_parts(self.engine,code,info);
+            let module = Module::from_parts(self.engine,code,info)?;
+            #[cfg(feature = "stack-switching")]
+            let module = if self.owned_continuations { module.private_continuation_adapter()? } else { module };
+            return Ok(module);
         }
         ensure!(!self.author_gc,"author GC requires bounded compilation");
         // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
@@ -137,12 +140,12 @@ impl<'a> CodeBuilder<'a> {
         let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
                 assert!(unsafe_intrinsics_import.is_none());
-                super::build_module_artifacts(engine, wasm, dwarf, state, true, None, false)
+                super::build_module_artifacts(engine, wasm, dwarf, state, true, None, false, #[cfg(feature = "stack-switching")] false)
             }
         } else {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
                 assert!(unsafe_intrinsics_import.is_none());
-                super::build_module_artifacts(engine, wasm, dwarf, state, false, None, false)
+                super::build_module_artifacts(engine, wasm, dwarf, state, false, None, false, #[cfg(feature = "stack-switching")] false)
             }
         };
         let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;

@@ -1364,6 +1364,85 @@ mod tests {
         for local in ["$global_sharedarraybuffer_prototype","$fs_shared_detached","$fs_shared_detached_growable"] {
             assert!(is_realm(local),"shared buffer intrinsic/sentinel must follow its realm: {local}");
         }
+        // Activation storage/indices live in the Rust Store. Private code
+        // provenance is a weak Engine-owned table, with no realm GC roots.
+        // Exercise both owners across a realm switch, not banked globals.
+        #[cfg(feature = "wasm-owned-continuations")]
+        {
+            assert!(module.globals.keys().all(|name| !name.starts_with("$fs_web_asm_jspi_")),
+                "promising activation slots belong to the Store and reactions belong to the heap");
+            owned_continuation_realm_ownership();
+        }
+    }
+
+    #[cfg(feature = "wasm-owned-continuations")]
+    fn owned_continuation_realm_ownership() {
+        use std::sync::{Arc, Mutex};
+        use wasmtime::{ExternRef, OwnedContinuation, Val};
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        crate::embedding::set_realm_id(&mut f.store, runtime, 111).unwrap();
+        f.script("globalThis.jspiMark=73;globalThis.jspiCalls=0;function jspiCallback(){if(Function('return globalThis.jspiMark')()!==73)throw Error('activation callback realm');jspiCalls++;}");
+        let owner = f.global();
+        let callback = f.get(owner, "jspiCallback");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let policy = seen.clone();
+        f.store.data_mut().compilation_policy = Some(Box::new(move |id, _| { policy.lock().unwrap().push(id); true }));
+        let boundary = wasmtime::Func::wrap(&mut f.store, move |mut c: wasmtime::Caller<'_, crate::host::Host>| -> wasmtime::Result<()> {
+            let mut args = [Val::null_any_ref()];
+            runtime.get_func(&mut c, "func/create_arguments_0").unwrap().call(&mut c, &[], &mut args)?;
+            runtime.get_func(&mut c, "func/call_function").unwrap().call(&mut c,
+                &[callback, Val::null_any_ref(), args[0], Val::null_any_ref()], &mut [Val::null_any_ref()])?;
+            OwnedContinuation::check_current_suspend_boundary(&mut c)
+        });
+        let bytes = wat::parse_str(crate::web_assembly::jspi_tests::ADAPTER).unwrap();
+        let mut builder = wasmtime::CodeBuilder::new(crate::units::testing::engine());
+        // SAFETY: fixed private template; each suspension follows the boundary gate.
+        unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+        let module = builder.compile_module().unwrap();
+        let adapter = wasmtime::Instance::new(&mut f.store, &module, &[boundary.into()]).unwrap();
+        assert_eq!(OwnedContinuation::usage(&mut f.store), Default::default());
+        let activation = OwnedContinuation::new(&mut f.store, adapter, 1, &[]).unwrap();
+        let value = ExternRef::convert_any(&mut f.store, owner.unwrap_anyref().copied().unwrap()).unwrap();
+        let start = adapter.get_func(&mut f.store, "start").unwrap();
+        let resume = adapter.get_func(&mut f.store, "resume").unwrap();
+        let mut out = [Val::null_extern_ref()];
+        let budget = runtime.get_global(&mut f.store, "global/fs_call_budget").unwrap();
+        let depth = budget.get(&mut f.store).unwrap_i32();
+        activation.call(&mut f.store, &start, &[Val::ExternRef(Some(value))], &mut out).unwrap();
+        let pending = OwnedContinuation::usage(&mut f.store);
+        assert_eq!(pending.active_handles, 1);
+        assert_eq!(pending.allocated_stacks, 1);
+        // The activation predates the second realm: cover the single-realm
+        // specialization transition as well as the shared-storage indices.
+        let child = f.prepared_child(222);
+        let previous = f.enter(child);
+        // Reuse A's private code provenance to admit a new instance in B.
+        let second = wasmtime::Instance::new(&mut f.store, &module, &[boundary.into()]).unwrap();
+        let second_lease = OwnedContinuation::new(&mut f.store, second, 1, &[]).unwrap();
+        assert_eq!(OwnedContinuation::usage(&f.store).active_handles, 2);
+        drop(second_lease);
+        f.script("globalThis.jspiMark=901;globalThis.jspiCalls=0;");
+        assert_eq!(OwnedContinuation::usage(&mut f.store), pending);
+        f.store.gc(None).unwrap();
+        activation.call(&mut f.store, &resume, &[Val::null_extern_ref()], &mut out).unwrap();
+        assert_eq!(OwnedContinuation::usage(&mut f.store), pending);
+        assert_eq!(crate::embedding::current_realm_id(&mut f.store, runtime).unwrap(), 222);
+        assert_eq!(budget.get(&mut f.store).unwrap_i32(), depth);
+        f.script("if(jspiMark!==901||jspiCalls!==0)throw Error('ambient realm changed');");
+        f.store.gc(None).unwrap();
+        activation.call(&mut f.store, &resume, &[Val::null_extern_ref()], &mut out).unwrap();
+        assert_eq!(crate::embedding::current_realm_id(&mut f.store, runtime).unwrap(), 222);
+        assert_eq!(budget.get(&mut f.store).unwrap_i32(), depth);
+        let returned = wasmtime::AnyRef::convert_extern(&mut f.store, out[0].unwrap_externref().copied().unwrap()).unwrap();
+        assert!(wasmtime::Rooted::ref_eq(&f.store, &returned, owner.unwrap_anyref().unwrap()).unwrap());
+        assert_eq!(OwnedContinuation::usage(&mut f.store).allocated_stacks, 0);
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script("if(jspiCalls!==2||jspiMark!==73)throw Error('owner realm changed');");
+        assert_eq!(*seen.lock().unwrap(), vec![111, 111]);
+        drop(activation);
+        f.store.gc(None).unwrap();
+        assert_eq!(OwnedContinuation::usage(&mut f.store).active_handles, 0);
     }
 
     #[test]
@@ -1649,6 +1728,217 @@ mod tests {
             }
         }
         assert!(failures.is_empty(),"retained realms: {failures:?}");
+    }
+
+    #[cfg(feature = "wasm-owned-continuations")]
+    #[test]
+    fn owned_continuations_protect_units_and_release_abandoned_realms() {
+        use wasmtime::{CodeBuilder, ExternRef, Func, Instance, OwnedContinuation, RootScope, Val};
+        use crate::units::{self, testing};
+        for threshold in [None, Some(u32::MAX), Some(2)] {
+            let mut f = PolicyFixture::new();
+            let runtime = f.runtime;
+            let realm_ty = runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
+            let realm_id = f.store.gc_heap_type_id(realm_ty.content().as_ref().unwrap().heap_type()).unwrap();
+            let object_key = f.text("Object");
+            let closure_key = f.text("suspendedClosure");
+            if threshold == Some(2) {
+                crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, units::script_module).unwrap();
+            }
+            let boundary = Func::wrap(&mut f.store, |mut c: wasmtime::Caller<'_, crate::host::Host>| OwnedContinuation::check_current_suspend_boundary(&mut c));
+            let bytes = wat::parse_str(crate::web_assembly::jspi_tests::ADAPTER).unwrap();
+            let mut builder = CodeBuilder::new(testing::engine());
+            // SAFETY: original fixed adapter; every suspend follows its returned gate.
+            unsafe { builder.wasm_binary(&bytes, None).unwrap().ferroscript_owned_continuations(); }
+            let module = builder.compile_module().unwrap();
+            let adapter = Instance::new(&mut f.store, &module, &[boundary.into()]).unwrap();
+            let activation = OwnedContinuation::new(&mut f.store, adapter, 1, &[]).unwrap();
+            let start = adapter.get_func(&mut f.store, "start").unwrap();
+            let resume = adapter.get_func(&mut f.store, "resume").unwrap();
+            {
+                let mut scope = RootScope::new(&mut f.store);
+                let child = crate::embedding::create_realm(&mut scope, runtime, 123).unwrap();
+                let mut probe = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/get_property_value_str").unwrap().call(&mut scope, &[Val::AnyRef(child), object_key], &mut probe).unwrap();
+                let mut previous = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap().call(&mut scope, &probe, &mut previous).unwrap();
+                let source = "(function(){var captured=40;globalThis.suspendedClosure=function(){return captured+2};for(var i=0;i<12;i++)suspendedClosure();})();";
+                let entry = if let Some(threshold) = threshold {
+                    let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let unit = crate::dynamic::compile_lazy_script_unit(&mut scope, source, 0, &policy).unwrap();
+                    let native = units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+                    crate::dynamic::link_lazy_script_unit(&mut scope, &unit, &native).unwrap()
+                } else {
+                    let unit = crate::dynamic::compile_script_unit(&mut scope, source).unwrap();
+                    let native = units::quick_module(testing::engine(), &unit.wasm).unwrap();
+                    crate::dynamic::link_script_unit(&mut scope, &unit, &native).unwrap()
+                };
+                entry.call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                let mut closure = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/get_property_value_str").unwrap().call(&mut scope, &[Val::AnyRef(child), closure_key], &mut closure).unwrap();
+                let value = ExternRef::convert_any(&mut scope, closure[0].unwrap_anyref().copied().unwrap()).unwrap();
+                activation.call(&mut scope, &start, &[Val::ExternRef(Some(value))], &mut [Val::null_extern_ref()]).unwrap();
+                runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
+                // No raw script-unit or child-realm handle escapes this scope.
+            }
+            crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+            // SAFETY: all ordinary script-entry handles are discarded. The
+            // continuation roots a JS Function, not a raw foreign Wasm import.
+            unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+            let paths = f.store.gc_retaining_paths(realm_id, &[]).unwrap();
+            for path in &paths { eprintln!("pending activation {threshold:?}: {path}"); }
+            assert_eq!(paths.len(), 2, "captured closure keeps its realm alive");
+            assert!(paths.iter().any(|p| p.starts_with("continuation stack/payload")), "{paths:?}");
+            {
+                let mut scope = RootScope::new(&mut f.store);
+                let mut out = [Val::null_extern_ref()];
+                for _ in 0..2 { activation.call(&mut scope, &resume, &[Val::null_extern_ref()], &mut out).unwrap(); }
+                let closure = wasmtime::AnyRef::convert_extern(&mut scope, out[0].unwrap_externref().copied().unwrap()).unwrap();
+                let mut args = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/create_arguments_0").unwrap().call(&mut scope, &[], &mut args).unwrap();
+                let mut result = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/call_function").unwrap().call(&mut scope, &[Val::AnyRef(Some(closure)), Val::null_any_ref(), args[0], Val::null_any_ref()], &mut result).unwrap();
+                let mut expected = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/new_number").unwrap().call(&mut scope, &[Val::F64(42.0f64.to_bits())], &mut expected).unwrap();
+                let mut equal = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/strict_equal").unwrap().call(&mut scope, &[result[0], expected[0]], &mut equal).unwrap();
+                assert_eq!(equal[0].unwrap_anyref().unwrap().unwrap_i31(&scope).unwrap().get_i32(), 1);
+                // Abandon a genuinely suspended activation, not a completed one.
+                let captured = out[0];
+                activation.call(&mut scope, &start, &[captured], &mut out).unwrap();
+            }
+            drop(activation);
+            assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 1, "physical census does not perform cleanup");
+            unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+            let paths = f.store.gc_retaining_paths(realm_id, &[]).unwrap();
+            for path in &paths { eprintln!("abandoned activation {threshold:?}: {path}"); }
+            assert_eq!(paths.len(), 1, "abandoned stack must release the discarded realm");
+            assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 0);
+        }
+    }
+
+    #[cfg(feature = "wasm-owned-continuations")]
+    #[test]
+    fn promising_reaction_owns_native_stack_and_child_realm() {
+        use wasmtime::{OwnedContinuation, RootScope, Val};
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let realm_ty = runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
+        let realm_id = f.store.gc_heap_type_id(realm_ty.content().as_ref().unwrap().heap_type()).unwrap();
+        let bytes = wat::parse_str(r#"(module
+            (import "env" "pause" (func $pause (param externref)))
+            (func (export "keep") (param externref) (result externref)
+                local.get 0 call $pause local.get 0)
+        )"#).unwrap();
+        f.script(&format!(r#"
+            globalThis.awaited = null;
+            globalThis.unblock = null;
+            globalThis.hold = WebAssembly.promising(new WebAssembly.Instance(
+                new WebAssembly.Module(new Uint8Array({bytes:?})), {{env: {{
+                    pause: new WebAssembly.Suspending(held => {{
+                        const pair = Promise.withResolvers();
+                        held.backToPromise = pair.promise;
+                        globalThis.awaited = pair.promise;
+                        globalThis.unblock = pair.resolve;
+                        return pair.promise;
+                    }})
+                }}}}
+            ).exports.keep);
+        "#));
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 0);
+        {
+            let key = f.text("heldRealm");
+            let global = f.global();
+            let mut scope = RootScope::new(&mut f.store);
+            let child = crate::embedding::create_realm(&mut scope, runtime, 731).unwrap();
+            runtime.get_func(&mut scope, "func/set_property_value_str").unwrap()
+                .call(&mut scope, &[global, key, Val::AnyRef(child)], &mut []).unwrap();
+        }
+        f.script(r#"
+            globalThis.output = hold(heldRealm);
+            delete globalThis.heldRealm;
+        "#);
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 1);
+        // Reclaim linked script instances while the only surviving edge to
+        // realm 731 should run through the native stack's GC snapshot.
+        unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+        let paths = f.store.gc_retaining_paths(realm_id, &[]).unwrap();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert!(paths.iter().all(|p| !p.starts_with("continuation stack/payload")), "{paths:?}");
+        eprintln!("parked realm: {paths:?}");
+
+        // The snapshot was moved by GC. Resume through it, call the child
+        // realm's intrinsic, and park the recovered value a second time.
+        f.script(r#"
+            globalThis.moved = false;
+            output.then(value => {
+                moved = value.Object !== Object && typeof value.Object === "function";
+                globalThis.output = hold(value);
+            });
+            unblock();
+            __fsDrain();
+            if (!moved) throw new Error("lost parked realm reference");
+        "#);
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 1);
+
+        // Keep the returned promise live. The awaited promise and child
+        // realm now have only the cycle through reaction and snapshot.
+        f.script(r#"
+            globalThis.awaited = null;
+            globalThis.unblock = null;
+            if (!(output instanceof Promise)) throw new Error("lost result capability");
+        "#);
+        f.store.gc(None).unwrap();
+        unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+        let paths = f.store.gc_retaining_paths(realm_id, &[]).unwrap();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 0);
+        assert_eq!(OwnedContinuation::usage(&f.store).active_handles, 0);
+    }
+
+    #[cfg(feature = "wasm-owned-continuations")]
+    #[test]
+    fn promising_export_resumes_in_its_realm_at_store_limit() {
+        use wasmtime::OwnedContinuation;
+        let mut f = PolicyFixture::new();
+        let other = f.child();
+        f.expose("other", other);
+        let bytes = wat::parse_str(r#"(module
+            (import "env" "pause" (func $pause))
+            (func (export "trap") call $pause unreachable)
+        )"#).unwrap();
+        let budget = f.runtime.get_global(&mut f.store, "global/fs_call_budget").unwrap();
+        let before = budget.get(&mut f.store).unwrap_i32();
+        f.script(&format!(r#"
+            globalThis.results = [];
+            const pair = Promise.withResolvers();
+            globalThis.releaseWait = pair.resolve;
+            const instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({bytes:?})), {{
+                env: {{pause: new WebAssembly.Suspending(() => pair.promise)}}
+            }});
+            globalThis.run = other.WebAssembly.promising(instance.exports.trap);
+            for (let i=0; i<33; i++) {{
+                const pending = run();
+                if (!(pending instanceof other.Promise)) throw new Error("wrong promising realm");
+                pending.catch(e => results.push(e));
+            }}
+        "#));
+        let usage = OwnedContinuation::usage(&f.store);
+        assert_eq!(usage.allocated_stacks, 32);
+        assert_eq!(usage.reserved_stack_bytes, 64 << 20);
+        f.store.gc(None).unwrap();
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 32);
+        unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+        f.script(r#"
+            releaseWait();
+            __fsDrain();
+            const limited = results.filter(e => e instanceof other.RangeError);
+            const trapped = results.filter(e => e instanceof other.WebAssembly.RuntimeError);
+            if (limited.length !== 1 || trapped.length !== 32) throw new Error("wrong realm or limit");
+        "#);
+        assert_eq!(budget.get(&mut f.store).unwrap_i32(), before);
+        assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 0);
+        assert_eq!(OwnedContinuation::usage(&f.store).active_handles, 0);
     }
 
     #[test]

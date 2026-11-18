@@ -1151,6 +1151,51 @@ impl ArrayRef {
         arrayref.write_elem(&mut store, &layout, field_ty.element_type(), index, value)
     }
 
+    // Opaque host-only snapshot of possibly heterogeneous GC references.
+    // The collector scans traced slots independently of the reference heap
+    // type. No Wasm instruction can observe this private array's elements.
+    #[cfg(feature = "stack-switching")]
+    pub(crate) fn write_continuation_roots(
+        &self,
+        store: &mut AutoAssertNoGc<'_>,
+        slots: &[crate::vm::SendSyncPtr<u32>],
+    ) -> Result<()> {
+        let layout = self.layout(store)?;
+        let array = self.arrayref(store)?.unchecked_copy();
+        ensure!(self.field_ty(store)?.element_type().unpack().is_anyref()
+            && array.len(store)? as usize == slots.len(), "invalid continuation root array");
+        let reference = array.as_gc_ref();
+        let gc = store.require_gc_store_mut()?;
+        for (index, slot) in slots.iter().enumerate() {
+            let off = layout.elem_offset(index as u32).unwrap();
+            let raw = unsafe { slot.as_ptr().read() };
+            let root = VMGcRef::from_raw_u32(raw).context("missing live continuation GC root")?;
+            let mut destination = None;
+            gc.write_gc_ref(&mut destination, Some(&root))?;
+            gc.gc_object_data(reference)?.write_u32(off, destination.unwrap().as_raw_u32())?;
+            gc.gc_heap.reference_stored(reference, off);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "stack-switching")]
+    pub(crate) fn read_continuation_roots(
+        &self,
+        store: &mut AutoAssertNoGc<'_>,
+        slots: &[crate::vm::SendSyncPtr<u32>],
+    ) -> Result<()> {
+        let layout = self.layout(store)?;
+        let array = self.arrayref(store)?.unchecked_copy();
+        ensure!(array.len(store)? as usize == slots.len(), "wrong continuation root array");
+        let data = store.require_gc_store_mut()?.gc_object_data(array.as_gc_ref())?;
+        for (index, slot) in slots.iter().enumerate() {
+            let off = layout.elem_offset(index as u32).unwrap();
+            let raw = data.read_u32(off)?;
+            unsafe { slot.as_ptr().write(raw); }
+        }
+        Ok(())
+    }
+
     pub(crate) fn type_index(&self, store: &StoreOpaque) -> Result<VMSharedTypeIndex> {
         let gc_ref = self.inner.try_gc_ref(store)?;
         let header = store.require_gc_store()?.header(gc_ref)?;

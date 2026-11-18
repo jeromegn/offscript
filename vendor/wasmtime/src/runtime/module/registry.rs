@@ -362,6 +362,18 @@ impl ModuleRegistry {
         Ok(id)
     }
 
+    /// Identity-only lookup for the private suspension gate. Avoid building
+    /// FrameInfo, allocating names, or symbolizing DWARF on each suspension.
+    #[cfg(feature = "stack-switching")]
+    pub(crate) fn lookup_module_function(&self, pc: usize) -> Option<(&Module, u32)> {
+        let (code, offset) = self.loaded_code_by_pc(pc)?;
+        let FuncKey::DefinedWasmFunction(module_index, defined) =
+            code.index.func_by_text_offset(u32::try_from(offset).ok()?)? else { return None };
+        let module_id = (*code.modules.get(module_index)?)?;
+        let module = self.modules.get(module_id)?;
+        Some((module, module.env_module().func_index(defined).as_u32()))
+    }
+
     /// Fetches frame information about a program counter in a backtrace.
     ///
     /// Returns an object if this `pc` is known to some previously registered

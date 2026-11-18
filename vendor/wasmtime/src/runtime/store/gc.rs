@@ -558,6 +558,10 @@ impl StoreOpaque {
         bytes_needed: Option<u64>,
         asyncness: Asyncness,
     ) -> Result<Option<VMGcRef>> {
+        // Numeric-only continuations may exist before any GC heap. Retire
+        // abandoned stacks even when collection itself will be a no-op.
+        #[cfg(feature = "stack-switching")]
+        self.trim_owned_continuations();
         let mut scope = crate::OpaqueRootScope::new(self);
         scope.trim_gc_liveness_flags(true);
         let store_id = scope.id();
@@ -1183,6 +1187,9 @@ impl StoreOpaque {
         // Restore the GC roots for the next GC.
         roots.clear();
         self.gc_data.gc_roots_list = roots;
+        // The collector may just have finalized abandoned reaction tokens.
+        #[cfg(feature = "stack-switching")]
+        self.trim_owned_continuations();
         if let Some(d) = &mut self.gc_data.diagnostics {
             let after = self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64;
             d.collections += 1;
@@ -1339,6 +1346,39 @@ impl StoreOpaque {
         }
 
         log::trace!("End trace GC roots :: Wasm stack");
+    }
+
+    #[cfg(feature = "stack-switching")]
+    pub(crate) fn suspended_continuation_gc_slots(&self, at: usize) -> Result<alloc::boxed::Box<[SendSyncPtr<u32>]>> {
+        use crate::vm::VMStackState;
+        let cont = &self.continuations[at];
+        ensure!(cont.common_stack_information.state == VMStackState::Suspended,
+            "continuation is not suspended");
+        let mut list = GcRootsList::default();
+        let payload = &cont.values.buffer;
+        if let Some(types) = cont.values.gc_ref_data {
+            let data = payload.data.context("missing continuation payload")?;
+            for index in 0..payload.length as usize {
+                // SAFETY: the private adapter's live payload comes from the
+                // validated suspend tag and is bounded by its result arity.
+                unsafe {
+                    if types.as_ptr().add(index).read() == wasmtime_environ::CONTINUATION_PAYLOAD_GC_REF {
+                        Self::trace_wasm_stack_slot(&mut list, data.as_ptr().add(index).cast());
+                    }
+                }
+            }
+        }
+        const MAX_ROOTS: usize = 16 * 1024;
+        Backtrace::trace_suspended_continuation(self, cont, |frame| {
+            Self::trace_wasm_stack_frame(self.modules(), &mut list, frame);
+            if list.len() > MAX_ROOTS {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
+        });
+        ensure!(list.len() <= MAX_ROOTS, "suspended continuation root limit exceeded");
+        list.into_stack_slots()
     }
 
     #[cfg(feature = "stack-switching")]

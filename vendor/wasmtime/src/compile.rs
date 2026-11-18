@@ -65,13 +65,30 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     quick: bool,
     code_limit:Option<(usize,usize)>,
     author_gc: bool,
+    #[cfg(feature = "stack-switching")]
+    owned_continuations: bool,
 ) -> Result<(
     T,
     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
 )> {
     // Ferroscript: `CodeBuilder::ferroscript_quick`.
     ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Ferroscript's tracing collectors");
+    #[cfg(feature = "stack-switching")]
+    if owned_continuations { validate_owned_adapter(wasm)?; }
+    // The public limit setter may follow the private opt-in. It can lower
+    // these ceilings, but must not raise the trusted adapter's hard bounds.
+    #[cfg(feature = "stack-switching")]
+    let code_limit = if owned_continuations {
+        let (function, module) = code_limit.context("private continuations require bounded compilation")?;
+        Some((function.min(256 << 10), module.min(1 << 20)))
+    } else { code_limit };
     let quick = quick && engine.ferroscript_has_quick_compiler();
+    #[cfg(feature = "stack-switching")]
+    let compiler = if owned_continuations {
+        ensure!(code_limit.is_some(), "private continuations require bounded compilation");
+        engine.try_owned_continuation_compiler()?
+    } else { engine.try_compiler_for(quick)? };
+    #[cfg(not(feature = "stack-switching"))]
     let compiler = engine.try_compiler_for(quick)?;
     ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
     let tunables = engine.tunables();
@@ -81,7 +98,10 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     // validated. Afterwards `types` will have all the type information for
     // this module.
     let mut parser = wasmparser::Parser::new(0);
-    let mut validator = wasmparser::Validator::new_with_features(engine.features());
+    let features = engine.features();
+    #[cfg(feature = "stack-switching")]
+    let features = if owned_continuations {features | wasmparser::WasmFeatures::STACK_SWITCHING} else {features};
+    let mut validator = wasmparser::Validator::new_with_features(features);
     parser.set_features(*validator.features());
     let mut types = ModuleTypesBuilder::new(&validator);
     let mut translation = ModuleEnvironment::new(
@@ -109,7 +129,9 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     // collecting. Guest-debug hooks and unproven collector prologues cannot
     // honor that ABI; the source compiler can use ordinary unshared entries.
     if tunables.debug_guest || !matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational)) {
-        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        let mut parser = wasmparser::Parser::new(0);
+        parser.set_features(wasmparser::WasmFeatures::all());
+        for payload in parser.parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
                 if section.name() == "ferroscript.non-reentrant-entries.v1" {
                     bail!("configuration cannot honor the Ferroscript non-reentrant entry ABI; disable scalar call-argument optimization");
@@ -121,11 +143,16 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     translation.pretranslation_inlining = code_limit.is_none() && !quick && tunables.inlining != Inlining::No;
     let functions = mem::take(&mut translation.function_body_inputs);
 
+    let host_entries = engine.config().host_entries_for_exports_only;
+    #[cfg(feature = "stack-switching")]
+    let host_entries = host_entries && !owned_continuations;
     let compile_inputs = CompileInputs::for_module(
         &types,
         &translation,
         functions,
-        engine.config().host_entries_for_exports_only,
+        // cont.new enters its target through an array-call trampoline,
+        // including private, non-exported entry functions.
+        host_entries,
         code_limit.is_some() || quick || tunables.inlining == Inlining::No,
     );
     let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types,code_limit)?;
@@ -1520,4 +1547,87 @@ fn extend_with_range<T>(dest: &mut Vec<T>, items: impl IntoIterator<Item = T>) -
     let end = u32::try_from(end).unwrap();
 
     start..end
+}
+
+/// Private adapters need stack/global continuation references, never the GC
+/// heap's non-reclaiming continuation-reference interner. Keep this trusted
+/// template language bounded and distinct from ordinary author compilation.
+#[cfg(feature = "stack-switching")]
+fn validate_owned_adapter(wasm: &[u8]) -> Result<()> {
+    use wasmparser::{AbstractHeapType as H, CompositeInnerType as C, HeapType, Payload, TypeRef, ValType};
+    ensure!(wasm.len() <= 64 << 10, "private continuation adapter exceeds 64 KiB");
+    let scalar = |ty: &ValType| match ty {
+        ValType::Ref(r) => matches!(r.heap_type(), HeapType::Abstract { shared: false, ty }
+            if !matches!(ty, H::Cont | H::NoCont)),
+        _ => true,
+    };
+    let table = |ty: &wasmparser::TableType| -> Result<()> {
+        ensure!(matches!(ty.element_type, wasmparser::RefType::FUNCREF | wasmparser::RefType::EXTERNREF)
+            && ty.maximum.is_some_and(|n| n <= 64), "private adapter tables require at most 64 function/external references");
+        Ok(())
+    };
+    let mut tag_types = [false; 128];
+    let mut types: usize = 0;
+    let mut functions: usize = 0;
+    let mut globals: usize = 0;
+    let mut tables: usize = 0;
+    let mut tags: usize = 0;
+    let mut parser = wasmparser::Parser::new(0);
+    parser.set_features(wasmparser::WasmFeatures::all());
+    for payload in parser.parse_all(wasm) {
+        match payload? {
+            Payload::TypeSection(reader) => for group in reader {
+                for ty in group?.types() {
+                    ensure!(types < tag_types.len(), "private continuation adapter metadata limit exceeded");
+                    match &ty.composite_type.inner {
+                        C::Func(f) => {
+                            // Launch control data lives at the top of the
+                            // owned stack. Keep it small enough to preserve
+                            // native bridge headroom before guest checks run.
+                            ensure!(f.params().len() <= 32 && f.results().len() <= 32,
+                                "private adapter signatures permit at most 32 parameters/results");
+                            tag_types[types] = f.params().iter().chain(f.results()).all(scalar);
+                        },
+                        C::Cont(_) => {},
+                        _ => bail!("private adapters cannot define GC aggregates"),
+                    }
+                    types += 1;
+                }
+            },
+            Payload::ImportSection(reader) => for import in reader.into_imports() {
+                match import?.ty {
+                    TypeRef::Func(t) | TypeRef::FuncExact(t) => {
+                        ensure!(tag_types.get(t as usize) == Some(&true),
+                            "private adapter function parameters/results cannot contain continuation references");
+                        functions += 1;
+                    },
+                    TypeRef::Global(_) => globals += 1,
+                    TypeRef::Table(t) => { table(&t)?; tables += 1; },
+                    TypeRef::Tag(t) => {
+                        ensure!(tag_types.get(t.func_type_idx as usize) == Some(&true),
+                            "private adapter tag payloads cannot contain continuation references");
+                        tags += 1;
+                    },
+                    _ => bail!("private adapters cannot import memory"),
+                }
+            },
+            Payload::FunctionSection(reader) => for t in reader {
+                ensure!(tag_types.get(t? as usize) == Some(&true),
+                    "private adapter function parameters/results cannot contain continuation references");
+                functions += 1;
+            },
+            Payload::GlobalSection(reader) => globals += reader.count() as usize,
+            Payload::TagSection(reader) => for t in reader {
+                ensure!(tag_types.get(t?.func_type_idx as usize) == Some(&true),
+                    "private adapter tag payloads cannot contain continuation references");
+                tags += 1;
+            },
+            Payload::TableSection(reader) => for t in reader { table(&t?.ty)?; tables += 1; },
+            Payload::MemorySection(reader) => ensure!(reader.count() == 0, "private adapters cannot define memory"),
+            _ => {},
+        }
+        ensure!(types <= 128 && functions <= 64 && globals <= 32 && tables <= 1 && tags <= 16,
+            "private continuation adapter metadata limit exceeded");
+    }
+    Ok(())
 }

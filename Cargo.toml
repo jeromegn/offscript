@@ -89,9 +89,11 @@ wasmtime-environ = "=50.0.0"
 wasmprinter = "=0.261.0"
 
 [features]
+# Public JSPI uses privately compiled guest continuations on first use.
+wasm-owned-continuations = ["wasmtime/stack-switching"]
 # Diagnostic pass clocks and timing-token allocations; disabled in production.
 compiler-timing = ["wasmtime/cranelift-timing"]
-default = ["jemalloc", "web-crypto", "web-compression"]
+default = ["jemalloc", "web-crypto", "web-compression", "wasm-owned-continuations"]
 # Diagnostic allocator for tier0_prepare; keep performance probes uninstrumented.
 # Two-stage single-file packaging; build.rs invokes FERROSCRIPT_PRECOMPILE_BIN.
 embed-precompiled-runtimes = ["dep:zstd"]
@@ -195,3 +197,7 @@ debug = false
 
 [profile.runtime-loop.package.jawsm]
 opt-level = 0
+
+[[example]]
+name = "wasm_jspi_memory"
+required-features = ["wasm-owned-continuations"]

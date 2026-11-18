@@ -593,6 +593,22 @@ impl Module {
         })
     }
 
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    pub(crate) fn private_continuation_adapter(mut self) -> Result<Self> {
+        // Only called for a just-compiled module, before it can be shared.
+        self.engine().register_owned_adapter(self.engine_code())?;
+        Arc::get_mut(&mut self.inner).unwrap().serializable = false;
+        Ok(self)
+    }
+
+    #[cfg(feature = "stack-switching")]
+    pub(crate) fn is_private_continuation_adapter(&self) -> bool {
+        #[cfg(any(feature = "cranelift", feature = "winch"))]
+        { !self.inner.serializable && self.engine().is_owned_adapter(self.engine_code()) }
+        #[cfg(not(any(feature = "cranelift", feature = "winch")))]
+        { false }
+    }
+
     /// Validates `binary` input data as a WebAssembly binary given the
     /// configuration in `engine`.
     ///
@@ -667,6 +683,10 @@ impl Module {
         // situation. If you're reading this and feel that the situation should
         // be different please feel free to open an issue.
         if !self.inner.serializable {
+            #[cfg(feature = "stack-switching")]
+            if self.is_private_continuation_adapter() {
+                bail!("private continuation adapters are not serializable");
+            }
             bail!("cannot serialize a module exported from a component");
         }
         Ok(self.engine_code().image().to_vec())

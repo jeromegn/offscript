@@ -74,6 +74,8 @@ struct EngineInner {
     /// Ferroscript: see `Config::ferroscript_quick_compiler`.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     quick_compiler: Option<LazyCompiler>,
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    owned_continuation_compiler: crate::sync::OnceLock<Box<OwnedCompiler>>,
     #[cfg(feature = "runtime")]
     allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
     #[cfg(feature = "runtime")]
@@ -94,6 +96,14 @@ struct EngineInner {
     /// heap.
     #[cfg(feature = "runtime")]
     empty_module_runtime_info: ModuleRuntimeInfo,
+}
+
+// Private provenance is cold Engine-owned metadata, never an extra field in
+// ordinary modules. Weak code identities cannot keep modules or realms alive.
+#[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+struct OwnedCompiler {
+    backend: LazyCompiler,
+    adapters: crate::sync::Mutex<Vec<alloc::sync::Weak<crate::runtime::code::EngineCode>>>,
 }
 
 /// Configuration is eager so invalid settings still fail Engine::new. Backend
@@ -192,6 +202,8 @@ impl Engine {
                 compiler,
                 #[cfg(any(feature = "cranelift", feature = "winch"))]
                 quick_compiler,
+                #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+                owned_continuation_compiler: Default::default(),
                 #[cfg(feature = "runtime")]
                 allocator: {
                     let allocator = config.build_allocator(&tunables)?;
@@ -734,11 +746,16 @@ impl Engine {
             .ok_or_else(|| format_err!("Engine was not configured with a compiler"))?.get()
     }
 
-    /// Whether native compilation has initialized either backend. Metadata,
+    /// Whether native compilation has initialized any backend. Metadata,
     /// compatibility hashing, deserialization and config getters do not do so.
     pub fn ferroscript_compiler_initialized(&self) -> bool {
-        self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
-            .any(|c| c.compiler.get().is_some())
+        let ordinary = self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
+            .any(|c| c.compiler.get().is_some());
+        #[cfg(feature = "stack-switching")]
+        let owned = self.inner.owned_continuation_compiler.get().is_some_and(|c| c.backend.compiler.get().is_some());
+        #[cfg(not(feature = "stack-switching"))]
+        let owned = false;
+        ordinary || owned
     }
 
     /// Ferroscript: the compiler for a module, its quick one when `quick`
@@ -748,6 +765,34 @@ impl Engine {
             Some(compiler) if quick => compiler.get(),
             _ => self.try_compiler(),
         }
+    }
+
+    /// The cold compiler for private guest-stack adapters.
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    pub(crate) fn try_owned_continuation_compiler(&self) -> Result<&dyn wasmtime_environ::Compiler> {
+        self.inner.owned_continuation_compiler.get_or_try_init(|| {
+            // Keep unused Engines to a single empty pointer-sized cell, not
+            // an inline reservation for the entire compiler metadata object.
+            LazyCompiler::new(self.inner.config.prepare_owned_continuation_compiler(self.tunables(), self.features())?)
+                .map(|backend| Box::new(OwnedCompiler { backend, adapters: crate::sync::Mutex::new(Vec::new()) }))
+        })?.backend.get()
+    }
+
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    pub(crate) fn register_owned_adapter(&self, code: &Arc<crate::runtime::code::EngineCode>) -> Result<()> {
+        let state = self.inner.owned_continuation_compiler.get().context("private compiler is not initialized")?;
+        let mut adapters = state.adapters.lock();
+        adapters.retain(|weak| weak.strong_count() != 0);
+        if adapters.iter().any(|weak| weak.as_ptr() == Arc::as_ptr(code)) { return Ok(()); }
+        ensure!(adapters.len() < 128, "private continuation adapter limit exceeded");
+        adapters.push(Arc::downgrade(code));
+        Ok(())
+    }
+
+    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
+    pub(crate) fn is_owned_adapter(&self, code: &Arc<crate::runtime::code::EngineCode>) -> bool {
+        self.inner.owned_continuation_compiler.get().is_some_and(|state|
+            state.adapters.lock().iter().any(|weak| weak.as_ptr() == Arc::as_ptr(code)))
     }
 
     /// Ferroscript: whether modules compiled with

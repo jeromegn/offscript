@@ -67,10 +67,6 @@ pub struct GcStore {
     /// The function-references table for this GC heap.
     pub func_ref_table: FuncRefTable,
 
-    /// The continuation references table for this GC heap.
-    #[cfg(feature = "stack-switching")]
-    pub cont_ref_table: ContRefTable,
-
     /// The total allocated bytes recorded after the last GC collection.
     /// `None` if no collection has been performed yet. Used by the
     /// grow-or-collect heuristic.
@@ -115,8 +111,6 @@ impl GcStore {
     ) -> Self {
         let host_data_table = ExternRefHostDataTable::default();
         let func_ref_table = FuncRefTable::default();
-        #[cfg(feature = "stack-switching")]
-        let cont_ref_table = ContRefTable::default();
 
         let _ = &gc_zeal_alloc_counter;
 
@@ -127,8 +121,6 @@ impl GcStore {
             #[cfg(feature = "gc")]
             weak_refs: None,
             func_ref_table,
-            #[cfg(feature = "stack-switching")]
-            cont_ref_table,
             last_post_gc_allocated_bytes: None,
             #[cfg(gc_zeal)]
             gc_zeal_alloc_counter,

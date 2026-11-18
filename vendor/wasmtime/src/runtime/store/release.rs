@@ -113,7 +113,7 @@ impl StoreOpaque {
             })
             .collect();
         let mut found = vec![false; instances.len()];
-        Backtrace::trace(self, |frame| {
+        let mut visit = |frame: crate::vm::Frame| {
             let pc = frame.pc();
             for (found, range) in found.iter_mut().zip(&ranges) {
                 if range.contains(&pc) {
@@ -121,7 +121,14 @@ impl StoreOpaque {
                 }
             }
             ControlFlow::Continue(())
-        });
+        };
+        Backtrace::trace(self, &mut visit);
+        #[cfg(feature = "stack-switching")]
+        for continuation in &self.continuations {
+            if continuation.common_stack_information.state == crate::vm::VMStackState::Suspended {
+                Backtrace::trace_suspended_continuation(self, continuation, &mut visit);
+            }
+        }
         found
     }
 
@@ -156,6 +163,8 @@ impl StoreOpaque {
         instances: &[Instance],
         clear: &[Table],
     ) -> Result<Vec<bool>> {
+        #[cfg(feature = "stack-switching")]
+        self.trim_owned_continuations();
         let mut candidates = Vec::with_capacity(instances.len());
         for instance in instances {
             instance.id.assert_belongs_to(self.id());
@@ -195,7 +204,7 @@ impl StoreOpaque {
         // Instance roots and module/code ownership are separate: an unused
         // copy may retire while another instance of its module remains alive.
         // A frame of the module's code on the stack.
-        Backtrace::trace(self, |frame| {
+        let mut visit = |frame: crate::vm::Frame| {
             let pc = frame.pc();
             for candidate in candidates.iter_mut() {
                 if candidate.text.contains(&pc) {
@@ -203,7 +212,20 @@ impl StoreOpaque {
                 }
             }
             ControlFlow::Continue(())
-        });
+        };
+        Backtrace::trace(self, &mut visit);
+        #[cfg(feature = "stack-switching")]
+        for continuation in &self.continuations {
+            if continuation.common_stack_information.state == crate::vm::VMStackState::Suspended {
+                Backtrace::trace_suspended_continuation(self, continuation, &mut visit);
+            }
+        }
+        // A live owned lease can start again, and fresh continuations have
+        // no frames yet. Keep their context/code until the lease is dropped.
+        #[cfg(feature = "stack-switching")]
+        for candidate in candidates.iter_mut() {
+            if self.owned_continuation_keeps_code(&candidate.text) { candidate.keep = true; }
+        }
         // Host functions whose Wasm trampoline is the module's code.
         for candidate in candidates.iter_mut() {
             if self.func_refs.uses_code(candidate.text.clone()) {

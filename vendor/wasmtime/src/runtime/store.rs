@@ -468,7 +468,13 @@ pub struct StoreOpaque {
     // Contains all continuations ever allocated throughout the lifetime of this
     // store.
     #[cfg(feature = "stack-switching")]
-    continuations: Vec<Box<VMContRef>>,
+    pub(crate) continuations: Vec<Box<VMContRef>>,
+    #[cfg(all(feature = "stack-switching", feature = "gc"))]
+    pub(crate) owned_continuations: Option<Box<crate::runtime::owned_continuation::OwnedContinuations>>,
+    // Keep the ordinary GcStore layout intact. Heap continuation references
+    // are an optional, cold Store service, not eagerly initialized GC state.
+    #[cfg(all(feature = "stack-switching", feature = "gc"))]
+    pub(crate) cont_ref_table: Option<Box<crate::vm::ContRefTable>>,
 
     instances: TryPrimaryMap<InstanceId, StoreInstance>,
     /// Ferroscript: slots of released instances, which new instances reuse.
@@ -755,6 +761,10 @@ impl<T> Store<T> {
             vm_store_context: Default::default(),
             #[cfg(feature = "stack-switching")]
             continuations: Vec::new(),
+            #[cfg(all(feature = "stack-switching", feature = "gc"))]
+            owned_continuations: None,
+            #[cfg(all(feature = "stack-switching", feature = "gc"))]
+            cont_ref_table: None,
             instances: TryPrimaryMap::new(),
             released_instances: TryVec::new(),
             signal_handler: None,
@@ -2227,6 +2237,12 @@ at https://bytecodealliance.org/security.
     /// throughout the store's lifetime.
     #[cfg(feature = "stack-switching")]
     pub fn allocate_continuation(&mut self) -> Result<*mut VMContRef> {
+        #[cfg(feature = "gc")]
+        if self.owned_continuations.is_some() {
+            return self.allocate_owned_continuation();
+        }
+        // Private adapters cannot allocate outside the owned admission path.
+        ensure!(self.engine().features().stack_switching(), "private continuation creation requires an owned lease");
         // FIXME(frank-emrich) Do we need to pin this?
         let mut continuation = Box::new(VMContRef::empty());
         let stack_size = self.engine.config().async_stack_size;

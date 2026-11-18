@@ -41,36 +41,64 @@
  [dependencies.object]
 --- a/src/compile/code_builder.rs
 +++ b/src/compile/code_builder.rs
-@@ -48,6 +48,11 @@
+@@ -48,6 +48,13 @@
      dwarf_package_path: Option<Cow<'a, Path>>,
      unsafe_intrinsics_import: Option<String>,
-
+ 
 +    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
 +    pub(super) quick: bool,
 +    pub(super) author_gc: bool,
++    #[cfg(feature = "stack-switching")]
++    pub(super) owned_continuations: bool,
 +    pub(super) code_limit: Option<(usize,usize)>,
 +
      /// A map from import name to the Wasm bytes of the associated compile-time
      /// builtin and its file path, if any.
      //
-@@ -79,9 +84,33 @@
+@@ -79,11 +86,61 @@
              dwarf_package: None,
              dwarf_package_path: None,
              unsafe_intrinsics_import: None,
 +            quick: false,
 +            author_gc: false,
++            #[cfg(feature = "stack-switching")]
++            owned_continuations: false,
 +            code_limit:None,
              #[cfg(feature = "compile-time-builtins")]
              compile_time_builtins: HashMap::default(),
          }
-+    }
-+
+     }
+ 
 +    /// Ferroscript: compile this module with the engine's quick compiler
 +    /// ([`Config::ferroscript_quick_compiler`](crate::Config::ferroscript_quick_compiler)),
 +    /// when it has one, and without inlining: for code compiled while a user
 +    /// waits for it. Components ignore it. The default is `false`.
 +    pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
 +        self.quick = quick;
++        self
++    }
++
++    /// Compile a private owned-continuation adapter. The ordinary engine keeps
++    /// stack switching disabled and its inliner. Not an author-selected flag.
++    /// This cold mode bypasses caches and bounds native text to 1 MiB.
++    /// Adapters cannot be serialized: their compiler settings are private,
++    /// rather than the Engine-wide settings used for cache compatibility.
++    ///
++    /// # Safety
++    ///
++    /// If the resulting adapter is invoked, it must obey the owned protocol:
++    /// create/resume continuations only through `OwnedContinuation::call`,
++    /// keep continuation values private to their owning adapter instance, and
++    /// call `OwnedContinuation::check_current_suspend_boundary` immediately
++    /// before every suspend, returning from that host gate before suspension.
++    /// No intervening calls or state changes may invalidate that check. The
++    /// gate rejects host re-entry and all non-author frames. Capturing a Rust
++    /// frame would invalidate its live Store borrow/rooting scopes.
++    #[cfg(feature = "stack-switching")]
++    #[doc(hidden)]
++    pub unsafe fn ferroscript_owned_continuations(&mut self) -> &mut Self {
++        self.owned_continuations = true;
++        self.code_limit = Some((256 << 10, 1 << 20));
 +        self
 +    }
 +
@@ -84,11 +112,22 @@
 +    /// checked during emission; the total is checked before publishing code.
 +    pub fn ferroscript_code_limit(&mut self, per_function:usize, total:usize)->&mut Self {
 +        self.code_limit=Some((per_function,total));self
-     }
-
++    }
++
      /// Configures the WebAssembly binary that is being compiled.
-@@ -811,8 +840,15 @@
-
+     ///
+     /// The `wasm_bytes` parameter must be a binary WebAssembly file.
+@@ -798,6 +855,8 @@
+     /// This can fail if the input wasm module was not valid or if another
+     /// compilation-related error is encountered.
+     pub fn compile_module_serialized(&self) -> Result<Vec<u8>> {
++        #[cfg(feature = "stack-switching")]
++        ensure!(!self.owned_continuations, "private continuation adapters are not serializable");
+         ensure!(
+             self.unsafe_intrinsics_import.is_none(),
+             "`CodeBuilder::expose_unsafe_intrinsics` can only be used with components"
+@@ -811,8 +870,17 @@
+ 
          let wasm = self.get_wasm()?;
          let dwarf_package = self.get_dwarf_package();
 -        let (v, _) =
@@ -101,11 +140,13 @@
 +            self.quick,
 +            self.code_limit,
 +            self.author_gc,
++            #[cfg(feature = "stack-switching")]
++            self.owned_continuations,
 +        )?;
          Ok(v)
      }
-
-@@ -848,17 +884,22 @@
+ 
+@@ -848,17 +916,22 @@
  impl std::hash::Hash for HashedEngineCompileEnv<'_> {
      fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) {
          // Hash the compiler's state based on its target and configuration.
@@ -115,18 +156,18 @@
              compiler.flags().hash(hasher);
              compiler.isa_flags().hash(hasher);
          }
-+
+ 
 +        // Ferroscript's VM context and function-effect ABI also invalidate
 +        // native caches independently of the upstream package version.
 +        crate::engine::COMPILATION_ARTIFACT_VERSION.hash(hasher);
-
++
          // Hash configuration state read for compilation
          let config = self.0.config();
          self.0.tunables().hash(hasher);
          self.0.features().hash(hasher);
          config.wmemcheck.hash(hasher);
 +        config.host_entries_for_exports_only.hash(hasher);
-
+ 
          // Catch accidental bugs of reusing across crate versions.
          config.module_version.hash(hasher);
 --- a/src/compile/runtime.rs
@@ -162,17 +203,20 @@
                              let kind = if wasmparser::Parser::is_component(&wasm) {
                                  wasmtime_environ::ObjectKind::Component
                              } else {
-@@ -121,13 +124,28 @@
+@@ -121,13 +124,31 @@
          );
-
+ 
          let custom_alignment = self.custom_alignment();
 -        let (code, info_and_types) = self.compile_cached(
 +        if let Some(limit)=self.code_limit {
 +            let wasm=self.get_wasm()?;
 +            let dwarf=self.get_dwarf_package();
-+            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit),self.author_gc)?;
++            let (mmap,info)=super::build_module_artifacts::<MmapVecWrapper>(self.engine,&wasm,dwarf.as_deref(),&custom_alignment,self.quick,Some(limit),self.author_gc,#[cfg(feature = "stack-switching")] self.owned_continuations)?;
 +            let code=publish_mmap(self.engine,mmap.0)?;
-+            return Module::from_parts(self.engine,code,info);
++            let module = Module::from_parts(self.engine,code,info)?;
++            #[cfg(feature = "stack-switching")]
++            let module = if self.owned_continuations { module.private_continuation_adapter()? } else { module };
++            return Ok(module);
 +        }
 +        ensure!(!self.author_gc,"author GC requires bounded compilation");
 +        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
@@ -184,18 +228,18 @@
 -            },
 -            &custom_alignment,
 -        )?;
-+                super::build_module_artifacts(engine, wasm, dwarf, state, true, None, false)
++                super::build_module_artifacts(engine, wasm, dwarf, state, true, None, false, #[cfg(feature = "stack-switching")] false)
 +            }
 +        } else {
 +            |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
 +                assert!(unsafe_intrinsics_import.is_none());
-+                super::build_module_artifacts(engine, wasm, dwarf, state, false, None, false)
++                super::build_module_artifacts(engine, wasm, dwarf, state, false, None, false, #[cfg(feature = "stack-switching")] false)
 +            }
 +        };
 +        let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;
          Module::from_parts(self.engine, code, info_and_types)
      }
-
+ 
 --- a/src/compile.rs
 +++ b/src/compile.rs
 @@ -29,8 +29,8 @@
@@ -209,13 +253,15 @@
      ModuleTypes, ModuleTypesBuilder, ObjectKind, PrimaryMap, StaticModuleIndex, Tunables,
      graphs::{EntityGraph, Graph as _},
  };
-@@ -62,11 +62,18 @@
+@@ -62,11 +62,35 @@
      wasm: &[u8],
      dwarf_package: Option<&[u8]>,
      obj_state: &T::State,
 +    quick: bool,
 +    code_limit:Option<(usize,usize)>,
 +    author_gc: bool,
++    #[cfg(feature = "stack-switching")]
++    owned_continuations: bool,
  ) -> Result<(
      T,
      Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
@@ -223,13 +269,40 @@
 -    let compiler = engine.try_compiler()?;
 +    // Ferroscript: `CodeBuilder::ferroscript_quick`.
 +    ensure!(!author_gc || (code_limit.is_some() && matches!(engine.get_collector(), Some(crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)) && wasmtime_environ::copying::HEADER_SIZE==12 && wasmtime_environ::copying::ALIGN==8),"author GC requires bounded compilation with Ferroscript's tracing collectors");
++    #[cfg(feature = "stack-switching")]
++    if owned_continuations { validate_owned_adapter(wasm)?; }
++    // The public limit setter may follow the private opt-in. It can lower
++    // these ceilings, but must not raise the trusted adapter's hard bounds.
++    #[cfg(feature = "stack-switching")]
++    let code_limit = if owned_continuations {
++        let (function, module) = code_limit.context("private continuations require bounded compilation")?;
++        Some((function.min(256 << 10), module.min(1 << 20)))
++    } else { code_limit };
 +    let quick = quick && engine.ferroscript_has_quick_compiler();
++    #[cfg(feature = "stack-switching")]
++    let compiler = if owned_continuations {
++        ensure!(code_limit.is_some(), "private continuations require bounded compilation");
++        engine.try_owned_continuation_compiler()?
++    } else { engine.try_compiler_for(quick)? };
++    #[cfg(not(feature = "stack-switching"))]
 +    let compiler = engine.try_compiler_for(quick)?;
 +    ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
      let tunables = engine.tunables();
-
+ 
      // First a `ModuleEnvironment` is created which records type information
-@@ -85,11 +92,43 @@
+@@ -74,7 +98,10 @@
+     // validated. Afterwards `types` will have all the type information for
+     // this module.
+     let mut parser = wasmparser::Parser::new(0);
+-    let mut validator = wasmparser::Validator::new_with_features(engine.features());
++    let features = engine.features();
++    #[cfg(feature = "stack-switching")]
++    let features = if owned_continuations {features | wasmparser::WasmFeatures::STACK_SWITCHING} else {features};
++    let mut validator = wasmparser::Validator::new_with_features(features);
+     parser.set_features(*validator.features());
+     let mut types = ModuleTypesBuilder::new(&validator);
+     let mut translation = ModuleEnvironment::new(
+@@ -85,11 +112,50 @@
      )
      .translate(parser, wasm)
      .context("failed to parse WebAssembly module")?;
@@ -250,7 +323,9 @@
 +    // collecting. Guest-debug hooks and unproven collector prologues cannot
 +    // honor that ABI; the source compiler can use ordinary unshared entries.
 +    if tunables.debug_guest || !matches!(tunables.collector, Some(wasmtime_environ::Collector::Copying | wasmtime_environ::Collector::MarkCompact | wasmtime_environ::Collector::Generational)) {
-+        for payload in wasmparser::Parser::new(0).parse_all(wasm) {
++        let mut parser = wasmparser::Parser::new(0);
++        parser.set_features(wasmparser::WasmFeatures::all());
++        for payload in parser.parse_all(wasm) {
 +            if let wasmparser::Payload::CustomSection(section) = payload? {
 +                if section.name() == "ferroscript.non-reentrant-entries.v1" {
 +                    bail!("configuration cannot honor the Ferroscript non-reentrant entry ABI; disable scalar call-argument optimization");
@@ -261,21 +336,26 @@
      prepare_translation(engine, compiler, &mut translation, &mut types);
 +    translation.pretranslation_inlining = code_limit.is_none() && !quick && tunables.inlining != Inlining::No;
      let functions = mem::take(&mut translation.function_body_inputs);
-
+ 
 -    let compile_inputs = CompileInputs::for_module(&types, &translation, functions);
 -    let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
++    let host_entries = engine.config().host_entries_for_exports_only;
++    #[cfg(feature = "stack-switching")]
++    let host_entries = host_entries && !owned_continuations;
 +    let compile_inputs = CompileInputs::for_module(
 +        &types,
 +        &translation,
 +        functions,
-+        engine.config().host_entries_for_exports_only,
++        // cont.new enters its target through an array-call trampoline,
++        // including private, non-exported entry functions.
++        host_entries,
 +        code_limit.is_some() || quick || tunables.inlining == Inlining::No,
 +    );
 +    let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types,code_limit)?;
      let PreLinkOutput {
          needs_gc_heap,
          compiled_funcs,
-@@ -115,18 +154,25 @@
+@@ -115,18 +181,25 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -285,11 +365,11 @@
          dwarf_package,
 +        code_limit.map(|(_,total)|total),
      )?;
-
+ 
      if tunables.debug_guest {
          object.append_wasm_bytecode(std::iter::once(wasm));
      }
-
+ 
 -    let (info, index) = compilation_artifacts.unwrap_as_module_info();
 +    let (mut info, mut index) = compilation_artifacts.unwrap_as_module_info();
      let types = types.finish();
@@ -301,19 +381,19 @@
 +        object.serialize_info(&(&info, &index, &types));
 +    }
      let result = T::finish_object(object, obj_state)?;
-
+ 
      compiler.release_caches();
-@@ -186,7 +232,8 @@
+@@ -186,7 +259,8 @@
              (i, &*translation, functions)
          }),
      );
 -    let unlinked_compile_outputs = compile_inputs.compile(&engine, types.module_types_builder())?;
 +    let unlinked_compile_outputs =
 +        compile_inputs.compile(&engine, compiler, false, types.module_types_builder(),None)?;
-
+ 
      let PreLinkOutput {
          needs_gc_heap,
-@@ -214,9 +261,11 @@
+@@ -214,9 +288,11 @@
      let (mut object, compilation_artifacts) = indices.link_and_append_code(
          object,
          engine,
@@ -323,10 +403,10 @@
          None, // TODO: Support dwarf packages for components.
 +        None,
      )?;
-
+ 
      if tunables.debug_guest {
-@@ -277,6 +326,10 @@
-
+@@ -277,6 +353,10 @@
+ 
      // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
      func_body: Option<wasmparser::FunctionBody<'a>>,
 +
@@ -334,9 +414,9 @@
 +    // `func_body` and `translation`), for a `FuncKey::DefinedWasmFunction`.
 +    validator: Option<wasmparser::FuncToValidate<wasmparser::ValidatorResources>>,
  }
-
+ 
  /// Inputs to our inlining heuristics.
-@@ -309,11 +362,18 @@
+@@ -309,11 +389,18 @@
          types: &'a ModuleTypesBuilder,
          translation: &'a ModuleTranslation<'a>,
          functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
@@ -344,7 +424,7 @@
 +        pretranslation_cache: bool,
      ) -> Self {
          let mut ret = CompileInputs { inputs: vec![] };
-
+ 
          let module_index = StaticModuleIndex::from_u32(0);
 -        ret.collect_inputs_in_translations(types, [(module_index, translation, functions)]);
 +        ret.collect_inputs_in_translations(
@@ -353,19 +433,19 @@
 +            host_entries_for_exports_only,
 +            pretranslation_cache,
 +        );
-
+ 
          ret
      }
-@@ -337,7 +397,7 @@
-
+@@ -337,7 +424,7 @@
+ 
          let mut ret = CompileInputs { inputs: vec![] };
-
+ 
 -        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations);
 +        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false, false);
          let tunables = engine.tunables();
-
+ 
          for i in component
-@@ -370,6 +430,7 @@
+@@ -370,6 +457,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -373,7 +453,7 @@
                      })
                  });
              }
-@@ -400,6 +461,7 @@
+@@ -400,6 +488,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -381,7 +461,7 @@
                      })
                  });
              }
-@@ -430,6 +492,7 @@
+@@ -430,6 +519,7 @@
                          start_srcloc: FilePos::default(),
                          translation: None,
                          func_body: None,
@@ -389,7 +469,7 @@
                      })
                  });
              }
-@@ -478,8 +541,22 @@
+@@ -478,8 +568,22 @@
                  PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
              ),
          >,
@@ -412,7 +492,7 @@
              for (def_func_index, func_body_data) in functions {
                  self.push_input(move |compiler| {
                      let key = FuncKey::DefinedWasmFunction(module, def_func_index);
-@@ -506,8 +583,12 @@
+@@ -506,8 +610,12 @@
                      let data = func_body.get_binary_reader();
                      let offset = data.original_position();
                      let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
@@ -425,16 +505,16 @@
 +                        compiler.compile_function(translation, key, func_body_data, types, &symbol)
 +                    }
                          .with_context(|| format!("failed to compile: {symbol}"))?;
-
+ 
                      Ok(CompileOutput {
-@@ -517,11 +598,14 @@
+@@ -517,11 +625,14 @@
                          start_srcloc,
                          translation: Some(translation),
                          func_body: Some(func_body),
 +                        validator,
                      })
                  });
-
+ 
                  let func_index = translation.module.func_index(def_func_index);
 -                if translation.module.functions[func_index].is_escaping() {
 +                if translation.module.functions[func_index].is_escaping()
@@ -443,7 +523,7 @@
                      self.push_input(move |compiler| {
                          let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
                          let func_index = translation.module.func_index(def_func_index);
-@@ -540,6 +624,7 @@
+@@ -540,6 +651,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -451,7 +531,7 @@
                          })
                      });
                  }
-@@ -560,6 +645,7 @@
+@@ -560,6 +672,7 @@
                              start_srcloc: FilePos::default(),
                              translation: None,
                              func_body: None,
@@ -459,7 +539,7 @@
                          })
                      });
                  }
-@@ -588,6 +674,7 @@
+@@ -588,6 +701,7 @@
                      start_srcloc: FilePos::default(),
                      translation: None,
                      func_body: None,
@@ -467,7 +547,7 @@
                  })
              });
          }
-@@ -598,9 +685,11 @@
+@@ -598,9 +712,11 @@
      fn compile(
          self,
          engine: &Engine,
@@ -477,13 +557,13 @@
 +        code_limit:Option<(usize,usize)>,
      ) -> Result<UnlinkedCompileOutputs<'a>> {
 -        let compiler = engine.try_compiler()?;
-
+ 
          if self.inputs.len() > 0 && cfg!(miri) {
              bail!(
-@@ -620,26 +709,49 @@
+@@ -620,26 +736,49 @@
              );
          }
-
+ 
 +        let used=std::sync::atomic::AtomicUsize::new(0);
 +        let charge=|compiled:&CompileOutput<'_>|->Result<()> {
 +            if let Some((per_function,total))=code_limit {
@@ -540,9 +620,9 @@
 -            engine.run_maybe_parallel(self.inputs, |f| f(compiler))?
 +            engine.run_maybe_parallel(self.inputs, run)?
          };
-
+ 
          if cfg!(debug_assertions) {
-@@ -657,7 +769,9 @@
+@@ -657,7 +796,9 @@
          // wasmtime-builtin functions are necessary. If so those need to be
          // collected and then those trampolines additionally need to be
          // compiled.
@@ -550,15 +630,13 @@
 +        let previous=raw_outputs.len();
 +        compile_required_builtins(engine, compiler, types, &mut raw_outputs)?;
 +        for output in &raw_outputs[previous..] {charge(output)?;}
-
+ 
          // Sort the outputs by their `FuncKey` which enables deterministically
          // linking this output by function kind.
-@@ -665,6 +779,37 @@
-         outputs.sort_unstable_by_key(|output| output.key);
-
+@@ -667,16 +808,123 @@
          Ok(UnlinkedCompileOutputs { outputs })
-+    }
-+
+     }
+ 
 +    fn prepare_inlining_output(
 +        output: &mut CompileOutput<'a>,
 +        inlining_compiler: &dyn InliningCompiler, tunables: &wasmtime_environ::Tunables,
@@ -588,10 +666,10 @@
 +            }
 +        }
 +        Ok(calls)
-     }
-
++    }
++
      fn compile_with_inlining(
-@@ -672,11 +817,87 @@
+         self,
          engine: &Engine,
          compiler: &dyn Compiler,
          inlining_compiler: &dyn InliningCompiler,
@@ -679,11 +757,11 @@
 +            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| *finished)).collect();
 +        let dropped: PrimaryMap<OutputIndex, bool> =
 +            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| !*finished)).collect();
-
+ 
          // A map from a `FuncKey` to its index in our unlinked outputs.
          //
-@@ -707,7 +928,10 @@
-
+@@ -707,7 +955,10 @@
+ 
                  // Get this function's call graph edges as `FuncKey`s.
                  func_keys.clear();
 -                inlining_compiler.calls(&output.function, &mut func_keys)?;
@@ -691,10 +769,10 @@
 +                    Some((calls, _)) => func_keys.extend(calls.iter().copied()),
 +                    None => inlining_compiler.calls(&output.function, &mut func_keys)?,
 +                }
-
+ 
                  // Translate each of those to keys to output indices, which is
                  // what we actually need.
-@@ -738,6 +962,7 @@
+@@ -738,6 +989,7 @@
              is_inlining_function(key)
          }));
          let mut layer_outputs = vec![];
@@ -702,7 +780,7 @@
          for layer in strata.layers() {
              // Temporarily take this layer's outputs out of our unlinked outputs
              // list so that we can mutate these outputs (by inlining callee
-@@ -745,14 +970,28 @@
+@@ -745,15 +997,29 @@
              // unlinked outputs list (finding the callee functions we will
              // inline).
              debug_assert!(layer_outputs.is_empty());
@@ -710,7 +788,7 @@
 +            debug_assert!(taken.is_empty());
 +            taken.extend(layer.iter().copied().filter(|f| !finished[*f]));
 +            layer_outputs.extend(taken.iter().map(|f| (outputs[*f].take().unwrap(), false)));
-
+ 
              // Process this layer's members in parallel.
              engine.run_maybe_parallel_mut(
                  &mut layer_outputs,
@@ -718,7 +796,7 @@
 +                |(output, done): &mut (CompileOutput<'_>, bool)| {
                      log::trace!("processing inlining for {:?}", output.key);
                      debug_assert!(is_inlining_function(output.key));
-+
+ 
 +                    // Ferroscript: translate a dropped function again.
 +                    if output.function.code.is::<Dropped>() {
 +                        let data = FunctionBodyData {
@@ -730,10 +808,11 @@
 +                            .compile_function(output.translation.unwrap(), output.key, data, types, symbol)
 +                            .with_context(|| format!("failed to compile: {symbol}"))?;
 +                    }
-
++
                      let caller_key = output.key;
                      let caller_needs_gc_heap =
-@@ -764,6 +1003,12 @@
+                         output.translation.is_some_and(|t| t.module.needs_gc_heap);
+@@ -764,6 +1030,12 @@
                      inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                          log::trace!("  --> considering call to {callee_key:?}");
                          let callee_output_index: OutputIndex = key_to_output[&callee_key];
@@ -743,10 +822,10 @@
 +                        if finished[callee_output_index] || dropped[callee_output_index] {
 +                            return None;
 +                        }
-
+ 
                          // NB: If the callee is not inside `outputs`, then it is
                          // in the same `Strata` layer as the caller (and
-@@ -796,24 +1041,44 @@
+@@ -796,24 +1068,44 @@
                          } else {
                              None
                          }
@@ -768,7 +847,7 @@
 +                    crate::error::Ok(())
                  },
              )?;
-
+ 
 -            for (f, func) in layer.iter().zip(layer_outputs.drain(..)) {
 -                debug_assert!(outputs[*f].is_none());
 -                outputs[*f] = Some(func);
@@ -778,7 +857,7 @@
 +                finished[f] = done;
              }
          }
-
+ 
          // Fan out in parallel again and finish compiling each function.
 -        engine.run_maybe_parallel(outputs.into(), |output| {
 +        let outputs: Vec<_> = outputs.into();
@@ -801,10 +880,10 @@
              Ok(output)
          })
      }
-@@ -938,8 +1203,36 @@
+@@ -938,8 +1230,36 @@
              return true;
          }
-
+ 
 -        log::trace!("  --> inlining: did not find a reason we should not");
 -        true
 +        // Ferroscript: a combined caller/callee budget alone can duplicate
@@ -839,9 +918,9 @@
 +        features: validator.features,
      }
  }
-
-@@ -994,10 +1287,10 @@
-
+ 
+@@ -994,10 +1314,10 @@
+ 
  fn compile_required_builtins<'a>(
      engine: &Engine,
 +    compiler: &dyn Compiler,
@@ -851,8 +930,8 @@
 -    let compiler = engine.try_compiler()?;
      let mut builtins = HashSet::new();
      let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
-
-@@ -1025,6 +1318,7 @@
+ 
+@@ -1025,6 +1345,7 @@
                  start_srcloc: FilePos::default(),
                  translation: None,
                  func_body: None,
@@ -860,7 +939,7 @@
              })
          })
      };
-@@ -1129,16 +1423,17 @@
+@@ -1129,16 +1450,17 @@
          self,
          mut obj: object::write::Object<'static>,
          engine: &'a Engine,
@@ -879,10 +958,10 @@
          let tunables = engine.tunables();
          let symbol_ids_and_locs = compiler.append_code(
              &mut obj,
-@@ -1150,6 +1445,10 @@
+@@ -1150,6 +1472,10 @@
              },
          )?;
-
+ 
 +        if let Some(limit)=code_limit {
 +            let text=obj.section_id(object::write::StandardSection::Text);
 +            ensure!(obj.section(text).data().len()<=limit,"WebAssembly native text limit exceeded");
@@ -890,6 +969,93 @@
          // If requested, generate and add DWARF information.
          if tunables.debug_native {
              compiler.append_dwarf(
+@@ -1222,3 +1548,86 @@
+ 
+     start..end
+ }
++
++/// Private adapters need stack/global continuation references, never the GC
++/// heap's non-reclaiming continuation-reference interner. Keep this trusted
++/// template language bounded and distinct from ordinary author compilation.
++#[cfg(feature = "stack-switching")]
++fn validate_owned_adapter(wasm: &[u8]) -> Result<()> {
++    use wasmparser::{AbstractHeapType as H, CompositeInnerType as C, HeapType, Payload, TypeRef, ValType};
++    ensure!(wasm.len() <= 64 << 10, "private continuation adapter exceeds 64 KiB");
++    let scalar = |ty: &ValType| match ty {
++        ValType::Ref(r) => matches!(r.heap_type(), HeapType::Abstract { shared: false, ty }
++            if !matches!(ty, H::Cont | H::NoCont)),
++        _ => true,
++    };
++    let table = |ty: &wasmparser::TableType| -> Result<()> {
++        ensure!(matches!(ty.element_type, wasmparser::RefType::FUNCREF | wasmparser::RefType::EXTERNREF)
++            && ty.maximum.is_some_and(|n| n <= 64), "private adapter tables require at most 64 function/external references");
++        Ok(())
++    };
++    let mut tag_types = [false; 128];
++    let mut types: usize = 0;
++    let mut functions: usize = 0;
++    let mut globals: usize = 0;
++    let mut tables: usize = 0;
++    let mut tags: usize = 0;
++    let mut parser = wasmparser::Parser::new(0);
++    parser.set_features(wasmparser::WasmFeatures::all());
++    for payload in parser.parse_all(wasm) {
++        match payload? {
++            Payload::TypeSection(reader) => for group in reader {
++                for ty in group?.types() {
++                    ensure!(types < tag_types.len(), "private continuation adapter metadata limit exceeded");
++                    match &ty.composite_type.inner {
++                        C::Func(f) => {
++                            // Launch control data lives at the top of the
++                            // owned stack. Keep it small enough to preserve
++                            // native bridge headroom before guest checks run.
++                            ensure!(f.params().len() <= 32 && f.results().len() <= 32,
++                                "private adapter signatures permit at most 32 parameters/results");
++                            tag_types[types] = f.params().iter().chain(f.results()).all(scalar);
++                        },
++                        C::Cont(_) => {},
++                        _ => bail!("private adapters cannot define GC aggregates"),
++                    }
++                    types += 1;
++                }
++            },
++            Payload::ImportSection(reader) => for import in reader.into_imports() {
++                match import?.ty {
++                    TypeRef::Func(t) | TypeRef::FuncExact(t) => {
++                        ensure!(tag_types.get(t as usize) == Some(&true),
++                            "private adapter function parameters/results cannot contain continuation references");
++                        functions += 1;
++                    },
++                    TypeRef::Global(_) => globals += 1,
++                    TypeRef::Table(t) => { table(&t)?; tables += 1; },
++                    TypeRef::Tag(t) => {
++                        ensure!(tag_types.get(t.func_type_idx as usize) == Some(&true),
++                            "private adapter tag payloads cannot contain continuation references");
++                        tags += 1;
++                    },
++                    _ => bail!("private adapters cannot import memory"),
++                }
++            },
++            Payload::FunctionSection(reader) => for t in reader {
++                ensure!(tag_types.get(t? as usize) == Some(&true),
++                    "private adapter function parameters/results cannot contain continuation references");
++                functions += 1;
++            },
++            Payload::GlobalSection(reader) => globals += reader.count() as usize,
++            Payload::TagSection(reader) => for t in reader {
++                ensure!(tag_types.get(t?.func_type_idx as usize) == Some(&true),
++                    "private adapter tag payloads cannot contain continuation references");
++                tags += 1;
++            },
++            Payload::TableSection(reader) => for t in reader { table(&t?.ty)?; tables += 1; },
++            Payload::MemorySection(reader) => ensure!(reader.count() == 0, "private adapters cannot define memory"),
++            _ => {},
++        }
++        ensure!(types <= 128 && functions <= 64 && globals <= 32 && tables <= 1 && tags <= 16,
++            "private continuation adapter metadata limit exceeded");
++    }
++    Ok(())
++}
 --- a/src/config.rs
 +++ b/src/config.rs
 @@ -194,6 +194,8 @@
@@ -910,12 +1076,10 @@
              #[cfg(feature = "coredump")]
              coredump_on_trap: false,
              macos_use_mach_ports: !cfg!(miri),
-@@ -2246,6 +2250,62 @@
-         }
-         self.module_version = strategy;
+@@ -2248,6 +2252,62 @@
          Ok(self)
-+    }
-+
+     }
+ 
 +    /// Ferroscript: compile the host entry (array-to-wasm trampoline) only of
 +    /// a module's exported functions.
 +    ///
@@ -970,9 +1134,11 @@
 +    ) -> &mut Self {
 +        self.quick_compiler = settings;
 +        self
-     }
-
++    }
++
      /// Configure whether wasmtime should compile a module using multiple
+     /// threads.
+     ///
 @@ -2818,6 +2878,8 @@
                      Collector::DeferredReferenceCounting => EnvCollector::DeferredReferenceCounting,
                      Collector::Null => EnvCollector::Null,
@@ -985,7 +1151,7 @@
 @@ -2991,6 +3053,20 @@
                  #[cfg(not(feature = "gc-copying"))]
                  Collector::Copying => unreachable!(),
-
+ 
 +                #[cfg(feature = "gc-copying")]
 +                Collector::MarkCompact => {
 +                    try_new::<Arc<_>>(crate::runtime::vm::MarkCompactCollector::default())? as _
@@ -1005,7 +1171,7 @@
          }
 @@ -3008,11 +3084,11 @@
      }
-
+ 
      #[cfg(any(feature = "cranelift", feature = "winch"))]
 -    pub(crate) fn build_compiler(
 +    pub(crate) fn prepare_compiler(
@@ -1015,12 +1181,12 @@
 -    ) -> Result<(Self, Box<dyn wasmtime_environ::Compiler>)> {
 +    ) -> Result<(Self, Box<dyn wasmtime_environ::CompilerBuilder>)> {
          let target = self.compiler_target();
-
+ 
          // The target passed to the builders below is an `Option<Triple>` where
-@@ -3159,7 +3235,50 @@
-
+@@ -3159,7 +3235,65 @@
+ 
          compiler.wmemcheck(self.compiler_config_mut().wmemcheck);
-
+ 
 -        Ok((self, compiler.build()?))
 +        Ok((self, compiler))
 +    }
@@ -1066,10 +1232,25 @@
 +            "the quick compiler's ABI tunables differ from the engine's"
 +        );
 +        Ok(Some(compiler))
++    }
++
++    /// Build a separate non-inlining compiler only for private continuation
++    /// adapters. The Engine's ordinary validation and compiler stay unchanged.
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    pub(crate) fn prepare_owned_continuation_compiler(&self, tunables: &Tunables, features: WasmFeatures)
++        -> Result<Box<dyn wasmtime_environ::CompilerBuilder>>
++    {
++        ensure!(cfg!(all(unix, target_arch = "x86_64")), "private continuation adapters require x86-64 Unix");
++        let mut config = self.clone();
++        config.compiler_inlining(Inlining::No);
++        let mut tunables = tunables.clone();
++        tunables.inlining = Inlining::No;
++        let (_, compiler) = config.prepare_compiler(&mut tunables, features | WasmFeatures::STACK_SWITCHING)?;
++        Ok(compiler)
      }
-
+ 
      /// Internal setting for whether adapter modules for components will have
-@@ -3693,6 +3812,30 @@
+@@ -3693,6 +3827,30 @@
      /// Note that this collector is still under construction and is not yet
      /// functional.
      Copying,
@@ -1098,24 +1279,24 @@
 +    /// feature.
 +    Generational,
  }
-
+ 
  impl Default for Collector {
-@@ -3744,6 +3887,14 @@
-             #[cfg(not(feature = "gc-copying"))]
-             Some(Collector::Copying) => bail!(
-                 "cannot create an engine using the copying collector because \
-+                 the `gc-copying` feature was not enabled at compile time",
-+            ),
-+
+@@ -3747,6 +3905,14 @@
+                  the `gc-copying` feature was not enabled at compile time",
+             ),
+ 
 +            #[cfg(feature = "gc-copying")]
 +            Some(c @ (Collector::MarkCompact | Collector::Generational)) => Ok(c),
 +            #[cfg(not(feature = "gc-copying"))]
 +            Some(Collector::MarkCompact | Collector::Generational) => bail!(
 +                "cannot create an engine using the mark-compact collector because \
-                  the `gc-copying` feature was not enabled at compile time",
-             ),
-
-@@ -4966,7 +5117,7 @@
++                 the `gc-copying` feature was not enabled at compile time",
++            ),
++
+             Some(Collector::Auto) => unreachable!(),
+ 
+             None => bail!(
+@@ -4966,7 +5132,7 @@
      /// Returns the configured [`Config::cranelift_opt_level`] value.
      pub fn get_cranelift_opt_level(&self) -> Option<OptLevel> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1124,7 +1305,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Enum(opt)) = flags.iter().find(|(f, _)| *f == "opt_level")? else {
                  return None;
-@@ -4984,7 +5135,7 @@
+@@ -4984,7 +5150,7 @@
      /// Returns the configured [`Config::cranelift_regalloc_algorithm`] value.
      pub fn get_cranelift_regalloc_algorithm(&self) -> Option<RegallocAlgorithm> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1133,7 +1314,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Enum(opt)) =
                  flags.iter().find(|(f, _)| *f == "regalloc_algorithm")?
-@@ -5016,7 +5167,7 @@
+@@ -5016,7 +5182,7 @@
      /// Returns the configured [`Config::cranelift_debug_verifier`] value.
      pub fn get_cranelift_debug_verifier(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1142,7 +1323,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "enable_verifier")?
              else {
-@@ -5035,7 +5186,7 @@
+@@ -5035,7 +5201,7 @@
      /// Returns the configured [`Config::native_unwind_info`] value.
      pub fn get_native_unwind_info(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1151,7 +1332,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags.iter().find(|(f, _)| *f == "unwind_info")? else {
                  return None;
-@@ -5116,7 +5267,7 @@
+@@ -5116,7 +5282,7 @@
      /// Returns the configured [`Config::cranelift_nan_canonicalization`] value.
      pub fn get_cranelift_nan_canonicalization(&self) -> Option<bool> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1160,7 +1341,7 @@
              let flags = compiler.flags();
              let (_, FlagValue::Bool(b)) = flags
                  .iter()
-@@ -5170,7 +5321,7 @@
+@@ -5170,7 +5336,7 @@
      /// Returns the configured [`Config::target`] value.
      pub fn get_target(&self) -> Option<String> {
          #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1229,13 +1410,13 @@
 +++ b/src/engine.rs
 @@ -18,6 +18,7 @@
  use wasmtime_environ::{FlagValue, ObjectKind, TripleExt, Tunables};
-
+ 
  mod serialization;
 +pub(crate) const COMPILATION_ARTIFACT_VERSION: u8 = serialization::VERSION;
-
+ 
  /// An `Engine` which is a global context for compilation and management of wasm
  /// modules.
-@@ -69,7 +70,10 @@
+@@ -69,7 +70,12 @@
      features: WasmFeatures,
      tunables: Tunables,
      #[cfg(any(feature = "cranelift", feature = "winch"))]
@@ -1244,13 +1425,21 @@
 +    /// Ferroscript: see `Config::ferroscript_quick_compiler`.
 +    #[cfg(any(feature = "cranelift", feature = "winch"))]
 +    quick_compiler: Option<LazyCompiler>,
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    owned_continuation_compiler: crate::sync::OnceLock<Box<OwnedCompiler>>,
      #[cfg(feature = "runtime")]
      allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
      #[cfg(feature = "runtime")]
-@@ -90,6 +94,27 @@
-     /// heap.
-     #[cfg(feature = "runtime")]
+@@ -92,6 +98,35 @@
      empty_module_runtime_info: ModuleRuntimeInfo,
+ }
+ 
++// Private provenance is cold Engine-owned metadata, never an extra field in
++// ordinary modules. Weak code identities cannot keep modules or realms alive.
++#[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++struct OwnedCompiler {
++    backend: LazyCompiler,
++    adapters: crate::sync::Mutex<Vec<alloc::sync::Weak<crate::runtime::code::EngineCode>>>,
 +}
 +
 +/// Configuration is eager so invalid settings still fail Engine::new. Backend
@@ -1272,11 +1461,13 @@
 +    fn get(&self) -> Result<&dyn wasmtime_environ::Compiler> {
 +        self.compiler.get_or_try_init(|| self.builder.build()).map(|c| &**c)
 +    }
- }
-
++}
++
  impl core::fmt::Debug for Engine {
-@@ -142,10 +167,16 @@
-
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_tuple("Engine")
+@@ -142,11 +177,17 @@
+ 
          #[cfg(any(feature = "cranelift", feature = "winch"))]
          let (config, compiler) = if config.has_compiler() {
 -            let (config, compiler) = config.build_compiler(&mut tunables, features)?;
@@ -1285,26 +1476,29 @@
 +            (config, Some(LazyCompiler::new(compiler)?))
          } else {
              (config.clone(), None)
-+        };
+         };
 +        #[cfg(any(feature = "cranelift", feature = "winch"))]
 +        let quick_compiler = if compiler.is_some() {
 +            config.prepare_quick_compiler(&tunables, features)?.map(LazyCompiler::new).transpose()?
 +        } else {
 +            None
-         };
++        };
          #[cfg(not(any(feature = "cranelift", feature = "winch")))]
          let _ = &mut tunables;
-@@ -159,6 +190,8 @@
+ 
+@@ -159,6 +200,10 @@
              inner: try_new::<Arc<_>>(EngineInner {
                  #[cfg(any(feature = "cranelift", feature = "winch"))]
                  compiler,
 +                #[cfg(any(feature = "cranelift", feature = "winch"))]
 +                quick_compiler,
++                #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++                owned_continuation_compiler: Default::default(),
                  #[cfg(feature = "runtime")]
                  allocator: {
                      let allocator = config.build_allocator(&tunables)?;
-@@ -392,7 +425,7 @@
-
+@@ -392,7 +437,7 @@
+ 
          #[cfg(any(feature = "cranelift", feature = "winch"))]
          {
 -            if let Some(compiler) = self.compiler() {
@@ -1312,8 +1506,8 @@
                  // Also double-check all compiler settings
                  for (key, value) in compiler.flags().iter() {
                      self.check_compatible_with_shared_flag(key, value)?;
-@@ -692,13 +725,45 @@
-
+@@ -692,13 +737,78 @@
+ 
  #[cfg(any(feature = "cranelift", feature = "winch"))]
  impl Engine {
 -    pub(crate) fn compiler(&self) -> Option<&dyn wasmtime_environ::Compiler> {
@@ -1321,7 +1515,7 @@
 +    pub(crate) fn compiler_metadata(&self) -> Option<&wasmtime_environ::CompilerMetadata> {
 +        self.inner.compiler.as_ref().map(|c| &c.metadata)
      }
-
+ 
      pub(crate) fn try_compiler(&self) -> Result<&dyn wasmtime_environ::Compiler> {
 -        self.compiler()
 -            .ok_or_else(|| format_err!("Engine was not configured with a compiler"))
@@ -1329,11 +1523,16 @@
 +            .ok_or_else(|| format_err!("Engine was not configured with a compiler"))?.get()
 +    }
 +
-+    /// Whether native compilation has initialized either backend. Metadata,
++    /// Whether native compilation has initialized any backend. Metadata,
 +    /// compatibility hashing, deserialization and config getters do not do so.
 +    pub fn ferroscript_compiler_initialized(&self) -> bool {
-+        self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
-+            .any(|c| c.compiler.get().is_some())
++        let ordinary = self.inner.compiler.iter().chain(self.inner.quick_compiler.iter())
++            .any(|c| c.compiler.get().is_some());
++        #[cfg(feature = "stack-switching")]
++        let owned = self.inner.owned_continuation_compiler.get().is_some_and(|c| c.backend.compiler.get().is_some());
++        #[cfg(not(feature = "stack-switching"))]
++        let owned = false;
++        ordinary || owned
 +    }
 +
 +    /// Ferroscript: the compiler for a module, its quick one when `quick`
@@ -1343,6 +1542,34 @@
 +            Some(compiler) if quick => compiler.get(),
 +            _ => self.try_compiler(),
 +        }
++    }
++
++    /// The cold compiler for private guest-stack adapters.
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    pub(crate) fn try_owned_continuation_compiler(&self) -> Result<&dyn wasmtime_environ::Compiler> {
++        self.inner.owned_continuation_compiler.get_or_try_init(|| {
++            // Keep unused Engines to a single empty pointer-sized cell, not
++            // an inline reservation for the entire compiler metadata object.
++            LazyCompiler::new(self.inner.config.prepare_owned_continuation_compiler(self.tunables(), self.features())?)
++                .map(|backend| Box::new(OwnedCompiler { backend, adapters: crate::sync::Mutex::new(Vec::new()) }))
++        })?.backend.get()
++    }
++
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    pub(crate) fn register_owned_adapter(&self, code: &Arc<crate::runtime::code::EngineCode>) -> Result<()> {
++        let state = self.inner.owned_continuation_compiler.get().context("private compiler is not initialized")?;
++        let mut adapters = state.adapters.lock();
++        adapters.retain(|weak| weak.strong_count() != 0);
++        if adapters.iter().any(|weak| weak.as_ptr() == Arc::as_ptr(code)) { return Ok(()); }
++        ensure!(adapters.len() < 128, "private continuation adapter limit exceeded");
++        adapters.push(Arc::downgrade(code));
++        Ok(())
++    }
++
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    pub(crate) fn is_owned_adapter(&self, code: &Arc<crate::runtime::code::EngineCode>) -> bool {
++        self.inner.owned_continuation_compiler.get().is_some_and(|state|
++            state.adapters.lock().iter().any(|weak| weak.as_ptr() == Arc::as_ptr(code)))
 +    }
 +
 +    /// Ferroscript: whether modules compiled with
@@ -1360,9 +1587,9 @@
 +    ) -> Option<(crate::OptLevel, crate::RegallocAlgorithm)> {
 +        self.inner.config.quick_compiler
      }
-
+ 
      /// Ahead-of-time (AOT) compiles a WebAssembly module.
-@@ -757,8 +822,8 @@
+@@ -757,8 +867,8 @@
              object::SectionKind::ReadOnlyData,
          );
          let contents = if self
@@ -1837,7 +2064,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,218 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -1868,7 +2095,8 @@
 +/// types can outlive it.
 +///
 +/// An instance is kept when a frame of its module's code is on this store's
-+/// Wasm stack, when a global, a table not in `clear`, the GC heap's
++/// Wasm stack (including suspended owned stacks), when a live owned lease
++/// admits its code, when a global, a table not in `clear`, the GC heap's
 +/// function-reference table or a host function's trampoline refers into it,
 +/// or when it defines a memory,
 +/// table or tag.
@@ -2275,7 +2503,7 @@
 +++ b/src/runtime/gc/enabled/arrayref.rs
 @@ -266,6 +266,47 @@
  }
-
+ 
  impl ArrayRef {
 +    /// Copy packed i16 elements directly within the GC heap. No allocation or
 +    /// collection occurs while the two object ranges are borrowed.
@@ -2324,7 +2552,7 @@
 @@ -595,6 +636,34 @@
          ))
      }
-
+ 
 +    /// Synchronously allocate an `i8` array from concatenated byte slices.
 +    ///
 +    /// Each slice is copied directly into its final position, without an
@@ -2377,10 +2605,10 @@
 @@ -670,7 +750,6 @@
              "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
          );
-
+ 
 -        let len = u32::try_from(elems.len())?;
          let layout = allocator.layout();
-
+ 
          let arrayref = store
 @@ -683,7 +762,16 @@
          let data = store
@@ -2397,15 +2625,13 @@
 +            debug_assert!(destination.is_empty());
 +            Ok(())
 +        })();
-
+ 
          // If the copy failed then the array is not fully initialized, so we
          // must eagerly deallocate it before the next GC.
-@@ -746,6 +834,45 @@
-         let bytes = data.slice(layout.base_size, len)?;
-         dst.copy_from_slice(bytes);
+@@ -748,6 +836,45 @@
          Ok(())
-+    }
-+
+     }
+ 
 +    /// Copy this `i8` array into a newly allocated host vector, without first
 +    /// zero-filling a destination that will immediately be overwritten.
 +    ///
@@ -2443,9 +2669,63 @@
 +            .require_gc_store_mut()?
 +            .gc_object_data(arrayref.as_gc_ref())?;
 +        Ok(data.slice(start, range.end - range.start)?.to_vec())
-     }
-
++    }
++
      #[inline]
+     pub(crate) fn comes_from_same_store(&self, store: &StoreOpaque) -> bool {
+         self.inner.comes_from_same_store(store)
+@@ -1024,6 +1151,51 @@
+         arrayref.write_elem(&mut store, &layout, field_ty.element_type(), index, value)
+     }
+ 
++    // Opaque host-only snapshot of possibly heterogeneous GC references.
++    // The collector scans traced slots independently of the reference heap
++    // type. No Wasm instruction can observe this private array's elements.
++    #[cfg(feature = "stack-switching")]
++    pub(crate) fn write_continuation_roots(
++        &self,
++        store: &mut AutoAssertNoGc<'_>,
++        slots: &[crate::vm::SendSyncPtr<u32>],
++    ) -> Result<()> {
++        let layout = self.layout(store)?;
++        let array = self.arrayref(store)?.unchecked_copy();
++        ensure!(self.field_ty(store)?.element_type().unpack().is_anyref()
++            && array.len(store)? as usize == slots.len(), "invalid continuation root array");
++        let reference = array.as_gc_ref();
++        let gc = store.require_gc_store_mut()?;
++        for (index, slot) in slots.iter().enumerate() {
++            let off = layout.elem_offset(index as u32).unwrap();
++            let raw = unsafe { slot.as_ptr().read() };
++            let root = VMGcRef::from_raw_u32(raw).context("missing live continuation GC root")?;
++            let mut destination = None;
++            gc.write_gc_ref(&mut destination, Some(&root))?;
++            gc.gc_object_data(reference)?.write_u32(off, destination.unwrap().as_raw_u32())?;
++            gc.gc_heap.reference_stored(reference, off);
++        }
++        Ok(())
++    }
++
++    #[cfg(feature = "stack-switching")]
++    pub(crate) fn read_continuation_roots(
++        &self,
++        store: &mut AutoAssertNoGc<'_>,
++        slots: &[crate::vm::SendSyncPtr<u32>],
++    ) -> Result<()> {
++        let layout = self.layout(store)?;
++        let array = self.arrayref(store)?.unchecked_copy();
++        ensure!(array.len(store)? as usize == slots.len(), "wrong continuation root array");
++        let data = store.require_gc_store_mut()?.gc_object_data(array.as_gc_ref())?;
++        for (index, slot) in slots.iter().enumerate() {
++            let off = layout.elem_offset(index as u32).unwrap();
++            let raw = data.read_u32(off)?;
++            unsafe { slot.as_ptr().write(raw); }
++        }
++        Ok(())
++    }
++
+     pub(crate) fn type_index(&self, store: &StoreOpaque) -> Result<VMSharedTypeIndex> {
+         let gc_ref = self.inner.try_gc_ref(store)?;
+         let header = store.require_gc_store()?.header(gc_ref)?;
 --- a/src/runtime/gc/enabled/exnref.rs
 +++ b/src/runtime/gc/enabled/exnref.rs
 @@ -352,6 +352,8 @@
@@ -2883,12 +3163,10 @@
 +
 --- a/src/runtime/module/registry.rs
 +++ b/src/runtime/module/registry.rs
-@@ -223,6 +223,33 @@
-     #[cfg(any(feature = "coredump", feature = "debug", feature = "gc"))]
-     pub fn all_modules(&self) -> impl Iterator<Item = (RegisteredModuleId, &'_ Module)> + '_ {
+@@ -225,6 +225,33 @@
          self.modules.iter()
-+    }
-+
+     }
+ 
 +    /// Ferroscript: forget the module `id`, and its code once no other
 +    /// registered module shares it. The caller guarantees that nothing in
 +    /// the store refers to the module's code or instances any more
@@ -2914,14 +3192,35 @@
 +            self.loaded_code.remove(store_code_pc);
 +            self.store_code.remove(key);
 +        }
-     }
-
++    }
++
      /// Registers a new module with the registry.
+     ///
+     /// Returns an error if `module` was not compiled by `engine`.
+@@ -335,6 +362,18 @@
+         Ok(id)
+     }
+ 
++    /// Identity-only lookup for the private suspension gate. Avoid building
++    /// FrameInfo, allocating names, or symbolizing DWARF on each suspension.
++    #[cfg(feature = "stack-switching")]
++    pub(crate) fn lookup_module_function(&self, pc: usize) -> Option<(&Module, u32)> {
++        let (code, offset) = self.loaded_code_by_pc(pc)?;
++        let FuncKey::DefinedWasmFunction(module_index, defined) =
++            code.index.func_by_text_offset(u32::try_from(offset).ok()?)? else { return None };
++        let module_id = (*code.modules.get(module_index)?)?;
++        let module = self.modules.get(module_id)?;
++        Some((module, module.env_module().func_index(defined).as_u32()))
++    }
++
+     /// Fetches frame information about a program counter in a backtrace.
+     ///
+     /// Returns an object if this `pc` is known to some previously registered
 --- a/src/runtime/module.rs
 +++ b/src/runtime/module.rs
 @@ -192,6 +192,14 @@
  }
-
+ 
  impl Module {
 +    /// Ferroscript: infer bounded non-collecting function bodies. An import
 +    /// effect in the binary is a requirement checked during instantiation.
@@ -2934,7 +3233,7 @@
      /// Creates a new WebAssembly `Module` from the given in-memory `bytes`.
      ///
      /// The `bytes` provided must be in one of the following formats:
-@@ -520,10 +528,20 @@
+@@ -520,11 +528,21 @@
          // Acquire this module's metadata and type information, deserializing
          // it from the provided artifact if it wasn't otherwise provided
          // already.
@@ -2943,7 +3242,7 @@
              Some((info, index, types)) => (info, index, types),
              None => postcard::from_bytes(code_memory.wasmtime_info())?,
          };
-+
+ 
 +        if let Some(locations) = code_memory.function_locations()? {
 +            // SAFETY: locations are immutable in code_memory, retained by this index.
 +            unsafe { index.set_mapped_function_locations(locations, code_memory.clone()) };
@@ -2953,13 +3252,48 @@
 +            // SAFETY: CodeMemory retains this immutable section, with no cycle back to Module.
 +            unsafe { info.module.strings.use_artifact(names, code_memory.clone())? };
 +        }
-
++
          // Register function type signatures into the engine for the lifetime
          // of the `Module` that will be returned. This notably also builds up
-@@ -666,6 +684,14 @@
+         // maps for trampolines to be used for this module when inserted into
+@@ -575,6 +593,22 @@
+         })
+     }
+ 
++    #[cfg(all(feature = "stack-switching", any(feature = "cranelift", feature = "winch")))]
++    pub(crate) fn private_continuation_adapter(mut self) -> Result<Self> {
++        // Only called for a just-compiled module, before it can be shared.
++        self.engine().register_owned_adapter(self.engine_code())?;
++        Arc::get_mut(&mut self.inner).unwrap().serializable = false;
++        Ok(self)
++    }
++
++    #[cfg(feature = "stack-switching")]
++    pub(crate) fn is_private_continuation_adapter(&self) -> bool {
++        #[cfg(any(feature = "cranelift", feature = "winch"))]
++        { !self.inner.serializable && self.engine().is_owned_adapter(self.engine_code()) }
++        #[cfg(not(any(feature = "cranelift", feature = "winch")))]
++        { false }
++    }
++
+     /// Validates `binary` input data as a WebAssembly binary given the
+     /// configuration in `engine`.
+     ///
+@@ -649,6 +683,10 @@
+         // situation. If you're reading this and feel that the situation should
+         // be different please feel free to open an issue.
+         if !self.inner.serializable {
++            #[cfg(feature = "stack-switching")]
++            if self.is_private_continuation_adapter() {
++                bail!("private continuation adapters are not serializable");
++            }
+             bail!("cannot serialize a module exported from a component");
+         }
+         Ok(self.engine_code().image().to_vec())
+@@ -666,6 +704,14 @@
          self.compiled_module().module()
      }
-
+ 
 +    /// Original module-local index for cold JavaScript type reflection.
 +    #[doc(hidden)]
 +    pub fn ferroscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
@@ -2971,8 +3305,8 @@
      pub(crate) fn types(&self) -> &ModuleTypes {
          self.inner.code.module_types()
      }
-@@ -1098,6 +1124,15 @@
-
+@@ -1098,6 +1144,15 @@
+ 
      /// Get this module's code object's `.text` section, containing its compiled
      /// executable code.
 +    /// Ferroscript: allow language traps in this author module to reach a
@@ -3067,7 +3401,7 @@
  use core::mem::ManuallyDrop;
  use core::num::NonZeroU32;
 @@ -26,6 +27,17 @@
-
+ 
  #[derive(Default)]
  pub(crate) struct StoreGcData {
 +    diagnostics: Option<GcDiagnostics>,
@@ -3087,7 +3421,7 @@
 @@ -67,7 +79,170 @@
      subtype_check_cache: HashMap<u64, bool, NopHasher>,
  }
-
+ 
 +// Event-level accounting only: no instrumentation in the allocation fast path.
 +#[derive(Default)]
 +struct GcDiagnostics {
@@ -3258,7 +3592,7 @@
 @@ -95,6 +270,112 @@
          self.inner.gc_heap_capacity()
      }
-
+ 
 +    /// Base virtual address for diagnostic attribution of resident GC pages.
 +    /// This does not grant access to the memory. The address can change on growth.
 +    pub fn gc_heap_base_address(&self) -> usize {
@@ -3371,7 +3705,7 @@
 @@ -181,12 +462,37 @@
      }
  }
-
+ 
 +impl<T> crate::StoreContext<'_, T> {
 +    /// The GC backing mapping (base address, logical byte capacity), for
 +    /// resident-page estimates. No permission to access its bytes is granted.
@@ -3406,7 +3740,18 @@
          vm::assert_ready(store.gc(
              limiter.as_mut(),
              None,
-@@ -293,7 +599,7 @@
+@@ -252,6 +558,10 @@
+         bytes_needed: Option<u64>,
+         asyncness: Asyncness,
+     ) -> Result<Option<VMGcRef>> {
++        // Numeric-only continuations may exist before any GC heap. Retire
++        // abandoned stacks even when collection itself will be a no-op.
++        #[cfg(feature = "stack-switching")]
++        self.trim_owned_continuations();
+         let mut scope = crate::OpaqueRootScope::new(self);
+         scope.trim_gc_liveness_flags(true);
+         let store_id = scope.id();
+@@ -293,7 +603,7 @@
          if let Some(n) = bytes_needed
              && n > u64::try_from(self.gc_heap_capacity())?.saturating_sub(
                  self.gc_store.as_ref().map_or(0, |gc| {
@@ -3415,17 +3760,17 @@
                  }),
              )
          {
-@@ -323,6 +629,7 @@
+@@ -323,6 +633,7 @@
              return Ok(());
          }
-
+ 
 +        self.trace_gc_event("grow-start", bytes_needed, self.gc_heap_capacity());
          // If the GC heap needs a collection before growth (e.g. the copying
          // collector's active space is the second half), do a GC first.
          if self
-@@ -344,6 +651,31 @@
+@@ -344,6 +655,31 @@
          self.ensure_gc_store(limiter.as_deref_mut()).await?;
-
+ 
          let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
 +        // Ferroscript: the capacity at which the last live set (with collector
 +        // reserves) would use the configured growth target, if any, or the
@@ -3452,10 +3797,10 @@
 +            .diagnostics
 +            .as_ref()
 +            .map(|_| std::time::Instant::now());
-
+ 
          // Take the GC heap's underlying memory out of the GC heap, attempt to
          // grow it, then replace it.
-@@ -355,7 +687,16 @@
+@@ -355,7 +691,16 @@
          // Aim to double the heap size, amortizing the cost of growth.
          let doubled_size_in_pages = current_size_in_pages.saturating_mul(2);
          assert!(doubled_size_in_pages >= current_size_in_pages);
@@ -3470,10 +3815,10 @@
 +                .max(current_size_in_pages / 4)
 +                .max(1);
 +        }
-
+ 
          // When doubling our size, saturate at the maximum memory size in pages.
          //
-@@ -375,8 +716,19 @@
+@@ -375,8 +720,19 @@
          // their allocation.
          let pages_needed = bytes_needed.div_ceil(page_size);
          assert!(pages_needed > 0);
@@ -3491,10 +3836,10 @@
 +            }
 +            delta_pages_for_alloc = delta_pages_for_alloc.min(room);
 +        }
-
+ 
          // Safety: we pair growing the GC heap with updating its associated
          // `VMMemoryDefinition` in the `VMStoreContext` immediately
-@@ -403,6 +755,16 @@
+@@ -403,6 +759,16 @@
              "  -> grew GC heap by {:#x} bytes: new size is {new_size_in_bytes:#x} bytes",
              heap.delta_bytes_grown
          );
@@ -3509,9 +3854,9 @@
 +        }
 +        self.trace_gc_event("grow-end", bytes_needed, current_size_in_bytes as usize);
          return Ok(());
-
+ 
          struct TakenGcHeap<'a> {
-@@ -453,10 +815,12 @@
+@@ -453,10 +819,12 @@
      /// grow-or-collect heuristic and retry.
      ///
      /// The heuristic is:
@@ -3526,7 +3871,7 @@
      pub(crate) async fn retry_after_gc_async<T, U>(
          &mut self,
          mut limiter: Option<&mut StoreResourceLimiter<'_>>,
-@@ -484,18 +848,64 @@
+@@ -484,18 +852,64 @@
                          .gc_store
                          .as_ref()
                          .map_or(0, |gc_store| gc_store.gc_heap_capacity());
@@ -3580,7 +3925,7 @@
 +                            .map_or(0, |gc| gc.last_post_gc_capacity_required());
 +                        store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
 +                    }
-
+ 
 -                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
 +                    if collect_first(&store, last_gc_heap_usage) {
                          log::trace!(
@@ -3595,13 +3940,13 @@
 +                                .gc(limiter.as_deref_mut(), None, None, asyncness)
 +                                .await?;
 +                        }
-
+ 
                          match alloc_func(&mut store, value) {
                              Ok(x) => Ok(x),
-@@ -659,11 +1069,50 @@
+@@ -659,11 +1073,50 @@
          }
      }
-
+ 
 +    fn trace_gc_event(&self, event: &str, requested: u64, old_capacity: usize) {
 +        #[cfg(feature = "std")]
 +        if let Some((requests, fetches)) = self.gc_data.trace_context {
@@ -3646,13 +3991,13 @@
 +            .map(|_| self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64);
 +        #[cfg(feature = "std")]
 +        let diagnostic_start = diagnostic_before.map(|_| std::time::Instant::now());
-
+ 
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -678,6 +1127,38 @@
+@@ -678,6 +1131,38 @@
              );
          }
-
+ 
 +        // Caches are disposable, not owners. Clear their nullable references
 +        // and validity words before roots are traced, including moving/minor GC.
 +        // Locals already loaded from a cache remain ordinary stack-map roots.
@@ -3688,10 +4033,13 @@
          // Take the GC roots out of `self` so we can borrow it mutably but still
          // call mutable methods on `self`.
          let mut roots = core::mem::take(&mut self.gc_data.gc_roots_list);
-@@ -702,6 +1183,20 @@
+@@ -702,6 +1187,23 @@
          // Restore the GC roots for the next GC.
          roots.clear();
          self.gc_data.gc_roots_list = roots;
++        // The collector may just have finalized abandoned reaction tokens.
++        #[cfg(feature = "stack-switching")]
++        self.trim_owned_continuations();
 +        if let Some(d) = &mut self.gc_data.diagnostics {
 +            let after = self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64;
 +            d.collections += 1;
@@ -3706,31 +4054,71 @@
 +                d.max_collection_ns = d.max_collection_ns.max(ns);
 +            }
 +        }
-
+ 
          if log::log_enabled!(log::Level::Trace) {
              let gc_store = self.gc_store.as_ref().unwrap();
-@@ -715,6 +1210,7 @@
+@@ -715,6 +1217,7 @@
                   \t  GC heap utilization = {utilization:.02}%",
              );
          }
 +        self.trace_gc_event("gc", 0, self.gc_heap_capacity());
          Ok(())
      }
-
-@@ -753,6 +1249,9 @@
+ 
+@@ -753,6 +1256,9 @@
          }
-
+ 
          self.trace_pending_exception_roots(gc_roots_list);
 +        if let Some(weak_refs) = self.gc_store.as_mut().and_then(|gc| gc.weak_refs.as_mut()) {
 +            weak_refs.trace_kept(gc_roots_list);
 +        }
-
+ 
          log::trace!("End trace GC roots")
      }
-@@ -966,6 +1465,19 @@
+@@ -843,6 +1349,39 @@
+     }
+ 
+     #[cfg(feature = "stack-switching")]
++    pub(crate) fn suspended_continuation_gc_slots(&self, at: usize) -> Result<alloc::boxed::Box<[SendSyncPtr<u32>]>> {
++        use crate::vm::VMStackState;
++        let cont = &self.continuations[at];
++        ensure!(cont.common_stack_information.state == VMStackState::Suspended,
++            "continuation is not suspended");
++        let mut list = GcRootsList::default();
++        let payload = &cont.values.buffer;
++        if let Some(types) = cont.values.gc_ref_data {
++            let data = payload.data.context("missing continuation payload")?;
++            for index in 0..payload.length as usize {
++                // SAFETY: the private adapter's live payload comes from the
++                // validated suspend tag and is bounded by its result arity.
++                unsafe {
++                    if types.as_ptr().add(index).read() == wasmtime_environ::CONTINUATION_PAYLOAD_GC_REF {
++                        Self::trace_wasm_stack_slot(&mut list, data.as_ptr().add(index).cast());
++                    }
++                }
++            }
++        }
++        const MAX_ROOTS: usize = 16 * 1024;
++        Backtrace::trace_suspended_continuation(self, cont, |frame| {
++            Self::trace_wasm_stack_frame(self.modules(), &mut list, frame);
++            if list.len() > MAX_ROOTS {
++                core::ops::ControlFlow::Break(())
++            } else {
++                core::ops::ControlFlow::Continue(())
++            }
++        });
++        ensure!(list.len() <= MAX_ROOTS, "suspended continuation root limit exceeded");
++        list.into_stack_slots()
++    }
++
++    #[cfg(feature = "stack-switching")]
+     fn trace_wasm_continuation_roots(&mut self, gc_roots_list: &mut GcRootsList) {
+         use crate::vm::{VMPayloads, VMStackState, ValRaw};
+ 
+@@ -966,6 +1505,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
-
+ 
 +    /// Ferroscript: keep the type `index` registered, with its tracing
 +    /// information, for the rest of this store's life, as a module's types
 +    /// are while the module is registered (`release_instances`).
@@ -3747,16 +4135,16 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1665,7 @@
+@@ -1153,6 +1705,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
 +    target_percent: u8,
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
-
-@@ -1194,14 +1707,57 @@
-
+ 
+@@ -1194,14 +1747,57 @@
+ 
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
 -    // predicted GC heap utilization is greater than half the GC heap's
@@ -3807,7 +4195,7 @@
 +        assert!(policy(4 * MIB).collect_first(4096, 8192, 4 * MIB, MIB, 2 * MIB));
 +    }
  }
-
+ 
  #[cfg(test)]
  mod tests {
 -    use super::should_collect_first;
@@ -3815,9 +4203,9 @@
 +        super::should_collect_first(bytes, capacity, live, 50)
 +    }
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
-
+ 
      #[test]
-@@ -1254,3 +1810,198 @@
+@@ -1254,3 +1850,198 @@
          Ok(())
      }
  }
@@ -5277,7 +5665,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/store/release.rs
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,348 @@
 +//! Ferroscript: releasing instances before their store is dropped, and the
 +//! GC heap census an embedder uses to decide which instances nothing refers
 +//! to any more.
@@ -5393,7 +5781,7 @@
 +            })
 +            .collect();
 +        let mut found = vec![false; instances.len()];
-+        Backtrace::trace(self, |frame| {
++        let mut visit = |frame: crate::vm::Frame| {
 +            let pc = frame.pc();
 +            for (found, range) in found.iter_mut().zip(&ranges) {
 +                if range.contains(&pc) {
@@ -5401,7 +5789,14 @@
 +                }
 +            }
 +            ControlFlow::Continue(())
-+        });
++        };
++        Backtrace::trace(self, &mut visit);
++        #[cfg(feature = "stack-switching")]
++        for continuation in &self.continuations {
++            if continuation.common_stack_information.state == crate::vm::VMStackState::Suspended {
++                Backtrace::trace_suspended_continuation(self, continuation, &mut visit);
++            }
++        }
 +        found
 +    }
 +
@@ -5436,6 +5831,8 @@
 +        instances: &[Instance],
 +        clear: &[Table],
 +    ) -> Result<Vec<bool>> {
++        #[cfg(feature = "stack-switching")]
++        self.trim_owned_continuations();
 +        let mut candidates = Vec::with_capacity(instances.len());
 +        for instance in instances {
 +            instance.id.assert_belongs_to(self.id());
@@ -5475,7 +5872,7 @@
 +        // Instance roots and module/code ownership are separate: an unused
 +        // copy may retire while another instance of its module remains alive.
 +        // A frame of the module's code on the stack.
-+        Backtrace::trace(self, |frame| {
++        let mut visit = |frame: crate::vm::Frame| {
 +            let pc = frame.pc();
 +            for candidate in candidates.iter_mut() {
 +                if candidate.text.contains(&pc) {
@@ -5483,7 +5880,20 @@
 +                }
 +            }
 +            ControlFlow::Continue(())
-+        });
++        };
++        Backtrace::trace(self, &mut visit);
++        #[cfg(feature = "stack-switching")]
++        for continuation in &self.continuations {
++            if continuation.common_stack_information.state == crate::vm::VMStackState::Suspended {
++                Backtrace::trace_suspended_continuation(self, continuation, &mut visit);
++            }
++        }
++        // A live owned lease can start again, and fresh continuations have
++        // no frames yet. Keep their context/code until the lease is dropped.
++        #[cfg(feature = "stack-switching")]
++        for candidate in candidates.iter_mut() {
++            if self.owned_continuation_keeps_code(&candidate.text) { candidate.keep = true; }
++        }
 +        // Host functions whose Wasm trampoline is the module's code.
 +        for candidate in candidates.iter_mut() {
 +            if self.func_refs.uses_code(candidate.text.clone()) {
@@ -5607,27 +6017,37 @@
 --- a/src/runtime/store.rs
 +++ b/src/runtime/store.rs
 @@ -126,6 +126,8 @@
-
+ 
  #[cfg(feature = "gc")]
  mod gc;
 +#[cfg(feature = "gc")]
 +mod release;
  #[cfg(not(feature = "gc"))]
  mod gc_disabled;
-
-@@ -469,6 +471,8 @@
-     continuations: Vec<Box<VMContRef>>,
-
+ 
+@@ -466,9 +468,17 @@
+     // Contains all continuations ever allocated throughout the lifetime of this
+     // store.
+     #[cfg(feature = "stack-switching")]
+-    continuations: Vec<Box<VMContRef>>,
++    pub(crate) continuations: Vec<Box<VMContRef>>,
++    #[cfg(all(feature = "stack-switching", feature = "gc"))]
++    pub(crate) owned_continuations: Option<Box<crate::runtime::owned_continuation::OwnedContinuations>>,
++    // Keep the ordinary GcStore layout intact. Heap continuation references
++    // are an optional, cold Store service, not eagerly initialized GC state.
++    #[cfg(all(feature = "stack-switching", feature = "gc"))]
++    pub(crate) cont_ref_table: Option<Box<crate::vm::ContRefTable>>,
+ 
      instances: TryPrimaryMap<InstanceId, StoreInstance>,
 +    /// Ferroscript: slots of released instances, which new instances reuse.
 +    released_instances: TryVec<InstanceId>,
-
+ 
      signal_handler: Option<SignalHandler>,
      modules: ModuleRegistry,
-@@ -551,6 +555,22 @@
+@@ -551,6 +561,22 @@
      frame_data_cache: FrameDataCache,
  }
-
+ 
 +struct FerroscriptSharedStore {
 +    can_block: bool,
 +    signal: core::sync::atomic::AtomicPtr<crate::runtime::vm::VMGlobalDefinition>,
@@ -5647,7 +6067,7 @@
  /// Self-pointer to `StoreInner<T>` from within a `StoreOpaque` which is chiefly
  /// used to copy into instances during instantiation.
  ///
-@@ -693,6 +713,11 @@
+@@ -693,6 +719,11 @@
      /// Regardless of the configured instance allocator for the engine, dummy
      /// instances always use the on-demand allocator to deallocate the instance.
      Dummy,
@@ -5657,19 +6077,24 @@
 +    /// dummy) until a new instance reuses the slot.
 +    Released,
  }
-
+ 
  impl<T> Store<T> {
-@@ -731,6 +756,7 @@
+@@ -730,7 +761,12 @@
+             vm_store_context: Default::default(),
              #[cfg(feature = "stack-switching")]
              continuations: Vec::new(),
++            #[cfg(all(feature = "stack-switching", feature = "gc"))]
++            owned_continuations: None,
++            #[cfg(all(feature = "stack-switching", feature = "gc"))]
++            cont_ref_table: None,
              instances: TryPrimaryMap::new(),
 +            released_instances: TryVec::new(),
              signal_handler: None,
              gc_store: None,
              #[cfg(feature = "gc")]
-@@ -1285,6 +1311,17 @@
+@@ -1285,6 +1321,17 @@
  }
-
+ 
  impl<'a, T> StoreContextMut<'a, T> {
 +    /// Engine-owned shared-wait agent policy; no memory or callbacks are allocated.
 +    #[doc(hidden)]
@@ -5685,10 +6110,10 @@
      /// Access the underlying data owned by this `Store`.
      ///
      /// Same as [`Store::data`].
-@@ -1522,6 +1559,49 @@
+@@ -1522,6 +1569,49 @@
          self.store_data.id()
      }
-
+ 
 +    pub(crate) fn ferroscript_resource_count_snapshot(&self)->[usize;3] {
 +        [self.memory_count,self.table_count,self.instances.len()-self.released_instances.len()]
 +    }
@@ -5735,7 +6160,7 @@
      pub fn bump_resource_counts(&mut self, module: &Module) -> Result<()> {
          fn bump(slot: &mut usize, max: usize, amt: usize, desc: &str) -> Result<()> {
              let new = slot.saturating_add(amt);
-@@ -1622,7 +1702,7 @@
+@@ -1622,7 +1712,7 @@
      pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
          instance.store_id().assert_belongs_to(self.id());
          match self.instances[instance.instance()].kind {
@@ -5744,7 +6169,7 @@
              StoreInstanceKind::Real { module_id } => {
                  let module = self
                      .modules()
-@@ -1730,7 +1810,7 @@
+@@ -1730,7 +1820,7 @@
              .instances
              .iter()
              .filter_map(|(id, inst)| {
@@ -5753,22 +6178,35 @@
                      None
                  } else {
                      Some(id)
-@@ -2196,7 +2276,10 @@
+@@ -2147,6 +2237,12 @@
+     /// throughout the store's lifetime.
+     #[cfg(feature = "stack-switching")]
+     pub fn allocate_continuation(&mut self) -> Result<*mut VMContRef> {
++        #[cfg(feature = "gc")]
++        if self.owned_continuations.is_some() {
++            return self.allocate_owned_continuation();
++        }
++        // Private adapters cannot allocate outside the owned admission path.
++        ensure!(self.engine().features().stack_switching(), "private continuation creation requires an owned lease");
+         // FIXME(frank-emrich) Do we need to pin this?
+         let mut continuation = Box::new(VMContRef::empty());
+         let stack_size = self.engine.config().async_stack_size;
+@@ -2196,7 +2292,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
-
+ 
 -        let id = self.instances.next_key();
 +        // Ferroscript: a released instance's slot is reused before the map
 +        // grows (`release_instances`).
 +        let reuse = self.released_instances.last().copied();
 +        let id = reuse.unwrap_or_else(|| self.instances.next_key());
-
+ 
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
-@@ -2216,33 +2299,49 @@
+@@ -2216,33 +2315,49 @@
                  .await?
          };
-
+ 
 -        let actual = match kind {
 +        let instance = match kind {
              AllocateInstanceKind::Module(module_id) => {
@@ -5804,7 +6242,7 @@
 +                }
              }
          };
-
+ 
 +        let actual = match reuse {
 +            Some(reused) => {
 +                self.released_instances.pop();
@@ -5828,10 +6266,10 @@
          // double-check we didn't accidentally allocate two instances and our
          // prediction of what the id would be is indeed the id it should be.
          assert_eq!(id, actual);
-@@ -2250,6 +2349,33 @@
+@@ -2250,6 +2365,33 @@
          Ok(id)
      }
-
+ 
 +    /// Ferroscript: an instance of the empty module for slot `id`, which
 +    /// `release_instances` puts in place of a released instance.
 +    #[cfg(feature = "gc")]
@@ -5862,8 +6300,8 @@
      #[cfg(target_has_atomic = "64")]
      pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
          // Set a new deadline based on the "epoch deadline delta".
-@@ -2456,6 +2582,12 @@
-
+@@ -2456,6 +2598,12 @@
+ 
  impl Drop for StoreOpaque {
      fn drop(&mut self) {
 +        if let Some(states)=FERROSCRIPT_SHARED_STORES.get() {
@@ -5874,8 +6312,8 @@
 +        }
          // NB it's important that this destructor does not access `self.data`.
          // That is deallocated by `Drop for Store<T>` above.
-
-@@ -2478,7 +2610,7 @@
+ 
+@@ -2478,7 +2626,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
                  let allocator = match instance.kind {
@@ -13310,7 +13748,7 @@
 @@ -365,6 +365,77 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
-
+ 
 +    /// Optional active/reserve semi-space offsets and capacities for diagnostics.
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        None
@@ -13385,13 +13823,10 @@
      /// Whether a GC should be performed before the next heap growth.
      ///
      /// Some collectors (e.g. the copying collector) need to perform a GC before
-@@ -373,6 +444,16 @@
-     ///
-     /// Defaults to `false`.
-     fn needs_gc_before_next_growth(&self) -> bool {
-+        false
-+    }
-+
+@@ -376,6 +447,16 @@
+         false
+     }
+ 
 +    /// Ferroscript: whether the collector asks for a collection at the next
 +    /// allocation libcall, although the heap has room (the generational
 +    /// collector starts and finishes incremental marking this way). The
@@ -13399,13 +13834,36 @@
 +    ///
 +    /// Defaults to `false`.
 +    fn collection_due(&self) -> bool {
-         false
++        false
++    }
++
+     /// Start a new garbage collection process.
+     ///
+     /// The given `roots` are GC roots and should not be collected (nor anything
+@@ -669,6 +750,19 @@
+         }
      }
-
-@@ -687,6 +768,16 @@
+ 
++    #[cfg(all(feature = "gc", feature = "stack-switching"))]
++    pub(crate) fn len(&self) -> usize {
++        self.0.len()
++    }
++
++    #[cfg(all(feature = "gc", feature = "stack-switching"))]
++    pub(crate) fn into_stack_slots(self) -> Result<Box<[SendSyncPtr<u32>]>> {
++        self.0.into_iter().map(|root| match root {
++            RawGcRoot::Stack(slot) => Ok(slot),
++            _ => bail_bug!("invalid suspended stack root"),
++        }).collect()
++    }
++
+     /// Is this list empty?
+     pub fn is_empty(&self) -> bool {
+         self.0.is_empty()
+@@ -687,6 +781,16 @@
      index: usize,
  }
-
+ 
 +impl GcRootsIter<'_> {
 +    /// Ferroscript: start over from the first root, for collectors that
 +    /// visit the roots twice (the mark-compact collector marks from them,
@@ -13418,7 +13876,7 @@
 +
  impl<'a> Iterator for GcRootsIter<'a> {
      type Item = GcRoot<'a>;
-
+ 
 --- /dev/null
 +++ b/src/runtime/vm/gc/gc_runtime.rs.orig
 @@ -0,0 +1,853 @@
@@ -14285,21 +14743,28 @@
 +mod weak_refs;
 +#[cfg(feature = "gc")]
 +pub(crate) use weak_refs::{WeakRefs, WeakTarget};
-
+ 
  #[cfg(feature = "stack-switching")]
  pub use cont_ref::*;
-@@ -56,6 +60,10 @@
+@@ -56,13 +60,13 @@
      /// The `externref` host data table for this GC heap.
      pub host_data_table: ExternRefHostDataTable,
-
+ 
 +    /// Allocated only when the first WeakRef is created.
 +    #[cfg(feature = "gc")]
 +    pub(crate) weak_refs: Option<Box<WeakRefs>>,
 +
      /// The function-references table for this GC heap.
      pub func_ref_table: FuncRefTable,
-
-@@ -90,6 +98,8 @@
+ 
+-    /// The continuation references table for this GC heap.
+-    #[cfg(feature = "stack-switching")]
+-    pub cont_ref_table: ContRefTable,
+-
+     /// The total allocated bytes recorded after the last GC collection.
+     /// `None` if no collection has been performed yet. Used by the
+     /// grow-or-collect heuristic.
+@@ -90,6 +94,8 @@
      /// The backing data of `externref`s, deleted from when a GC reference is
      /// reclaimed, for example.
      pub host_data_table: &'a mut ExternRefHostDataTable,
@@ -14308,19 +14773,31 @@
      /// All known modules in this store.
      pub modules: &'a ModuleRegistry,
      /// All known host-registered types in this store.
-@@ -114,6 +124,8 @@
+@@ -105,8 +111,6 @@
+     ) -> Self {
+         let host_data_table = ExternRefHostDataTable::default();
+         let func_ref_table = FuncRefTable::default();
+-        #[cfg(feature = "stack-switching")]
+-        let cont_ref_table = ContRefTable::default();
+ 
+         let _ = &gc_zeal_alloc_counter;
+ 
+@@ -114,9 +118,9 @@
              allocation_index,
              gc_heap,
              host_data_table,
 +            #[cfg(feature = "gc")]
 +            weak_refs: None,
              func_ref_table,
-             #[cfg(feature = "stack-switching")]
-             cont_ref_table,
-@@ -135,6 +147,18 @@
+-            #[cfg(feature = "stack-switching")]
+-            cont_ref_table,
+             last_post_gc_allocated_bytes: None,
+             #[cfg(gc_zeal)]
+             gc_zeal_alloc_counter,
+@@ -135,6 +139,18 @@
          self.gc_heap.heap_slice().len()
      }
-
+ 
 +    /// Capacity needed by the last live set, including collector reserves.
 +    pub fn last_post_gc_capacity_required(&self) -> usize {
 +        self.gc_heap
@@ -14336,7 +14813,7 @@
      /// Asynchronously perform garbage collection within this heap.
      pub async fn gc(
          &mut self,
-@@ -144,15 +168,23 @@
+@@ -144,15 +160,23 @@
          gc_host_alloc_types: &StoreGcHostAllocTypes,
          yield_fn: impl AsyncFn(),
      ) -> Result<()> {
@@ -14361,7 +14838,7 @@
              log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
              size
          });
-@@ -444,6 +476,10 @@
+@@ -444,6 +468,10 @@
              allow(dead_code, reason = "easier not to cfg on/off")
          )]
          gc_ref_elems: bool,
@@ -14370,9 +14847,9 @@
 +        /// Trace the private author wrapper at offset 16.
 +        ferroscript_wrapper: bool,
      },
-
+ 
      /// How to trace a struct.
-@@ -459,6 +495,8 @@
+@@ -459,6 +487,8 @@
          match gc_layout {
              GcLayout::Array(l) => TraceInfo::Array {
                  gc_ref_elems: l.elems_are_gc_refs,
@@ -14960,7 +15437,7 @@
          let module = instance.env_module();
          let page_size_log2 = module.memories[module.memory_index(memory_index)].page_size_log2;
 +        let shared=module.memories[module.memory_index(memory_index)].shared;
-
+ 
          let result = instance
              .memory_grow(limiter, memory_index, delta)
              .await?
@@ -14973,7 +15450,7 @@
 @@ -394,6 +395,80 @@
      }
  }
-
+ 
 +// Ferroscript: `array_index_of_u8`/`array_index_of_u16`, the bulk search the
 +// compiler emits for the runtime's `fs_units_index_of_u8`/`_u16`
 +// (wasmtime-internal-cranelift `translate_ferroscript_array_search`). `ptr`
@@ -15065,7 +15542,7 @@
              let raw = gc_store.expose_gc_ref_to_wasm(gc_ref)?;
              return Ok(raw);
 @@ -533,6 +612,9 @@
-
+ 
      let (mut limiter, store) = store.resource_limiter_and_store_opaque();
      block_on!(store, async |store, asyncness| {
 +        if due {
@@ -15074,7 +15551,32 @@
          let gc_ref = store
              .retry_after_gc_async(limiter.as_mut(), (), asyncness, |store, ()| {
                  store
-@@ -704,9 +786,20 @@
+@@ -629,8 +711,10 @@
+ 
+     let mut store = AutoAssertNoGc::new(store.store_opaque_mut());
+     let contobj = unsafe { crate::vm::VMContObj::from_raw_parts(contref, revision.addr()) };
+-    let id = unsafe { store.require_gc_store_mut()?.cont_ref_table.intern(contobj) };
+-    Ok(id)
++    let Some(contobj) = contobj else { return Ok(0); };
++    let table = store.cont_ref_table
++        .get_or_insert_with(|| Box::new(crate::vm::ContRefTable::default()));
++    Ok(unsafe { table.intern(Some(contobj)) })
+ }
+ 
+ // Resolve a continuation reference ID loaded from the GC heap and
+@@ -647,7 +731,10 @@
+     use crate::store::AutoAssertNoGc;
+ 
+     let store = AutoAssertNoGc::new(store.store_opaque_mut());
+-    let contobj = store.unwrap_gc_store().cont_ref_table.get(contref_id)?;
++    let contobj = if contref_id == 0 { None } else {
++        store.cont_ref_table.as_ref()
++            .context("bad continuation-reference table ID")?.get(contref_id)?
++    };
+     let raw = match contobj {
+         Some(contobj) => VMRawContObj {
+             contref: NonNull::new(contobj.contref.as_ptr().cast::<u8>()).map(VmPtr::from),
+@@ -704,9 +791,20 @@
      addr_index: u64,
      expected: u32,
      timeout: u64,
@@ -15096,7 +15598,7 @@
      Ok(store
          .instance_mut(instance)
          .get_defined_memory_mut(memory)
-@@ -722,9 +815,20 @@
+@@ -722,9 +820,20 @@
      addr_index: u64,
      expected: u64,
      timeout: u64,
@@ -15118,7 +15620,7 @@
      Ok(store
          .instance_mut(instance)
          .get_defined_memory_mut(memory)
-@@ -748,6 +852,11 @@
+@@ -748,6 +857,11 @@
  // Hook for when an instance observes that the epoch has changed.
  #[cfg(target_has_atomic = "64")]
  fn new_epoch(store: &mut dyn VMStore, _instance: InstanceId) -> Result<NextEpoch> {
@@ -15128,9 +15630,9 @@
 +#[cfg(target_has_atomic = "64")]
 +fn ferroscript_new_epoch(store: &mut dyn VMStore) -> Result<NextEpoch> {
      use crate::UpdateDeadline;
-
+ 
      #[cfg(feature = "debug")]
-@@ -1229,3 +1338,18 @@
+@@ -1229,3 +1343,18 @@
      let _ = store;
      Ok(())
  }
@@ -16365,16 +16867,27 @@
  pub fn host_page_size() -> usize {
 --- a/src/runtime.rs
 +++ b/src/runtime.rs
-@@ -86,6 +86,8 @@
+@@ -57,6 +57,10 @@
+ pub(crate) mod store;
+ pub(crate) mod trampoline;
+ pub(crate) mod trap;
++#[cfg(all(feature = "stack-switching", feature = "gc"))]
++mod owned_continuation;
++#[cfg(all(feature = "stack-switching", feature = "gc"))]
++pub use owned_continuation::{OwnedContinuation, OwnedContinuationLimit, OwnedContinuationUsage};
+ #[cfg(feature = "component-model-async")]
+ pub(crate) mod try_mutex;
+ pub(crate) mod type_registry;
+@@ -86,6 +90,8 @@
      }
  }
-
+ 
 +#[cfg(feature = "gc")]
 +pub mod ferroscript;
  pub use bug::WasmtimeBug;
  pub(crate) use bug::{bail_bug, bug};
  pub use code_memory::CodeMemory;
-@@ -203,3 +205,7 @@
+@@ -203,3 +209,7 @@
          _assert_send(Instance::new_async(s, m, &[]))
      }
  }
@@ -16516,13 +17029,20 @@
 
 --- a/src/runtime/types.rs
 +++ b/src/runtime/types.rs
-@@ -2445,6 +2445,10 @@
+@@ -2445,6 +2445,17 @@
  }
-
+ 
  impl FuncType {
 +    /// Whether a scalar adapter with the same parameters/results has this exact ABI.
 +    #[doc(hidden)]
 +    pub fn ferroscript_plain_signature(&self)->bool {self.registered_type.ferroscript_plain_signature()}
++
++    /// Engine-local signature key. Keep the type registered while using it.
++    #[doc(hidden)]
++    pub fn ferroscript_signature_id(&self) -> u32 {
++        self.type_index().as_u32()
++    }
++
 +
      /// Creates a new function type from the given parameters and results.
      ///
@@ -16732,3 +17252,458 @@
 +        result
 +    }
 +}
+--- /dev/null
++++ b/src/runtime/owned_continuation.rs
+@@ -0,0 +1,379 @@
++//! Store-owned guest stacks. No suspended Rust future or Store borrow.
++use crate::prelude::*;
++use crate::{ArrayRef, ArrayRefPre, AsContext, AsContextMut, Func, Instance, Module, Rooted, Val};
++use crate::store::AutoAssertNoGc;
++use crate::vm::SendSyncPtr;
++use crate::store::{StoreId, StoreOpaque};
++use crate::vm::{Backtrace, VMContRef, VMStackChain, VMStackState};
++use alloc::sync::{Arc, Weak};
++use core::ops::ControlFlow;
++
++const MAX_ACTIVATIONS: usize = 32;
++const MAX_STACK_BYTES: usize = 64 << 20;
++const MAX_AUTHOR_MODULES: usize = 8;
++const MAX_BOUNDARY_FRAMES: usize = 512;
++
++/// A configured owned-stack limit prevented an allocation.
++#[doc(hidden)]
++#[derive(Debug)]
++pub struct OwnedContinuationLimit(&'static str);
++
++impl core::fmt::Display for OwnedContinuationLimit {
++    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
++        f.write_str(self.0)
++    }
++}
++impl core::error::Error for OwnedContinuationLimit {}
++
++struct Lease {
++    store: StoreId,
++    adapter: Module,
++    instance: Instance,
++    entry: u32,
++    authors: Vec<Module>,
++    js_author_modules: bool,
++}
++
++/// An owned lease on one guest continuation, bound to its creating Store.
++///
++/// This is a lower-level service, not JSPI. The trusted caller supplies a
++/// private adapter and its entry function index, and up to eight author
++/// modules that may appear above that entry. The adapter must call
++/// `check_current_suspend_boundary` and return from that host call before
++/// executing `suspend`. Do not expose its continuation values to guest code.
++///
++/// Dropping a lease abandons its stack. Cleanup occurs before the next GC or
++/// owned-stack operation, or when the Store is destroyed. No Store is borrowed
++/// while the lease is held. Explicit `cancel` releases the mapping immediately.
++/// Ordinary synchronous calls remain synchronous and allocate no guest stack.
++#[must_use]
++pub struct OwnedContinuation { lease: Arc<Lease> }
++
++/// Logical reservation counts, distinct from resident anonymous memory.
++#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
++pub struct OwnedContinuationUsage {
++    /// Live leases, including leases with no allocated stack.
++    pub active_handles: usize,
++    /// Currently mapped guest stacks.
++    pub allocated_stacks: usize,
++    /// Usable reserved bytes, excluding one guard page per stack.
++    pub reserved_stack_bytes: usize,
++    /// Stable affine-reference descriptors, bounded by 32 and reused.
++    pub descriptor_slots: usize,
++}
++
++pub(crate) struct OwnedContinuations {
++    leases: Vec<Weak<Lease>>,
++    records: Vec<Record>,
++    armed: Option<Weak<Lease>>,
++}
++
++struct Record {
++    owner: Weak<Lease>,
++    // When parked, the corresponding native slots contain zero. Only the
++    // guest reaction owns the relocated values.
++    parked: Option<Box<[SendSyncPtr<u32>]>>,
++}
++
++impl OwnedContinuation {
++    /// Enable bounded owned stacks on a Store, lazily. Requires an explicitly
++    /// privately compiled adapter (CodeBuilder::ferroscript_owned_continuations).
++    /// This API does not change Engine settings and cannot enable JSPI itself.
++    pub fn new(store: impl AsContextMut, adapter: Instance, entry: u32, authors: &[Module]) -> Result<Self> {
++        Self::new_with_policy(store, adapter, entry, authors, false)
++    }
++
++    /// Admit the WebAssembly JS API's bounded author code and private bridges.
++    /// Both must come from trusted compilation paths, never from runtime JS units.
++    #[doc(hidden)]
++    pub fn ferroscript_js(
++        store: impl AsContextMut,
++        adapter: Instance,
++        entry: u32,
++    ) -> Result<Self> {
++        Self::new_with_policy(store, adapter, entry, &[], true)
++    }
++
++    fn new_with_policy(
++        mut store: impl AsContextMut,
++        adapter: Instance,
++        entry: u32,
++        authors: &[Module],
++        js_author_modules: bool,
++    ) -> Result<Self> {
++        let store = store.as_context_mut();
++        ensure!(cfg!(all(unix, target_arch = "x86_64")) && !cfg!(asan), "owned continuations require non-ASan x86-64 Unix");
++        ensure!(authors.len() <= MAX_AUTHOR_MODULES, "too many author modules");
++        ensure!(!store.engine().features().stack_switching(), "ordinary Engine stack switching must remain disabled");
++        ensure!(adapter.id.store_id() == store.0.id(), "foreign Store adapter");
++        let module = adapter._module(store.0).clone();
++        ensure!(module.is_private_continuation_adapter(), "owned continuation requires a private adapter");
++        let metadata = module.env_module();
++        ensure!((entry as usize) >= metadata.num_imported_funcs && (entry as usize) < metadata.functions.len(),
++            "owned continuation entry must be a defined function");
++        ensure!(authors.iter().all(|m| crate::Engine::same(store.engine(), m.engine())), "foreign Engine module");
++        ensure!(authors.iter().all(|m| m.types().ferroscript_author_gc && !m.is_private_continuation_adapter()),
++            "only isolated author modules may be admitted");
++        store.0.trim_owned_continuations();
++        if store.0.owned_continuations.is_none() {
++            ensure!(store.0.continuations.is_empty(), "cannot adopt unmanaged continuations");
++            store.0.owned_continuations = Some(Box::new(OwnedContinuations {
++                leases: Vec::new(), records: Vec::new(), armed: None,
++            }));
++        }
++        let id = store.0.id();
++        let state = store.0.owned_continuations.as_mut().unwrap();
++        ensure!(!state.leases.iter().filter_map(Weak::upgrade).any(|l| l.instance == adapter), "adapter already leased");
++        let empty = state.leases.iter().position(|lease| lease.strong_count() == 0);
++        ensure!(empty.is_some() || state.leases.len() < MAX_ACTIVATIONS, "owned continuation limit exceeded");
++        let lease = Arc::new(Lease { store: id, adapter: module, instance: adapter, entry, authors: authors.to_vec(), js_author_modules });
++        let weak = Arc::downgrade(&lease);
++        if let Some(at) = empty { state.leases[at] = weak; } else { state.leases.push(weak); }
++        Ok(Self { lease })
++    }
++
++    /// Invoke a private start/resume/reject adapter. The call returns normally
++    /// when the guest continuation yields. The vendor launch frame retains only
++    /// raw pointers/scalars, with no borrowed Store or Rust rooting scope.
++    /// At most one `cont.new` is admitted for this lease at a time.
++    pub fn call<T: 'static>(&self, mut store: impl AsContextMut<Data = T>, func: &Func, params: &[Val], results: &mut [Val]) -> Result<()> {
++        let mut store = store.as_context_mut();
++        ensure!(store.0.id() == self.lease.store, "foreign Store continuation");
++        ensure!(func.comes_from_same_store(store.0), "foreign Store adapter function");
++        ensure!(func.ferroscript_defining_instance(&mut store) == Some(self.lease.instance), "foreign continuation adapter");
++        store.0.trim_owned_continuations();
++        let state = store.0.owned_continuations.as_mut().unwrap();
++        let owner = Arc::downgrade(&self.lease);
++        ensure!(!state.records.iter().any(|r| Weak::ptr_eq(&r.owner, &owner)
++            && r.parked.is_some()), "restore parked continuation roots before resuming");
++        // A resumed author frame may call out and start another activation.
++        // Admission is lexical to this host call, not a global non-reentrancy
++        // lock. Restore the outer token even when the inner call traps/panics.
++        let previous = state.armed.replace(Arc::downgrade(&self.lease));
++        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| func.call(&mut store, params, results)));
++        store.0.owned_continuations.as_mut().unwrap().armed = previous;
++        match result {
++            Ok(result) => {
++                if result.is_err() { self.cancel(&mut store)?; }
++                store.0.trim_owned_continuations();
++                result
++            }
++            Err(panic) => {
++                // The VM has unwound guest frames before returning a host
++                // panic. Release this activation before propagating it.
++                let _ = self.cancel(&mut store);
++                std::panic::resume_unwind(panic)
++            }
++        }
++    }
++
++    /// Release a non-running activation. No guest cleanup code is executed.
++    /// Reusing stale continuation values subsequently traps by revision check.
++    pub fn cancel(&self, mut store: impl AsContextMut) -> Result<()> {
++        let store = store.as_context_mut();
++        ensure!(store.0.id() == self.lease.store, "foreign Store continuation");
++        let weak = Arc::downgrade(&self.lease);
++        let slots = store.0.owned_continuations.as_ref().unwrap().records.len();
++        for i in 0..slots {
++            if Weak::ptr_eq(&store.0.owned_continuations.as_ref().unwrap().records[i].owner, &weak) {
++                ensure!(!matches!(store.0.continuations[i].common_stack_information.state,
++                    VMStackState::Running | VMStackState::Parent), "cannot cancel a running continuation");
++            }
++        }
++        for i in 0..slots {
++            if Weak::ptr_eq(&store.0.owned_continuations.as_ref().unwrap().records[i].owner, &weak) {
++                store.0.retire_owned_continuation(i);
++            }
++        }
++        Ok(())
++    }
++
++    /// Gate a private suspension import. This host call must return before the
++    /// adapter executes `suspend`. Rejects arbitrary host re-entry and frames
++    /// outside the admitted author modules, including the JS runtime.
++    pub fn check_current_suspend_boundary(mut store: impl AsContextMut) -> Result<()> {
++        let store = store.as_context_mut();
++        let opaque = &*store.0;
++        let context = opaque.vm_store_context();
++        let chain = unsafe { &*context.stack_chain.get() };
++        let VMStackChain::Continuation(ptr) = chain else { bail!("no owned continuation is running"); };
++        let at = opaque.continuations.iter().position(|c| core::ptr::eq(&**c, ptr.as_ptr()))
++            .context("unknown continuation")?;
++        let lease = opaque.owned_continuations.as_ref().and_then(|s| s.records.get(at))
++            .and_then(|record| record.owner.upgrade()).context("continuation has no live owner")?;
++        let range = opaque.continuations[at].stack.range().context("missing stack mapping")?;
++        // The continuation's array-call trampoline itself sets entry_fp on
++        // the guest stack. A *Rust* re-entry is distinguished by its TLS call
++        // state living in that stack, not by the guest entry frame pointer.
++        let reentered = crate::vm::tls::with(|state| state.is_some_and(|state|
++            range.contains(&(state as *const _ as usize))));
++        ensure!(!reentered, "cannot suspend across a host re-entry");
++        let mut found_entry = false;
++        let mut valid = true;
++        let mut count = 0;
++        Backtrace::trace(opaque, |frame| {
++            count += 1;
++            if count > MAX_BOUNDARY_FRAMES { valid = false; return ControlFlow::Break(()); }
++            let Some((module, function)) = opaque.modules().lookup_module_function(frame.pc().saturating_sub(1)) else {
++                valid = false; return ControlFlow::Break(());
++            };
++            if Module::same(module, &lease.adapter) {
++                if function == lease.entry {
++                    found_entry = true; return ControlFlow::Break(());
++                }
++            } else if !(lease.authors.iter().any(|m| Module::same(m, module))
++                || lease.js_author_modules && (module.types().ferroscript_author_gc
++                    || module.is_private_continuation_adapter()))
++            {
++                valid = false; return ControlFlow::Break(());
++            }
++            ControlFlow::Continue(())
++        });
++        ensure!(valid && found_entry, "cannot suspend across an unadmitted Wasm frame");
++        Ok(())
++    }
++
++    /// Move the GC edges of a suspended Wasm stack to a private GC array.
++    ///
++    /// # Safety
++    ///
++    /// The array must stay internal. It contains raw GC edges from different
++    /// reference hierarchies and must not be accessed as a guest Wasm array.
++    /// Restore it only to this lease and only for this suspension.
++    #[doc(hidden)]
++    pub unsafe fn park_roots(
++        &self,
++        mut context: impl AsContextMut,
++        array: &ArrayRefPre,
++    ) -> Result<Rooted<ArrayRef>> {
++        let mut context = context.as_context_mut();
++        let at = self.suspended_record(context.0)?;
++        ensure!(context.0.owned_continuations.as_ref().unwrap().records[at].parked.is_none(),
++            "continuation roots already parked");
++        ensure!(matches!(context.engine().get_collector(), Some(
++            crate::Collector::Copying | crate::Collector::MarkCompact | crate::Collector::Generational)),
++            "parking roots requires a tracing collector");
++        let slots = context.0.suspended_continuation_gc_slots(at)?;
++        let roots = ArrayRef::new(&mut context, array, &Val::AnyRef(None), slots.len() as u32)?;
++        // Until the copy is complete, the stack remains the source of truth.
++        // The array allocation above may have moved the values in these slots.
++        let mut store = AutoAssertNoGc::new(context.0);
++        roots.write_continuation_roots(&mut store, &slots)?;
++        for slot in &slots {
++            unsafe { slot.as_ptr().write(0); }
++        }
++        store.owned_continuations.as_mut().unwrap().records[at].parked = Some(slots);
++        Ok(roots)
++    }
++
++    /// Inverse of `park_roots`, before entering the resume adapter.
++    ///
++    /// # Safety
++    ///
++    /// Pass exactly the private array from the matching call to `park_roots`.
++    #[doc(hidden)]
++    pub unsafe fn restore_roots(
++        &self,
++        mut context: impl AsContextMut,
++        roots: Rooted<ArrayRef>,
++    ) -> Result<()> {
++        let context = context.as_context_mut();
++        let at = self.suspended_record(context.0)?;
++        let slots = context.0.owned_continuations.as_mut().unwrap().records[at].parked.take()
++            .context("continuation roots were not parked")?;
++        let mut store = AutoAssertNoGc::new(context.0);
++        let result = roots.read_continuation_roots(&mut store, &slots);
++        if result.is_err() {
++            store.owned_continuations.as_mut().unwrap().records[at].parked = Some(slots);
++        }
++        result
++    }
++
++    fn suspended_record(&self, store: &StoreOpaque) -> Result<usize> {
++        ensure!(store.id() == self.lease.store, "foreign Store continuation");
++        let owner = Arc::downgrade(&self.lease);
++        store.owned_continuations.as_ref().unwrap().records.iter().enumerate()
++            .find(|(at, r)| Weak::ptr_eq(&r.owner, &owner)
++                && store.continuations[*at].common_stack_information.state == VMStackState::Suspended)
++            .map(|(at, _)| at).context("continuation is not suspended")
++    }
++
++    /// Report physical Store-owned reservations without causing cleanup.
++    /// Abandoned mappings remain visible until the next GC or owned operation.
++    pub fn usage(store: impl AsContext) -> OwnedContinuationUsage {
++        let store = store.as_context();
++        let Some(state) = &store.0.owned_continuations else { return OwnedContinuationUsage::default() };
++        let allocated_stacks = store.0.continuations.iter().filter(|c| !c.stack.is_unallocated()).count();
++        OwnedContinuationUsage {
++            active_handles: state.leases.iter().filter(|w| w.strong_count() != 0).count(),
++            allocated_stacks,
++            reserved_stack_bytes: allocated_stacks * store.engine().config().async_stack_size,
++            descriptor_slots: store.0.continuations.len(),
++        }
++    }
++}
++
++impl StoreOpaque {
++    pub(crate) fn retire_owned_continuation(&mut self, at: usize) {
++        let c = &mut self.continuations[at];
++        if c.stack.is_unallocated() { return; }
++        assert!(!matches!(c.common_stack_information.state, VMStackState::Running | VMStackState::Parent));
++        let revision = c.revision.checked_add(1).expect("continuation revision exhausted");
++        self.owned_continuations.as_mut().unwrap().records[at].parked = None;
++        let stack = c.detach_stack();
++        **c = VMContRef::empty();
++        c.revision = revision;
++        c.common_stack_information.state = VMStackState::Trapped;
++        drop(stack);
++    }
++
++    pub(crate) fn trim_owned_continuations(&mut self) {
++        let Some(state) = &self.owned_continuations else { return };
++        // No allocation during GC. There are at most 32 records.
++        for at in 0..state.records.len() {
++            let abandoned = self.owned_continuations.as_ref().unwrap().records[at].owner.strong_count() == 0;
++            let c = &self.continuations[at];
++            if abandoned || matches!(c.common_stack_information.state, VMStackState::Returned | VMStackState::Trapped) {
++                self.retire_owned_continuation(at);
++            }
++        }
++    }
++
++    pub(crate) fn owned_continuation_keeps_code(&self, range: &core::ops::Range<usize>) -> bool {
++        let Some(state) = &self.owned_continuations else {return false};
++        state.leases.iter().filter_map(Weak::upgrade).any(|lease| {
++            core::iter::once(&lease.adapter).chain(lease.authors.iter()).any(|module| {
++                let text = module.text();
++                let start = text.as_ptr() as usize;
++                start < range.end && range.start < start + text.len()
++            })
++        })
++    }
++
++    pub(crate) fn allocate_owned_continuation(&mut self) -> Result<*mut VMContRef> {
++        self.trim_owned_continuations();
++        let state = self.owned_continuations.as_mut().unwrap();
++        let owner = state.armed.take().context("continuation creation requires an owned admission")?;
++        ensure!(!state.records.iter().enumerate().any(|(i, w)| Weak::ptr_eq(&w.owner, &owner)
++            && !self.continuations[i].stack.is_unallocated()), "lease already owns a continuation");
++        let bytes = self.engine().config().async_stack_size;
++        if bytes < 512 << 10 {
++            return Err(OwnedContinuationLimit("owned continuation stack requires at least 512 KiB").into());
++        }
++        let active = self.continuations.iter().filter(|c| !c.stack.is_unallocated()).count();
++        if active >= MAX_ACTIVATIONS || bytes > MAX_STACK_BYTES.saturating_sub(active * bytes) {
++            return Err(OwnedContinuationLimit("owned continuation stack budget exceeded").into());
++        }
++        let slot = self.continuations.iter().position(|c| c.stack.is_unallocated());
++        ensure!(slot.is_some() || self.continuations.len() < MAX_ACTIVATIONS, "owned continuation descriptor limit exceeded");
++        let stack = crate::vm::VMContinuationStack::new(bytes)?;
++        let at = match slot {
++            Some(at) => at,
++            None => { self.continuations.push(Box::new(VMContRef::empty())); self.owned_continuations.as_mut().unwrap().records.push(Record { owner: Weak::new(), parked: None }); self.continuations.len()-1 }
++        };
++        self.owned_continuations.as_mut().unwrap().records[at].owner = owner;
++        let c = &mut self.continuations[at];
++        c.stack = stack;
++        Ok(&mut **c)
++    }
++}
+--- a/src/runtime/store/data.rs
++++ b/src/runtime/store/data.rs
+@@ -10,7 +10,7 @@
+ // it only as `pub(crate)`. This avoids a ton of
+ // crate-private-type-in-public-interface errors that aren't really too
+ // interesting to deal with.
+-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+ pub struct InstanceId(u32);
+ wasmtime_environ::entity_impl!(InstanceId);
+ 
+--- a/src/runtime/vm/stack_switching.rs
++++ b/src/runtime/vm/stack_switching.rs
+@@ -242,10 +242,16 @@
+     let stack_pointer = contref.stack.control_context_stack_pointer();
+     // Same caveat regarding stack_limit here as described in
+     // `wasmtime::runtime::func::EntryStoreContext::enter_wasm`.
+-    let wasm_stack_limit = core::cmp::max(
++    let mut wasm_stack_limit = core::cmp::max(
+         stack_pointer - store.engine().config().max_wasm_stack,
+         tsp as usize - stack_size,
+     );
++    #[cfg(feature = "gc")]
++    if store.owned_continuations.is_some() {
++        // Owned guest stacks may enter bounded Rust bridges before yielding.
++        // Keep native bridge headroom even when max_wasm_stack == stack_size.
++        wasm_stack_limit = wasm_stack_limit.max(tsp as usize - stack_size + (256 << 10));
++    }
+     let limits = VMStackLimits::with_stack_limit(wasm_stack_limit);
+     let csi = &mut contref.common_stack_information;
+     csi.state = VMStackState::Fresh;
+--- a/src/runtime/vm/stack_switching/stack/unix.rs
++++ b/src/runtime/vm/stack_switching/stack/unix.rs
+@@ -453,19 +453,22 @@
+ 
+         let func_ref = NonNull::new(func_ref).unwrap();
+         let caller_vmxtx = NonNull::new_unchecked(caller_vmctx);
+-        let args = &mut *args;
+-        let params_and_returns: NonNull<[ValRaw]> = if args.capacity == 0 {
+-            NonNull::from(&[])
++        // This launch frame can remain suspended while the Store is used
++        // again, including its continuation census and moving-GC tracing.
++        // Keep only raw pointers/scalars across array_call, never a Rust
++        // borrow of a continuation header or its payload storage.
++        let capacity = (*args).capacity;
++        let params_and_returns: NonNull<[ValRaw]> = if capacity == 0 {
++            NonNull::slice_from_raw_parts(NonNull::<ValRaw>::dangling(), 0)
+         } else {
+-            let data = args
++            let data = (*args)
+                 .data
+                 .expect("non-empty continuation arguments require an allocated buffer")
+                 .as_ptr();
+-            std::slice::from_raw_parts_mut(
+-                data.cast::<ValRaw>(),
+-                usize::try_from(args.capacity).unwrap(),
++            NonNull::slice_from_raw_parts(
++                NonNull::new_unchecked(data.cast::<ValRaw>()),
++                usize::try_from(capacity).unwrap(),
+             )
+-            .into()
+         };
+ 
+         // NOTE(frank-emrich) The usage of the `caller_vmctx` is probably not
+@@ -485,7 +488,7 @@
+             // The array call trampoline should have just written
+             // `return_value_count` values to the `args` buffer. Let's reflect
+             // that in its length field, to make various bounds checks happy.
+-            args.length = return_value_count;
++            (*args).length = return_value_count;
+         }
+ 
+         // Note that after this function returns, wasmtime_continuation_start

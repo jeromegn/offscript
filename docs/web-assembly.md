@@ -4070,7 +4070,7 @@ first run.
 | Legacy EH | WPT 22/0 | Bounded try/catch/rethrow lowering; delegate and mixed legacy/GC lowering remain CompileError limits. |
 | Author GC/typed references | Implemented; GC 36/0; all 3 setups run | Copying/compacting/generational collectors; separate canonical domain; traced boxes and opaque wrappers. Constant-expression reference conversions remain CompileError; DRC author GC remains rejected. |
 | SIMD/tail calls/multi-memory | Implemented for author code | v128 cannot cross JS directly. Memory64, continuation types and shared-GC proposals remain rejected. |
-| JSPI | Not implemented; 1/20 | Missing owned suspended-call/continuation service; existing async compilation is a separate mechanism. |
+| JSPI | Implemented on the owned continuation backend | Suspending imports, promising exports, SuspendError and reaction-owned stacks. See [wasm-jspi.md](wasm-jspi.md) for limits. |
 | Wasm ESM and source-phase imports | Implemented; 35/0 | Host-declared binary answers, both import phases, cyclic JS/Wasm graphs, live globals, namespaceInstance and v128 TDZ. [Loader, policy, bounds and receipt](wasm-esm.md). |
 | Browser entry/incumbent settings tests | 3 HTML files / 5 assertions unexecuted | Require a real browsing-context/navigation/postMessage host. Headless realms cannot substitute for it. |
 | Defaults and policy | Script/Browser on; Test262 off | Lazy namespace; Rust HostLayer owns the service. Custom hosts implement the internal lazy contract or disable the option. Compilation uses allow_web_assembly(realm). |

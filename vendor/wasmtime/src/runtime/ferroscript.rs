@@ -28,7 +28,8 @@ pub fn gc_heap_struct_i32_values(
 /// types can outlive it.
 ///
 /// An instance is kept when a frame of its module's code is on this store's
-/// Wasm stack, when a global, a table not in `clear`, the GC heap's
+/// Wasm stack (including suspended owned stacks), when a live owned lease
+/// admits its code, when a global, a table not in `clear`, the GC heap's
 /// function-reference table or a host function's trampoline refers into it,
 /// or when it defines a memory,
 /// table or tag.

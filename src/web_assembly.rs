@@ -12,6 +12,13 @@ use wasmtime::{
 mod legacy;
 #[path = "web_assembly_gc.rs"]
 mod gc;
+#[cfg(all(test, feature = "wasm-owned-continuations"))]
+#[path = "web_assembly_jspi_tests.rs"]
+pub(crate) mod jspi_tests;
+
+#[cfg(feature = "wasm-owned-continuations")]
+#[path = "web_assembly_jspi.rs"]
+mod jspi;
 
 type Js = Option<Rooted<AnyRef>>;
 type Result<T> = std::result::Result<T, Failure>;
@@ -348,9 +355,18 @@ fn configure_inner(
             "importedStringConstants",
             "WebAssembly objects are opaque",
             "results",
+            "Suspending",
+            "promising",
+            "SuspendError",
+            "WebAssembly.Suspending",
+            "WebAssembly suspension outside a promising activation",
         ],
         false,
     );
+    #[cfg(not(feature = "wasm-owned-continuations"))]
+    if let Some(install) = m.get_function_mut("fs_web_asm_jspi_install") {
+        install.set_body(Vec::new());
+    }
     if allowed {
         const STATE: &str = "$fs_web_asm_realm_state";
         if !m.globals.contains_key(STATE) {
@@ -458,6 +474,10 @@ fn configure_inner(
             "fs_web_asm_gc_unwrap",
             "fs_web_asm_string_units",
         ] {
+            m.add_export(format!("func/{name}"), "func", format!("${name}"));
+        }
+        #[cfg(feature = "wasm-owned-continuations")]
+        for name in ["fs_web_asm_jspi_await", "fs_web_asm_jspi_attach", "fs_web_asm_jspi_resolve"] {
             m.add_export(format!("func/{name}"), "func", format!("${name}"));
         }
         if v.is_none() {
@@ -1212,6 +1232,8 @@ pub(crate) struct State {
     // lazy ArrayBuffer wrapper is exposed. Growth checks run only when dirty.
     memories: Vec<Arc<MemoryData>>,
     shared_memories:Option<Box<Vec<Arc<SharedMemoryData>>>>,
+    #[cfg(feature = "wasm-owned-continuations")]
+    jspi: Option<Box<jspi::State>>,
 }
 #[derive(Default)]
 struct EsmState {
@@ -2175,18 +2197,46 @@ fn configure_lazy_namespace(
         descriptors.extend_from_slice(&flags.to_le_bytes());
     }
     let descriptors=m.add_raw_data(descriptors);
+    let jspi_names = if cfg!(feature = "wasm-owned-continuations") {
+        &["Suspending", "promising", "SuspendError"][..]
+    } else {
+        &[]
+    };
+    let count = names.len() + jspi_names.len();
+    let fixed_key = format!(
+        "i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load"
+    );
+    let fixed_flags = format!(
+        "i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load offset=4"
+    );
+    let (scope_entries, key, flags) = if jspi_names.is_empty() {
+        ("array.new_fixed $EntriesArray 1", fixed_key, fixed_flags)
+    } else {
+        let base = names.len();
+        (
+            "local.get $namespace_keys array.new_fixed $EntriesArray 2",
+            format!("local.get $namespace_i i32.const {base} i32.lt_u if (result i32)
+                {fixed_key}
+                else local.get $namespace_keys ref.as_non_null local.get $namespace_i
+                i32.const {base} i32.sub array.get $I32Array end"),
+            format!("local.get $namespace_i i32.const {base} i32.lt_u if (result i32)
+                {fixed_flags}
+                else i32.const 78 i32.const 76 local.get $namespace_i i32.const {}
+                i32.eq select end", base + 1),
+        )
+    };
     let mut create = vec![W::Identifier(crate::allocator::flat_body(
-        "call $create_object local.tee $namespace call $get_propertymap ref.cast (ref $PropertyMap) call $fs_materialize_propertymap global.get $global_scope local.get $namespace array.new_fixed $EntriesArray 1 i32.const 0 ref.null $I32Array struct.new $Scope local.set $namespace_scope",
+        &format!("call $create_object local.tee $namespace call $get_propertymap ref.cast (ref $PropertyMap) call $fs_materialize_propertymap global.get $global_scope local.get $namespace {scope_entries} i32.const 0 ref.null $I32Array struct.new $Scope local.set $namespace_scope"),
     ))];
     create.push(W::Identifier(crate::allocator::flat_body(&format!(
-        "i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {} i32.ge_u br_if 1 i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load local.set $namespace_at local.get $namespace local.get $namespace_at local.get $namespace_scope ref.as_non_null",names.len()
+        "i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {count} i32.ge_u br_if 1 {key} local.set $namespace_at local.get $namespace local.get $namespace_at local.get $namespace_scope ref.as_non_null"
     ))));
     create.push(W::RefFunc("$fs_web_lazy_materialize".into()));
     create.push(W::Identifier(crate::allocator::flat_body(&format!(
-        "ref.null any call $new_function local.get $namespace_at i32.const 0 call $fs_named_builtin local.set $getter local.get $getter ref.as_non_null local.get $namespace_at struct.set $Function $source local.get $getter ref.as_non_null ref.null $Function struct.new $AccessorMethod i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load offset=4 i32.const 0 struct.new $Property call $set_property local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end"
+        "ref.null any call $new_function local.get $namespace_at i32.const 0 call $fs_named_builtin local.set $getter local.get $getter ref.as_non_null local.get $namespace_at struct.set $Function $source local.get $getter ref.as_non_null ref.null $Function struct.new $AccessorMethod {flags} i32.const 0 struct.new $Property call $set_property local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end"
     ))));
     create.push(W::Identifier(crate::allocator::flat_body(&format!("local.get $namespace global.get $symbol_to_string_tag ref.cast (ref $Symbol) i32.const {namespace_name} call $offset_to_string call $ToString i32.const 4 i32.const 0 struct.new $Property call $set_property_sym global.get $global_this i32.const {namespace_name} call $get_own_property ref.cast (ref $Property) local.tee $property_arg ref.cast (ref $Property) local.get $namespace struct.set $Property $value local.get $property_arg ref.cast (ref $Property) i32.const 5 struct.set $Property $flags global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace return"))));
-    let finish=format!("i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {} i32.ge_u br_if 1 i32.const {descriptors} local.get $namespace_i i32.const 3 i32.shl i32.add i32.load local.set $namespace_at local.get $namespace local.get $namespace_at call $get_own_property local.tee $property_arg ref.is_null i32.eqz if local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and if
+    let finish=format!("i32.const 0 local.set $namespace_i block loop local.get $namespace_i i32.const {count} i32.ge_u br_if 1 {key} local.set $namespace_at local.get $namespace local.get $namespace_at call $get_own_property local.tee $property_arg ref.is_null i32.eqz if local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 64 i32.and if
            local.get $value local.get $namespace_at call $get_own_property ref.cast (ref $Property) local.set $namespace_native_property
            local.get $namespace_at i32.const {jstag} i32.eq
            local.get $namespace_native_property ref.as_non_null struct.get $Property $flags i32.const 64 i32.and i32.eqz i32.eqz i32.and
@@ -2201,7 +2251,7 @@ fn configure_lazy_namespace(
              local.get $property_arg ref.cast (ref $Property) local.get $property_arg ref.cast (ref $Property) struct.get $Property $flags i32.const 2 i32.and
              local.get $namespace_native_property ref.as_non_null struct.get $Property $flags i32.const 5 i32.and i32.or struct.set $Property $flags
            end
-         end end local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace local.get $key call $get_property_value",names.len());
+         end end local.get $namespace_i i32.const 1 i32.add local.set $namespace_i br 0 end end global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch local.get $namespace local.get $key call $get_property_value");
     let f = m.get_function_mut("fs_web_lazy_materialize").unwrap();
     f.add_local_exact("$namespace_native_property", T::ref_null("$Property"));
     f.add_local_exact("$namespace_i", T::I32);
@@ -2210,6 +2260,37 @@ fn configure_lazy_namespace(
     f.add_local_exact("$namespace_scope", T::ref_null("$Scope"));
     f.add_local_exact("$getter", T::ref_null("$Function"));
     f.add_local_exact("$key", T::I32);
+    if !jspi_names.is_empty() {
+        f.add_local_exact("$namespace_keys", T::ref_null("$I32Array"));
+        f.add_local_exact("$namespace_text", T::ref_null("$String"));
+        // Keep the extra names out of Core's canonical image. Even placing
+        // cold strings there renumbers all later names, which serve as keys
+        // in the property and scope hash tables. Delay creating the strings
+        // and publishing their canonical offsets until the namespace is read.
+        let mut late = format!("block $namespace_name_limit i32.const {}
+            array.new_default $I32Array local.set $namespace_keys", jspi_names.len());
+        for (i, name) in jspi_names.iter().enumerate() {
+            use std::fmt::Write;
+            for byte in name.bytes() {
+                write!(late, " i32.const {byte}")?;
+            }
+            write!(late, " array.new_fixed $StringBytes {0} i32.const {0} i32.const 1
+                call $fs_string_wrap local.tee $namespace_text ref.as_non_null call $get_data_offset_str
+                local.tee $namespace_at i32.eqz if
+                  local.get $namespace_text ref.as_non_null call $fs_runtime_name local.set $namespace_at
+                end
+                local.get $namespace_at i32.eqz br_if $namespace_name_limit
+                local.get $namespace_keys ref.as_non_null i32.const {i} local.get $namespace_at array.set $I32Array",
+                name.len())?;
+        }
+        create.insert(0, W::Identifier(crate::allocator::flat_body(&late)));
+        create.push(W::Identifier(crate::allocator::flat_body("end")));
+        // Exhausting the run-time-name budget must not drop observable
+        // properties. The ordinary full namespace path links these names
+        // through the native unit and publishes the incoming namespace.
+        create.extend(f.body.borrow().iter().cloned());
+        create.push(W::Return);
+    }
     let mut body = vec![
         W::local_get("$scope"),
         W::global_get("$global_scope"),
@@ -2219,6 +2300,12 @@ fn configure_lazy_namespace(
             "local.get $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray local.set $namespace global.get $current_function ref.as_non_null struct.get $Function $source local.set $key",
         )),
     ];
+    if !jspi_names.is_empty() {
+        body.push(W::Identifier(crate::allocator::flat_body(
+            "local.get $scope struct.get $Scope $entries i32.const 1 array.get $EntriesArray
+             ref.cast (ref $I32Array) local.set $namespace_keys",
+        )));
+    }
     body.extend(load);
     body.push(W::local_set("$value"));
     body.push(W::Identifier(crate::allocator::flat_body(&finish)));
@@ -2497,6 +2584,16 @@ fn operation<T: Host>(
     a: Js,
 ) -> Result<Js> {
     match op {
+        #[cfg(feature = "wasm-owned-continuations")]
+        70 => jspi::start(r, s, v, a),
+        #[cfg(feature = "wasm-owned-continuations")]
+        71 | 72 => jspi::resume(r, s, v, a, op == 72),
+        #[cfg(feature = "wasm-owned-continuations")]
+        73 => {
+            let Native::Function(f) = native(s, v)? else {return Err(api(3,"Expected Wasm export"));};
+            if !f.js_compatible {return Err(api(3,"Promising export signature cannot cross JavaScript"));}
+            r.string(s, &f.index.to_string())
+        }
         0 | 1 => {
             let trace = std::env::var_os("FERROSCRIPT_WASM_TRACE").is_some();
             let started = std::time::Instant::now();
@@ -2583,6 +2680,13 @@ fn operation<T: Host>(
                         } else {
                             imported_functions.push(None);
                             let value=value.ok_or_else(||api(1,"Missing function import"))?;
+                            #[cfg(feature = "wasm-owned-continuations")]
+                            if let Some(callback) = jspi::import_callback(s, value)? {
+                                Extern::Func(jspi::import(r, s, callback, ty)?)
+                            } else {
+                                Extern::Func(javascript_import(r,s,value,ty)?)
+                            }
+                            #[cfg(not(feature = "wasm-owned-continuations"))]
                             Extern::Func(javascript_import(r,s,value,ty)?)
                         }
                     }
@@ -4315,7 +4419,7 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     }
     let prepared = started.elapsed();
     let mut builder = wasmtime::CodeBuilder::new(engine);
-    builder.ferroscript_author_gc(author_gc(engine)&&parsed.gc_types);
+    builder.ferroscript_author_gc(author_gc(engine) && (parsed.gc_types || cfg!(feature = "wasm-owned-continuations")));
     builder
         .wasm_binary(&transformed, None)
         .map_err(|e| mapped(e, 0))?;

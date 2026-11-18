@@ -51,6 +51,8 @@ pub struct CodeBuilder<'a> {
     /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
     pub(super) quick: bool,
     pub(super) author_gc: bool,
+    #[cfg(feature = "stack-switching")]
+    pub(super) owned_continuations: bool,
     pub(super) code_limit: Option<(usize,usize)>,
 
     /// A map from import name to the Wasm bytes of the associated compile-time
@@ -86,6 +88,8 @@ impl<'a> CodeBuilder<'a> {
             unsafe_intrinsics_import: None,
             quick: false,
             author_gc: false,
+            #[cfg(feature = "stack-switching")]
+            owned_continuations: false,
             code_limit:None,
             #[cfg(feature = "compile-time-builtins")]
             compile_time_builtins: HashMap::default(),
@@ -98,6 +102,30 @@ impl<'a> CodeBuilder<'a> {
     /// waits for it. Components ignore it. The default is `false`.
     pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
         self.quick = quick;
+        self
+    }
+
+    /// Compile a private owned-continuation adapter. The ordinary engine keeps
+    /// stack switching disabled and its inliner. Not an author-selected flag.
+    /// This cold mode bypasses caches and bounds native text to 1 MiB.
+    /// Adapters cannot be serialized: their compiler settings are private,
+    /// rather than the Engine-wide settings used for cache compatibility.
+    ///
+    /// # Safety
+    ///
+    /// If the resulting adapter is invoked, it must obey the owned protocol:
+    /// create/resume continuations only through `OwnedContinuation::call`,
+    /// keep continuation values private to their owning adapter instance, and
+    /// call `OwnedContinuation::check_current_suspend_boundary` immediately
+    /// before every suspend, returning from that host gate before suspension.
+    /// No intervening calls or state changes may invalidate that check. The
+    /// gate rejects host re-entry and all non-author frames. Capturing a Rust
+    /// frame would invalidate its live Store borrow/rooting scopes.
+    #[cfg(feature = "stack-switching")]
+    #[doc(hidden)]
+    pub unsafe fn ferroscript_owned_continuations(&mut self) -> &mut Self {
+        self.owned_continuations = true;
+        self.code_limit = Some((256 << 10, 1 << 20));
         self
     }
 
@@ -827,6 +855,8 @@ impl<'a> CodeBuilder<'a> {
     /// This can fail if the input wasm module was not valid or if another
     /// compilation-related error is encountered.
     pub fn compile_module_serialized(&self) -> Result<Vec<u8>> {
+        #[cfg(feature = "stack-switching")]
+        ensure!(!self.owned_continuations, "private continuation adapters are not serializable");
         ensure!(
             self.unsafe_intrinsics_import.is_none(),
             "`CodeBuilder::expose_unsafe_intrinsics` can only be used with components"
@@ -848,6 +878,8 @@ impl<'a> CodeBuilder<'a> {
             self.quick,
             self.code_limit,
             self.author_gc,
+            #[cfg(feature = "stack-switching")]
+            self.owned_continuations,
         )?;
         Ok(v)
     }

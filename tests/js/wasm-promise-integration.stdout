@@ -1,0 +1,22 @@
+Suspending Suspending 1 true false true function Suspending() { [native code] }
+promising promising 1 true true true function promising() { [native code] }
+SuspendError SuspendError 1 true false true function SuspendError() { [native code] }
+true SuspendError: x
+[object WebAssembly.Suspending] true
+0 1 true false
+1
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+true
+fast 5
+step 10
+waiting 1
+step 20
+waiting 1
+resumed 31
+rejected true
+plain return 8 5,after,6
+parallel 32 8

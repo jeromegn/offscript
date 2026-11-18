@@ -711,8 +711,10 @@ unsafe fn intern_contref_for_gc_heap(
 
     let mut store = AutoAssertNoGc::new(store.store_opaque_mut());
     let contobj = unsafe { crate::vm::VMContObj::from_raw_parts(contref, revision.addr()) };
-    let id = unsafe { store.require_gc_store_mut()?.cont_ref_table.intern(contobj) };
-    Ok(id)
+    let Some(contobj) = contobj else { return Ok(0); };
+    let table = store.cont_ref_table
+        .get_or_insert_with(|| Box::new(crate::vm::ContRefTable::default()));
+    Ok(unsafe { table.intern(Some(contobj)) })
 }
 
 // Resolve a continuation reference ID loaded from the GC heap and
@@ -729,7 +731,10 @@ unsafe fn get_interned_contref(
     use crate::store::AutoAssertNoGc;
 
     let store = AutoAssertNoGc::new(store.store_opaque_mut());
-    let contobj = store.unwrap_gc_store().cont_ref_table.get(contref_id)?;
+    let contobj = if contref_id == 0 { None } else {
+        store.cont_ref_table.as_ref()
+            .context("bad continuation-reference table ID")?.get(contref_id)?
+    };
     let raw = match contobj {
         Some(contobj) => VMRawContObj {
             contref: NonNull::new(contobj.contref.as_ptr().cast::<u8>()).map(VmPtr::from),
