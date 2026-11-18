@@ -387,6 +387,9 @@ pub fn generate_module() -> WatModule {
             // The entries of every WeakMap and WeakSet that holds this object
             // as a key (see WeakTable); null until the object first keys one.
             weak: mut Nullable<WeakTable>,
+            // Count of local rows promoted to canonical offsets. Each stays
+            // searchable by text until its descriptor is deleted.
+            promoted: mut i32,
         }
         rec! {
             struct PropertyShape {
@@ -8733,7 +8736,13 @@ pub fn generate_module() -> WatModule {
             let descriptors: AnyrefArray = [null; size];
             i = 0;
             while i < size {
-                entry = propertymap_peek(property_map, keys[i]);
+                if keys[i] < 0 {
+                    // An earlier getter can link code naming this key, or
+                    // delete and recreate it under another map-local number.
+                    entry = get_own_property_str(source, property_names[i]);
+                } else {
+                    entry = propertymap_peek(property_map, keys[i]);
+                }
                 if !ref_test!(entry, null) {
                     if (entry as Property).flags & PROPERTY_ENUMERABLE != 0 {
                         descriptors[i] = fs_snapshot_property_descriptor(get_value_of_property(entry, properties));
@@ -31189,6 +31198,7 @@ pub fn generate_module() -> WatModule {
                 private_brands: fs_empty_private_brands,
                 index: fs_empty_i32_array,
                 weak: null,
+                promoted: 0,
             };
         }
 
@@ -32432,7 +32442,7 @@ pub fn generate_module() -> WatModule {
                 if (entries[index] as Property).key == name { return index; }
                 at = (at + 1) & mask;
             }
-            return -1;
+            return fs_late_property_slot(map, name, 1);
         }
 
         // The own global-object property backing a var/function binding of
@@ -38048,6 +38058,7 @@ pub fn generate_module() -> WatModule {
                 index: fs_empty_i32_array,
                 // Entries belong to the original key, not to its clone.
                 weak: null,
+                promoted: interner.promoted,
             };
             let old_symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
             let i: i32 = 0;
@@ -40355,6 +40366,10 @@ pub fn generate_module() -> WatModule {
             map.values = index;
         }
 
+        // A split runtime supplies the exact interner search. Whole programs
+        // know every compiled address up front and fold the miss to -1.
+        fn fs_local_alias(map: PropertyMap, key: i32) -> i32 { return 0; }
+
         // The slot of `key`'s entry in dictionary `map`, or -1.
         fn fs_dictionary_slot(map: PropertyMap, key: i32) -> i32 {
             let entries: PropertyEntriesArray = map.entries;
@@ -40371,7 +40386,7 @@ pub fn generate_module() -> WatModule {
                         }
                         i += 1;
                     }
-                    return -1;
+                    return fs_late_property_slot(map, key, 0);
                 }
                 fs_dictionary_index_build(map);
                 index = map.values;
@@ -40381,7 +40396,7 @@ pub fn generate_module() -> WatModule {
             let at: i32 = fs_dictionary_hash(key, mask);
             while 1 {
                 let held: anyref = index[at];
-                if ref_test!(held, null) { return -1; }
+                if ref_test!(held, null) { return fs_late_property_slot(map, key, 0); }
                 let slot: i32 = ((held as i31ref) as i32) - 1;
                 let entry: Nullable<Property> = entries[slot];
                 if !ref_test!(entry, null) {
@@ -40389,7 +40404,7 @@ pub fn generate_module() -> WatModule {
                 }
                 at = (at + 1) & mask;
             }
-            return -1;
+            return fs_late_property_slot(map, key, 0);
         }
 
         // Record the entry just appended at `slot` in `map`'s index, if it
@@ -40416,6 +40431,68 @@ pub fn generate_module() -> WatModule {
                 at = (at + 1) & mask;
             }
             index[at] = (slot + 1) as i31ref;
+        }
+
+        // Change only the physical key. Entries and descriptor identities stay
+        // put, so slot hints still validate and enumeration order is unchanged.
+        fn fs_late_property_slot(map: PropertyMap, key: i32, global_index: i32) -> i32 {
+            if key <= 0 || map.key_filter != -1 { return -1; }
+            let position: i32 = fs_local_alias(map, key) - 1;
+            if position < 0 { return -1; }
+            let cold: Interner = fs_map_interner(map) as Interner;
+            let names: InternedStringArray = cold.entries;
+            let name: InternedString = names[position] as InternedString;
+            let physical: i32 = name.offset;
+            if physical >= 0 {
+                // A foreign global acquired this key while its index was saved.
+                // Clear the restored index and scan its entries once.
+                if global_index != 0 {
+                    fs_global_property_map = null;
+                    return fs_dictionary_slot(map, key);
+                }
+                return -1;
+            }
+            let slot: i32 = -1;
+            if global_index != 0 { slot = fs_global_own_property_index(map, physical); }
+            else { slot = fs_dictionary_slot(map, physical); }
+            if slot < 0 { return -1; }
+            // clone_interner shares immutable rows but has a private entries array.
+            names[position] = InternedString { value: name.value, offset: key, hash: name.hash };
+            cold.promoted = cold.promoted + 1;
+            let entries: PropertyEntriesArray = map.entries;
+            let entry: Property = entries[slot] as Property;
+            let index: PropertyValuesArray = map.values;
+            let length: i32 = len!(index);
+            if length > 1 {
+                // Backward-shift deletion. Move a live bucket into the hole
+                // only if its probe from home crosses that hole. Tombstones
+                // stay occupied. No entry slot moves and no index is allocated.
+                let mask: i32 = length - 2;
+                let hole: i32 = fs_dictionary_hash(entry.key, mask);
+                while ((index[hole] as i31ref) as i32) != slot + 1 { hole = (hole + 1) & mask; }
+                let at: i32 = (hole + 1) & mask;
+                while !ref_test!(index[at], null) {
+                    let bucket: anyref = index[at];
+                    let held: Nullable<Property> = entries[((bucket as i31ref) as i32) - 1];
+                    if !ref_test!(held, null) {
+                        let home: i32 = fs_dictionary_hash((held as Property).key, mask);
+                        if ((hole - home) & mask) < ((at - home) & mask) {
+                            index[hole] = bucket;
+                            hole = at;
+                        }
+                    }
+                    at = (at + 1) & mask;
+                }
+                index[hole] = null;
+            }
+            entry.key = key;
+            if length > 1 { fs_dictionary_index_add(map, key, slot); }
+            if length == 1 {
+                // A foreign global can be used while its realm's index is
+                // saved. Its first canonical miss repairs that index as well.
+                if fs_is_global_property_map(map) { fs_global_property_map = null; }
+            }
+            return slot;
         }
 
         // Remove the deleted (null) entries of `map`, keeping the others'
@@ -40483,7 +40560,11 @@ pub fn generate_module() -> WatModule {
 
             // An accessor update can pass the descriptor already in this map.
             if slot < size {
-                if (entries[slot] as Property) == value { return key; }
+                let existing: Property = entries[slot] as Property;
+                // A later linked name can identify this map-local descriptor.
+                // Preserve its physical key and the dictionary index on replacement.
+                key = existing.key;
+                if existing == value { return key; }
             }
             let stored: Property = value;
             if value.key == 0 {
@@ -40748,6 +40829,7 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let i: i32 = fs_dictionary_slot(map, key);
             if i < 0 { return; }
+            key = (entries[i] as Property).key;
             let index: PropertyValuesArray = map.values;
             let length: i32 = len!(index);
             if length > 1 {
@@ -40766,12 +40848,15 @@ pub fn generate_module() -> WatModule {
             // Dynamic names belong to this map, not to its history.
             // Retaining deleted names makes a long-lived request table
             // grow and every later insertion scan all completed IDs.
-            if key < 0 && !ref_test!(fs_map_interner(map), null) {
-                let interner: Interner = fs_map_interner(map) as Interner;
+            let cold: Nullable<Interner> = fs_map_interner(map);
+            if !ref_test!(cold, null) {
+                let interner: Interner = cold as Interner;
+                if key >= 0 && interner.promoted == 0 { return; }
                 let names: InternedStringArray = interner.entries;
                 let j: i32 = 0;
                 while j < interner.length {
                     if (names[j] as InternedString).offset == key {
+                        if key > 0 { interner.promoted = interner.promoted - 1; }
                         j += 1;
                         while j < interner.length {
                             names[j - 1] = names[j];

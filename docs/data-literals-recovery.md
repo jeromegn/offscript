@@ -31,9 +31,9 @@ remain string values; a bare binding/property-key use in Wasm still overrides
 that classification. When registration omits a name, the linker tags its
 relocated uses in the unit data. The runtime keeps the offset path for normal
 keys and uses the existing own-property definition by string for tagged keys.
-Immutable cached data stays unchanged; script units are tagged in guest memory
-after copying. A cached link record without Wasm still falls back to source
-recompilation when the existing conservative name check refuses it.
+Tagging applies to the guest copy of reclaimable value-only units. A cached
+script record can now register any compiled name. Dictionaries resolve
+earlier local keys by their text.
 
 REPL cells cannot promote keys that earlier cells already hold map-locally.
 They reuse known canonical names and otherwise emit tagged raw key text.
@@ -152,15 +152,14 @@ Paths trunk added since the branch was written:
   relocations. Their keys are names the initial unit made canonical
   (`lazy::script_static_names` collects literal property names), so a
   deferred literal's key is an existing name, recorded as a dependency of
-  a native batch. A native record cannot tag (it keeps no relocations), so
-  its value offsets leave out names used only as encoded keys: such a name
-  hitting the interned filter refuses the record, as a bare key does.
+  a native batch. Native records register their names normally. A decoded
+  key resolves an existing map-local property through the dictionary lookup.
+  See [name canonicalization](name-canonicalization.md).
 - Position-independent units: the linker resolves each unit name to an
   existing canonical address or the unit's own copy, so an encoded key
   cannot hold an address. Keys among the unit's names hold their index
   (bit 1); the linker writes one word per unit name after the unit's data,
-  with bit 0 for a new name left map-local, and `$fs_data_literal_keyed`
-  reads keys through it. See
+  and `$fs_data_literal_keyed` reads keys through it. See
   [position-independent-script-cache.md](position-independent-script-cache.md).
 - Program and page units (eager prefixes, Browser variant) keep absolute
   keys. `call_protocol::direct_targets` skips raw segments. A key at an

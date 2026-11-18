@@ -708,6 +708,12 @@ fn finish_partition(
     let mut module = time("copy module", || if compact_native {
         std::mem::take(&mut translator.module)
     } else { translator.module.clone() });
+    // A whole program cannot publish a name after creating a dictionary.
+    // Keep the ordinary negative result even with optimization disabled.
+    if matches!(partition, Partition::Whole) && let Some(miss) = module.get_function_mut("fs_late_property_slot") {
+        miss.locals.clear();
+        miss.set_body(vec![W::I32Const(-1)]);
+    }
     if options.optimize_lookups && matches!(partition, Partition::Whole) {
         crate::lookups::install_whole_site_paths(&mut module)?;
     }
@@ -877,9 +883,6 @@ fn finish_partition(
         .get_mut("$fs_compact_properties_enabled")
         .unwrap()
         .init = vec![W::I32Const(i32::from(options.optimize_properties))];
-    if let Partition::Runtime(_) = partition {
-        crate::dynamic::reserve(&mut module)?;
-    }
     // The functions' source descriptors go after every name, string and table,
     // so that no literal's address depends on them (jawsm::function_source).
     jawsm::resolve_function_sources(&mut module, &translator.source_table)

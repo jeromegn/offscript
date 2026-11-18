@@ -285,44 +285,12 @@ are byte-identical to before.
   map-local. In a whole module the stub stays, and every such key is
   map-local.
 
-  A dynamic unit can still add a name after maps hold that string under a
-  local key, which would then be found under two keys. The runtime therefore
-  records every string a map interns locally in an 8 KiB Bloom filter, and
-  the host checks a unit's names against it when it links the unit
-  (`dynamic::interned_names`):
-  - Every string of a unit's data is one of its names, string literals
-    included. One that the unit's code only turns into string values
-    (`units::value_names`, read from its encoded Wasm only once a name hits
-    the filter: each `i32.const OFFSET` is followed by `i32.const LENGTH` and
-    `struct.new $StaticString` or a call of the imported
-    `new_static_string`) stays out of the name tables: a lookup with it takes
-    the string path and finds the map's own key. Octane's code-load evaluates
-    jQuery, whose `class2type["[object " + name + "]"]` interns
-    `"[object Function]"`, then the Closure Library, which compares with that
-    literal (`bench/repros/make-code-load-repro.py`, order b). A script unit
-    linked from the cache has no Wasm to read, so a hit there is a key.
-  - A unit that uses such a string as a property key or binding name is
-    still refused (TypeError, "Dynamic compilation of this source is not
-    supported"; `FERROSCRIPT_UNITS_DEBUG=1` names the string) rather than
-    compiled wrong. With run-time names this needs a key of more than 64
-    units or one created past the budget. Before them it broke a common
-    page pattern: an earlier script creates keys at run time (`var config =
-    JSON.parse('{"apiKey": 7}')`, `o["dyn" + "Key"] = 1`, `globalThis[name]
-    = v`) and an inline script or eval code names them (`config.apiKey`,
-    `o.dynKey`, `name`): `ferroscript run data.js --inline inline.js`. And
-    after about 10,000 such keys the filter was full enough that most new
-    names of any eval hit it: 300 evals of fresh names after parsing 10,000
-    one-key JSON documents failed on trunk and pass now (30,000 documents
-    pass too while the budget holds; past it the filter fills again).
-  The bug lane's tests, `units::tests::dynamic_units_find_keys_maps_created_at_run_time`
-  (reads, writes, `in`, descriptors, delete, prototypes, globals, `with`,
-  spread, Proxy targets, for-in) and `tests/cli.rs`
-  `inline_scripts_read_keys_created_at_run_time`, match QuickJS-NG and pass
-  with run-time names. (Branch `agent/realworld-bugs-late-names` had an
-  alternative: the host registers such names as *late names*, and a lookup
-  by a canonical key that misses in an entry map re-keys the map's local
-  entry. Run-time names keep the objects compact instead, and need no check
-  on lookups.)
+  All realms draw on the same bounded admission budget. A later unit can
+  publish a canonical name even when a surviving map holds that spelling
+  under a local key. On an integer miss the dictionary checks its own
+  interner and promotes a matching entry in place.
+  Script and module links, eval, Function and deferred compilation all use
+  this rule. See [name canonicalization](name-canonicalization.md).
 
   A cached script unit's link record (`dynamic::encode_script_unit`) holds
   the SHA-256 chained over the name table's entries when it was compiled
@@ -684,7 +652,7 @@ whole output support `eval` and `Function` would need:
 3. *Open-world passes*: function-table lowering continuing indices at run
    time, the same scalar call ABI for units, the binding optimizer's opaque
    treatment (already per eval caller), and the dynamic support (compiler
-   global, arena, Bloom filter, literal entry) installed as in R's build.
+   global, arena, literal entry) installed as in R's build.
 4. *A host with the compiler*: `run` could provide it; plain Wasmtime or
    another embedder would get the EvalError path.
 

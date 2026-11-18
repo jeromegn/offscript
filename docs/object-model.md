@@ -421,8 +421,8 @@ and shares their names (Run-time names, below).
 
 ## Run-time names (implemented)
 
-A string first stored as a property key that is not a name of the runtime
-or of a linked unit becomes a *run-time name*: `propertymap_set` (every
+In a split runtime, an eligible string first stored as a property key
+can become a *run-time name*. `propertymap_set` (every
 store with a key of 0), `JSON.parse`'s member keys (`fs_json_member_key`,
 whose key cache then keeps the offset) and its large-object path call
 `fs_runtime_name`, which copies the text into linear memory and appends
@@ -446,14 +446,13 @@ what made inline scripts reading a JSON-created config fail before.
   KiB of text in all, kept for the store's lifetime: the text (2 bytes a
   unit), 8 bytes of table and 16 to 32 of index per name, with the copies
   that geometric growth leaves behind, at most about 2 MiB. Past the budget
-  and for longer strings, keys are interned per map as before. A string
-  refused once is refused for good (the counts only grow), so no string is
-  both a run-time name and a map-local key.
+  and for longer strings, keys are interned per map. All realms draw on
+  the same budget. A later unit can publish any map-local spelling. The
+  owning dictionary adopts its offset on the first matching lookup. See
+  [name canonicalization](name-canonicalization.md).
 - **Ids.** Keys that look like numbers (`"1001"`, `"01"`) register too.
   Array-index keys still enumerate first and in ascending order (tested
-  with `Object.keys`, for-in and `JSON.stringify`). Interning thousands of
-  id-like keys per map would fill the interned filter, so that most names of
-  any later eval or inline script would hit it.
+  with `Object.keys`, for-in and `JSON.stringify`).
 - **Lookups by such keys.** A string that is a run-time name is found in the
   unit index, whose probe compares the text with memory, where an interned
   key used to be found by string identity first. The last 1,024 strings the
@@ -522,8 +521,8 @@ Remaining costs and limits:
 
 - Run-time names are never freed. A program that keys objects by ever new
   strings (ids of a stream) stops registering at the budget and interns per
-  map again, and the filter fills again from there: 30,000 one-key documents
-  refuse later evals, as 10,000 did before.
+  map again. Retiring the last owner releases the map and its local keys
+  during collection.
 - Whole modules keep map-local keys (608 B and 669 B above). Enabling the
   table there would make the unit-name globals mutable in every module,
   losing the folding that removes the unit branches today.

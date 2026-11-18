@@ -948,6 +948,9 @@ mod tests {
         }
     }
 
+    #[cfg(target_os="linux")]
+    mod name_workloads { include!("realms/name_workloads.rs"); }
+
     // This fixture drives the Browser runtime directly, without a DOM adapter
     // or the Test262 runner. Host compilation is trusted script loading, not eval.
     struct PolicyFixture {
@@ -2567,6 +2570,316 @@ mod tests {
         runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
     }
 
+    fn churn_named_frames(
+        f: &mut PolicyFixture,
+        rounds: usize,
+        mut retired: impl FnMut(&mut PolicyFixture, usize),
+    ) {
+        use crate::embedding as js;
+        use wasmtime::Val;
+        let runtime = f.runtime;
+        let engine = crate::units::testing::engine();
+        let object = f.text("Object");
+        let frame_key = f.text("frameSequence");
+        let source = "var rows = {}; for (var i=0;i<512;i++) rows['widgetField'+(frameSequence*512+i)]=i;";
+        let unit =
+            js::compile_script_snapshot(&js::snapshot_independent_script_unit(&mut f.store, source).unwrap())
+                .unwrap();
+        let module = crate::units::quick_module(engine, &unit.wasm).unwrap();
+        for frame in 0..rounds {
+            retention_child(f, object, frame as u64 + 1, |scope| {
+                let child = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
+                let mut number = [Val::null_any_ref()];
+                runtime
+                    .get_func(&mut *scope, "func/new_number")
+                    .unwrap()
+                    .call(&mut *scope, &[Val::F64((frame as f64).to_bits())], &mut number)
+                    .unwrap();
+                runtime
+                    .get_func(&mut *scope, "func/set_property_value_str")
+                    .unwrap()
+                    .call(&mut *scope, &[child, frame_key, number[0]], &mut [])
+                    .unwrap();
+                let entry = js::link_script_unit(scope, &unit, &module).unwrap();
+                entry.call(scope, &[], &mut [Val::null_any_ref()]).unwrap();
+            });
+            // SAFETY: no raw entry handle survives the child scope.
+            unsafe {
+                js::release_unused_script_units(&mut f.store).unwrap();
+            }
+            retired(f, frame + 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "imports 700 ES modules with 100 new property names each"]
+    fn module_link_failures_by_frame() {
+        use crate::embedding as js;
+        use std::fmt::Write;
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let mut total = 0;
+        churn_named_frames(&mut f, 40, |f, frame| {
+            if ![32, 33, 34, 35, 37, 38, 40].contains(&frame) {
+                return;
+            }
+            let mut failures = 0;
+            let document = frame - 1;
+            for sample in 0..100 {
+                let mut source = String::from("export function inspect(o){return 0");
+                for i in 0..100 {
+                    let seed = ((document * 100 + sample) * 100 + i) as u32;
+                    write!(source, "+o.renderItem{:08x}", seed.wrapping_mul(2654435761)).unwrap();
+                }
+                source.push('}');
+                f.store.data_mut().module_loader = Some(Box::new(move |_, _, name, _| {
+                    js::ModuleAnswer::Ready { key: name.into(), url: name.into(), source: source.clone() }
+                }));
+                if !matches!(
+                    js::import_module(&mut f.store, runtime, &format!("probe-{document}-{sample}")),
+                    Ok(js::ModuleEntry::Evaluated)
+                ) {
+                    failures += 1;
+                    f.store.take_pending_exception();
+                }
+            }
+            eprintln!("frame={frame} failed_modules={failures}/100");
+            total += failures;
+        });
+        assert_eq!(total, 0);
+    }
+
+    #[test]
+    fn retired_frame_names_do_not_block_links() {
+        use crate::embedding as js;
+        use wasmtime::Val;
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let rounds: usize =
+            std::env::var("FERROSCRIPT_NAME_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(40);
+        let memory = runtime.get_memory(&mut f.store, "memory").unwrap();
+        let global = |f: &mut PolicyFixture, name: &str| {
+            runtime.get_global(&mut f.store, name).unwrap().get(&mut f.store).unwrap_i32() as usize
+        };
+        let mut settled = None;
+        churn_named_frames(&mut f, rounds, |f, frame| {
+            let count = global(f, "global/fs_runtime_name_count");
+            let table = global(f, "global/fs_unit_names");
+            let names = u32::from_le_bytes(memory.data(&f.store)[table..table + 4].try_into().unwrap());
+            let bytes: u64 = f.store.gc_heap_object_statistics().unwrap().iter().map(|r| r.2).sum();
+            if frame >= 32 {
+                assert_eq!(count, 16_384);
+                let sample = (names, bytes);
+                assert_eq!(*settled.get_or_insert(sample), sample, "retained names and GC bytes at frame {frame}");
+            }
+            if [1, 10, 32, 40, 100, 500, 1000].contains(&frame) {
+                eprintln!("frame={} runtime={count} table={names} heap={bytes}", frame);
+            }
+        });
+        // A live dictionary can escape its frame. Keep both an indexed
+        // dictionary and one small map, which uses the linear interner probe.
+        let object = f.text("Object");
+        let survivor_key = f.text("survivor");
+        let parent = f.global();
+        retention_child(&mut f, object, rounds as u64 + 1, |scope| {
+            retention_script(
+                scope,
+                r#"
+                var survivor=Object.create(null);
+                survivor.small=Object.create(null);
+                for (var i=0;i<20;i++) survivor['projectionKey'+i]=41;
+                for (var i=0;i<4;i++) survivor.small['projectionKey'+i]=41;
+            "#,
+                None,
+            );
+            let child = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
+            let mut map = [Val::null_any_ref()];
+            runtime
+                .get_func(&mut *scope, "func/get_property_value_str")
+                .unwrap()
+                .call(&mut *scope, &[child, survivor_key], &mut map)
+                .unwrap();
+            runtime
+                .get_func(&mut *scope, "func/set_property_value_str")
+                .unwrap()
+                .call(scope, &[parent, survivor_key, map[0]], &mut [])
+                .unwrap();
+        });
+        // SAFETY: the parent holds only a JS object; no unit handles escaped.
+        unsafe {
+            js::release_unused_script_units(&mut f.store).unwrap();
+        }
+        f.script("for (var i=0;i<4;i++) globalThis['projectionGlobal'+i]=40;");
+        // Each of these uncreated texts hit the main filter at frame 40.
+        let false_hits =
+            ["renderIteme6d5c492", "renderItem850d3e43", "renderItemca4d5fa2", "renderItem4bfc7463"];
+        for (i, route) in ["classic", "module", "eval", "Function"].into_iter().enumerate() {
+            for (present, key) in [(true, format!("projectionKey{i}")), (false, false_hits[i].to_owned())] {
+                let setup = if present { "" } else { "survivor[text]=41; survivor.small[text]=41;" };
+                let code = format!(
+                    r#"
+                    let {key}=1, text="{key}"; {setup}
+                    if (projectionGlobal{i}!==40 || survivor.{key}+{key}!==42 ||
+                        survivor.small.{key}!==41 || !(text in survivor)) throw Error("lookup");
+                    if (!delete globalThis.projectionGlobal{i}) throw Error("delete global");
+                    globalThis.projectionGlobal{i}=42;
+                    if (projectionGlobal{i}!==42) throw Error("reinsert global");
+                    globalThis.projectionGlobal{i}=40;
+                    let before=Object.keys(survivor).join();
+                    Object.defineProperty(survivor,text,{{configurable:true,enumerable:true,
+                        get(){{return 43}},set(x){{this.saved=x}}}});
+                    if (Object.keys(survivor).join()!==before) throw Error("key order");
+                    let child=Object.create(survivor);
+                    child.{key}=44;
+                    if (child.saved!==44 || child.{key}!==43 || Object.hasOwn(child,text)) throw Error("receiver");
+                    class Derived {{ {key}(){{return 45}} }}
+                    if (new Derived().{key}()!==45 || !delete survivor.{key} || text in child) throw Error("delete");
+                    survivor[text]=46;
+                    if (survivor.{key}!==46 || Object.keys(survivor).pop()!==text) throw Error("reinsert");
+                "#
+                );
+                match route {
+                    "classic" => f.script(&format!("{{{code}}}")),
+                    "module" => {
+                        f.store.data_mut().module_loader =
+                            Some(Box::new(move |_, _, name, _| js::ModuleAnswer::Ready {
+                                key: name.into(),
+                                url: name.into(),
+                                source: code.clone(),
+                            }));
+                        assert_eq!(
+                            js::import_module(&mut f.store, runtime, &format!("mod-{present}")).unwrap(),
+                            js::ModuleEntry::Evaluated
+                        );
+                    }
+                    "eval" => f.script(&format!("eval({});", serde_json::to_string(&code).unwrap())),
+                    _ => f.script(&format!("new Function({})();", serde_json::to_string(&code).unwrap())),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn promotion_keeps_dictionary_probe_chains_across_deleted_slots() {
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            var bag = Object.create(null), prefix = 'column'.repeat(11);
+            for (let i=0;i<128;i++) bag[prefix+i]=i;
+            for (let i=0;i<128;i+=4) delete bag[prefix+i];
+            var order = Object.keys(bag).join();
+        "#);
+        let prefix = "column".repeat(11);
+        let mut reads = String::new();
+        // Visit every old bucket in a different order from insertion, with
+        // holes already in the dictionary index. Repeat after all promotions.
+        for n in 0..128 {
+            let i = (73*n)%128;
+            let expected = if i%4 == 0 { "undefined".into() } else { i.to_string() };
+            reads.push_str(&format!("if(bag.{prefix}{i}!=={expected}) throw Error('slot {i}');"));
+        }
+        f.script(&format!("function verifyPromotions(){{{reads}}} verifyPromotions(); verifyPromotions();"));
+        f.script("if(Object.keys(bag).join()!==order)throw Error('order'); for(let i=0;i<128;i++)delete bag[prefix+i]; if(Object.keys(bag).length)throw Error('delete');");
+    }
+
+    #[test]
+    fn foreign_global_promotes_keys_while_its_index_is_saved() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("for (let i=0;i<16;i++) globalThis['x'.repeat(65)+i]=i; var last=globalThis.Object;");
+        f.call("func/fs_realm_restore", &[previous]);
+        f.expose("otherGlobal", child);
+        let prefix = "x".repeat(65);
+        let reads = (0..16).map(|i| format!("if(otherGlobal.{prefix}{i}!=={i})throw Error('foreign {i}');")).collect::<String>();
+        f.script(&reads);
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        // Consult the suspended index through the global binding path.
+        let reads = (0..16).map(|i| format!("if({prefix}{i}!=={i})throw Error('restored {i}');")).collect::<String>();
+        f.script(&reads);
+        f.script(&format!("delete globalThis.{prefix}4; globalThis.{prefix}4=41; if({prefix}4!==41)throw Error('reinsert')"));
+        f.call("func/fs_realm_restore", &[previous]);
+    }
+
+    #[test]
+    fn later_descriptor_getter_promotes_a_snapshotted_local_key() {
+        let mut f = PolicyFixture::new();
+        // This name exceeds the run-time admission limit even in a fresh Store.
+        // The first descriptor getter links an eval that names the second key.
+        f.script(r#"
+            var text = "projection" + "x".repeat(65);
+            var descriptors = {};
+            Object.defineProperty(descriptors, "first", {
+                enumerable:true, get:function() {
+                    if (eval("descriptors." + text + ".value") !== 42) throw Error("late read");
+                    return {value:1};
+                }
+            });
+            descriptors[text] = {value:42};
+            var obj = Object.defineProperties({}, descriptors);
+            if (obj[text] !== 42 || Object.getOwnPropertyNames(obj).join() !== "first," + text)
+                throw Error("stale descriptor key");
+        "#);
+    }
+
+    #[test]
+    #[ignore = "native dictionary access and independent link timing"]
+    fn late_name_costs() {
+        use crate::embedding as js;
+        use std::time::Instant;
+        let mut f = PolicyFixture::new();
+        let engine = crate::units::testing::engine();
+        let source = (0..100).map(|i| format!("var viewField{i}={i};")).collect::<String>();
+        let snapshot = js::snapshot_independent_script_unit(&mut f.store, &source).unwrap();
+        let unit = js::compile_script_snapshot(&snapshot).unwrap();
+        let module = crate::units::quick_module(engine, &unit.wasm).unwrap();
+        let runtime = crate::units::testing::linked(crate::units::Variant::Browser, Default::default());
+        let mut linker = wasmtime::Linker::new(engine);
+        linker.define_unknown_imports_as_traps(&runtime.module).unwrap();
+        let mut empty = wasmtime::Store::new(engine, crate::host::Host::default());
+        let instance = linker.instantiate(&mut empty, &runtime.module).unwrap();
+        empty.gc(None).unwrap();
+        let heap: u64 = empty.gc_heap_object_statistics().unwrap().iter().map(|r| r.2).sum();
+        let storage = wasmtime::ferroscript::instance_retention_statistics(&empty);
+        eprintln!(
+            "empty instance heap={heap} linear={} vmctx={} native_text={}",
+            instance.get_memory(&mut empty, "memory").unwrap().data_size(&empty),
+            storage.instance_allocation_bytes,
+            storage.native_text_bytes
+        );
+        let mut links = Vec::new();
+        for _ in 0..101 {
+            let mut fresh = PolicyFixture::new();
+            let start = Instant::now();
+            js::link_script_unit(&mut fresh.store, &unit, &module).unwrap();
+            links.push(start.elapsed().as_nanos());
+        }
+        links.sort_unstable();
+        eprintln!("100-name independent link median {} ns", links[50]);
+        if std::env::var_os("FERROSCRIPT_LINK_COST_ONLY").is_some() {
+            return;
+        }
+        // Keep dictionary size, key position and executed JS identical. Force
+        // the old local key by length, including in single-realm Stores.
+        let key = "lateProjection".repeat(6);
+        f.script("var before={}, after={}, target; for (var i=0;i<80;i++) {before['pad'+i]=i; after['pad'+i]=i} before['lateProjection'.repeat(6)]=17;");
+        f.script(&format!("after.{key}=17; function readLate(o){{let sum=0; for(let i=0;i<100000;i++)sum+=o.{key}; if(sum!==1700000)throw Error('sum')}}"));
+        for (name, label) in [("after", "canonical"), ("before", "local")] {
+            f.script(&format!("target={name}"));
+            let unit = js::compile_script_unit(&mut f.store, "readLate(target);").unwrap();
+            let module = crate::units::quick_module(engine, &unit.wasm).unwrap();
+            let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+            let mut times = Vec::new();
+            for _ in 0..11 {
+                let start = Instant::now();
+                entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+                times.push(start.elapsed().as_nanos());
+            }
+            times.sort_unstable();
+            eprintln!("{label} named read including loop {:.2} ns/op", times[5] as f64 / 100000.);
+        }
+    }
+
     #[test]
     fn dead_weak_maps_release_frame_values_on_surviving_keys() {
         use crate::embedding::{RetainingPathLabels, named_retaining_paths};
@@ -2899,6 +3212,10 @@ mod tests {
                         .unwrap();
                 }
             });
+            if owner == "local key" {
+                rt.get_global(&mut f.store, "global/fs_runtime_name_count").unwrap()
+                    .set(&mut f.store, wasmtime::Val::I32(16_384)).unwrap();
+            }
             let install = match owner {
                 "job" => Some("Promise.resolve().then(heldHandler)"),
                 "symbol" => Some("globalThis.holder = { [Symbol('listener')]: heldHandler }"),

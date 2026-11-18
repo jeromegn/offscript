@@ -88,11 +88,9 @@ impl Cache {
         let Ok(native) = crate::timings::time("lazy native serialize", || module.serialize()) else { return; };
         if native.len() as u64 > NATIVE_LIMIT { return; }
         let hash: [u8; 32] = Sha256::digest(&native).into();
-        let offsets: Vec<u32> = unit.names.iter().map(|(offset, _)| *offset).collect();
-        // A native hit links without the Wasm's key relocations, so it cannot
-        // tag an encoded literal's key left map-local: such a name refuses.
-        let values = if offsets.is_empty() { Vec::new() } else { super::value_names_without_keys(&unit.wasm, &offsets) };
-        let Some(record) = encode(unit, &values, self.data_start, hash, dependencies) else { return; };
+        // Keep the on-disk layout compatible. Late names can always be
+        // registered, so new records need no value-use offsets or Wasm scan.
+        let Some(record) = encode(unit, &[], self.data_start, hash, dependencies) else { return; };
         if record.len() as u64 > RECORD_LIMIT { return; }
         // The atomic link record names immutable content, so concurrent
         // compiles cannot combine one writer's code and another's metadata.
@@ -155,7 +153,6 @@ pub(crate) struct Record {
     bytes: Vec<u8>,
     data_start: u32,
     ranges: std::ops::Range<usize>,
-    values: std::ops::Range<usize>,
     data: std::ops::Range<usize>,
     dependencies: std::ops::Range<usize>,
     dependency_count: usize,
@@ -164,7 +161,7 @@ pub(crate) struct Record {
     pub code_count: u32,
     gc_caches: std::ops::Range<usize>,
     /// Computed from these validated bytes, never trusted from disk. Reused
-    /// during validation/filtering/index insertion, then freed with this record.
+    /// during validation and index insertion, then freed with this record.
     name_hashes: std::sync::OnceLock<Box<[u32]>>,
 }
 
@@ -192,24 +189,6 @@ impl Record {
         let hashes = self.name_hashes.get_or_init(|| self.names()
             .map(|(_, text)| crate::dynamic::name_hash(text)).collect());
         self.names().zip(hashes.iter()).map(|((offset, text), &hash)| (offset, text, hash))
-    }
-
-    pub(crate) fn is_value(&self, offset: u32) -> bool {
-        // Decode validated strictly increasing four-byte entries. Binary search
-        // the original bytes only when the map-local-name filter needs them.
-        let values = &self.bytes[self.values.clone()];
-        let mut low = 0;
-        let mut high = values.len() / 4;
-        while low < high {
-            let middle = low + (high - low) / 2;
-            let value = u32::from_le_bytes(values[middle * 4..middle * 4 + 4].try_into().unwrap());
-            match value.cmp(&offset) {
-                std::cmp::Ordering::Less => low = middle + 1,
-                std::cmp::Ordering::Equal => return true,
-                std::cmp::Ordering::Greater => high = middle,
-            }
-        }
-        false
     }
 
     pub(crate) fn dependencies(&self) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
@@ -311,7 +290,7 @@ fn decode(bytes: Vec<u8>, expected_start: u32) -> Option<Record> {
     let values = ranges.end..ranges.end + values.len();
     let data = values.end..values.end + data.len();
     let dependencies = dependencies_start..dependencies_end;
-    Some(Record { bytes, data_start, ranges, values, data, dependencies, dependency_count, native, wasm_bytes, code_count,gc_caches,
+    Some(Record { bytes, data_start, ranges, data, dependencies, dependency_count, native, wasm_bytes, code_count,gc_caches,
         name_hashes: Default::default() })
 }
 
@@ -324,9 +303,6 @@ mod tests {
         let restored = super::decode(record.clone(), 100).unwrap();
         assert_eq!(restored.data(), unit.data);
         assert_eq!(restored.names().collect::<Vec<_>>(), unit.names.iter().map(|(o, t)| (*o, t.as_slice())).collect::<Vec<_>>());
-        assert!(restored.is_value(102));
-        assert!(!restored.is_value(100));
-        assert!(!restored.is_value(104));
         assert_eq!(restored.native, [17; 32]);
         assert_eq!(restored.wasm_bytes, 8);
         assert_eq!(restored.dependencies().collect::<Vec<_>>(), [(4, &[67, 0][..])]);
@@ -391,7 +367,6 @@ mod tests {
         for (_, text) in record.names().chain(record.dependencies()) {
             assert!(text.as_ptr() >= owned.start && text.as_ptr_range().end <= owned.end);
         }
-        for value in 99..112 { assert_eq!(record.is_value(value), [100, 104, 110].contains(&value)); }
         let mut deps = record.dependencies();
         assert_eq!(deps.len(), 2);
         assert_eq!(deps.next(), Some((4, &[0, 0][..])));

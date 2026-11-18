@@ -46,11 +46,6 @@ pub(crate) fn modules_source(sections: &[&str]) -> String {
     out
 }
 
-/// Bits of a Bloom filter over every string a property map interned under a
-/// map-local (negative) key. A dynamic unit may not make such a string a
-/// canonical name: maps holding it would keep the other key.
-const FILTER_BYTES: usize = 8192;
-
 /// Host reports, read by `fs_dynamic_compile` when it receives no entry.
 const SYNTAX_ERROR: i32 = 1;
 const UNSUPPORTED: i32 = 2;
@@ -81,6 +76,48 @@ fn es_native(module: &mut WatModule, name: &str, function: &str, arity: i32) -> 
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+// The ignored child-realm benchmark builds its own runtime. Production
+// modules have neither these globals nor counter increments in their code.
+#[cfg(test)]
+fn install_name_counters(module: &mut WatModule) {
+    for name in ["translations", "hits", "comparisons", "local_maps"] {
+        global(module, &format!("$fs_diag_{name}"), T::I64, true, W::I64Const(0));
+    }
+    // Assignment may materialize in fs_set_named_after_own_miss before
+    // propertymap_set gets the opportunity to register the name. Remember
+    // that receiver until we know whether the actual key stayed local.
+    global(module, "$fs_diag_candidate", T::ref_null("$PropertyMap"), true, W::ref_null(T::ref_null("$PropertyMap")));
+    for name in ["fs_set_named_after_own_miss", "fs_lazy_data_patch_fs_set_named_after_own_miss"] {
+        let Some(function) = module.get_function(name) else { continue };
+        tarnik_ast::rewrite::rewrite(module, &function.body, &mut |output, op| {
+            if matches!(&op, W::Call(name) if name == "$fs_materialize_propertymap") {
+                output.extend([W::Identifier(crate::allocator::flat_body(
+                    "local.get $name i32.eqz if local.get $compact_map global.set $fs_diag_candidate end"
+                ))]);
+            }
+            Some(op)
+        });
+    }
+    let set = module.get_function_mut("propertymap_set").unwrap();
+    let check = W::Identifier(crate::allocator::flat_body(
+        "local.get $key_param i32.eqz
+         local.get $map struct.get $PropertyMap $shape ref.is_null i32.eqz
+         local.get $map global.get $fs_diag_candidate ref.eq i32.or i32.and
+         local.get $map struct.get $PropertyMap $size global.get $FS_SHAPE_KEYS i32.lt_u i32.and
+         global.get $fs_property_shape_count global.get $FS_SHAPE_LIMIT i32.lt_u i32.and
+         global.get $fs_property_shape_words global.get $FS_SHAPE_KEYS i32.const 2 i32.mul i32.add
+         global.get $FS_SHAPE_WORDS i32.le_u i32.and
+         local.get $value struct.get $Property $flags i32.const 24 i32.and i32.const 0 i32.ne
+         local.get $value struct.get $Property $value ref.test (ref $AccessorMethod) i32.eqz i32.or i32.and
+         if global.get $fs_diag_local_maps i64.const 1 i64.add global.set $fs_diag_local_maps end
+         ref.null $PropertyMap global.set $fs_diag_candidate"
+    ));
+    let mut body = set.body.borrow_mut();
+    if let Some(at) = body.iter().position(|op| matches!(op, W::Call(name) if name == "$fs_materialize_propertymap")) {
+        body.insert(at, check);
+    } else { assert!(body.is_empty(), "missing materialization site"); }
 }
 
 fn global(module: &mut WatModule, name: &str, ty: T, mutable: bool, init: W) {
@@ -160,7 +197,6 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
     // A regular expression literal's flags, with its pattern in the value.
     global(module, "$fs_dynamic_flags", T::Anyref, true, W::ref_null_any());
-    global(module, "$fs_interned_filter", T::I32, false, W::I32Const(0));
     // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
     // and function bindings, which become deletable global properties.
     global(module, "$fs_eval_configurable", T::I32, true, W::I32Const(0));
@@ -305,6 +341,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
          end"),
     );
+    #[cfg(test)]
+    if std::env::var_os("FS_NAME_COUNTERS").is_some() { install_name_counters(module); }
     install_module_runtime(module)?;
     // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
     // module a specifier names (7: referrer key, specifier), through the host.
@@ -530,21 +568,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // and the copies their growth leaves in the arena, at most about 2 MiB.
     // Lazy-owned text additionally reserves at most 60 padding bytes per
     // name (983,040 bytes at the count limit), excluding page/tail effects.
-    // Past the budget, keys stay map-local as before. Keys that look like ids
-    // ("1001") are registered too: interned map-locally instead, thousands of
-    // them fill the interned filter until every dynamic unit's names hit it.
+    // The admission budget is shared by all realms, including the first.
     // A name already registered (a caller whose lookup is older than the
     // registration, such as a parse's key cache) gets its offset. Every
     // allocation happens before the table changes, so a failure leaves it
     // consistent and turns registration off.
     name_function.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "local.get $name struct.get $String $length local.tee $length
+        "local.get $name call $get_data_offset_str local.tee $at if local.get $at return end
+         local.get $name struct.get $String $length local.tee $length
          i32.eqz if i32.const 0 return end
          local.get $length i32.const 64 i32.gt_u if i32.const 0 return end
          global.get $fs_runtime_name_count i32.const 16384 i32.ge_u if i32.const 0 return end
          global.get $fs_runtime_name_units local.get $length i32.add i32.const 262144 i32.gt_u
          if i32.const 0 return end
-         local.get $name call $get_data_offset_str local.tee $at if local.get $at return end
          global.get $fs_unit_names local.tee $table
          if local.get $table i32.load local.set $count end
          local.get $count i32.const 1 i32.add global.get $fs_unit_names_capacity i32.gt_u
@@ -611,58 +647,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         .context("run-time name stub")?
         .replace(name_function);
 
-    // Record strings that property maps intern under map-local keys.
-    let interning = "get_or_create_interned_string";
-    let original = module.get_function(interning).context("interning")?.clone();
-    ensure!(
-        original.params.len() == 2 && original.results == [T::I32],
-        "interning signature changed"
-    );
-    module.rename_function(interning, "fs_intern_map_string")?;
-    let mut wrapper = WatFunction::new(interning);
-    wrapper.params = original.params.clone();
-    wrapper.add_result(T::I32);
-    wrapper.add_local_exact("$length", T::I32);
-    wrapper.add_local_exact("$result", T::I32);
-    let interner = original.params[0].0.clone().context("interner parameter")?;
-    let name = original.params[1].0.clone().context("name parameter")?;
-    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "local.get {interner} struct.get $Interner $length local.set $length
-         local.get {interner} local.get {name} call $fs_intern_map_string local.set $result
-         local.get {interner} struct.get $Interner $length local.get $length i32.ne
-         if local.get {name} call $fs_note_interned end
-         local.get $result"
-    ))));
-    module.add_function(wrapper);
-    let mut bits = String::new();
-    for shift in [0, 16] {
-        let _ = std::fmt::Write::write_fmt(
-            &mut bits,
-            format_args!(
-                "local.get $hash i32.const {shift} i32.shr_u i32.const 65535 i32.and local.set $bit
-                 global.get $fs_interned_filter local.get $bit i32.const 3 i32.shr_u i32.add
-                 global.get $fs_interned_filter local.get $bit i32.const 3 i32.shr_u i32.add i32.load8_u
-                 i32.const 1 local.get $bit i32.const 7 i32.and i32.shl i32.or i32.store8 "
-            ),
-        );
+    install_late_property_keys(module)?;
+    #[cfg(test)]
+    if std::env::var_os("FS_NAME_COUNTERS").is_some() {
+        // The timing build contains neither increments nor diagnostic globals.
+        let probe = module.get_function_mut("fs_local_alias").unwrap();
+        for op in probe.body.borrow_mut().iter_mut() {
+            if let W::Identifier(wat) = op {
+                let bump = |name: &str| format!("global.get $fs_diag_{name} i64.const 1 i64.add global.set $fs_diag_{name} ");
+                *wat = wat.replace("call $fs_string_equals_memory", &(bump("comparisons") + "call $fs_string_equals_memory"))
+                    .replace("local.get $i i32.const 1 i32.add return", &(bump("translations") + "local.get $i i32.const 1 i32.add return"));
+            }
+        }
     }
-    crate::ecmascript::raw(
-        module,
-        "fs_note_interned",
-        &[("$name", T::r#ref("$String"))],
-        None,
-        &[
-            ("$length", T::I32),
-            ("$i", T::I32),
-            ("$hash", T::I32),
-            ("$bit", T::I32),
-        ],
-        &format!(
-            "local.get $name struct.get $String $length local.set $length
-             local.get $name call $fs_string_hash local.set $hash
-             {bits}"
-        ),
-    );
 
     // eval(x): PerformEval for an indirect call.
     crate::ecmascript::raw(
@@ -1345,15 +1342,73 @@ fn install_eval_declarations(module: &mut WatModule) -> Result<()> {
 /// created in a function's variable environment.
 const VARIABLE_DELETABLE: i32 = 0b1000_0000;
 
-/// Reserve the interned-string filter after the runtime's names and caches.
-pub(crate) fn reserve(module: &mut WatModule) -> Result<()> {
-    let start = module.data_offset.checked_add(3).context("filter overflow")? & !3;
-    module.data_offset = start.checked_add(FILTER_BYTES).context("filter overflow")?;
-    module
-        .globals
-        .get_mut("$fs_interned_filter")
-        .context("interned filter")?
-        .init = vec![W::I32Const(i32::try_from(start)?)];
+/// Only split runtimes can publish names after a map has been populated.
+/// A local key has no predictable future address bit. Mark such dictionaries
+/// as inconclusive for the existing quick absence tests. Shapes never hold
+/// local keys. Preserve the exact integer probe (and its site hints) first.
+fn install_late_property_keys(module: &mut WatModule) -> Result<()> {
+    let bit = module.get_function_mut("fs_map_key_bit").context("dictionary key filter")?;
+    bit.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(
+        "local.get $key i32.const 0 i32.lt_s if i32.const -1 return end"
+    )));
+    // Return the matching interner position + 1, or zero on absence.
+    // Borrow the canonical UTF-16 and compare directly with the map's GC
+    // strings, including long strings and lone surrogates.
+    // For large interners probe their existing index, just as fs_interner_find
+    // does. No decoded copy, new registry, or reference to a retired map.
+    crate::ecmascript::raw(module, "fs_local_alias",
+        &[("$map", T::r#ref("$PropertyMap")), ("$key", T::I32)], Some(T::I32),
+        &[("$interner", T::ref_null("$Interner")),
+          ("$text", T::ref_null("$String")), ("$table", T::I32), ("$lo", T::I32), ("$hi", T::I32),
+          ("$mid", T::I32), ("$at", T::I32), ("$length", T::I32), ("$count", T::I32),
+          ("$hash", T::I32), ("$i", T::I32), ("$slot", T::I32), ("$mask", T::I32),
+          ("$index", T::ref_null("$I32Array"))],
+        "local.get $key global.get $fs_unit_data_start i32.lt_u if i32.const 0 return end
+         local.get $map call $fs_map_interner local.tee $interner ref.is_null if i32.const 0 return end
+         local.get $interner struct.get $Interner $length local.tee $count i32.eqz if i32.const 0 return end
+         global.get $fs_unit_names local.tee $table i32.eqz if i32.const 0 return end
+         local.get $table i32.load local.set $hi
+         block $found loop $search
+           local.get $lo local.get $hi i32.ge_u br_if $found
+           local.get $lo local.get $hi i32.add i32.const 1 i32.shr_u local.tee $mid
+           i32.const 3 i32.shl local.get $table i32.add i32.load offset=4 local.get $key i32.lt_u
+           if local.get $mid i32.const 1 i32.add local.set $lo else local.get $mid local.set $hi end
+           br $search
+         end end
+         local.get $lo local.get $table i32.load i32.ge_u if i32.const 0 return end
+         local.get $lo i32.const 3 i32.shl local.get $table i32.add local.tee $at i32.load offset=4
+         local.get $key i32.ne if i32.const 0 return end
+         local.get $at i32.load offset=8 local.set $length
+         local.get $count i32.const 8 i32.ge_u
+         if
+           local.get $interner struct.get $Interner $index local.tee $index array.len
+           local.get $count i32.const 1 i32.shl i32.lt_u
+           if local.get $interner ref.as_non_null call $fs_interner_reindex local.set $index end
+           i32.const -2128831035 local.set $hash
+           block $hashed loop $unit
+             local.get $i local.get $length i32.ge_u br_if $hashed
+             local.get $hash local.get $key local.get $i i32.const 1 i32.shl i32.add i32.load16_u
+             i32.xor i32.const 16777619 i32.mul local.set $hash
+             local.get $i i32.const 1 i32.add local.set $i br $unit
+           end end
+           local.get $index array.len i32.const 1 i32.sub local.tee $mask local.get $hash i32.and local.set $slot
+         end
+         i32.const 0 local.set $i
+         loop $probe
+           local.get $index ref.is_null
+           if local.get $i local.get $count i32.ge_u if i32.const 0 return end
+           else
+             local.get $index local.get $slot array.get $I32Array local.tee $i i32.eqz if i32.const 0 return end
+             local.get $i i32.const 1 i32.sub local.set $i
+             local.get $slot i32.const 1 i32.add local.get $mask i32.and local.set $slot
+           end
+           local.get $interner struct.get $Interner $entries local.get $i array.get $InternedStringArray
+           struct.get $InternedString $value local.tee $text struct.get $String $length local.get $length i32.eq
+           if local.get $text ref.as_non_null local.get $key call $fs_string_equals_memory
+              if local.get $i i32.const 1 i32.add return end
+           end
+           local.get $i i32.const 1 i32.add local.set $i br $probe
+         end unreachable");
     Ok(())
 }
 
@@ -1362,7 +1417,7 @@ fn fnv(units: impl Iterator<Item = u16>) -> u32 {
 }
 
 /// The runtime's UTF-16 hash, also used for request-local native name hashes.
-/// A hash only selects a probe/filter position; membership still checks text.
+/// A hash only selects a probe position; membership still checks text.
 pub(crate) fn name_hash(text: &[u8]) -> u32 {
     fnv(text.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
 }
@@ -1372,87 +1427,10 @@ fn hashed_names<'a>(names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clon
     names.map(|(offset, text)| (offset, text, name_hash(text)))
 }
 
-/// The names a unit can make canonical, given the runtime's filter of
-/// strings that property maps interned under map-local keys (at `filter` in
-/// `data`): `None` for all of them, which is the usual case; otherwise all
-/// but the string values whose text a map may hold. Such a value stays a
-/// plain string: a lookup with it finds no canonical name and takes the
-/// string path, which finds the map's own key. Which names are only values
-/// is read from the unit's `wasm` (`units::value_names`) when a name hits
-/// the filter; native lazy records instead retain validated value offsets. A key
-/// or binding name that a map may hold is refused, returning its text: the
-/// map would keep the other key.
-fn interned_names<'a>(
-    data: &[u8],
-    filter: usize,
-    names: &'a [(u32, Vec<u8>)],
-    wasm: &[u8],
-) -> std::result::Result<Option<Vec<(u32, &'a [u8])>>, String> {
-    let mut values = None;
-    interned_names_with_values(data, filter, borrowed_names(names), |offset| {
-        let values = values.get_or_insert_with(|| {
-            let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
-            crate::units::value_names(wasm, &offsets)
-        });
-        values.binary_search(&offset).is_ok()
-    })
-}
-
 /// Borrow only for validation and linking. A compiler view, if one already
 /// exists, explicitly takes independent ownership in register_names.
 fn borrowed_names(names: &[(u32, Vec<u8>)]) -> impl ExactSizeIterator<Item = (u32, &[u8])> + Clone {
     names.iter().map(|(offset, text)| (*offset, text.as_slice()))
-}
-
-fn interned_names_with_values<'a>(
-    data: &[u8],
-    filter: usize,
-    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
-    is_value: impl FnMut(u32) -> bool,
-) -> std::result::Result<Option<Vec<(u32, &'a [u8])>>, String> {
-    filter_interned_names(data, filter, names,
-        |(offset, text)| (offset, text, name_hash(text)), is_value)
-}
-
-fn interned_hashed_names_with_values<'a>(
-    data: &[u8],
-    filter: usize,
-    names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
-    is_value: impl FnMut(u32) -> bool,
-) -> std::result::Result<Option<Vec<(u32, &'a [u8], u32)>>, String> {
-    filter_interned_names(data, filter, names, |name| name, is_value)
-}
-
-fn filter_interned_names<'a, N: Copy>(
-    data: &[u8],
-    filter: usize,
-    names: impl ExactSizeIterator<Item = N> + Clone,
-    mut details: impl FnMut(N) -> (u32, &'a [u8], u32),
-    mut is_value: impl FnMut(u32) -> bool,
-) -> std::result::Result<Option<Vec<N>>, String> {
-    if names.len() == 0 { return Ok(None); }
-    let bits = data.get(filter..).and_then(|tail| tail.get(..FILTER_BYTES))
-        .ok_or_else(|| "interned name filter out of bounds".to_owned())?;
-    // Most stores never exhaust run-time canonicalization. With no map-local
-    // text, there is no per-name filter work (or lazy hash computation) to do.
-    if bits.iter().all(|byte| *byte == 0) { return Ok(None); }
-    let units = |bytes: &[u8]| bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
-    let set = |bit: u32| bits[bit as usize >> 3] & (1 << (bit & 7)) != 0;
-    let mut kept: Option<Vec<N>> = None;
-    for (index, name) in names.clone().enumerate() {
-        let (offset, bytes, hash) = details(name);
-        if !(set(hash & 0xffff) && set(hash >> 16)) {
-            if let Some(kept) = &mut kept {
-                kept.push(name);
-            }
-            continue;
-        }
-        if !is_value(offset) {
-            return Err(String::from_utf16_lossy(&units(bytes)));
-        }
-        kept.get_or_insert_with(|| names.clone().take(index).collect());
-    }
-    Ok(kept)
 }
 
 /// Whether `wasm` has a custom section called `name`: a walk over section
@@ -1916,11 +1894,6 @@ fn compile_expression<T: crate::embedding::Host>(
         crate::units::runtime_metadata(variant, options)?.place_eval_expression(body, start, names_key, &names)
     })?;
     if unit.data.len() > bound { return Err(anyhow::anyhow!("eval data exceeds storage bound").into()); }
-    let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
-    if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_err() {
-        return Ok(None);
-    }
-    // Only successful guarded preparation mutates the canonical-name table.
     let (_, end) = arena_bounds(caller, runtime)?;
     memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     set_arena(caller, runtime, start + unit.data.len() as u32, end)?;
@@ -2245,7 +2218,6 @@ enum RuntimeGlobal {
     DataOffsetsOffset,
     ArenaEnd,
     ArenaStart,
-    InternedFilter,
     RuntimeNameCount,
     RuntimeNameUnits,
     StringIndexOffset,
@@ -2275,7 +2247,6 @@ impl RuntimeGlobal {
             Self::DataOffsetsOffset => "global/data_offsets_offset",
             Self::ArenaEnd => "global/fs_arena_end",
             Self::ArenaStart => "global/fs_arena_start",
-            Self::InternedFilter => "global/fs_interned_filter",
             Self::RuntimeNameCount => "global/fs_runtime_name_count",
             Self::RuntimeNameUnits => "global/fs_runtime_name_units",
             Self::StringIndexOffset => "global/fs_string_index_offset",
@@ -3312,45 +3283,37 @@ fn emit_tier0<T: crate::embedding::Host>(
             Ok(match baseline.find(text, hash)? { Some(at) => Some(at), None => linked.find(text, hash)? })
         }, |key| free.iter().find(|&(name, _)| name as u32 == key).and_then(|(name, placed)| placed.get(name)))?;
         if unit.data.len() > bound { return Err(anyhow::anyhow!("deferred storage bound").into()); }
-        let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
-        if interned_names_with_values(memory.data(&*caller), filter, borrowed_names(&unit.names), |_| false).is_ok() {
-            let (_, end) = arena_bounds(caller, runtime)?;
-            memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            match region {
-                // The rest of the region is still zero.
-                Some((_, region_end)) => caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
-                    .regions.free((start + regions::align(unit.data.len()), region_end)),
-                None => set_arena(caller, runtime, start + unit.data.len() as u32, end)?,
-            }
-            register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
-            {
-                // A reclaimable namespace's body that made no canonical name
-                // is released with the namespace (`regions`).
-                let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
-                let at = state.lazy_scripts.partition_point(|script| script.base <= id);
-                let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
-                let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
-                let stats = &mut state.regions.stats;
-                stats.body_bytes += unit.data.len() as u64;
-                stats.body_name_bytes += name_bytes as u64;
-                if let Some(base) = base.filter(|&base| unit.names.is_empty() && state.regions.tracks(base)) {
-                    state.regions.stats.body_regions += 1;
-                    state.regions.add_body(base, regions::Region::new(start, start + unit.data.len() as u32, source, false));
-                }
-            }
-            // Duplicate function descriptors share their original placeholder.
-            // Publish a forwarding address in it, then patch this directory
-            // entry. Other identities resolve the same emitted body on entry.
-            memory.write(&mut *caller, record as usize + 20, &(crate::tier0::deferred::FLAG | (1 << 30)).to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            memory.write(&mut *caller, record as usize + 24, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
-            memory.write(&mut *caller, (directory + id * 4) as usize, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-        } else {
-            if let Some(region) = region { caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.free(region); }
-            // Map-local name collisions keep the native general fallback.
-            memory.write(&mut *caller, record as usize + 12, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
-            memory.write(&mut *caller, record as usize + 20, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        let (_, end) = arena_bounds(caller, runtime)?;
+        memory.write(&mut *caller, start as usize, &unit.data).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        match region {
+            // The rest of the region is still zero.
+            Some((_, region_end)) => caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
+                .regions.free((start + regions::align(unit.data.len()), region_end)),
+            None => set_arena(caller, runtime, start + unit.data.len() as u32, end)?,
         }
+        register_names(caller, runtime, memory, borrowed_names(&unit.names))?;
+        {
+            // A reclaimable namespace's body that made no canonical name
+            // is released with the namespace (`regions`).
+            let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+            let at = state.lazy_scripts.partition_point(|script| script.base <= id);
+            let base = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at)).map(|script| script.base);
+            let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
+            let stats = &mut state.regions.stats;
+            stats.body_bytes += unit.data.len() as u64;
+            stats.body_name_bytes += name_bytes as u64;
+            if let Some(base) = base.filter(|&base| unit.names.is_empty() && state.regions.tracks(base)) {
+                state.regions.stats.body_regions += 1;
+                state.regions.add_body(base, regions::Region::new(start, start + unit.data.len() as u32, source, false));
+            }
+        }
+        // Duplicate function descriptors share their original placeholder.
+        // Publish a forwarding address in it, then patch this directory
+        // entry. Other identities resolve the same emitted body on entry.
+        memory.write(&mut *caller, record as usize + 20, &(crate::tier0::deferred::FLAG | (1 << 30)).to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        memory.write(&mut *caller, record as usize + 24, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+        let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as u32;
+        memory.write(&mut *caller, (directory + id * 4) as usize, &start.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
     } else {
         memory.write(&mut *caller, record as usize + 12, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
         memory.write(&mut *caller, record as usize + 20, &0u32.to_le_bytes()).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
@@ -3492,7 +3455,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             let linking = std::time::Instant::now();
             let link_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
             let (entry, instance) = link_unit_with_hashed_names(caller, runtime, memory, cached.record.data(), cached.record.hashed_names(),
-                Some(&cached.module), |offset| cached.record.is_value(offset), None, None, None)?;
+                Some(&cached.module), None, None, false)?;
             let caches:Vec<_>=cached.record.gc_caches().collect();
             wasmtime::ferroscript::register_gc_cache_globals(&mut *caller,instance,&caches).map_err(|e|Failure::Trap(anyhow::anyhow!("cached unit globals: {e:#}")))?;
             track_script_instance_count(caller,instance,table_length as u32,cached.record.code_count,Some(id_base))?;
@@ -3626,9 +3589,6 @@ fn compile_lazy<T: crate::embedding::Host>(
     Ok(entry)
 }
 
-/// Link a compiled dynamic unit into the store: check its names against
-/// the runtime's filter, compile it with Wasmtime (the quick tier), place its
-/// data, make its names canonical, instantiate it and return its entry.
 /// Compile and link an eval or `Function` unit: its entry, its instance and
 /// the bytes its compiled module keeps (`release_units`).
 fn link_unit<T: crate::embedding::Host>(
@@ -3676,11 +3636,18 @@ fn link_unit_with_root<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     unit: &crate::units::DynamicUnit, record: u32, registered: Option<&mut usize>,
 ) -> std::result::Result<wasmtime::Func, Failure> {
-    let offsets: Vec<_> = unit.names.iter().map(|(at, _)| *at).collect();
-    let values = crate::units::value_names(&unit.wasm, &offsets);
+    let omit_values = if let Some(registered) = registered {
+        let offsets: Vec<_> = unit.names.iter().map(|(at, _)| *at).collect();
+        let omit = !offsets.is_empty() && {
+            let values = crate::units::value_names(&unit.wasm, &offsets);
+            offsets.iter().all(|at| values.binary_search(at).is_ok())
+        };
+        *registered = if omit { 0 } else { offsets.len() };
+        omit
+    } else { false };
     link_unit_with_hashed_names(caller, runtime, memory, &unit.data,
-        hashed_names(borrowed_names(&unit.names)), None,
-        |offset| values.binary_search(&offset).is_ok(), Some(&unit.wasm), Some(record), registered).map(|(entry, _)| entry)
+        hashed_names(borrowed_names(&unit.names)), None, Some(&unit.wasm), Some(record), omit_values)
+        .map(|(entry, _)| entry)
 }
 
 fn link_unit_module<T: crate::embedding::Host>(
@@ -3690,27 +3657,8 @@ fn link_unit_module<T: crate::embedding::Host>(
     unit: &crate::units::DynamicUnit,
     module: &wasmtime::Module,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
-    let mut values = None;
-    link_unit_with_names(caller, runtime, memory, &unit.data, borrowed_names(&unit.names), module, |offset| {
-        let values = values.get_or_insert_with(|| {
-            let offsets: Vec<u32> = unit.names.iter().map(|(offset, _)| *offset).collect();
-            crate::units::value_names(&unit.wasm, &offsets)
-        });
-        values.binary_search(&offset).is_ok()
-    }, Some(&unit.wasm))
-}
-
-fn link_unit_with_names<'a, T: crate::embedding::Host>(
-    caller: &mut wasmtime::Caller<'_, T>,
-    runtime: wasmtime::Instance,
-    memory: wasmtime::Memory,
-    data: &[u8],
-    names: impl ExactSizeIterator<Item = (u32, &'a [u8])> + Clone,
-    module: &wasmtime::Module,
-    values: impl FnMut(u32) -> bool,
-    wasm: Option<&[u8]>,
-) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
-    link_unit_with_hashed_names(caller, runtime, memory, data, hashed_names(names), Some(module), values, wasm, None, None)
+    link_unit_with_hashed_names(caller, runtime, memory, &unit.data,
+        hashed_names(borrowed_names(&unit.names)), Some(module), Some(&unit.wasm), None, false)
 }
 
 fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
@@ -3720,68 +3668,27 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     data: &[u8],
     names: impl ExactSizeIterator<Item = (u32, &'a [u8], u32)> + Clone,
     module: Option<&wasmtime::Module>,
-    mut values: impl FnMut(u32) -> bool,
     wasm: Option<&[u8]>,
     root: Option<u32>,
-    registered: Option<&mut usize>,
+    omit_values: bool,
 ) -> std::result::Result<(wasmtime::Func, wasmtime::Instance), Failure> {
     let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
-    // A string a map interned under its own key cannot become canonical.
-    let filter = global_i32(caller, runtime, RuntimeGlobal::InternedFilter)? as usize;
-    let checked = interned_hashed_names_with_values(memory.data(&*caller), filter, names.clone(), &mut values);
-    let filtered = match checked {
-        Ok(names) => names,
-        Err(name) => {
-            crate::units::report(&anyhow::anyhow!("dynamic name {name:?} may have been interned by a map"));
-            return Err(Failure::Report(UNSUPPORTED));
-        }
-    };
-    // A reclaimable unit whose names are all used only as string values
-    // keeps them unit-local, as the map-local case above does: a StaticString of one finds its
-    // canonical key by text (get_data_offset_static_str), and encoded literal
-    // keys among them are tagged below. A unit that registers no name can
-    // give its data back.
-    let filtered = match registered {
-        Some(registered) => {
-            // Value-only names stay unit-local only when that leaves the unit
-            // nothing to register (it can then be reclaimed). A unit that
-            // registers some name stays anyway, and registering its values
-            // too lets later units share them instead of placing copies.
-            let all = filtered.is_none();
-            let candidates = filtered.unwrap_or_else(|| names.clone().collect());
-            if candidates.is_empty() {
-                *registered = 0;
-                if all { None } else { Some(candidates) }
-            } else if candidates.iter().all(|&(offset, _, _)| values(offset)) {
-                *registered = 0;
-                Some(Vec::new())
-            } else {
-                *registered = candidates.len();
-                // Nothing omitted: register as before, without tagging encoded keys.
-                if all { None } else { Some(candidates) }
-            }
-        }
-        None => filtered,
-    };
     let (data_start, end) = arena_bounds(caller, runtime)?;
     set_arena(caller, runtime, data_start + ((data.len() as u32 + 3) & !3), end)?;
     memory
         .write(&mut *caller, data_start as usize, data)
         .map_err(|error| Failure::Trap(error.into()))?;
-    // Encoded literal keys exist only in units with their custom section.
-    if let (Some(kept), Some(wasm)) = (&filtered, wasm) && has_custom_section(wasm, crate::units::DATA_LITERAL_KEYS) {
-        // Names left map-local: their encoded literal keys take the
-        // string-key fallback. Tagged in the store's copy only.
-        let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _, _)| *offset).collect();
-        let omitted: std::collections::HashSet<u32> =
-            names.clone().map(|(offset, _, _)| offset).filter(|offset| !kept.contains(offset)).collect();
-        let start = data_start as usize;
-        let placed = memory.data_mut(&mut *caller).get_mut(start..start + data.len()).context("unit data out of bounds")?;
-        tag_data_literal_keys(placed, wasm, |offset| omitted.contains(&offset))?;
-    }
-    match filtered {
-        Some(ref filtered) => register_hashed_names(caller, runtime, memory, filtered.iter().copied())?,
-        None => register_hashed_names(caller, runtime, memory, names)?,
+    if omit_values {
+        // Reclaimable value-only units keep their data local. Only their own
+        // encoded literals need the string path; existing canonical keys do not.
+        if let Some(wasm) = wasm && has_custom_section(wasm, crate::units::DATA_LITERAL_KEYS) {
+            let omitted: std::collections::HashSet<_> = names.map(|(offset, _, _)| offset).collect();
+            let start = data_start as usize;
+            let placed = &mut memory.data_mut(&mut *caller)[start..start + data.len()];
+            tag_data_literal_keys(placed, wasm, |offset| omitted.contains(&offset))?;
+        }
+    } else {
+        register_hashed_names(caller, runtime, memory, names)?;
     }
     if let Some(wasm) = wasm {
         if let Some(tier0) = crate::tier0::linked::Data::read(wasm).map_err(Failure::Trap)? {
@@ -3916,6 +3823,12 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     let runtime=state.runtime;
     let has_units=!state.script_instances.is_empty();
     if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
+    // A zero-key operation can need this scratch root across an in-guest
+    // collection. Between turns even the most recent computed key is dead
+    // here, including a slice of the document being retired.
+    if let Some(scratch) = runtime.get_global(&mut *store, "global/current_string_lookup") {
+        scratch.set(&mut *store, wasmtime::Val::null_any_ref()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    }
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
     // Scalar module keys/URLs need not accumulate after their realm dies.
@@ -4441,10 +4354,6 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         data_start == unit.data_start && table_length == unit.table_length && names_digest == unit.names_digest,
         "the store is not in the link state the unit was compiled for"
     );
-    // A string a map interned under its own key cannot become canonical.
-    let filter = global_i32(store, runtime, RuntimeGlobal::InternedFilter)? as usize;
-    let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
-        .map_err(|name| anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
     let mut imports = UnitImports::default();
     for (position, import) in module.imports().enumerate() {
@@ -4471,22 +4380,11 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         .write(&mut *store, data_start as usize, &unit.data)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     if let Some((lazy, base)) = lazy { lazy_script::patch_sites(store, memory, data_start, lazy, base)?; }
-    if let Some(kept) = &names {
-        let kept: std::collections::HashSet<u32> = kept.iter().map(|(offset, _)| *offset).collect();
-        let omitted: std::collections::HashSet<u32> =
-            unit.names.iter().map(|(offset, _)| *offset).filter(|offset| !kept.contains(offset)).collect();
-        let start = data_start as usize;
-        tag_data_literal_keys(&mut memory.data_mut(&mut *store)[start..start + unit.data.len()], &unit.wasm,
-            |offset| omitted.contains(&offset))?;
-    }
     // The rest of the new pages is arena for later units' tables and data,
     // and for run-time names.
     let end = data_start + u32::try_from(pages * 65_536)?;
     set_arena(store, runtime, (data_start + unit.data.len() as u32 + 3) & !3, end)?;
-    match names {
-        Some(ref names) => register_names(store, runtime, memory, names.iter().copied())?,
-        None => register_names(store, runtime, memory, borrowed_names(&unit.names))?,
-    }
+    register_names(store, runtime, memory, borrowed_names(&unit.names))?;
     let instance =
         imports.instantiate(&mut *store, module).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     register_script_gc_caches(store,instance,unit)?;
@@ -4538,9 +4436,8 @@ fn link_independent_script<T:crate::embedding::Host>(
     let fallback: Option<std::collections::HashMap<&[u8],u32>> = unindexed.as_ref().map(|names| names.iter().map(|(at,text)|(text.as_slice(),*at)).collect());
     let existing = CanonicalNames { data: memory.data(&*store), table: table as usize, count: count as usize,
         index, slots: indexed_slots };
-    // One temporary record serves canonical resolution, map-local filtering
-    // and bulk registration. The indexed path hashes a name just once.
-    struct AddedName<'a> { physical: u32, virtual_address: u32, text: &'a [u8], hash: u32 }
+    // One temporary record serves canonical resolution and bulk registration. The indexed path hashes a name just once.
+    struct AddedName<'a> { physical: u32, text: &'a [u8], hash: u32 }
     let mut addresses = Vec::new();
     // Every name in the first unit is new. Reserve its registration records
     // once and bypass the empty canonical table below.
@@ -4568,7 +4465,7 @@ fn link_independent_script<T:crate::embedding::Host>(
         }
         if key_table {keys.push(resolved);}
         if resolved == physical {
-            added.push(AddedName { physical, virtual_address: offset, text, hash: hash.unwrap_or_else(|| name_hash(text)) });
+            added.push(AddedName { physical, text, hash: hash.unwrap_or_else(|| name_hash(text)) });
         }
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
@@ -4588,23 +4485,6 @@ fn link_independent_script<T:crate::embedding::Host>(
         }
         data_start.checked_add(relative).context("relocation overflow")
     };
-    // Check map-local keys against the virtual code operands before rebasing.
-    let filter=global_i32(store,runtime, RuntimeGlobal::InternedFilter)? as usize;
-    let mut values = None;
-    let kept=interned_hashed_names_with_values(memory.data(&*store),filter,added.iter().map(|name|
-        (name.virtual_address, name.text, name.hash)), |offset| {
-        values.get_or_insert_with(|| crate::units::value_names(&unit.wasm, &added.iter().map(|name| name.virtual_address).collect::<Vec<_>>())).binary_search(&offset).is_ok()
-    }).map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
-    if let Some(kept)=kept {
-        let allowed:std::collections::HashSet<u32>=kept.iter().map(|(offset,_,_)|*offset).collect();
-        added.retain(|name| allowed.contains(&name.virtual_address));
-        // A new name left map-local keeps its text unregistered: its encoded
-        // keys take the runtime's string-key fallback (bit 0).
-        for ((offset,_),key) in unit_names.clone().zip(keys.iter_mut()) {
-            let new=offset.checked_sub(unit.data_start).and_then(|relative|data_start.checked_add(relative))==Some(*key);
-            if new && !allowed.contains(&offset) {*key|=1;}
-        }
-    }
     // After the unit's data, within the selected arena or fresh pages.
     let data_end=data_start.checked_add(u32::try_from(data_len)?).and_then(|end|end.checked_add(3)).context("unit data overflow")? & !3;
     let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
@@ -5435,8 +5315,6 @@ fn validate_native_names<'a, T: crate::embedding::Host>(
     }
     // A previous negative lookup emitted this new segment. If its text became
     // canonical meanwhile, fresh translation would use that different offset.
-    // Check value-only names too; linking may exclude them via the map-local
-    // filter, but treating a new canonical collision as a miss is always safe.
     for (_, text, hash) in names {
         if find(text, hash)?.is_some() { return Ok(false); }
     }
@@ -6284,8 +6162,8 @@ mod tests {
 
     /// A position-independent unit's encoded literal keys resolve in each
     /// realm it links into: to a name the realm already holds (at its own
-    /// address), to the unit's own new name, to a runtime name, or, for a
-    /// name the realm holds map-locally, to the string-key fallback.
+    /// address), to the unit's own new name, or to a runtime name. Existing
+    /// dictionaries still resolve a new name to their earlier local key.
     #[test]
     fn independent_data_literals_resolve_keys_in_each_realm() {
         use crate::units::{Variant,testing};
@@ -6917,32 +6795,6 @@ mod tests {
                 assert_eq!(state.lazy_translation_attempts, usize::from(!hit), "digits={digits}, options={options:?}");
             }
         }
-    }
-
-    #[test]
-    fn lazy_native_borrowed_name_filter_preserves_values_and_order() {
-        let names: Vec<_> = ["before", "map-local-value", "after"].into_iter().enumerate()
-            .map(|(i, text)| (100 + i as u32 * 32, text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())).collect();
-        let mut filter = vec![0_u8; 8192];
-        assert!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| panic!("empty filter")).unwrap().is_none());
-        assert!(super::interned_hashed_names_with_values(&filter, 0,
-            [()].into_iter().map(|_| panic!("empty filter needs no names")), |_| panic!("empty filter needs no value metadata")).unwrap().is_none());
-        let hash = super::fnv(names[1].1.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])));
-        for bit in [hash & 0xffff, hash >> 16] { filter[bit as usize >> 3] |= 1 << (bit & 7); }
-        let mut tested = Vec::new();
-        let kept = super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |offset| {
-            tested.push(offset);
-            offset == names[1].0
-        }).unwrap().unwrap();
-        assert_eq!(tested, [names[1].0]);
-        assert_eq!(kept.iter().map(|(o, _)| *o).collect::<Vec<_>>(), [names[0].0, names[2].0]);
-        assert_eq!(kept[0].1.as_ptr(), names[0].1.as_ptr());
-        assert_eq!(kept[1].1.as_ptr(), names[2].1.as_ptr());
-        let hashed = super::interned_hashed_names_with_values(&filter, 0,
-            super::hashed_names(super::borrowed_names(&names)), |offset| offset == names[1].0).unwrap().unwrap();
-        assert_eq!(hashed.iter().map(|(offset, text, hash)| (*offset, *text, *hash)).collect::<Vec<_>>(),
-            [(&names[0]), (&names[2])].map(|(offset, text)| (*offset, text.as_slice(), super::name_hash(text))));
-        assert_eq!(super::interned_names_with_values(&filter, 0, super::borrowed_names(&names), |_| false).unwrap_err(), "map-local-value");
     }
 
     #[test]

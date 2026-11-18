@@ -508,19 +508,21 @@ initializer, 5 `new.target` available, 6 method (home object), 7 class, 8 inside
 `with`.
 
 **What linking a unit involves.** The reference implementation is
-`src/dynamic.rs` (`enable`, `compile`). A host with the compiler: reads the
-runtime's `global/fs_interned_filter` and `table/fs_js_code_table` and name
-tables, compiles the source against them with the Ferroscript compiler
+`src/dynamic.rs` (`enable`, `compile`). A host with the compiler reads the
+runtime's `table/fs_js_code_table` and name tables, compiles the source
+against them with the Ferroscript compiler
 (`Runtime::compile_dynamic`), places the unit's data in the store's arena,
 registers the unit's new names, instantiates the unit with the
 runtime's exports, and keeps the result by source so the same source later is
-the same instance. The reference host also releases eval and `Function` units
+the same instance. A custom linker that previously inspected
+`global/fs_interned_filter` should remove that check. Embedders using the
+public link API need no changes. The reference host also releases eval and `Function` units
 that nothing can run any more, through the patched Wasmtime's
 `wasmtime::ferroscript` API (docs/dynamic-unit-memory.md): a host must not
 keep a unit's `Instance`, entry or other exports itself, since a later unit
-can reuse a released instance's slot. Names are data offsets, so a string some property map
-interned locally cannot become a canonical name: the host refuses such a unit
-(`UNSUPPORTED`) rather than compile it wrong.
+can reuse a released instance's slot. A linked name can become canonical even
+when a live map holds the same spelling under its own key. That map adopts
+the new address on its first matching lookup. See [name canonicalization](name-canonicalization.md).
 
 **The arena and the name table are shared with the runtime.** The runtime adds
 names itself: a string first stored as a property key that is not already a

@@ -1113,6 +1113,9 @@ fn describe(
         .filter(|name| {
             let plain = name.trim_start_matches('$');
             !private.contains(plain)
+                // Dictionary implementation details. Units import the public
+                // slot lookups, never these internal probes.
+                && !matches!(plain, "fs_late_property_slot" | "fs_local_alias")
                 && !plain.strip_prefix("fs_scalar_body_").is_some_and(|body| private.contains(body))
                 && !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
                 && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_") && name.as_str()!="$fs_engine_load"
@@ -3780,16 +3783,10 @@ pub(crate) fn data_literal_keys(wasm: &[u8]) -> Result<Vec<(u32, u32)>> {
 /// Offsets mentioned by neither code nor key relocations are no evidence
 /// and are left out.
 pub(crate) fn value_names(wasm: &[u8], names: &[u32]) -> Vec<u32> {
-    value_uses(wasm, names, true).unwrap_or_default()
+    value_uses(wasm, names).unwrap_or_default()
 }
 
-/// `value_names` for a linker that cannot tag encoded literal keys (a
-/// native cache record keeps no relocations): those names are not values.
-pub(crate) fn value_names_without_keys(wasm: &[u8], names: &[u32]) -> Vec<u32> {
-    value_uses(wasm, names, false).unwrap_or_default()
-}
-
-fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u32>> {
+fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
     use wasmparser::{KnownCustom, Name, Operator, OperatorsReader, Payload, TypeRef};
     #[derive(Clone, Copy, PartialEq)]
     enum Op {
@@ -3864,7 +3861,7 @@ fn value_uses(wasm: &[u8], names: &[u32], keys_are_values: bool) -> Result<Vec<u
     };
     for (offset, value) in tier0_uses { if wanted.contains(&offset) { note(offset, value); } }
     for offset in encoded_keys {
-        if wanted.contains(&offset) { note(offset, keys_are_values); }
+        if wanted.contains(&offset) { note(offset, true); }
     }
     for mut reader in readers {
         // The two operators before the current one.
@@ -5653,6 +5650,10 @@ fn uncached_build_tokens() -> Option<(String, String)> {
     {
         use std::os::unix::fs::MetadataExt;
         let _ = write!(identity, ":{}:{}", metadata.dev(), metadata.ino());
+    }
+    #[cfg(test)]
+    if std::env::var_os("FS_NAME_COUNTERS").is_some() {
+        identity.push_str("-instrumented-name-lookups");
     }
     let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
     let current = format!("{owner}b{:016x}{}", fnv(identity.as_bytes()), crate::native_ops::cache_tag());
@@ -8012,7 +8013,7 @@ var src = "var out = [];\nfunction add(label, value) { out.push(label + \"=\" + 
     /// since; keys past the budget (16,384 names) and longer than 64 units
     /// stay map-local beside registered ones without duplicate keys; and
     /// eval code names a run-time name, while one naming a key that stayed
-    /// map-local is refused (TypeError) rather than compiled wrong.
+    /// map-local finds its existing dictionary entry.
     #[test]
     fn runtime_names_order_budget_and_later_units() {
         let script = r#"function show() { print(Array.prototype.join.call(arguments, ' ')); }
@@ -8034,7 +8035,7 @@ show(Object.keys(big).length, sum, big[long], key('n', 19999) in big, Object.key
 delete big[key('n', 19999)]; delete big[key('n', 5)];
 show(Object.keys(big).length, key('n', 19999) in big, key('n', 5) in big, big[key('n', 6)], big[key('n', 19998)]);
 (0, eval)('show(big.n7, many[3].m3, second.cacheRr, other.cacheRr, big[long], JSON.stringify(Object.keys(big).slice(0, 2)))');
-try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
+show((0, eval)('big.n19997'));
 "#;
         for options in [crate::JavascriptOptions::UNOPTIMIZED, crate::JavascriptOptions::default()] {
             let outputs = run_units(options, &[script, "print(1);"]);
@@ -8046,7 +8047,7 @@ try { (0, eval)('big.n19997'); } catch (e) { show(e.constructor.name); }
                  20001 399980000 long true m19999\n\
                  19999 false false 6 19998\n\
                  7 3 3 2 long [\"n0\",\"n1\"]\n\
-                 TypeError\n",
+                 19997\n",
                 "{options:?}"
             );
         }
@@ -8694,12 +8695,7 @@ print(eval("var local = read(10); local * 2"));"#;
             let record = crate::dynamic::decode_script_unit(&encoded).unwrap();
             let (mut store, _, result) = testing::start(options, &setup, true);
             assert_eq!(result.unwrap(), 0);
-            // Cached records lack Wasm's ownership evidence. As linked_script
-            // does, refuse this record before mutation and compile it again.
-            assert!(crate::dynamic::link_script_unit(&mut store, &record, &module).is_err());
-            let fresh = crate::dynamic::compile_script_unit(&mut store, &source).unwrap();
-            let module = wasmtime::Module::new(testing::engine(), &fresh.wasm).unwrap();
-            let entry = crate::dynamic::link_script_unit(&mut store, &fresh, &module).unwrap();
+            let entry = crate::dynamic::link_script_unit(&mut store, &record, &module).unwrap();
             let mut result = [wasmtime::Val::AnyRef(None)];
             entry.call(&mut store, &[], &mut result).unwrap();
             assert_eq!(store.data().stdout, b"7 11 true true\n");
