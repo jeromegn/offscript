@@ -570,6 +570,17 @@ fn push_data_number(out: &mut Vec<u8>, value: f64) {
     }
 }
 
+/// A direct call available only while lowering a trusted embedding prelude.
+/// Numeric operands remain f64 until the ABI wrapper checks their range.
+pub struct PreludeCall {
+    pub target: String,
+    pub numeric: Vec<bool>,
+    pub numeric_result: bool,
+    pub i32_result: bool,
+    /// Direct import accepting a checked i64 handle from a single JS operand.
+    pub handle_import: Option<String>,
+}
+
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
@@ -604,6 +615,8 @@ pub struct WasmTranslator {
     /// the binding the wrapper declares; scripts pass undefined.
     pub module_code: bool,
     pub legacy_timers: bool,
+    pub prelude_call: Option<fn(&str) -> Option<PreludeCall>>,
+    pub prelude_call_error: Option<String>,
     /// Whether the program may create or run a RegExp, which links the
     /// regex engine. Ferroscript's feature analysis clears it for programs
     /// that provably cannot; it stays set wherever the analysis did not run.
@@ -874,6 +887,8 @@ impl WasmTranslator {
             module_wrapper: false,
             module_code: false,
             legacy_timers: true,
+            prelude_call: None,
+            prelude_call_error: None,
             may_use_regexp: true,
             may_use_normalizer: true,
             may_use_temporal: true,

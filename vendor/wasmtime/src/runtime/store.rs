@@ -1454,8 +1454,13 @@ impl<T> StoreInner<T> {
     }
 
     #[inline]
+    pub(crate) fn has_call_hooks(&self) -> bool {
+        self.inner.pkey.is_some() || self.call_hook.is_some()
+    }
+
+    #[inline]
     pub fn call_hook(&mut self, s: CallHook) -> Result<()> {
-        if self.inner.pkey.is_none() && self.call_hook.is_none() {
+        if !self.has_call_hooks() {
             Ok(())
         } else {
             self.call_hook_slow_path(s)

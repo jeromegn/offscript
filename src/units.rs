@@ -564,6 +564,12 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         modules.as_str(),
     ];
     if variant==Variant::Browser { sources.extend(crate::browser::page::bindings().iter().copied()); }
+    let installer_index = (variant == Variant::Browser).then(crate::browser::typed::config)
+        .filter(|c| !c.installer.is_empty()).map(|c| {
+            let index = sources.len();
+            sources.push(c.installer);
+            index
+        });
     // Keep established prelude names/data stable; optional cold code follows
     // the existing runtime sources and their late Temporal/Intl layers.
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
@@ -576,7 +582,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         // Shared browser bindings are translated here, before install() can
         // select the target policy. Bare setTimeout calls inside those bindings
         // must resolve the browser global, not the CLI's WASI timer intrinsic.
-        crate::backend::start_runtime_scripts(&sources, forwarding, scalar, variant != Variant::Browser)?;
+        crate::backend::start_runtime_scripts(&sources, forwarding, scalar, variant != Variant::Browser, installer_index)?;
     install(&mut translator, variant, options)?;
     Ok(translator)
 }
@@ -885,6 +891,13 @@ impl Runtime {
                 Ok(())
             },
         )?;
+        let mut artifact = artifact;
+        if variant == Variant::Browser {
+            let key = &crate::browser::typed::config().key;
+            if !key.is_empty() {
+                artifact.wasm = crate::script_sources::custom_section(artifact.wasm, "ferroscript.page-host", key.as_bytes());
+            }
+        }
         let mut manifest = manifest.context("runtime manifest")?;
         let effects = wasmtime::Module::ferroscript_non_collecting_functions(&artifact.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
         for payload in wasmparser::Parser::new(0).parse_all(&artifact.wasm) {
@@ -1125,6 +1138,7 @@ fn describe(
                 // __es facade entries are captured by ref.func by installers,
                 // including Streams' private native primitives. Units use the
                 // ordinary callable/code-table path and never name these.
+                && !name.starts_with("$bp_typed_")
                 && !name.starts_with("$fs_es_") && !name.starts_with("$fs_scalar_body_fs_es_")
         })
         .map(|name| (format!("func/{}", &name[1..]), "func", name.clone()))
@@ -2123,6 +2137,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     digest.update(format!("ferroscript lazy {VERSION} {} {:03x} {} {}", variant.name(), option_bits(options), lazy.batch_bytes, lazy.min_bytes));
+    if variant == Variant::Browser { digest.update(crate::browser::typed::config().key.as_bytes()); }
     // Keep the frontend revision separate from shared policy revisions so
     // parallel lanes can invalidate their caches without replacing this tag.
     digest.update(b" tier0-landed-zoo-perf-d7e5f6fe-0-v2\0");
@@ -5463,6 +5478,7 @@ fn runtime_view_seeded(
     variant: Variant, options: crate::JavascriptOptions, keep_wasm: bool,
     seed: Option<NativeRuntimeSeed>,
 ) -> Result<std::rc::Rc<Runtime>> {
+    if variant == Variant::Browser { crate::browser::typed::config(); }
     let configuration = (variant, option_bits(options));
     let key = (variant, configuration.1, keep_wasm);
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {

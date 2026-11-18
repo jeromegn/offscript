@@ -126,6 +126,9 @@ native TypeScript), linked units (JavaScript and `--mode js`) and eager and lazy
 pages (runtime, unit and deferred descriptors) compiled byte for byte the same
 before and after.
 
+For typed imports in the shared Browser runtime, register the page installer with
+`browser::typed::configure`. See [typed bindings in Browser realms](typed-bindings.md).
+
 Standalone web APIs default to name-based selection. Set
 `JavascriptOptions { web_linking: WebLinking::Names, ..Default::default() }`
 through `Scripts::options`; `Conservative` and `All` preserve the previous

@@ -1,4 +1,4 @@
-//! Browser page target. Only JSON bridges are imported; browser capabilities
+//! Browser page target. Text and opt-in typed imports are supplied by the host; capabilities
 //! remain with the embedder, never the command-line loader or WASI.
 use anyhow::Result;
 use jawsm::WasmTranslator;
@@ -17,9 +17,13 @@ pub(crate) fn bindings() -> &'static [&'static str] { BINDINGS.get().map_or(&[],
 pub(crate) fn binding_source(source:&str) -> bool { bindings().iter().any(|s|s.len()==source.len() && *s==source) }
 pub(crate) fn binding_key() -> String {
     use sha2::Digest;
-    if bindings().is_empty(){return String::new();}
+    let typed = &super::typed::config().key;
+    if bindings().is_empty(){return typed.clone();}
     let mut hash=sha2::Sha256::new();
     for source in bindings(){hash.update((source.len() as u64).to_le_bytes());hash.update(source.as_bytes());}
+    // A single digest keeps private-cache filenames (including native and
+    // tier-0 suffixes) within NAME_MAX when both interfaces are configured.
+    if !typed.is_empty() { hash.update(typed.as_bytes()); }
     format!("-bindings{:x}",hash.finalize())
 }
 
@@ -161,9 +165,11 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     }
     m.add_function(setup);
     super::trusted_types::install(m)?;
+    let (extra, init) = super::typed::install(m, STAGING);
+    let staging = STAGING + extra;
     raw(m,"page_init",&[],Some(T::I32),&[],&format!(
-        "global.get $br_memory i32.eqz if i32.const 0 i32.const 0 i32.const 4 i32.const {STAGING} call $cabi_realloc global.set $br_memory call $bp_install end i32.const 0"));
-    if !bindings().is_empty() {
+        "global.get $br_memory i32.eqz if i32.const 0 i32.const 0 i32.const 4 i32.const {staging} call $cabi_realloc global.set $br_memory {init} call $bp_install end i32.const 0"));
+    if !bindings().is_empty() || !super::typed::config().installer.is_empty() {
         m.get_function_mut("install_globals").unwrap().add_instructions(vec![W::call("$page_init"),W::drop()]);
     }
     raw(m,"page_alloc",&[("$n",T::I32)],Some(T::I32),&[],

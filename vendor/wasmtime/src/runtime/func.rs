@@ -2290,7 +2290,128 @@ impl core::fmt::Debug for HostFunc {
     }
 }
 
+#[cfg(feature = "std")]
+enum ScalarFallback {
+    Hooked,
+    NeedsCaller,
+    Panic(Box<dyn core::any::Any + Send>),
+}
+
 impl HostFunc {
+    /// Register an i64 -> i32 import with a callerless success path. Returning
+    /// None delegates the operation to the normal host context. Both closures
+    /// are owned by the linker entry and may be used by multiple Stores.
+    #[cfg(feature = "std")]
+    pub(crate) fn scalar_i64_i32<T, F, S>(
+        engine: &Engine,
+        fast: F,
+        slow: S,
+    ) -> Result<Self, OutOfMemory>
+    where
+        T: 'static,
+        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
+    {
+        let ty = FuncType::try_new(engine, [ValType::I64], [ValType::I32])?;
+        let index = ty.type_index();
+        let state = try_new::<Box<_>>(HostFuncState {
+            func: (fast, slow),
+            _ty: ty.into_registered_type(),
+        })?;
+        // SAFETY: the registered type, closure pair and array entry agree.
+        let ctx = unsafe {
+            VMArrayCallHostFuncContext::new(Self::scalar_array_call::<T, F, S>, index, state)?
+        };
+        Ok(Self::new_raw(engine, ctx, Asyncness::No))
+    }
+
+    #[cfg(feature = "std")]
+    unsafe extern "C" fn scalar_array_call<T, F, S>(
+        callee: NonNull<VMOpaqueContext>,
+        caller: NonNull<VMContext>,
+        args: NonNull<ValRaw>,
+        len: usize,
+    ) -> bool
+    where
+        T: 'static,
+        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
+    {
+        debug_assert!(len >= 1);
+        // SAFETY: scalar_i64_i32 installs this entry only with a (F,S)
+        // HostFuncState and exactly one i64 input and one i32 output.
+        let ctx = unsafe { VMArrayCallHostFuncContext::from_opaque(callee).as_ref() };
+        let state = unsafe { &*(ctx.host_state() as *const _ as *const HostFuncState<(F, S)>) };
+        let input = unsafe { args.as_ref().get_i64() };
+        #[cfg(feature = "call-hook")]
+        let hooked = unsafe { vm::Instance::scalar_call_has_hooks::<T>(caller) };
+        #[cfg(not(feature = "call-hook"))]
+        let hooked = false;
+
+        // A hook may interrupt before the host operation or enable protection
+        // keys. Enter the stock hook/panic protocol first in that case.
+        let fallback = if hooked {
+            ScalarFallback::Hooked
+        } else {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(input))) {
+                Ok(Some(value)) => {
+                    unsafe { args.write(ValRaw::i32(value)) };
+                    return true;
+                }
+                Ok(None) => ScalarFallback::NeedsCaller,
+                Err(panic) => ScalarFallback::Panic(panic),
+            }
+        };
+        // SAFETY: the import and Caller were paired with T at registration.
+        unsafe { Self::scalar_fallback(caller, args, input, state, fallback) }
+    }
+
+    #[cold]
+    #[cfg(feature = "std")]
+    unsafe fn scalar_fallback<T, F, S>(
+        caller: NonNull<VMContext>,
+        args: NonNull<ValRaw>,
+        input: i64,
+        state: &HostFuncState<(F, S)>,
+        fallback: ScalarFallback,
+    ) -> bool
+    where
+        T: 'static,
+        F: Fn(i64) -> Option<i32>,
+        S: Fn(Caller<'_, T>, i64) -> Result<i32>,
+    {
+        // SAFETY: same Store, calling instance and value slot as the array
+        // entry. No guest reference escaped the callerless path.
+        unsafe {
+            vm::Instance::enter_host_from_wasm(caller, |store, id| -> Result<()> {
+                match fallback {
+                    ScalarFallback::Hooked => {
+                        if let Some(value) = (state.func.0)(input) {
+                            args.write(ValRaw::i32(value));
+                            return Ok(());
+                        }
+                    }
+                    ScalarFallback::Panic(panic) => std::panic::resume_unwind(panic),
+                    ScalarFallback::NeedsCaller => {}
+                }
+                let store = store.unchecked_context_mut::<T>();
+                let instance = Instance::from_wasmtime(id, store.0);
+                #[cfg(feature = "gc")]
+                let mut scope = crate::RootScope::new(store);
+                #[cfg(not(feature = "gc"))]
+                let mut scope = store;
+                let caller = Caller {
+                    caller: instance,
+                    store: scope.as_context_mut(),
+                };
+                let value = (state.func.1)(caller, input)?;
+                args.write(ValRaw::i32(value));
+                Ok(())
+            })
+        }
+    }
+
+
     /// Requires that the signature in `ctx` is already registered
     /// within `Engine`, which is done by [`Self::vmctx_sync`] and
     /// [`Self::vmctx_async`].

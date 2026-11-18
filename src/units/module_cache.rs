@@ -32,6 +32,7 @@ pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate
     digest.update(b"ferroscript module unit v1\0");
     digest.update(build.as_bytes());
     digest.update(variant.name().as_bytes());
+    digest.update(crate::browser::typed::cache_key(variant));
     digest.update(super::option_bits(options).to_le_bytes());
     digest.update(super::engine_hash(engine).to_le_bytes());
     digest.update((source.len() as u64).to_le_bytes());

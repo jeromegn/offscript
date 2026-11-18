@@ -1166,6 +1166,10 @@ names the feature as the engine's `Spec` does; not run).
   built and measured by its own lane), a stock Wasmtime, and the WASI timer
   protocol (no host in the repository drives it).
 
+### Private host functions in Browser realms
+
+Use `browser::typed::configure` before compiling a Browser runtime to grant its trusted installer direct, typed Wasm imports in each page realm. See [typed bindings](typed-bindings.md) for signatures, exceptions, re-entry and examples.
+
 ### Indexed initial-script selection and returning-visit promotion
 
 `browser::page::compile_with_options(&scripts, &lazy)` preserves the ordered

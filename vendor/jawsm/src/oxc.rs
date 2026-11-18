@@ -4708,6 +4708,62 @@ impl WasmTranslator {
             return self.oxc_super_call(e);
         }
         if let Expression::Identifier(id) = e.callee.get_inner_expression() {
+            if let Some(mut binding) = self.prelude_call.and_then(|lookup| lookup(id.name.as_str())) {
+                if e.optional || binding.numeric.len() != e.arguments.len()
+                    || e.arguments.iter().any(|arg| arg.as_expression().is_none()) {
+                    self.prelude_call_error = Some(format!("{} expects {} positional arguments", id.name, binding.numeric.len()));
+                    return vec![W::ref_null_any()];
+                }
+                let mut code = Vec::new();
+                let mut operands = Vec::new();
+                for (arg, numeric) in e.arguments.iter().zip(binding.numeric) {
+                    let mut value = self.oxc_expression(arg.as_expression().unwrap());
+                    let unboxed = numeric && value.last() == Some(&W::call("$new_number"));
+                    if unboxed { value.pop(); }
+                    code.extend(value);
+                    // Evaluate every argument before rejecting a non-Number.
+                    // Locals also leave an empty stack for a later await/yield.
+                    if e.arguments.len() > 1 {
+                        let ty = if unboxed { WasmType::F64 } else { WasmType::Anyref };
+                        let local = self.current_function().add_local("$host_operand", ty);
+                        code.push(W::local_set(&local));
+                        operands.push(W::local_get(&local));
+                        if !unboxed {
+                            operands.extend([W::ref_null_any(), W::local_set(local)]);
+                        }
+                    }
+                    if numeric && !unboxed {
+                        if let Some(import) = binding.handle_import.take() {
+                            // Preserve the integer representation all the way to the import.
+                            // Only a wide, negative or nonnumeric operand needs the full check.
+                            let value = self.current_function().add_local("$host_value", WasmType::Anyref);
+                            let integer = self.current_function().add_local("$host_int", WasmType::I32);
+                            let handle = self.current_function().add_local("$host_i64", WasmType::I64);
+                            let small = vec![
+                                W::local_get(&value), W::call("$fs_is_small_integer"),
+                                W::I32Eqz, W::br_if("$host_wide"),
+                                W::local_get(&value), W::call("$fs_small_integer_value"), W::local_tee(&integer),
+                                W::i32_const(0), W::I32LtS, W::br_if("$host_wide"),
+                                W::local_get(integer), W::I64ExtendI32S, W::local_set(&handle), W::br("$host_handle"),
+                            ];
+                            operands.push(W::local_set(&value));
+                            operands.push(W::block("$host_handle", Signature::default(), vec![W::block("$host_wide", Signature::default(), small),
+                                W::local_get(&value), W::call("$bp_typed_wide_handle"), W::local_set(&handle)]));
+                            operands.push(W::local_get(handle));
+                            operands.extend([W::ref_null_any(), W::local_set(value)]);
+                            binding.target = import;
+                        } else {
+                            operands.push(W::call("$bp_typed_number"));
+                        }
+                    }
+                }
+                code.extend(operands);
+                code.push(W::call(binding.target));
+                if binding.i32_result { code.push(W::F64ConvertI32S); }
+                if binding.numeric_result { code.push(W::call("$new_number")); }
+                if tail.is_some() { code.push(W::r#return()); }
+                return code;
+            }
             let special = if id.name == "__fsLog" {
                 let mut code = self.oxc_arguments(&e.arguments);
                 code.extend([W::call("$log"), W::ref_null_any()]);

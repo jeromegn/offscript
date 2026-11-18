@@ -4149,9 +4149,9 @@ impl ScriptSnapshot {
     /// A matching candidate still requires `adopt_cached` before use.
     pub fn cache_bucket_material(&self)->Result<Vec<u8>> {
         let r=&self.request;
-        Ok(postcard::to_allocvec(&(self.variant,self.options,
+        Ok(self.with_binding_key(postcard::to_allocvec(&(self.variant,self.options,
             (r.kind,r.strict_caller,r.in_function,r.in_parameters,r.in_derived_constructor,r.in_field_initializer,r.has_new_target,r.in_method,r.in_class,r.in_with,r.in_parameter_expressions),
-            (&r.parameters,&r.body,self.position_independent,if self.position_independent {None}else{Some((r.data_start,r.table_length))})))?)
+            (&r.parameters,&r.body,self.position_independent,if self.position_independent {None}else{Some((r.data_start,r.table_length))})))?))
     }
     /// Validate used canonical names and previous negative lookups before
     /// adopting a native candidate from an otherwise different realm context.
@@ -4172,21 +4172,33 @@ impl ScriptSnapshot {
         }
         unit.names_digest=self.names_digest;true
     }
-    pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
+    fn with_binding_key(&self, mut bytes: Vec<u8>) -> Vec<u8> {
+        bytes.extend_from_slice(crate::browser::typed::cache_key(self.variant));
+        bytes
+    }
+    fn verify_binding_key(&self, key: &[u8]) -> Result<()> {
+        anyhow::ensure!(key == crate::browser::typed::cache_key(self.variant), "snapshot page host declaration mismatch");
+        Ok(())
+    }
+    pub fn encode(&self) -> Result<Vec<u8>> { Ok(self.with_binding_key(postcard::to_allocvec(self)?)) }
     /// Stable compiler input identity across stores. Process-local name-cache
     /// IDs are only a frontend memoization hint; canonical names, offsets and
     /// their digest determine whether the resulting unit can actually link.
     pub fn cache_key_material(&self) -> Result<Vec<u8>> {
         let r = &self.request;
-        Ok(postcard::to_allocvec(&(self.variant, self.options,
+        Ok(self.with_binding_key(postcard::to_allocvec(&(self.variant, self.options,
             (r.kind, r.strict_caller, r.in_function, r.in_parameters,
              r.in_derived_constructor, r.in_field_initializer, r.has_new_target,
              r.in_method, r.in_class, r.in_with, r.in_parameter_expressions),
             (&r.parameters, &r.body, &r.names, r.data_start, r.table_length),
-            self.names_digest))?)
+            self.names_digest))?))
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let (snapshot, key) = postcard::take_from_bytes::<Self>(bytes)?;
+        snapshot.verify_binding_key(key)?;
+        Ok(snapshot)
+    }
 }
 /// `ScriptUnit::fields_without_data`, decoded. Names borrow the record:
 /// postcard writes a `Vec<u8>` as its length and bytes, so they decode as

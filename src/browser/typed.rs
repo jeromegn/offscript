@@ -1,0 +1,688 @@
+//! Private imports for a Browser runtime. See docs/typed-bindings.md.
+use super::data;
+use crate::ecmascript::raw;
+use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
+use std::{fmt::Write, sync::OnceLock};
+use tarnik_ast::{Global, Signature, WasmType as T, WatInstruction as W, WatModule};
+
+pub const IMPORT_MODULE: &str = "ferroscript:page-host/v1";
+pub const MAX_STRING_UNITS: usize = 256;
+const TEXT_BYTES: usize = MAX_STRING_UNITS * 2;
+const MAX_FIELDS: usize = 8;
+const MAX_PARAMS: usize = 8;
+/// Eight little-endian scalar slots in a tuple reply.
+pub const REPLY_BYTES: usize = MAX_FIELDS * 8;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scalar {
+    I32,
+    Number,
+    Handle,
+    Boolean,
+    Null,
+    Undefined,
+    String,
+    StringOrNull,
+}
+
+impl Scalar {
+    fn numeric(self) -> bool {
+        matches!(self, Self::Number | Self::Handle | Self::I32)
+    }
+    fn text(self) -> bool {
+        matches!(self, Self::String | Self::StringOrNull)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub name: &'static str,
+    pub params: &'static [Scalar],
+    pub results: &'static [Scalar],
+}
+
+impl Binding {
+    fn handle_i32(&self) -> bool {
+        self.params == [Scalar::Handle] && self.results == [Scalar::I32]
+    }
+
+    fn accepts_immediate_handle(&self) -> bool {
+        self.handle_i32() && crate::constant_numbers::immediate_integers()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Config {
+    bindings: &'static [Binding],
+    pub installer: &'static str,
+    pub key: String,
+}
+static CONFIG: OnceLock<Config> = OnceLock::new();
+pub(crate) fn config() -> &'static Config {
+    CONFIG.get_or_init(Config::default)
+}
+
+/// Configure before compiling, loading or preparing any Browser runtime in
+/// this process. Repeating the same registration is harmless.
+pub fn configure(bindings: &'static [Binding], installer: &'static str) -> Result<()> {
+    ensure!(
+        bindings.is_empty() == installer.is_empty(),
+        "typed declarations and installer must be supplied together"
+    );
+    for (i, op) in bindings.iter().enumerate() {
+        ensure!(
+            !op.name.is_empty()
+                && op
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "invalid page operation name"
+        );
+        ensure!(
+            !bindings[..i].iter().any(|other| other.name == op.name),
+            "duplicate page operation {}",
+            op.name
+        );
+        ensure!(
+            op.params.len() <= MAX_PARAMS && op.results.len() <= MAX_FIELDS,
+            "page binding {} exceeds fixed ABI limits",
+            op.name
+        );
+        ensure!(
+            op.results.len() < 2 || !op.results.iter().any(|r| r.text()),
+            "tuple fields must be fixed-size scalars"
+        );
+    }
+    let current = CONFIG.get_or_init(|| {
+        let mut hash = Sha256::new();
+        hash.update(b"ferroscript:page-host/v1\0");
+        for op in bindings {
+            hash.update((op.name.len() as u64).to_le_bytes());
+            hash.update(op.name);
+            for list in [op.params, op.results] {
+                hash.update([list.len() as u8]);
+                for field in list {
+                    hash.update([*field as u8]);
+                }
+            }
+        }
+        hash.update(installer);
+        let key = if bindings.is_empty() {
+            String::new()
+        } else {
+            format!("-typed{:x}", hash.finalize())
+        };
+        Config {
+            bindings,
+            installer,
+            key,
+        }
+    });
+    ensure!(
+        current.bindings == bindings && current.installer == installer,
+        "Browser typed bindings already fixed for this process"
+    );
+    Ok(())
+}
+
+pub(crate) fn cache_key(variant: crate::units::Variant) -> &'static [u8] {
+    if variant == crate::units::Variant::Browser {
+        config().key.as_bytes()
+    } else {
+        &[]
+    }
+}
+
+pub(crate) fn resolve(identifier: &str) -> Option<jawsm::PreludeCall> {
+    let name = identifier.strip_prefix("__pageHost_")?;
+    let (op, field) = name
+        .split_once('$')
+        .map_or((name, None), |(op, field)| (op, Some(field)));
+    let (i, binding) = config()
+        .bindings
+        .iter()
+        .enumerate()
+        .find(|(_, b)| b.name == op)?;
+    let (target, numeric, numeric_result) = match field {
+        Some(field) => {
+            let slot: usize = field.parse().ok()?;
+            if binding.results.len() < 2 || slot >= binding.results.len() {
+                return None;
+            }
+            (
+                format!("$bp_typed_read_{i}_{slot}"),
+                vec![],
+                binding.results[slot].numeric(),
+            )
+        }
+        None => (
+            format!("$bp_typed_call_{i}"),
+            binding.params.iter().map(|t| t.numeric()).collect(),
+            matches!(binding.results,[t] if t.numeric()),
+        ),
+    };
+    Some(jawsm::PreludeCall {
+        target,
+        numeric,
+        numeric_result,
+        i32_result: field.is_none() && binding.results == [Scalar::I32],
+        handle_import: (field.is_none() && binding.accepts_immediate_handle())
+            .then(|| format!("$bp_typed_import_{i}")),
+    })
+}
+
+/// Access one result block for the duration of a host import. Reacquire it
+/// after re-entry or memory growth. The host publishes the whole reply last.
+pub struct Reply<'a>(&'a mut [u8]);
+impl<'a> Reply<'a> {
+    pub fn at(memory: &'a mut [u8], ptr: i32) -> Option<Self> {
+        Some(Self(
+            memory
+                .get_mut(ptr as u32 as usize..)?
+                .get_mut(..REPLY_BYTES)?,
+        ))
+    }
+    pub fn i32(&mut self, slot: usize, value: i32) {
+        self.slot(slot)[..4].copy_from_slice(&value.to_le_bytes());
+    }
+    pub fn handle(&mut self, slot: usize, value: u64) {
+        self.slot(slot).copy_from_slice(&value.to_le_bytes());
+    }
+    pub fn number(&mut self, slot: usize, value: f64) {
+        self.slot(slot).copy_from_slice(&value.to_le_bytes());
+    }
+    pub fn boolean(&mut self, slot: usize, value: bool) {
+        self.i32(slot, i32::from(value));
+    }
+    fn slot(&mut self, slot: usize) -> &mut [u8] {
+        assert!(slot < MAX_FIELDS);
+        &mut self.0[slot * 8..slot * 8 + 8]
+    }
+}
+/// Throw into the calling script. Propagate the returned Wasmtime error
+/// unchanged so the Store keeps the original pending JavaScript exception.
+#[cold]
+pub fn throw_error<T: 'static, R>(
+    caller: &mut wasmtime::Caller<'_, T>,
+    name: &str,
+    message: &str,
+) -> wasmtime::Result<R> {
+    let runtime = caller.ferroscript_instance();
+    let mut scope = wasmtime::RootScope::new(caller);
+    let throw = runtime
+        .get_func(&mut scope, "page_host_throw")
+        .ok_or_else(|| wasmtime::format_err!("missing Browser host exception entry"))?;
+    let bytes = throw
+        .ty(&scope)
+        .param(2)
+        .unwrap()
+        .unwrap_ref()
+        .heap_type()
+        .unwrap_concrete_array()
+        .clone();
+    let pre = wasmtime::ArrayRefPre::new(&mut scope, bytes);
+    let kind = match name {
+        "TypeError" => 1,
+        "RangeError" => 2,
+        "ReferenceError" => 3,
+        "SyntaxError" => 4,
+        "EvalError" => 5,
+        "URIError" => 6,
+        "Error" => 7,
+        _ => 8,
+    };
+    let custom = if kind == 8 {
+        Some(wasmtime::ArrayRef::new_from_i8_slice(&mut scope, &pre, name.as_bytes())?.to_anyref())
+    } else {
+        None
+    };
+    let message = wasmtime::ArrayRef::new_from_i8_slice(&mut scope, &pre, message.as_bytes())?;
+    throw.call(
+        &mut scope,
+        &[
+            wasmtime::Val::I32(kind),
+            wasmtime::Val::AnyRef(custom),
+            wasmtime::Val::AnyRef(Some(message.to_anyref())),
+        ],
+        &mut [],
+    )?;
+    wasmtime::bail!("page_host_throw returned")
+}
+
+/// The result of an import whose single JS result is String or StringOrNull.
+/// None represents JS null. The host transfers immutable array contents.
+pub type TextResult = Option<wasmtime::Rooted<wasmtime::AnyRef>>;
+
+/// Allocators for the two packed array types of this runtime Store. Build
+/// once at instantiation and share among its string-producing operations.
+pub struct Strings {
+    bytes: wasmtime::ArrayRefPre,
+    units: wasmtime::ArrayRefPre,
+}
+
+impl Strings {
+    pub fn new<T: 'static>(
+        store: &mut impl wasmtime::AsContextMut<Data = T>,
+        runtime: wasmtime::Instance,
+    ) -> wasmtime::Result<Self> {
+        let sig = runtime
+            .get_func(&mut *store, "page_host_string_types")
+            .ok_or_else(|| wasmtime::format_err!("runtime has no string result bindings"))?
+            .ty(&*store);
+        let mut allocator = |idx| {
+            wasmtime::ArrayRefPre::new(
+                &mut *store,
+                sig.param(idx)
+                    .unwrap()
+                    .unwrap_ref()
+                    .heap_type()
+                    .unwrap_concrete_array()
+                    .clone(),
+            )
+        };
+        Ok(Self {
+            bytes: allocator(0),
+            units: allocator(1),
+        })
+    }
+    /// Copy directly into the final Latin-1 backing array.
+    pub fn latin1(
+        &self,
+        mut store: impl wasmtime::AsContextMut,
+        bytes: &[u8],
+    ) -> wasmtime::Result<TextResult> {
+        if bytes.len() > MAX_STRING_UNITS {
+            return Ok(Self::oversized(&mut store));
+        }
+        Ok(Some(
+            wasmtime::ArrayRef::new_from_i8_slice(store, &self.bytes, bytes)?.to_anyref(),
+        ))
+    }
+    /// Copy packed little-endian UTF-16, including unpaired surrogates.
+    pub fn utf16_le(
+        &self,
+        mut store: impl wasmtime::AsContextMut,
+        bytes: &[u8],
+    ) -> wasmtime::Result<TextResult> {
+        wasmtime::ensure!(bytes.len() % 2 == 0, "incomplete UTF-16 unit");
+        if bytes.len() > TEXT_BYTES {
+            return Ok(Self::oversized(&mut store));
+        }
+        let array = wasmtime::ArrayRef::new_from_i16_le_slice(store, &self.units, bytes)?;
+        Ok(Some(array.to_anyref()))
+    }
+    fn oversized(store: impl wasmtime::AsContextMut) -> TextResult {
+        Some(wasmtime::AnyRef::from_i31(
+            store,
+            wasmtime::I31::wrapping_i32(0),
+        ))
+    }
+}
+
+/// Borrow the little-endian code units provided to a string argument. A
+/// nullable argument uses length -1. Drop this borrow before calling Wasm.
+pub fn string_units(
+    memory: &[u8],
+    ptr: i32,
+    len: i32,
+) -> Option<impl ExactSizeIterator<Item = u16> + '_> {
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|len| *len <= MAX_STRING_UNITS)?;
+    let data = if len == 0 {
+        &[]
+    } else {
+        memory.get(ptr as u32 as usize..)?.get(..2 * len)?
+    };
+    Some(
+        data.chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]])),
+    )
+}
+
+/// Link a (Handle) -> I32 operation. Return Some from the callerless path
+/// to complete the call. Return None before performing an operation that
+/// requires the calling Store, realm, an exception, or re-entry.
+pub fn link_handle_i32<T: 'static>(
+    linker: &mut wasmtime::Linker<T>, name: &str,
+    fast: impl Fn(i64) -> Option<i32> + Send + Sync + 'static,
+    slow: impl Fn(wasmtime::Caller<'_, T>, i64) -> wasmtime::Result<i32> + Send + Sync + 'static,
+) -> wasmtime::Result<()> {
+    wasmtime::ensure!(config().bindings.iter().any(|b|
+        b.name == name && b.handle_i32()),
+        "expected a declared (Handle) -> I32 operation");
+    linker.ferroscript_scalar_i64_i32(IMPORT_MODULE, name, fast, slow)?;
+    Ok(())
+}
+
+/// Query the realm of the currently executing installer function. Hosts that
+/// already hold the runtime Instance may use embedding::current_realm_id.
+pub fn calling_realm<T: 'static>(
+    caller: &mut wasmtime::Caller<'_, T>,
+) -> Result<crate::embedding::RealmId> {
+    use anyhow::Context;
+    let realm = caller
+        .get_export("global/fs_realm")
+        .and_then(|e| e.into_global())
+        .context("missing Browser realm")?;
+    let first = caller
+        .get_export("global/fs_first_realm_host_id")
+        .and_then(|e| e.into_global())
+        .context("missing Browser root realm")?;
+    crate::embedding::realm_id_from_globals(caller, realm, first)
+}
+
+fn scratch() -> &'static str {
+    "global.get $bp_typed_scratch"
+}
+
+/// The legacy staging allocation has already been aligned. Append one block
+/// sized by the largest declared signature. No pool, growth or per-call push.
+pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
+    let bindings = config().bindings;
+    if bindings.is_empty() {
+        return (0, String::new());
+    }
+    let tuple_bytes = if bindings.iter().any(|op| op.results.len() > 1) {
+        REPLY_BYTES
+    } else {
+        0
+    };
+    let text_args = bindings
+        .iter()
+        .map(|b| b.params.iter().filter(|t| t.text()).count())
+        .max()
+        .unwrap();
+    let extra = tuple_bytes + text_args * TEXT_BYTES;
+    let mut init = String::new();
+    if extra > 0 {
+        m.globals.insert(
+            "$bp_typed_scratch".into(),
+            Global {
+                name: "$bp_typed_scratch".into(),
+                ty: T::I32,
+                mutable: true,
+                init: vec![W::i32_const(0)],
+            },
+        );
+        init = format!(
+            "global.get $br_memory i32.const {legacy_bytes} i32.add global.set $bp_typed_scratch"
+        );
+    }
+    let message = "Invalid page host value";
+    let msg = data(m, message);
+    let k = data(m, "TypeError");
+    raw(
+        m,
+        "bp_typed_invalid",
+        &[],
+        None,
+        &[],
+        &format!(
+            "i32.const {k} i32.const {msg} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException",
+            message.len()
+        ),
+    );
+    raw(
+        m,
+        "bp_typed_number",
+        &[("$v", T::Anyref)],
+        Some(T::F64),
+        &[],
+        "local.get $v ref.test (ref $Number) i32.eqz if call $bp_typed_invalid end
+         local.get $v ref.cast (ref $Number) struct.get $Number $value",
+    );
+    if bindings.iter().any(Binding::accepts_immediate_handle) {
+        raw(m, "bp_typed_wide_handle", &[("$v", T::Anyref)], Some(T::I64),
+            &[("$n", T::F64), ("$handle", T::I64)], &format!(
+                "local.get $v call $bp_typed_number local.set $n {}", checked_handle("local.get $n")));
+    }
+    install_text(m);
+    install_errors(m);
+    m.add_export("page_host_throw", "func", "$bp_typed_error");
+    if bindings
+        .iter()
+        .any(|op| matches!(op.results, [t] if t.text()))
+    {
+        // Signature metadata for the host's allocators, once per Store.
+        raw(
+            m,
+            "bp_typed_string_types",
+            &[
+                ("$b", T::r#ref("$StringBytes")),
+                ("$u", T::r#ref("$StringChars")),
+            ],
+            None,
+            &[],
+            "",
+        );
+        m.add_export("page_host_string_types", "func", "$bp_typed_string_types");
+        raw(m,"bp_typed_wrap_text",&[("$v",T::Anyref)],Some(T::Anyref),&[],"
+            local.get $v ref.test (ref i31) if i32.const 257 call $bp_typed_length drop end
+            local.get $v ref.test (ref $StringBytes) local.get $v ref.test (ref $StringChars) i32.or i32.eqz
+            if call $bp_typed_invalid end
+            local.get $v local.get $v ref.cast (ref array) array.len call $bp_typed_length i32.const 0 call $fs_string_wrap");
+    }
+    for (i, binding) in bindings.iter().enumerate() {
+        install_op(m, i, binding, tuple_bytes);
+    }
+    (extra as i32, init)
+}
+
+fn install_text(m: &mut WatModule) {
+    let range = data(m, "RangeError");
+    let msg = "Page host text exceeds 256 UTF-16 units";
+    let text = data(m, msg);
+    raw(
+        m,
+        "bp_typed_length",
+        &[("$n", T::I32)],
+        Some(T::I32),
+        &[],
+        &format!(
+            "local.get $n i32.const {MAX_STRING_UNITS} i32.gt_u if i32.const {range} i32.const {text} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException end local.get $n",
+            msg.len()
+        ),
+    );
+    // Walk ropes by leaf so a call never flattens a second copy. Runtime
+    // strings bound rope depth. The outer check bounds the total leaf bytes.
+    let leaf = |array: &str| {
+        format!("
+        block $done loop $copy local.get $i local.get $n i32.ge_u br_if $done
+          local.get $p local.get $i i32.const 1 i32.shl i32.add
+          local.get $d ref.cast (ref {array}) local.get $from local.get $i i32.add array.get_u {array} i32.store16
+          local.get $i i32.const 1 i32.add local.set $i br $copy end end")
+    };
+    raw(m,"bp_typed_copy",&[("$s",T::Anyref),("$p",T::I32)],None,
+        &[("$d",T::Anyref),("$r",T::r#ref("$StringRope")),("$i",T::I32),("$n",T::I32),("$from",T::I32)],&format!("
+        local.get $s ref.test (ref $StaticString) if
+          local.get $s ref.cast (ref $StaticString) struct.get $StaticString $length local.tee $n
+          if local.get $p local.get $s ref.cast (ref $StaticString) struct.get $StaticString $offset
+             local.get $n i32.const 1 i32.shl memory.copy end return end
+        local.get $s ref.cast (ref $String) struct.get $String $data local.tee $d ref.test (ref $StringRope) if
+          local.get $d ref.cast (ref $StringRope) local.set $r
+          local.get $r struct.get $StringRope $left local.get $p call $bp_typed_copy
+          local.get $r struct.get $StringRope $right local.get $p
+          local.get $r struct.get $StringRope $left call $fs_regex_string_length i32.const 1 i32.shl i32.add call $bp_typed_copy return end
+        local.get $s ref.cast (ref $String) struct.get $String $length local.set $n
+        local.get $s ref.cast (ref $String) struct.get $String $info i32.const 536870911 i32.and local.set $from
+        local.get $d ref.test (ref $StringBytes) if {} else {} end", leaf("$StringBytes"), leaf("$StringChars")));
+}
+
+fn install_errors(m: &mut WatModule) {
+    let name = data(m, "name");
+    let mut select = String::new();
+    for (i, prefix) in ["type", "range", "reference", "syntax", "eval", "uri"]
+        .iter()
+        .enumerate()
+    {
+        write!(select, "local.get $status i32.const {} i32.eq if global.get $fs_{prefix}_error_prototype local.set $proto end ", i+1).unwrap();
+    }
+    raw(m,"bp_typed_error",&[("$status",T::I32),("$custom",T::ref_null("$fs_http_bytes")),("$message",T::r#ref("$fs_http_bytes"))],None,
+        &[("$proto",T::Anyref),("$error",T::Anyref),("$name",T::Anyref)],&format!("
+        global.get $fs_error_prototype local.set $proto {select}
+        local.get $custom ref.is_null i32.eqz if local.get $custom ref.as_non_null i32.const 0 local.get $custom array.len i32.const 0 call $fs_http_utf8_decode_impl local.set $name end
+        ref.null any i32.const 1 local.get $message i32.const 0 local.get $message array.len i32.const 0 call $fs_http_utf8_decode_impl ref.null any ref.null any ref.null any
+        local.get $proto ref.cast (ref $Object) call $fs_native_error local.set $error
+        local.get $name ref.is_null i32.eqz if local.get $error i32.const {name}
+        local.get $name i32.const 5 i32.const 0 struct.new $Property call $set_property end
+        local.get $error throw $JSException"));
+}
+
+fn result_code(ty: Scalar, slot: usize) -> String {
+    let p = scratch();
+    let offset = slot * 8;
+    match ty {
+        Scalar::I32 => format!("{p} i32.load offset={offset} f64.convert_i32_s"),
+        Scalar::Number => format!("{p} f64.load offset={offset}"),
+        Scalar::Handle => format!(
+            "{p} i64.load offset={offset} i64.const 9007199254740992 i64.ge_u if call $bp_typed_invalid end {p} i64.load offset={offset} f64.convert_i64_s"
+        ),
+        Scalar::Boolean => {
+            format!("{p} i32.load offset={offset} i32.eqz i32.eqz call $new_boolean")
+        }
+        Scalar::Null => "i32.const 2 ref.i31".into(),
+        Scalar::Undefined => "ref.null any".into(),
+        Scalar::String | Scalar::StringOrNull => unreachable!("string results use GC references"),
+    }
+}
+
+fn checked_handle(v: &str) -> String {
+    format!("{v} i64.trunc_sat_f64_s local.tee $handle i64.const 9007199254740992 i64.ge_u
+        local.get $handle f64.convert_i64_s {v} f64.ne i32.or if call $bp_typed_invalid end local.get $handle ")
+}
+
+fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
+    let mut host_types = Vec::new();
+    let mut params = Vec::new();
+    let mut body = String::new();
+    let mut text_slot = 0;
+    for (j, ty) in op.params.iter().enumerate() {
+        let arg = format!("$arg{j}");
+        let v = format!("local.get {arg}");
+        params.push((arg, if ty.numeric() { T::F64 } else { T::Anyref }));
+        let param = match ty {
+            Scalar::Number => {
+                write!(body, "{v} ").unwrap();
+                T::F64
+            }
+            Scalar::Handle => {
+                body.push_str(&checked_handle(&v));
+                T::I64
+            }
+            Scalar::I32 => {
+                write!(body,"{v} i32.trunc_sat_f64_s local.tee $int f64.convert_i32_s {v} f64.ne if call $bp_typed_invalid end local.get $int ").unwrap();
+                T::I32
+            }
+            Scalar::Undefined => {
+                write!(
+                    body,
+                    "{v} ref.is_null i32.eqz if call $bp_typed_invalid end i32.const 0 "
+                )
+                .unwrap();
+                T::I32
+            }
+            Scalar::Null | Scalar::Boolean => {
+                let test = if *ty == Scalar::Null {
+                    "i32.const 2 i32.ne"
+                } else {
+                    "i32.const 1 i32.gt_u"
+                };
+                write!(body,"{v} ref.test (ref i31) i32.eqz if call $bp_typed_invalid end {v} ref.cast (ref i31) i31.get_u local.tee $int {test} if call $bp_typed_invalid end local.get $int ").unwrap();
+                T::I32
+            }
+            Scalar::String | Scalar::StringOrNull => {
+                let offset = tuple_bytes + text_slot * TEXT_BYTES;
+                text_slot += 1;
+                if *ty == Scalar::StringOrNull {
+                    write!(body,"{v} ref.test (ref i31) if (result i32) {v} ref.cast (ref i31) i31.get_u i32.const 2 i32.eq else i32.const 0 end if i32.const 0 local.set $ptr i32.const -1 local.set $len else ").unwrap();
+                }
+                write!(body,"{v} ref.test (ref $StaticString) if
+                    {v} ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $ptr
+                    {v} ref.cast (ref $StaticString) struct.get $StaticString $length call $bp_typed_length local.set $len
+                    else {v} ref.test (ref $String) i32.eqz if call $bp_typed_invalid end
+                    {v} ref.cast (ref $String) struct.get $String $length call $bp_typed_length local.set $len
+                    {v} {p} i32.const {offset} i32.add local.tee $ptr call $bp_typed_copy end ",p=scratch()).unwrap();
+                if *ty == Scalar::StringOrNull {
+                    body.push_str("end ");
+                }
+                body.push_str("local.get $ptr local.get $len ");
+                host_types.push((None, T::I32));
+                T::I32
+            }
+        };
+        host_types.push((None, param));
+    }
+    let host_result = match op.results {
+        [Scalar::Number] => Some(T::F64),
+        [Scalar::Handle] => Some(T::I64),
+        [Scalar::I32 | Scalar::Boolean] => Some(T::I32),
+        [Scalar::String | Scalar::StringOrNull] => Some(T::Anyref),
+        [] | [Scalar::Undefined | Scalar::Null] => None,
+        _ => {
+            host_types.push((None, T::I32));
+            write!(body, "{} ", scratch()).unwrap();
+            None
+        }
+    };
+    m.add_import(
+        IMPORT_MODULE,
+        op.name,
+        T::Func {
+            name: Some(format!("$bp_typed_import_{i}").into()),
+            signature: Box::new(Signature {
+                params: host_types,
+                result: host_result,
+            }),
+        },
+    );
+    write!(body, "call $bp_typed_import_{i} ").unwrap();
+    if let [ty] = op.results {
+        body.push_str(match ty {
+            Scalar::Number | Scalar::I32 => "",
+            Scalar::Handle => "local.tee $handle i64.const 9007199254740992 i64.ge_u if call $bp_typed_invalid end local.get $handle f64.convert_i64_s",
+            Scalar::Boolean => "i32.eqz i32.eqz call $new_boolean",
+            Scalar::String => "call $bp_typed_wrap_text",
+            Scalar::StringOrNull => "local.tee $result ref.is_null if i32.const 2 ref.i31 return end local.get $result call $bp_typed_wrap_text",
+            Scalar::Null => "i32.const 2 ref.i31",
+            Scalar::Undefined => "ref.null any",
+        });
+    } else {
+        body.push_str("ref.null any");
+        for (slot, ty) in op.results.iter().enumerate() {
+            raw(
+                m,
+                &format!("bp_typed_read_{i}_{slot}"),
+                &[],
+                Some(if ty.numeric() { T::F64 } else { T::Anyref }),
+                &[],
+                &result_code(*ty, slot),
+            );
+        }
+    }
+    raw(
+        m,
+        &format!("bp_typed_call_{i}"),
+        &params
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.clone()))
+            .collect::<Vec<_>>(),
+        Some(if op.results == [Scalar::I32] {
+            T::I32
+        } else if matches!(op.results,[ty] if ty.numeric()) {
+            T::F64
+        } else {
+            T::Anyref
+        }),
+        &[
+            ("$result", T::Anyref),
+            ("$ptr", T::I32),
+            ("$len", T::I32),
+            ("$int", T::I32),
+            ("$handle", T::I64),
+        ],
+        &body,
+    );
+}

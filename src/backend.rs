@@ -292,8 +292,14 @@ pub(crate) fn start_runtime_scripts(
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
+    installer_index: Option<usize>,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |_, _| {}, None, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, true, true, Some(true), Some(true), |translator, index| {
+        // Index zero is prepend.js. Trust the registration position only.
+        if installer_index == index.checked_sub(1) && installer_index.is_some() {
+            translator.prelude_call = Some(crate::browser::typed::resolve);
+        }
+    }, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,6 +498,8 @@ fn start_scripts_options(
                 script.attach_hints(hints);
         }
         script.translate(&mut translator, &arena)?;
+        translator.prelude_call = None;
+        if let Some(error) = translator.prelude_call_error.take() { anyhow::bail!("{error}"); }
         translator.function_hints.clear();
         if index == 0 {
             if let Some(prelude) = &mut async_iteration { prelude.translate(&mut translator, &arena)?; }

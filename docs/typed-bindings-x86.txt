@@ -1,0 +1,639 @@
+Typed Browser import, x86-64 successful path at handle 17
+
+Each path lists executed blocks in chronological order. Concatenate their
+instruction lists, including every repeated occurrence. Counts include the
+import call and the final return to Wasm. Facade and driver listings show
+only their own instructions. The block dictionary shares identical runs.
+Offsets are hexadecimal from the current function start. Branches use
+@+offset in the same function or a named target. disp32 denotes a relocated
+RIP-relative displacement. See typed-bindings.md for the build and controls.
+
+func_wrap(Caller, h) -> Result<i32>, count with error cases (267)
+  B01 B02 B03 B04 B05 B06 B07 B08 B09 B10 B11 B12 B13 B14 B15 B16 B17 B10 B18 B12 B19 B20 B21 B22 B23 B24
+
+func_wrap(h) -> i32 (232)
+  B01 B02 B03 B25 B05 B26 B07 B27 B09 B10 B11 B12 B13 B28 B17 B10 B18 B12 B19 B29 B21 B30 B23 B24
+
+func_wrap(Caller, h) -> i32 (232)
+  B01 B02 B03 B25 B05 B26 B07 B27 B09 B10 B11 B12 B13 B28 B17 B10 B18 B12 B19 B29 B21 B30 B23 B24
+
+func_wrap(h) -> Result<i32> (232)
+  B01 B02 B03 B25 B05 B26 B07 B27 B09 B10 B11 B12 B13 B28 B17 B10 B18 B12 B19 B29 B21 B30 B23 B24
+
+func_wrap(Caller, h) -> Result<i32>, identity (232)
+  B01 B02 B03 B25 B05 B26 B07 B27 B09 B10 B11 B12 B13 B28 B17 B10 B18 B12 B19 B29 B21 B30 B23 B24
+
+callerless handle lookup, Some(17) (43)
+  B01 B02 B31 B24
+
+original control facade (17)
+  B32
+
+original typed facade (caller instructions only) (90)
+  B33
+
+raw identity loop (4)
+  B34
+
+raw import loop (caller instructions only) (13)
+  B35
+
+revised typed facade (caller instructions only) (51)
+  B36
+
+B01  Wasm driver (1)
+  0056  call   r12
+
+B02  wasm-to-array (18)
+  0000  push   rbp
+  0001  mov    rbp,rsp
+  0004  sub    rsp,0x20
+  0008  mov    QWORD PTR [rsp+0x10],rbx
+  000d  mov    r8,rdx
+  0010  mov    rcx,rbp
+  0013  mov    rax,QWORD PTR [rsi+0x8]
+  0017  mov    QWORD PTR [rax+0x38],rcx
+  001b  mov    rcx,rbp
+  001e  mov    rcx,QWORD PTR [rcx+0x8]
+  0022  mov    QWORD PTR [rax+0x40],rcx
+  0026  lea    rdx,[rsp]
+  002a  mov    rax,r8
+  002d  mov    QWORD PTR [rsp],rax
+  0031  mov    r8,QWORD PTR [rdi+0x8]
+  0035  mov    ecx,0x1
+  003a  mov    rbx,rsi
+  003d  call   r8
+
+B03  array_call (23)
+  0000  push   rbx
+  0001  sub    rsp,0x60
+  0005  mov    rax,rsi
+  0008  mov    QWORD PTR [rsp+0x8],rdi
+  000d  mov    QWORD PTR [rsp+0x10],rdx
+  0012  mov    QWORD PTR [rsp+0x18],rcx
+  0017  mov    rsi,QWORD PTR [rsi-0x20]
+  001b  test   rsi,rsi
+  001e  je     @+0x93
+  0020  mov    rdx,QWORD PTR [rax-0x18]
+  0024  mov    eax,DWORD PTR [rax-0x80]
+  0027  mov    DWORD PTR [rsp+0x4],eax
+  002b  lea    rax,[rsp+0x8]
+  0030  mov    QWORD PTR [rsp+0x20],rax
+  0035  lea    rax,[rsp+0x10]
+  003a  mov    QWORD PTR [rsp+0x28],rax
+  003f  lea    rax,[rsp+0x18]
+  0044  mov    QWORD PTR [rsp+0x30],rax
+  0049  lea    rax,[rsp+0x4]
+  004e  mov    QWORD PTR [rsp+0x38],rax
+  0053  lea    rdi,[rsp+0x40]
+  0058  lea    rcx,[rsp+0x20]
+  005d  call   maybe_catch_unwind+0x0
+
+B04  maybe_catch_unwind (24)
+  0000  push   rbp
+  0001  push   r15
+  0003  push   r14
+  0005  push   r13
+  0007  push   r12
+  0009  push   rbx
+  000a  sub    rsp,0x58
+  000e  mov    r14,rsi
+  0011  test   r14b,0x7
+  0015  jne    @+0x26d
+  001b  mov    rax,QWORD PTR [rcx]
+  001e  mov    rsi,QWORD PTR [rax]
+  0021  cmp    DWORD PTR [rsi],0x46484341
+  0027  mov    QWORD PTR [rsp+0x8],rdi
+  002c  jne    @+0x1f5
+  0032  mov    rbx,QWORD PTR [rcx+0x8]
+  0036  mov    r13,QWORD PTR [rcx+0x10]
+  003a  mov    rax,QWORD PTR [rcx+0x18]
+  003e  mov    ebp,DWORD PTR [rax]
+  0040  mov    r15,QWORD PTR [rsi+0x28]
+  0044  mov    rax,QWORD PTR [rsi+0x30]
+  0048  lea    rdi,[rsp+0x10]
+  004d  mov    rsi,r15
+  0050  call   QWORD PTR [rax+0x18]
+
+B05  type_id (4)
+  0000  mov    rax,rdi
+  0003  movups xmm0,XMMWORD PTR [rip+disp32]
+  000a  movups XMMWORD PTR [rdi],xmm0
+  000d  ret
+
+B06  maybe_catch_unwind (13)
+  0053  movdqa xmm0,XMMWORD PTR [rsp+0x10]
+  0059  pcmpeqb xmm0,XMMWORD PTR [rip+disp32]
+  0061  pmovmskb eax,xmm0
+  0065  cmp    eax,0xffff
+  006a  jne    @+0x20f
+  0070  test   r15b,0x7
+  0074  jne    @+0x282
+  007a  mov    r15,QWORD PTR [r14+0xe0]
+  0081  mov    r12,QWORD PTR [rbx]
+  0084  mov    r13,QWORD PTR [r13+0x0]
+  0088  mov    edi,ebp
+  008a  mov    rsi,r14
+  008d  call   QWORD PTR [rip+disp32]
+
+B07  instance (3)
+  0000  mov    rax,QWORD PTR [rsi+0x470]
+  0007  mov    edx,edi
+  0009  ret
+
+B08  maybe_catch_unwind (6)
+  0093  mov    rbp,rax
+  0096  mov    ebx,edx
+  0098  mov    rdi,r14
+  009b  mov    rsi,r12
+  009e  mov    rdx,r13
+  00a1  call   load+0x0
+
+B09  load (12)
+  0000  push   r15
+  0002  push   r14
+  0004  push   rbx
+  0005  sub    rsp,0x10
+  0009  mov    r15,rdx
+  000c  mov    rbx,rsi
+  000f  mov    r14,rdi
+  0012  cmp    DWORD PTR [rdi+0x1d8],0x2
+  0019  jne    @+0x2e
+  002e  mov    rdi,QWORD PTR [r14+0x258]
+  0035  mov    rax,QWORD PTR [r14+0x260]
+  003c  call   QWORD PTR [rax+0x40]
+
+B10  noGC-enter (6)
+  0000  mov    rax,QWORD PTR [rdi+0x190]
+  0007  cmp    rax,0xffffffffffffffff
+  000b  je     @+0x18
+  000d  inc    rax
+  0010  mov    QWORD PTR [rdi+0x190],rax
+  0017  ret
+
+B11  load (10)
+  003f  mov    QWORD PTR [rsp],r14
+  0043  mov    BYTE PTR [rsp+0x8],0x1
+  0048  test   r15,r15
+  004b  je     @+0x78
+  004d  cmp    DWORD PTR [r14+0x1d8],0x2
+  0055  je     @+0x93
+  0057  mov    rbx,QWORD PTR [rbx]
+  005a  mov    rdi,QWORD PTR [r14+0x258]
+  0061  mov    rax,QWORD PTR [r14+0x260]
+  0068  call   QWORD PTR [rax+0x48]
+
+B12  noGC-exit (6)
+  0000  mov    rax,QWORD PTR [rdi+0x190]
+  0007  test   rax,rax
+  000a  je     @+0x17
+  000c  dec    rax
+  000f  mov    QWORD PTR [rdi+0x190],rax
+  0016  ret
+
+B13  load (6)
+  006b  mov    rax,rbx
+  006e  add    rsp,0x10
+  0072  pop    rbx
+  0073  pop    r14
+  0075  pop    r15
+  0077  ret
+
+B14  maybe_catch_unwind (8)
+  00a6  mov    QWORD PTR [rsp+0x10],r14
+  00ab  mov    QWORD PTR [rsp+0x18],rbp
+  00b0  mov    DWORD PTR [rsp+0x20],ebx
+  00b4  mov    QWORD PTR [rsp+0x28],rax
+  00b9  lea    rdi,[rsp+0x48]
+  00be  lea    rsi,[rsp+0x10]
+  00c3  mov    rdx,rax
+  00c6  call   embedder count+0x0
+
+B15  embedder count (23)
+  0000  push   r15
+  0002  push   r14
+  0004  push   r12
+  0006  push   rbx
+  0007  sub    rsp,0x48
+  000b  mov    r14,rsi
+  000e  mov    rbx,rdi
+  0011  cmp    rdx,0x4
+  0015  je     @+0x38
+  0017  test   rdx,rdx
+  001a  je     @+0x133
+  0020  cmp    rdx,0x1
+  0024  je     @+0x14e
+  002a  mov    DWORD PTR [rbx+0x4],edx
+  002d  mov    DWORD PTR [rbx],0x0
+  0033  jmp    @+0x124
+  0124  mov    rax,rbx
+  0127  add    rsp,0x48
+  012b  pop    rbx
+  012c  pop    r12
+  012e  pop    r14
+  0130  pop    r15
+  0132  ret
+
+B16  maybe_catch_unwind (7)
+  00cb  movdqu xmm0,XMMWORD PTR [rsp+0x48]
+  00d1  movdqa XMMWORD PTR [rsp+0x10],xmm0
+  00d7  lea    rsi,[rsp+0x10]
+  00dc  mov    rdi,r14
+  00df  mov    rdx,r12
+  00e2  mov    rcx,r13
+  00e5  call   store+0x0
+
+B17  store (14)
+  0000  push   r15
+  0002  push   r14
+  0004  push   r12
+  0006  push   rbx
+  0007  sub    rsp,0x18
+  000b  mov    r15,rcx
+  000e  mov    rbx,rsi
+  0011  mov    r14,rdi
+  0014  cmp    DWORD PTR [rdi+0x1d8],0x2
+  001b  jne    @+0x32
+  0032  mov    r12,rdx
+  0035  mov    rdi,QWORD PTR [r14+0x258]
+  003c  mov    rax,QWORD PTR [r14+0x260]
+  0043  call   QWORD PTR [rax+0x40]
+
+B18  store (13)
+  0046  mov    QWORD PTR [rsp+0x8],r14
+  004b  mov    BYTE PTR [rsp+0x10],0x1
+  0050  test   BYTE PTR [rbx],0x1
+  0053  je     @+0x86
+  0086  test   r15,r15
+  0089  je     @+0xbb
+  008b  mov    eax,DWORD PTR [rbx+0x4]
+  008e  mov    QWORD PTR [r12],rax
+  0092  cmp    DWORD PTR [r14+0x1d8],0x2
+  009a  je     @+0xd6
+  009c  mov    rdi,QWORD PTR [r14+0x258]
+  00a3  mov    rax,QWORD PTR [r14+0x260]
+  00aa  call   QWORD PTR [rax+0x48]
+
+B19  store (7)
+  00ad  xor    eax,eax
+  00af  add    rsp,0x18
+  00b3  pop    rbx
+  00b4  pop    r12
+  00b6  pop    r14
+  00b8  pop    r15
+  00ba  ret
+
+B20  maybe_catch_unwind (14)
+  00ea  mov    r12,rax
+  00ed  mov    QWORD PTR [rsp+0x10],rax
+  00f2  lea    rdi,[r14+0x98]
+  00f9  lea    rax,[r14+0x1d8]
+  0100  xor    esi,esi
+  0102  cmp    DWORD PTR [r14+0x1d8],0x2
+  010a  cmovne rsi,rax
+  010e  cmp    QWORD PTR [r14+0xe0],r15
+  0115  jb     @+0x224
+  011b  mov    rbx,QWORD PTR [rsp+0x8]
+  0120  ja     @+0x244
+  0126  test   r12,r12
+  0129  je     @+0x18c
+  018c  call   QWORD PTR [rip+disp32]
+
+B21  into_abi (2)
+  0000  mov    al,0x1
+  0002  ret
+
+B22  maybe_catch_unwind (19)
+  0192  test   al,al
+  0194  je     @+0x252
+  019a  mov    ecx,0x2
+  019f  mov    edx,0x1
+  01a4  mov    rbx,QWORD PTR [rsp+0x8]
+  01a9  jmp    @+0x1d4
+  01d4  mov    QWORD PTR [rbx],rdx
+  01d7  mov    QWORD PTR [rbx+0x8],rcx
+  01db  mov    QWORD PTR [rbx+0x10],rax
+  01df  mov    QWORD PTR [rbx+0x18],r14
+  01e3  mov    rax,rbx
+  01e6  add    rsp,0x58
+  01ea  pop    rbx
+  01eb  pop    r12
+  01ed  pop    r13
+  01ef  pop    r14
+  01f1  pop    r15
+  01f3  pop    rbp
+  01f4  ret
+
+B23  array_call (8)
+  0062  movzx  ebx,BYTE PTR [rsp+0x40]
+  0067  mov    rax,QWORD PTR [rsp+0x48]
+  006c  cmp    rax,0x2
+  0070  je     @+0x8b
+  008b  mov    eax,ebx
+  008d  add    rsp,0x60
+  0091  pop    rbx
+  0092  ret
+
+B24  wasm-to-array (8)
+  0040  test   al,al
+  0042  je     @+0x59
+  0048  mov    eax,DWORD PTR [rsp]
+  004b  mov    rbx,QWORD PTR [rsp+0x10]
+  0050  add    rsp,0x20
+  0054  mov    rsp,rbp
+  0057  pop    rbp
+  0058  ret
+
+B25  maybe_catch_unwind (24)
+  0000  push   rbp
+  0001  push   r15
+  0003  push   r14
+  0005  push   r13
+  0007  push   r12
+  0009  push   rbx
+  000a  sub    rsp,0x38
+  000e  mov    r14,rsi
+  0011  test   r14b,0x7
+  0015  jne    @+0x223
+  001b  mov    rbx,rdi
+  001e  mov    rax,QWORD PTR [rcx]
+  0021  mov    rsi,QWORD PTR [rax]
+  0024  cmp    DWORD PTR [rsi],0x46484341
+  002a  jne    @+0x1b0
+  0030  mov    r12,QWORD PTR [rcx+0x8]
+  0034  mov    r13,QWORD PTR [rcx+0x10]
+  0038  mov    rax,QWORD PTR [rcx+0x18]
+  003c  mov    ebp,DWORD PTR [rax]
+  003e  mov    r15,QWORD PTR [rsi+0x28]
+  0042  mov    rax,QWORD PTR [rsi+0x30]
+  0046  mov    rdi,rsp
+  0049  mov    rsi,r15
+  004c  call   QWORD PTR [rax+0x18]
+
+B26  maybe_catch_unwind (13)
+  004f  movdqa xmm0,XMMWORD PTR [rsp]
+  0054  pcmpeqb xmm0,XMMWORD PTR [rip+disp32]
+  005c  pmovmskb eax,xmm0
+  0060  cmp    eax,0xffff
+  0065  jne    @+0x1ca
+  006b  test   r15b,0x7
+  006f  jne    @+0x238
+  0075  mov    r15,QWORD PTR [r14+0xe0]
+  007c  mov    r12,QWORD PTR [r12]
+  0080  mov    r13,QWORD PTR [r13+0x0]
+  0084  mov    edi,ebp
+  0086  mov    rsi,r14
+  0089  call   QWORD PTR [rip+disp32]
+
+B27  maybe_catch_unwind (4)
+  008f  mov    rdi,r14
+  0092  mov    rsi,r12
+  0095  mov    rdx,r13
+  0098  call   load+0x0
+
+B28  maybe_catch_unwind (7)
+  009d  mov    DWORD PTR [rsp],0x0
+  00a4  mov    DWORD PTR [rsp+0x4],eax
+  00a8  mov    rsi,rsp
+  00ab  mov    rdi,r14
+  00ae  mov    rdx,r12
+  00b1  mov    rcx,r13
+  00b4  call   store+0x0
+
+B29  maybe_catch_unwind (13)
+  00b9  mov    r12,rax
+  00bc  mov    QWORD PTR [rsp],rax
+  00c0  lea    rdi,[r14+0x98]
+  00c7  lea    rax,[r14+0x1d8]
+  00ce  xor    esi,esi
+  00d0  cmp    DWORD PTR [r14+0x1d8],0x2
+  00d8  cmovne rsi,rax
+  00dc  cmp    QWORD PTR [r14+0xe0],r15
+  00e3  jb     @+0x1df
+  00e9  ja     @+0x1fa
+  00ef  test   r12,r12
+  00f2  je     @+0x153
+  0153  call   QWORD PTR [rip+disp32]
+
+B30  maybe_catch_unwind (18)
+  0159  test   al,al
+  015b  je     @+0x208
+  0161  mov    ecx,0x2
+  0166  mov    edx,0x1
+  016b  jmp    @+0x18f
+  018f  mov    QWORD PTR [rbx],rdx
+  0192  mov    QWORD PTR [rbx+0x8],rcx
+  0196  mov    QWORD PTR [rbx+0x10],rax
+  019a  mov    QWORD PTR [rbx+0x18],r14
+  019e  mov    rax,rbx
+  01a1  add    rsp,0x38
+  01a5  pop    rbx
+  01a6  pop    r12
+  01a8  pop    r13
+  01aa  pop    r14
+  01ac  pop    r15
+  01ae  pop    rbp
+  01af  ret
+
+B31  scalar_array_call (16)
+  0000  sub    rsp,0x18
+  0004  test   rcx,rcx
+  0007  je     @+0x31
+  0009  cmp    DWORD PTR [rdi],0x46484341
+  000f  jne    @+0x4c
+  0011  mov    rcx,QWORD PTR [rdi+0x28]
+  0015  test   cl,0x7
+  0018  jne    @+0x84
+  001a  mov    rax,QWORD PTR [rdx]
+  001d  test   rax,0xfffffffffffffffa
+  0023  je     @+0x69
+  0025  mov    eax,eax
+  0027  mov    QWORD PTR [rdx],rax
+  002a  mov    al,0x1
+  002c  add    rsp,0x18
+  0030  ret
+
+B32  JS public facade (17)
+  0000  push   rbp
+  0001  mov    rbp,rsp
+  0004  mov    r10,QWORD PTR [rdi+0x8]
+  0008  mov    r10,QWORD PTR [r10+0x20]
+  000c  add    r10,0x20
+  0010  cmp    r10,rsp
+  0013  ja     @+0x55
+  0019  sub    rsp,0x10
+  001d  mov    DWORD PTR [rsp],r8d
+  0021  mov    r9d,DWORD PTR [rdi+0xff0]
+  0028  test   r9d,r9d
+  002b  jle    @+0x3f
+  0031  mov    rax,r8
+  0034  add    rsp,0x10
+  0038  mov    rsp,rbp
+  003b  pop    rbp
+  003c  ret    0x20
+
+B33  JS public facade (90)
+  0000  push   rbp
+  0001  mov    rbp,rsp
+  0004  mov    r10,QWORD PTR [rdi+0x8]
+  0008  mov    r10,QWORD PTR [r10+0x20]
+  000c  add    r10,0x80
+  0013  cmp    r10,rsp
+  0016  ja     @+0x632
+  001c  sub    rsp,0x70
+  0020  mov    QWORD PTR [rsp+0x40],rbx
+  0025  mov    QWORD PTR [rsp+0x48],r12
+  002a  mov    QWORD PTR [rsp+0x50],r13
+  002f  mov    QWORD PTR [rsp+0x58],r14
+  0034  mov    QWORD PTR [rsp+0x60],r15
+  0039  mov    DWORD PTR [rsp],r8d
+  003d  mov    ebx,DWORD PTR [rdi+0xff0]
+  0043  test   ebx,ebx
+  0045  jle    @+0x615
+  004b  mov    rsi,rbx
+  004e  sub    esi,0x1
+  0051  mov    DWORD PTR [rdi+0xff0],esi
+  0057  mov    DWORD PTR [rsp+0x8],r8d
+  005c  mov    r9,r8
+  005f  and    r9d,0x3
+  0063  cmp    r9d,0x2
+  0067  je     @+0x1c1
+  01c1  mov    QWORD PTR [rsp+0x20],rdi
+  01c6  mov    eax,0x1
+  01cb  test   eax,eax
+  01cd  je     @+0x634
+  01d3  test   r8d,0x2
+  01da  jne    @+0x1fb
+  01fb  sar    r8d,0x2
+  01ff  vxorpd xmm0,xmm0,xmm0
+  0203  vcvtsi2sd xmm1,xmm0,r8d
+  0208  movabs rax,0x43e0000000000000
+  0212  movq   xmm2,rax
+  0217  ucomisd xmm1,xmm2
+  021b  jae    @+0x246
+  0221  jnp    @+0x22f
+  022f  cvttsd2si rdx,xmm1
+  0234  cmp    rdx,0x0
+  0238  jge    @+0x275
+  0275  cmp    rdx,QWORD PTR [rip+disp32]
+  027c  setae  al
+  027f  cmp    rdx,0x0
+  0283  jl     @+0x293
+  0289  cvtsi2sd xmm0,rdx
+  028e  jmp    @+0x2ad
+  02ad  vucomisd xmm0,xmm1
+  02b1  setp   cl
+  02b4  setne  sil
+  02b8  or     ecx,esi
+  02ba  or     eax,ecx
+  02bc  test   al,al
+  02be  jne    @+0x3dc
+  02c4  mov    rdi,QWORD PTR [rsp+0x20]
+  02c9  mov    rax,QWORD PTR [rdi+0x830]
+  02d0  mov    rdi,QWORD PTR [rdi+0x840]
+  02d7  mov    rsi,QWORD PTR [rsp+0x20]
+  02dc  call   rax
+  02de  vxorpd xmm0,xmm0,xmm0
+  02e2  vcvtsi2sd xmm0,xmm0,eax
+  02e6  cvttsd2si eax,xmm0
+  02ea  cmp    eax,0x1
+  02ed  jno    @+0x317
+  0317  vxorpd xmm1,xmm1,xmm1
+  031b  vcvtsi2sd xmm1,xmm1,eax
+  031f  vmovq  rcx,xmm1
+  0324  vmovq  rdx,xmm0
+  0329  movdqu XMMWORD PTR [rsp+0x30],xmm0
+  032f  cmp    rcx,rdx
+  0332  sete   cl
+  0335  lea    edx,[rax+0x20000000]
+  033b  cmp    edx,0x40000000
+  0341  setb   dl
+  0344  test   dl,cl
+  0346  jne    @+0x3a7
+  03a7  shl    eax,0x2
+  03aa  or     eax,0x2
+  03ad  mov    rdi,QWORD PTR [rsp+0x20]
+  03b2  mov    DWORD PTR [rdi+0xff0],ebx
+  03b8  mov    rbx,QWORD PTR [rsp+0x40]
+  03bd  mov    r12,QWORD PTR [rsp+0x48]
+  03c2  mov    r13,QWORD PTR [rsp+0x50]
+  03c7  mov    r14,QWORD PTR [rsp+0x58]
+  03cc  mov    r15,QWORD PTR [rsp+0x60]
+  03d1  add    rsp,0x70
+  03d5  mov    rsp,rbp
+  03d8  pop    rbp
+  03d9  ret    0x20
+
+B34  Wasm driver (4)
+  0006  sub    ecx,0x1
+  0009  add    eax,edx
+  000b  test   ecx,ecx
+  000d  jne    @+0x6
+
+B35  Wasm driver (13)
+  004d  mov    rdx,r15
+  0050  mov    rsi,rbx
+  0053  mov    rdi,r13
+  0056  call   r12
+  0059  mov    rcx,r14
+  005c  sub    ecx,0x1
+  005f  mov    rdx,QWORD PTR [rsp]
+  0063  add    edx,eax
+  0065  mov    QWORD PTR [rsp],rdx
+  0069  test   ecx,ecx
+  006b  je     @+0x79
+  0071  mov    r14,rcx
+  0074  jmp    @+0x4d
+
+B36  JS public facade (51)
+  0000  push   rbp
+  0001  mov    rbp,rsp
+  0004  mov    r10,QWORD PTR [rdi+0x8]
+  0008  mov    r10,QWORD PTR [r10+0x20]
+  000c  add    r10,0x40
+  0010  cmp    r10,rsp
+  0013  ja     @+0x18c
+  0019  sub    rsp,0x30
+  001d  mov    QWORD PTR [rsp+0x10],rbx
+  0022  mov    QWORD PTR [rsp+0x18],r12
+  0027  mov    QWORD PTR [rsp+0x20],r13
+  002c  mov    DWORD PTR [rsp],r8d
+  0030  mov    r12d,DWORD PTR [rdi+0xff0]
+  0037  test   r12d,r12d
+  003a  jle    @+0x173
+  0040  mov    rax,r12
+  0043  sub    eax,0x1
+  0046  mov    DWORD PTR [rdi+0xff0],eax
+  004c  mov    rsi,rdi
+  004f  mov    rax,r8
+  0052  and    eax,0x3
+  0055  cmp    eax,0x2
+  0058  je     @+0x69
+  0069  mov    rax,r8
+  006c  sar    eax,0x2
+  006f  mov    rdx,r8
+  0072  test   eax,eax
+  0074  jge    @+0x82
+  0082  movsxd rdx,eax
+  0085  mov    rbx,rsi
+  0088  jmp    @+0x9b
+  009b  mov    rax,QWORD PTR [rbx+0x830]
+  00a2  mov    rdi,QWORD PTR [rbx+0x840]
+  00a9  mov    rsi,rbx
+  00ac  call   rax
+  00ae  lea    ecx,[rax+0x20000000]
+  00b4  mov    r13,rax
+  00b7  cmp    ecx,0x40000000
+  00bd  jb     @+0x119
+  0119  mov    rdx,r13
+  011c  shl    edx,0x2
+  011f  or     edx,0x2
+  0122  mov    rax,rdx
+  0125  mov    DWORD PTR [rbx+0xff0],r12d
+  012c  mov    rbx,QWORD PTR [rsp+0x10]
+  0131  mov    r12,QWORD PTR [rsp+0x18]
+  0136  mov    r13,QWORD PTR [rsp+0x20]
+  013b  add    rsp,0x30
+  013f  mov    rsp,rbp
+  0142  pop    rbp
+  0143  ret    0x20

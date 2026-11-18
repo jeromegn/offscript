@@ -844,7 +844,7 @@ fn append_names<'a>(wasm: Vec<u8>, scripts: impl IntoIterator<Item = &'a (u64, u
     custom_section(wasm, NAMES_SECTION, &payload)
 }
 
-fn custom_section(mut wasm: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn custom_section(mut wasm: Vec<u8>, name: &str, payload: &[u8]) -> Vec<u8> {
     wasm.push(0);
     let mut section = Vec::with_capacity(payload.len() + name.len() + 16);
     leb128(&mut section, name.len() as u64);

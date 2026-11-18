@@ -133,8 +133,12 @@ impl LazyScriptSnapshot {
     pub(crate) fn with_source<R>(&self, f: impl FnOnce() -> R) -> R {
         crate::script_sources::with_snapshot_source(&self.snapshot.request, f)
     }
-    pub fn encode(&self) -> Result<Vec<u8>> { Ok(postcard::to_allocvec(self)?) }
-    pub fn decode(bytes: &[u8]) -> Result<Self> { Ok(postcard::from_bytes(bytes)?) }
+    pub fn encode(&self) -> Result<Vec<u8>> { Ok(self.snapshot.with_binding_key(postcard::to_allocvec(self)?)) }
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let (snapshot, key) = postcard::take_from_bytes::<Self>(bytes)?;
+        snapshot.snapshot.verify_binding_key(key)?;
+        Ok(snapshot)
+    }
     /// All executable inputs, without process-local memoization IDs. The host
     /// adds compiler/runtime build, native engine identity, and origin.
     pub fn cache_key_material(&self) -> Result<Vec<u8>> { self.key_material(None) }

@@ -549,6 +549,23 @@ impl<T> Linker<T> {
         self.func_insert(module, name, func.into_func(&self.engine)?)
     }
 
+    /// Ferroscript scalar import. A callerless fast path returns Some on
+    /// success or delegates to the fully rooted Caller path by returning None.
+    #[cfg(feature = "std")]
+    pub fn ferroscript_scalar_i64_i32(
+        &mut self,
+        module: &str,
+        name: &str,
+        fast: impl Fn(i64) -> Option<i32> + Send + Sync + 'static,
+        slow: impl Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
+    ) -> Result<&mut Self>
+    where
+        T: 'static,
+    {
+        let func = HostFunc::scalar_i64_i32(&self.engine, fast, slow)?;
+        self.func_insert(module, name, func)
+    }
+
     /// Asynchronous analog of [`Linker::func_wrap`].
     #[cfg(feature = "async")]
     pub fn func_wrap_async<F, Params: crate::WasmTyList, Args: crate::WasmRet>(

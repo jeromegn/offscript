@@ -2790,6 +2790,135 @@
      fn sub_caller(&mut self) -> Caller<'_, T> {
          Caller {
              store: self.store.as_context_mut(),
+@@ -2260,7 +2290,128 @@
+     }
+ }
+
++#[cfg(feature = "std")]
++enum ScalarFallback {
++    Hooked,
++    NeedsCaller,
++    Panic(Box<dyn core::any::Any + Send>),
++}
++
+ impl HostFunc {
++    /// Register an i64 -> i32 import with a callerless success path. Returning
++    /// None delegates the operation to the normal host context. Both closures
++    /// are owned by the linker entry and may be used by multiple Stores.
++    #[cfg(feature = "std")]
++    pub(crate) fn scalar_i64_i32<T, F, S>(
++        engine: &Engine,
++        fast: F,
++        slow: S,
++    ) -> Result<Self, OutOfMemory>
++    where
++        T: 'static,
++        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
++        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
++    {
++        let ty = FuncType::try_new(engine, [ValType::I64], [ValType::I32])?;
++        let index = ty.type_index();
++        let state = try_new::<Box<_>>(HostFuncState {
++            func: (fast, slow),
++            _ty: ty.into_registered_type(),
++        })?;
++        // SAFETY: the registered type, closure pair and array entry agree.
++        let ctx = unsafe {
++            VMArrayCallHostFuncContext::new(Self::scalar_array_call::<T, F, S>, index, state)?
++        };
++        Ok(Self::new_raw(engine, ctx, Asyncness::No))
++    }
++
++    #[cfg(feature = "std")]
++    unsafe extern "C" fn scalar_array_call<T, F, S>(
++        callee: NonNull<VMOpaqueContext>,
++        caller: NonNull<VMContext>,
++        args: NonNull<ValRaw>,
++        len: usize,
++    ) -> bool
++    where
++        T: 'static,
++        F: Fn(i64) -> Option<i32> + Send + Sync + 'static,
++        S: Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
++    {
++        debug_assert!(len >= 1);
++        // SAFETY: scalar_i64_i32 installs this entry only with a (F,S)
++        // HostFuncState and exactly one i64 input and one i32 output.
++        let ctx = unsafe { VMArrayCallHostFuncContext::from_opaque(callee).as_ref() };
++        let state = unsafe { &*(ctx.host_state() as *const _ as *const HostFuncState<(F, S)>) };
++        let input = unsafe { args.as_ref().get_i64() };
++        #[cfg(feature = "call-hook")]
++        let hooked = unsafe { vm::Instance::scalar_call_has_hooks::<T>(caller) };
++        #[cfg(not(feature = "call-hook"))]
++        let hooked = false;
++
++        // A hook may interrupt before the host operation or enable protection
++        // keys. Enter the stock hook/panic protocol first in that case.
++        let fallback = if hooked {
++            ScalarFallback::Hooked
++        } else {
++            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(input))) {
++                Ok(Some(value)) => {
++                    unsafe { args.write(ValRaw::i32(value)) };
++                    return true;
++                }
++                Ok(None) => ScalarFallback::NeedsCaller,
++                Err(panic) => ScalarFallback::Panic(panic),
++            }
++        };
++        // SAFETY: the import and Caller were paired with T at registration.
++        unsafe { Self::scalar_fallback(caller, args, input, state, fallback) }
++    }
++
++    #[cold]
++    #[cfg(feature = "std")]
++    unsafe fn scalar_fallback<T, F, S>(
++        caller: NonNull<VMContext>,
++        args: NonNull<ValRaw>,
++        input: i64,
++        state: &HostFuncState<(F, S)>,
++        fallback: ScalarFallback,
++    ) -> bool
++    where
++        T: 'static,
++        F: Fn(i64) -> Option<i32>,
++        S: Fn(Caller<'_, T>, i64) -> Result<i32>,
++    {
++        // SAFETY: same Store, calling instance and value slot as the array
++        // entry. No guest reference escaped the callerless path.
++        unsafe {
++            vm::Instance::enter_host_from_wasm(caller, |store, id| -> Result<()> {
++                match fallback {
++                    ScalarFallback::Hooked => {
++                        if let Some(value) = (state.func.0)(input) {
++                            args.write(ValRaw::i32(value));
++                            return Ok(());
++                        }
++                    }
++                    ScalarFallback::Panic(panic) => std::panic::resume_unwind(panic),
++                    ScalarFallback::NeedsCaller => {}
++                }
++                let store = store.unchecked_context_mut::<T>();
++                let instance = Instance::from_wasmtime(id, store.0);
++                #[cfg(feature = "gc")]
++                let mut scope = crate::RootScope::new(store);
++                #[cfg(not(feature = "gc"))]
++                let mut scope = store;
++                let caller = Caller {
++                    caller: instance,
++                    store: scope.as_context_mut(),
++                };
++                let value = (state.func.1)(caller, input)?;
++                args.write(ValRaw::i32(value));
++                Ok(())
++            })
++        }
++    }
++
++
+     /// Requires that the signature in `ctx` is already registered
+     /// within `Engine`, which is done by [`Self::vmctx_sync`] and
+     /// [`Self::vmctx_async`].
 --- a/src/runtime/gc/enabled/arrayref.rs
 +++ b/src/runtime/gc/enabled/arrayref.rs
 @@ -266,6 +266,41 @@
@@ -2834,7 +2963,7 @@
      /// Allocate a new `array` of the given length, with every element
      /// initialized to `elem`.
      ///
-@@ -595,6 +630,34 @@
+@@ -595,6 +630,49 @@
          ))
      }
  
@@ -2862,23 +2991,38 @@
 +            limiter.as_mut(),
 +            (),
 +            Asyncness::No,
-+            |store, ()| Self::new_from_i8_slices_inner(store, allocator, parts, len),
++            |store, ()| Self::new_from_packed_slices_inner::<false>(store, allocator, parts, len),
 +        ))
++    }
++
++    /// Allocate a packed i16 array directly from its little-endian bytes.
++    /// Initialization and GC retry follow `new_from_i8_slice`.
++    pub fn new_from_i16_le_slice(
++        mut store: impl AsContextMut,
++        allocator: &ArrayRefPre,
++        bytes: &[u8],
++    ) -> Result<Rooted<ArrayRef>> {
++        let byte_len = u32::try_from(bytes.len())?;
++        ensure!(byte_len % 2 == 0, "incomplete packed i16 element");
++        let (mut limiter, store) = store.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
++        vm::assert_ready(store.retry_after_gc_async(limiter.as_mut(), (), Asyncness::No, |store, ()| {
++            Self::new_from_packed_slices_inner::<true>(store, allocator, &[bytes], byte_len / 2)
++        }))
 +    }
 +
      /// Asynchronously allocate a new `i8` array initialized from the given
      /// bytes.
      ///
-@@ -658,6 +721,17 @@
+@@ -658,6 +736,17 @@
          allocator: &ArrayRefPre,
          elems: &[u8],
      ) -> Result<Rooted<ArrayRef>> {
-+        Self::new_from_i8_slices_inner(store, allocator, &[elems], u32::try_from(elems.len())?)
++        Self::new_from_packed_slices_inner::<false>(store, allocator, &[elems], u32::try_from(elems.len())?)
 +    }
 +
-+    /// `len` is the checked sum of the slice lengths. Initialization cannot
++    /// `len` is the checked element count of the concatenated slices. Initialization cannot
 +    /// collect: the new array stays unrooted only inside this no-GC guard.
-+    fn new_from_i8_slices_inner(
++    fn new_from_packed_slices_inner<const WIDE: bool>(
 +        store: &mut StoreOpaque,
 +        allocator: &ArrayRefPre,
 +        parts: &[&[u8]],
@@ -2887,21 +3031,31 @@
          assert_eq!(
              store.id(),
              allocator.store_id,
-@@ -670,7 +744,6 @@
-             "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
+@@ -665,12 +754,11 @@
          );
  
+         let elem_ty = allocator.ty.element_type();
+-        ensure!(
+-            elem_ty.is_i8(),
+-            "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
+-        );
+-
 -        let len = u32::try_from(elems.len())?;
++        ensure!(if WIDE { elem_ty.is_i16() } else { elem_ty.is_i8() },
++            "element type mismatch for packed byte initialization: {elem_ty}");
++        // Both callers check the combined byte length fits u32.
++        let byte_len = if WIDE { len * 2 } else { len };
++
          let layout = allocator.layout();
  
          let arrayref = store
-@@ -683,7 +756,16 @@
+@@ -683,7 +771,16 @@
          let data = store
              .require_gc_store_mut()?
              .gc_object_data(arrayref.as_gc_ref())?;
 -        let copied = data.copy_from_slice(layout.base_size, elems);
 +        let copied: Result<()> = (|| {
-+            let mut destination = data.slice_mut(layout.base_size, len)?;
++            let mut destination = data.slice_mut(layout.base_size, byte_len)?;
 +            for part in parts {
 +                let (chunk, rest) = destination.split_at_mut(part.len());
 +                chunk.copy_from_slice(part);
@@ -2913,7 +3067,7 @@
  
          // If the copy failed then the array is not fully initialized, so we
          // must eagerly deallocate it before the next GC.
-@@ -746,6 +828,88 @@
+@@ -746,6 +843,88 @@
          let bytes = data.slice(layout.base_size, len)?;
          dst.copy_from_slice(bytes);
          Ok(())
@@ -3002,9 +3156,9 @@
      }
  
      #[inline]
-@@ -1022,6 +1186,51 @@
+@@ -1022,6 +1201,51 @@
          );
-
+ 
          arrayref.write_elem(&mut store, &layout, field_ty.element_type(), index, value)
 +    }
 +
@@ -3052,7 +3206,7 @@
 +        }
 +        Ok(())
      }
-
+ 
      pub(crate) fn type_index(&self, store: &StoreOpaque) -> Result<VMSharedTypeIndex> {
 --- a/src/runtime/gc/enabled/exnref.rs
 +++ b/src/runtime/gc/enabled/exnref.rs
@@ -6823,7 +6977,22 @@
      /// Access the underlying data owned by this `Store`.
      ///
      /// Same as [`Store::data`].
-@@ -1522,6 +1577,49 @@
+@@ -1399,8 +1454,13 @@
+     }
+
+     #[inline]
++    pub(crate) fn has_call_hooks(&self) -> bool {
++        self.inner.pkey.is_some() || self.call_hook.is_some()
++    }
++
++    #[inline]
+     pub fn call_hook(&mut self, s: CallHook) -> Result<()> {
+-        if self.inner.pkey.is_none() && self.call_hook.is_none() {
++        if !self.has_call_hooks() {
+             Ok(())
+         } else {
+             self.call_hook_slow_path(s)
+@@ -1522,6 +1582,49 @@
          self.store_data.id()
      }
  
@@ -6873,7 +7042,7 @@
      pub fn bump_resource_counts(&mut self, module: &Module) -> Result<()> {
          fn bump(slot: &mut usize, max: usize, amt: usize, desc: &str) -> Result<()> {
              let new = slot.saturating_add(amt);
-@@ -1613,16 +1711,26 @@
+@@ -1613,16 +1716,26 @@
          &self.host_globals
      }
  
@@ -6904,7 +7073,7 @@
              StoreInstanceKind::Real { module_id } => {
                  let module = self
                      .modules()
-@@ -1730,7 +1838,7 @@
+@@ -1730,7 +1843,7 @@
              .instances
              .iter()
              .filter_map(|(id, inst)| {
@@ -6913,7 +7082,7 @@
                      None
                  } else {
                      Some(id)
-@@ -1768,6 +1876,7 @@
+@@ -1768,6 +1881,7 @@
      }
  
      /// Iterate over all globals (host- or Wasm-defined) within this store.
@@ -6921,10 +7090,14 @@
      pub fn for_each_global(&mut self, mut f: impl FnMut(&mut Self, Global)) {
          // First enumerate all the host-created globals.
          for global in self.host_globals.keys() {
-@@ -1785,6 +1894,37 @@
-         }
-     }
- 
+@@ -1781,6 +1895,37 @@
+                 let index = DefinedGlobalIndex::new(index);
+                 let global = Global::new_instance(self, id, index);
+                 f(self, global);
++            }
++        }
++    }
++
 +    /// Visit reference-typed definitions once, regardless of how many
 +    /// instances import a definition.
 +    #[cfg(feature = "gc")]
@@ -6952,14 +7125,10 @@
 +                if matches!(global.wasm_ty, WasmValType::Ref(_)) {
 +                    f(Global::new_instance(self, id, DefinedGlobalIndex::new(index)));
 +                }
-+            }
-+        }
-+    }
-+
-     #[cfg(all(feature = "std", any(unix, windows)))]
-     pub fn set_signal_handler(&mut self, handler: Option<SignalHandler>) {
-         self.signal_handler = handler;
-@@ -2147,6 +2287,12 @@
+             }
+         }
+     }
+@@ -2147,6 +2292,12 @@
      /// throughout the store's lifetime.
      #[cfg(feature = "stack-switching")]
      pub fn allocate_continuation(&mut self) -> Result<*mut VMContRef> {
@@ -6972,7 +7141,7 @@
          // FIXME(frank-emrich) Do we need to pin this?
          let mut continuation = Box::new(VMContRef::empty());
          let stack_size = self.engine.config().async_stack_size;
-@@ -2196,7 +2342,10 @@
+@@ -2196,7 +2347,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
  
@@ -6984,7 +7153,7 @@
  
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
-@@ -2216,31 +2365,51 @@
+@@ -2216,31 +2370,51 @@
                  .await?
          };
  
@@ -7025,7 +7194,7 @@
 +                    #[cfg(feature = "gc")]
 +                    private_i32_imports: None,
 +                }
-+            }
+             }
 +        };
 +
 +        let actual = match reuse {
@@ -7041,7 +7210,7 @@
 +                    ondemand.deallocate_module(&mut placeholder.handle);
 +                }
 +                reused
-             }
++            }
 +            None => self
 +                .instances
 +                .push(instance)
@@ -7049,10 +7218,12 @@
          };
  
          // double-check we didn't accidentally allocate two instances and our
-@@ -2250,6 +2419,44 @@
+@@ -2248,6 +2422,44 @@
+         assert_eq!(id, actual);
+
          Ok(id)
-     }
- 
++    }
++
 +    #[cfg(feature = "gc")]
 +    pub(crate) fn own_private_i32_imports(
 +        &mut self,
@@ -7089,12 +7260,10 @@
 +            kind: StoreInstanceKind::Released,
 +            private_i32_imports: None,
 +        })
-+    }
-+
+     }
+
      #[cfg(target_has_atomic = "64")]
-     pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
-         // Set a new deadline based on the "epoch deadline delta".
-@@ -2456,6 +2663,12 @@
+@@ -2456,6 +2668,12 @@
  
  impl Drop for StoreOpaque {
      fn drop(&mut self) {
@@ -7107,7 +7276,7 @@
          // NB it's important that this destructor does not access `self.data`.
          // That is deallocated by `Drop for Store<T>` above.
  
-@@ -2478,7 +2691,7 @@
+@@ -2478,7 +2696,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
                  let allocator = match instance.kind {
@@ -16235,7 +16404,28 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -393,6 +394,14 @@
+@@ -340,6 +341,20 @@
+         catch_unwind_and_record_trap(store, |store| f(store, instance))
+     }
+
++    /// Inspect the same typed Store as an array entry without constructing a
++    /// Caller. The borrow ends before a hook or embedder closure can run.
++    ///
++    /// # Safety
++    /// The caller must satisfy enter_host_from_wasm's vmctx contract and
++    /// registration must guarantee the concrete Store data type T.
++    #[cfg(all(feature = "std", feature = "call-hook"))]
++    #[inline]
++    pub(crate) unsafe fn scalar_call_has_hooks<T: 'static>(vmctx: NonNull<VMContext>) -> bool {
++        let instance = unsafe { Self::from_vmctx(vmctx).as_ref() };
++        let store = instance.store.unwrap().0.as_ptr() as *const crate::store::StoreInner<T>;
++        unsafe { (*store).has_call_hooks() }
++    }
++
+     /// Converts the provided `*mut VMContext` to an `Instance` pointer and
+     /// returns it with the same lifetime as `self`.
+     ///
+@@ -393,6 +408,14 @@
          unsafe { Pin::new_unchecked(ptr.as_mut()) }
      }
  
@@ -16250,10 +16440,12 @@
      pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
          self.runtime_info.env_module()
      }
-@@ -416,6 +425,17 @@
+@@ -414,6 +437,17 @@
+     #[inline]
+     fn offsets(&self) -> &VMOffsets<HostPtr> {
          self.runtime_info.offsets()
-     }
- 
++    }
++
 +    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
 +    /// the `VMFuncRef`s of its functions.
 +    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
@@ -16263,12 +16455,10 @@
 +
 +    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
 +        Self::alloc_layout(self.runtime_info.offsets()).size()
-+    }
-+
+     }
+
      /// Return the indexed `VMFunctionImport`.
-     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
-         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
-@@ -506,22 +526,23 @@
+@@ -506,22 +540,23 @@
          unsafe { self.vmctx_plus_offset_raw(self.offsets().globals().at(index)) }
      }
  
@@ -16304,7 +16494,7 @@
      }
  
      /// Get the globals defined in this instance (not imported).
-@@ -529,10 +550,11 @@
+@@ -529,10 +564,11 @@
          &self,
          store: StoreId,
      ) -> impl ExactSizeIterator<Item = (DefinedGlobalIndex, crate::Global)> + '_ {
@@ -16320,7 +16510,7 @@
      }
  
      /// Return a pointer to the interrupts structure
-@@ -720,6 +742,8 @@
+@@ -720,6 +756,8 @@
          let import = self.imported_global(index);
          match import.kind {
              VMGlobalKind::Host(index) => crate::Global::from_host(store, index),
@@ -16329,7 +16519,7 @@
              VMGlobalKind::Instance(index) => {
                  // SAFETY: validity of this `&Instance` means validity of its
                  // imports meaning we can read the id of the vmctx within.
-@@ -946,15 +970,24 @@
+@@ -946,15 +984,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
  
@@ -16357,7 +16547,7 @@
  
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -967,6 +1000,13 @@
+@@ -967,6 +1014,13 @@
              .unwrap(),
          ));
  
@@ -16371,7 +16561,7 @@
          let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
  
          // SAFETY: the offset calculated here should be correct with
-@@ -981,6 +1021,7 @@
+@@ -981,6 +1035,7 @@
                  wasm_call,
                  vmctx,
                  type_index,
@@ -16379,7 +16569,7 @@
              });
          }
  
-@@ -1887,3 +1928,18 @@
+@@ -1887,3 +1942,18 @@
          &mut self.elements
      }
  }
@@ -19195,3 +19385,29 @@
 +        Ok(())
 +    }
 +}
+--- a/src/runtime/linker.rs
++++ b/src/runtime/linker.rs
+@@ -549,6 +549,23 @@
+         self.func_insert(module, name, func.into_func(&self.engine)?)
+     }
+
++    /// Ferroscript scalar import. A callerless fast path returns Some on
++    /// success or delegates to the fully rooted Caller path by returning None.
++    #[cfg(feature = "std")]
++    pub fn ferroscript_scalar_i64_i32(
++        &mut self,
++        module: &str,
++        name: &str,
++        fast: impl Fn(i64) -> Option<i32> + Send + Sync + 'static,
++        slow: impl Fn(Caller<'_, T>, i64) -> Result<i32> + Send + Sync + 'static,
++    ) -> Result<&mut Self>
++    where
++        T: 'static,
++    {
++        let func = HostFunc::scalar_i64_i32(&self.engine, fast, slow)?;
++        self.func_insert(module, name, func)
++    }
++
+     /// Asynchronous analog of [`Linker::func_wrap`].
+     #[cfg(feature = "async")]
+     pub fn func_wrap_async<F, Params: crate::WasmTyList, Args: crate::WasmRet>(

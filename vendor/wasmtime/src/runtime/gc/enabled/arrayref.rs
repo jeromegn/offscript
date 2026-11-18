@@ -654,8 +654,23 @@ impl ArrayRef {
             limiter.as_mut(),
             (),
             Asyncness::No,
-            |store, ()| Self::new_from_i8_slices_inner(store, allocator, parts, len),
+            |store, ()| Self::new_from_packed_slices_inner::<false>(store, allocator, parts, len),
         ))
+    }
+
+    /// Allocate a packed i16 array directly from its little-endian bytes.
+    /// Initialization and GC retry follow `new_from_i8_slice`.
+    pub fn new_from_i16_le_slice(
+        mut store: impl AsContextMut,
+        allocator: &ArrayRefPre,
+        bytes: &[u8],
+    ) -> Result<Rooted<ArrayRef>> {
+        let byte_len = u32::try_from(bytes.len())?;
+        ensure!(byte_len % 2 == 0, "incomplete packed i16 element");
+        let (mut limiter, store) = store.as_context_mut().0.validate_sync_resource_limiter_and_store_opaque()?;
+        vm::assert_ready(store.retry_after_gc_async(limiter.as_mut(), (), Asyncness::No, |store, ()| {
+            Self::new_from_packed_slices_inner::<true>(store, allocator, &[bytes], byte_len / 2)
+        }))
     }
 
     /// Asynchronously allocate a new `i8` array initialized from the given
@@ -721,12 +736,12 @@ impl ArrayRef {
         allocator: &ArrayRefPre,
         elems: &[u8],
     ) -> Result<Rooted<ArrayRef>> {
-        Self::new_from_i8_slices_inner(store, allocator, &[elems], u32::try_from(elems.len())?)
+        Self::new_from_packed_slices_inner::<false>(store, allocator, &[elems], u32::try_from(elems.len())?)
     }
 
-    /// `len` is the checked sum of the slice lengths. Initialization cannot
+    /// `len` is the checked element count of the concatenated slices. Initialization cannot
     /// collect: the new array stays unrooted only inside this no-GC guard.
-    fn new_from_i8_slices_inner(
+    fn new_from_packed_slices_inner<const WIDE: bool>(
         store: &mut StoreOpaque,
         allocator: &ArrayRefPre,
         parts: &[&[u8]],
@@ -739,10 +754,10 @@ impl ArrayRef {
         );
 
         let elem_ty = allocator.ty.element_type();
-        ensure!(
-            elem_ty.is_i8(),
-            "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
-        );
+        ensure!(if WIDE { elem_ty.is_i16() } else { elem_ty.is_i8() },
+            "element type mismatch for packed byte initialization: {elem_ty}");
+        // Both callers check the combined byte length fits u32.
+        let byte_len = if WIDE { len * 2 } else { len };
 
         let layout = allocator.layout();
 
@@ -757,7 +772,7 @@ impl ArrayRef {
             .require_gc_store_mut()?
             .gc_object_data(arrayref.as_gc_ref())?;
         let copied: Result<()> = (|| {
-            let mut destination = data.slice_mut(layout.base_size, len)?;
+            let mut destination = data.slice_mut(layout.base_size, byte_len)?;
             for part in parts {
                 let (chunk, rest) = destination.split_at_mut(part.len());
                 chunk.copy_from_slice(part);

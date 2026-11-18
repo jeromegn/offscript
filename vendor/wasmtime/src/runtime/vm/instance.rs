@@ -341,6 +341,20 @@ impl Instance {
         catch_unwind_and_record_trap(store, |store| f(store, instance))
     }
 
+    /// Inspect the same typed Store as an array entry without constructing a
+    /// Caller. The borrow ends before a hook or embedder closure can run.
+    ///
+    /// # Safety
+    /// The caller must satisfy enter_host_from_wasm's vmctx contract and
+    /// registration must guarantee the concrete Store data type T.
+    #[cfg(all(feature = "std", feature = "call-hook"))]
+    #[inline]
+    pub(crate) unsafe fn scalar_call_has_hooks<T: 'static>(vmctx: NonNull<VMContext>) -> bool {
+        let instance = unsafe { Self::from_vmctx(vmctx).as_ref() };
+        let store = instance.store.unwrap().0.as_ptr() as *const crate::store::StoreInner<T>;
+        unsafe { (*store).has_call_hooks() }
+    }
+
     /// Converts the provided `*mut VMContext` to an `Instance` pointer and
     /// returns it with the same lifetime as `self`.
     ///
