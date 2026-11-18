@@ -21519,6 +21519,14 @@ pub fn generate_module() -> WatModule {
                 start = (text as StaticString).offset;
             } else {
                 let string: String = text as String;
+                // A repeated test/replace of the exact subject does not need
+                // to scan the remaining slots or copy its units.
+                let recent_slot: i32 = fs_regex_subject_slot;
+                let recent: anyref = refs[recent_slot * 2];
+                if ref_test!(recent, String) && string == (recent as String) {
+                    fs_regex_use_subject(ints, recent_slot, 0);
+                    return length;
+                }
                 while slot < 4 {
                     let held: anyref = refs[slot * 2];
                     if ref_test!(held, String) {
@@ -21727,7 +21735,9 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_describe(record: RegExpRecord, handle: i64) {
             let groups: i32 = fs_regex_engine_group_count(handle);
             let names: anyref = null;
-            if fs_regex_engine_group_names(handle) > 0 {
+            if groups == 0 {
+                names = fs_regexp_ascii_class(record);
+            } else if fs_regex_engine_group_names(handle) > 0 {
                 let list: AnyrefArray = [null; groups + 1];
                 let pointer: i32 = fs_regex_engine_output();
                 let index: i32 = 1;
@@ -21742,6 +21752,69 @@ pub fn generate_module() -> WatModule {
             record.groups = groups;
             record.names = names;
             record.handle = handle;
+        }
+
+        // This is an exact character-set matcher, not a start predicate.
+        // The engine has already validated the source. Accept only a whole
+        // positive ASCII class with literal members and no folding or Unicode
+        // class syntax. In a captureless record, the otherwise vacant names
+        // slot holds its four bitmap words. Every other shape uses the engine.
+        fn fs_regexp_ascii_class(record: RegExpRecord) -> anyref {
+            if (record.bits & 100) != 0 { return null; }
+            let source: anyref = record.source;
+            let length: i32 = fs_regex_string_length(source);
+            if length < 3 || length > 66 { return null; }
+            if fs_regex_string_code(source, 0) != 91 || fs_regex_string_code(source, length - 1) != 93 { return null; }
+            let low: i64 = 0 as i64;
+            let high: i64 = 0 as i64;
+            let i: i32 = 1;
+            while i < length - 1 {
+                let code: i32 = fs_regex_string_code(source, i);
+                if code >= 128 || code == 45 || code == 91 || code == 92 || code == 93 || code == 94 { return null; }
+                if code < 64 { low = low | ((1 as i64) << (code as i64)); }
+                else { high = high | ((1 as i64) << ((code - 64) as i64)); }
+                i += 1;
+            }
+            let words: I32Array = [low as i32, (low >> (32 as i64)) as i32, high as i32, (high >> (32 as i64)) as i32];
+            return words;
+        }
+
+        // For the non-sticky short-flat-subject path, return the 1-based
+        // offsets of up to two matches in two bytes. Test stops at the first.
+        // A third match or an unsupported backing returns -1 to the matcher.
+        fn fs_regex_ascii_scan(text: anyref, words: I32Array, first_only: i32) -> i32 {
+            let length: i32 = fs_regex_string_length(text);
+            if length > 64 { return -1; }
+            let start: i32 = 0;
+            let data: Nullable<StringBytes> = null;
+            if ref_test!(text, StaticString) {
+                start = (text as StaticString).offset;
+            } else {
+                let string: String = text as String;
+                if !ref_test!(string.data, StringBytes) { return -1; }
+                data = string.data as StringBytes;
+                start = string.info & FS_STRING_START;
+            }
+            let hits: i32 = 0;
+            let i: i32 = 0;
+            while i < length {
+                let code: i32;
+                if ref_test!(data, null) { code = memory::<u16>[start + i * 2]; }
+                else {
+                    let bytes: StringBytes = data as StringBytes;
+                    code = bytes[start + i];
+                }
+                if code < 128 {
+                    if ((words[code >> 5] >> (code & 31)) & 1) != 0 {
+                        if first_only != 0 { return 1; }
+                        if hits == 0 { hits = i + 1; }
+                        else if hits < 256 { hits = hits | ((i + 1) << 8); }
+                        else { return -1; }
+                    }
+                }
+                i += 1;
+            }
+            return hits;
         }
 
         // RegExpAlloc with %RegExp.prototype%, followed by the initialized
@@ -21984,7 +22057,7 @@ pub fn generate_module() -> WatModule {
                         literal = i + 1 + digits;
                     }
                     i += 1 + digits;
-                } else if next == 60 && !ref_test!(record.names, null) {
+                } else if next == 60 && ref_test!(record.names, AnyrefArray) {
                     let close: i32 = i + 2;
                     // The DSL's && does not short-circuit: test the bound first.
                     while close < length {
@@ -22310,7 +22383,7 @@ pub fn generate_module() -> WatModule {
         // Of several groups with one name, the participating one supplies
         // the value; the property keeps the first such group's position.
         fn fs_regex_groups_object(record: RegExpRecord, values: AnyrefArray) -> anyref {
-            if ref_test!(record.names, null) { return null; }
+            if !ref_test!(record.names, AnyrefArray) { return null; }
             let names: AnyrefArray = record.names as AnyrefArray;
             let groups: Object = create_object();
             groups.own_prototype = null;
@@ -22394,12 +22467,10 @@ pub fn generate_module() -> WatModule {
             property.value = new_number(value);
         }
 
-        // RegExpBuiltinExec(R, S), or with `test` set only whether it matched
-        // (true, or JS null). The caller has checked R's [[RegExpMatcher]].
-        fn fs_regexp_builtin_exec(regexp: anyref, text: anyref, test: i32) -> anyref {
+        // RegExpBuiltinExec(R, S). The caller has checked R's [[RegExpMatcher]].
+        fn fs_regexp_builtin_exec(regexp: anyref, text: anyref) -> anyref {
             let no_match: i31ref = 2 as i31ref;
             if fs_regexp_builtin_run(regexp, text) == 0 { return no_match; }
-            if test != 0 { return new_boolean(1); }
             return fs_regex_match_array(fs_regexp_record_of(regexp) as RegExpRecord, text);
         }
 
@@ -22595,7 +22666,7 @@ pub fn generate_module() -> WatModule {
 
         // RegExpExec(R, S).
         fn fs_regexp_exec_generic(regexp: anyref, text: anyref) -> anyref {
-            if fs_regexp_exec_is_builtin(regexp) != 0 { return fs_regexp_builtin_exec(regexp, text, 0); }
+            if fs_regexp_exec_is_builtin(regexp) != 0 { return fs_regexp_builtin_exec(regexp, text); }
             let exec: anyref = get_property_value(regexp, data!("exec"));
             if ref_test!(exec, Function) {
                 let result: anyref = call_function(exec, regexp, create_arguments_1(text), null);
@@ -22605,7 +22676,7 @@ pub fn generate_module() -> WatModule {
                 return result;
             }
             fs_regexp_require(regexp);
-            return fs_regexp_builtin_exec(regexp, text, 0);
+            return fs_regexp_builtin_exec(regexp, text);
         }
 
         fn fs_regex_is_js_null(value: anyref) -> i32 {
@@ -22618,7 +22689,7 @@ pub fn generate_module() -> WatModule {
         fn RegExp_exec(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             fs_regexp_require(this);
-            return fs_regexp_builtin_exec(this, fs_regex_to_string(first_argument_or_null(arguments)), 0);
+            return fs_regexp_builtin_exec(this, fs_regex_to_string(first_argument_or_null(arguments)));
         }
 
         fn RegExp_test(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -22626,7 +22697,17 @@ pub fn generate_module() -> WatModule {
             fs_regexp_require_object(this);
             let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
             if fs_regexp_exec_is_builtin(this) != 0 {
-                return new_boolean(!fs_regex_is_js_null(fs_regexp_builtin_exec(this, text, 1)));
+                let record: RegExpRecord = fs_regexp_record_of(this) as RegExpRecord;
+                // Non-global, non-sticky exec ignores ToLength's result.
+                // A Number makes this conversion unobservable. Other
+                // lastIndex values may run user code or throw.
+                let class: anyref = record.names;
+                if ref_test!(class, I32Array) && (record.bits & 130) == 0
+                    && ref_test!(fs_regexp_last_index(this), Number) {
+                    let found: i32 = fs_regex_ascii_scan(text, class as I32Array, 1);
+                    if found >= 0 { return new_boolean(found != 0); }
+                }
+                return new_boolean(fs_regexp_builtin_run(this, text));
             }
             return new_boolean(!fs_regex_is_js_null(fs_regexp_exec_generic(this, text)));
         }
@@ -22802,7 +22883,7 @@ pub fn generate_module() -> WatModule {
             let bits: i32 = fs_regexp_fast_bits(this);
             let unicode: i32 = 0;
             if bits >= 0 {
-                if (bits & 2) == 0 { return fs_regexp_builtin_exec(this, text, 0); }
+                if (bits & 2) == 0 { return fs_regexp_builtin_exec(this, text); }
                 unicode = (bits & 96) != 0;
             } else {
                 let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
@@ -23071,12 +23152,12 @@ pub fn generate_module() -> WatModule {
                 flags = fs_regex_to_string(get_property_value(this, data!("flags")));
                 global = fs_regex_has_code(flags, 103);
             }
-            let results: Array = create_array(0);
+            let builtin_results: Nullable<Array> = null;
             let count: i32 = 0;
-            let collected: i32 = 0;
             if global != 0 {
                 if bits >= 0 { unicode = (bits & 96) != 0; } else { unicode = fs_regex_full_unicode(flags); }
-                fs_regex_put(this, data!("lastIndex"), new_number(0.0));
+                if bits >= 0 { fs_regexp_set_last_index(this, 0.0); }
+                else { fs_regex_put(this, data!("lastIndex"), new_number(0.0)); }
                 // Setting the own lastIndex runs no guest code, so fast bits
                 // still mean the builtin exec and the internal g flag.
                 if bits >= 0 || fs_regexp_global_builtin(this) != 0 {
@@ -23090,15 +23171,17 @@ pub fn generate_module() -> WatModule {
                     // A lazily compiled program has no group count or names
                     // until its first run (fs_regexp_materialize).
                     if record.handle == 0 as i64 { fs_regexp_materialize(record); }
-                    if ref_test!(record.names, null) {
+                    if !ref_test!(record.names, AnyrefArray) {
                         return fs_regexp_replace_global_function(this, record, text, replace_value, unicode);
                     }
-                    results = fs_regexp_collect_global(this, text, unicode);
-                    count = results.length;
-                    collected = 1;
+                    builtin_results = fs_regexp_collect_global(this, text, unicode);
                     fs_regexp_set_last_index(this, 0.0);
                 }
             }
+            let collected: i32 = !ref_test!(builtin_results, null);
+            if collected == 0 { builtin_results = create_array(0); }
+            let results: Array = builtin_results as Array;
+            count = results.length;
             while collected == 0 {
                 let found: anyref = fs_regexp_exec_generic(this, text);
                 if fs_regex_is_js_null(found) { break; }
@@ -23185,11 +23268,36 @@ pub fn generate_module() -> WatModule {
             let width: i32 = (groups + 1) * 2;
             let bounds: I32Array = fs_empty_i32_array;
             let count: i32 = 0;
-            let last_index: i32 = 0;
-            let more: i32 = 1;
-            while more != 0 {
-                let found: i32 = fs_regex_run_all(record, text, sticky | (unicode << 1), last_index);
-                if found == 0 { break; }
+            let flags: i32 = sticky | (unicode << 1);
+            let class: anyref = record.names;
+            if sticky == 0 && ref_test!(class, I32Array) {
+                let hits: i32 = fs_regex_ascii_scan(text, class as I32Array, 0);
+                if hits >= 0 {
+                    fs_regexp_set_last_index(regexp, 0.0);
+                    if hits == 0 { return text; }
+                    let first: i32 = (hits & 255) - 1;
+                    let second: i32 = (hits >> 8) - 1;
+                    return fs_regexp_replace_small_function(text, size, replace_value,
+                        first, first + 1, second, second + 1);
+                }
+            }
+            let found: i32 = fs_regex_run_all(record, text, flags, 0);
+            // This batch contains every match when it is not full.
+            if groups == 0 && found <= 2 && size <= 256 {
+                fs_regexp_set_last_index(regexp, 0.0);
+                if found == 0 { return text; }
+                let pointer: i32 = fs_regex_batch_pointer;
+                let second_start: i32 = -1;
+                let second_end: i32 = -1;
+                if found == 2 {
+                    second_start = fs_regex_memory::<i32>[pointer + 8];
+                    second_end = fs_regex_memory::<i32>[pointer + 12];
+                }
+                return fs_regexp_replace_small_function(text, size, replace_value,
+                    fs_regex_memory::<i32>[pointer], fs_regex_memory::<i32>[pointer + 4],
+                    second_start, second_end);
+            }
+            while found != 0 {
                 if (count + found) * width > len!(bounds) {
                     let grown: I32Array = [0; (count + found) * 2 * width];
                     if count != 0 { array_copy(I32Array, I32Array, grown, 0, bounds, 0, count * width); }
@@ -23207,9 +23315,11 @@ pub fn generate_module() -> WatModule {
                 let last: i32 = base + total - width;
                 let start: i32 = bounds[last];
                 let end: i32 = bounds[last + 1];
+                if found != FS_REGEX_BATCH { break; }
+                let last_index: i32 = end;
                 if end == start { last_index = fs_regex_advance(text, end, unicode); }
-                else { last_index = end; }
-                more = found == FS_REGEX_BATCH && last_index <= size;
+                if last_index > size { break; }
+                found = fs_regex_run_all(record, text, flags, last_index);
             }
             fs_regexp_set_last_index(regexp, 0.0);
             if count == 0 { return text; }
@@ -23242,6 +23352,62 @@ pub fn generate_module() -> WatModule {
             }
             if next_source < size { fs_regex_builder_append(builder, text, next_source, size); }
             return fs_regex_builder_string(builder);
+        }
+
+        // Keep the match ranges in locals before entering guest code, which
+        // may reuse the engine's capture buffer. A single exact result buffer
+        // follows both callbacks and their coercions.
+        fn fs_regexp_replace_small_function(text: anyref, size: i32, replacer: anyref,
+            start: i32, end: i32, next_start: i32, next_end: i32) -> anyref {
+            let count: i32 = 2;
+            if next_start < 0 {
+                count = 1;
+                next_start = size;
+                next_end = size;
+            }
+            let first: anyref = fs_regex_to_string(fs_call_callback3(replacer, null,
+                fs_indexed_slice(text, start, end, size), new_number(start as f64), text));
+            let first_length: i32 = fs_regex_string_length(first);
+            if first_length > 2147483647 - start { fs_generated_string_limit(); }
+            let second: anyref = null;
+            let second_length: i32 = 0;
+            if count == 2 {
+                second = fs_regex_to_string(fs_call_callback3(replacer, null,
+                    fs_indexed_slice(text, next_start, next_end, size), new_number(next_start as f64), text));
+                second_length = fs_regex_string_length(second);
+            }
+            let rest: i32 = start + (next_start - end) + (size - next_end);
+            if rest == 0 {
+                if second_length == 0 { return first; }
+                if first_length == 0 { return second; }
+            }
+            let total: i64 = (rest as i64) + (first_length as i64) + (second_length as i64);
+            if total > (2147483647 as i64) { fs_generated_string_limit(); }
+            let kind: i32 = fs_text_kind(first);
+            if second_length != 0 { kind = fs_max_kind(kind, second); }
+            if rest != 0 && kind < 2 {
+                let input_kind: i32 = fs_text_kind(text);
+                if input_kind < 2 {
+                    if input_kind > kind { kind = input_kind; }
+                } else {
+                    let prefix_kind: i32 = fs_regex_range_kind(text, 0, start);
+                    let middle_kind: i32 = fs_regex_range_kind(text, end, next_start - end);
+                    let suffix_kind: i32 = fs_regex_range_kind(text, next_end, size - next_end);
+                    if prefix_kind > kind { kind = prefix_kind; }
+                    if middle_kind > kind { kind = middle_kind; }
+                    if suffix_kind > kind { kind = suffix_kind; }
+                }
+            }
+            let output: anyref = fs_string_alloc(total as i32, kind == 2);
+            fs_string_write(output, 0, text, 0, start);
+            fs_string_write(output, start, first, 0, first_length);
+            let at: i32 = start + first_length;
+            let middle: i32 = next_start - end;
+            fs_string_write(output, at, text, end, middle);
+            at += middle;
+            if second_length != 0 { fs_string_write(output, at, second, 0, second_length); }
+            fs_string_write(output, at + second_length, text, next_end, size - next_end);
+            return fs_string_wrap(output, total as i32, kind == 0);
         }
 
         fn RegExp_matchAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -31265,11 +31431,64 @@ pub fn generate_module() -> WatModule {
             propertymap_set(map, name, Property { value: value, flags: flags, key: 0 });
         }
 
+        static mut fs_function_strict_initial_shape: Nullable<PropertyShape> = null;
+        static mut fs_function_sloppy_initial_shape: Nullable<PropertyShape> = null;
+
+        // An ordinary unreflected closure's initial keys and attributes are
+        // fixed. Share their shape, while keeping the values and prototype
+        // individual to the closure. A full shape table leaves this null.
+        fn fs_function_initial_shape(sloppy: i32) -> Nullable<PropertyShape> {
+            let shape: Nullable<PropertyShape> = fs_function_strict_initial_shape;
+            if sloppy != 0 { shape = fs_function_sloppy_initial_shape; }
+            if !ref_test!(shape, null) { return shape; }
+            shape = fs_property_transition_flags(fs_empty_property_shape as PropertyShape, data!("length"), PROPERTY_CONFIGURABLE);
+            if ref_test!(shape, null) { return null; }
+            shape = fs_property_transition_flags(shape as PropertyShape, data!("name"), PROPERTY_CONFIGURABLE);
+            if sloppy != 0 && !ref_test!(shape, null) {
+                shape = fs_property_transition_flags(shape as PropertyShape, data!("arguments"), 0);
+                if !ref_test!(shape, null) {
+                    shape = fs_property_transition_flags(shape as PropertyShape, data!("caller"), 0);
+                }
+            }
+            if ref_test!(shape, null) { return null; }
+            shape = fs_property_transition_flags(shape as PropertyShape, data!("prototype"), PROPERTY_WRITABLE);
+            if sloppy != 0 { fs_function_sloppy_initial_shape = shape; }
+            else { fs_function_strict_initial_shape = shape; }
+            return shape;
+        }
+
+        fn fs_function_ordinary_properties(function: Function) -> Nullable<PropertyMap> {
+            let sloppy: i32 = (function.strict & 1) == 0;
+            let shape: Nullable<PropertyShape> = fs_function_initial_shape(sloppy);
+            if ref_test!(shape, null) { return null; }
+            let function_name: anyref = fs_function_initial_name(function);
+            if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
+            let length: i32 = (function.builtin >> 6) & 8388607;
+            if function.strict & 16 != 0 { length = memory[function.source + 12]; }
+            let prototype: Object = create_object();
+            fs_function_define_data(prototype, data!("constructor"), function, PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE);
+            let size: i32 = 3 + sloppy * 2;
+            let values: PropertyValuesArray = [null; size + 1];
+            values[0] = new_number(length as f64);
+            values[1] = function_name;
+            values[size - 1] = prototype;
+            let properties: PropertyMap = create_propertymap();
+            properties.shape = shape;
+            properties.values = values;
+            properties.size = size;
+            function.properties = properties;
+            return properties;
+        }
+
         fn fs_function_properties(function: Function) -> PropertyMap {
             if !ref_test!(function.properties, PropertyMap) {
                 // A prototype object materializes with its function's realm.
                 if fs_realm_count != 0 {
                     if fs_is_foreign_function(function) { return fs_foreign_function_properties(function); }
+                }
+                if fs_compact_properties_enabled && (function.builtin & ((3 << 29) | 47)) == 32 {
+                    let ordinary: Nullable<PropertyMap> = fs_function_ordinary_properties(function);
+                    if !ref_test!(ordinary, null) { return ordinary as PropertyMap; }
                 }
                 let lazy_name: anyref = fs_function_initial_name(function);
                 let properties: PropertyMap = create_propertymap();
@@ -39093,7 +39312,7 @@ pub fn generate_module() -> WatModule {
                     return;
                 }
             }
-            // A compact map belongs to the non-Proxy Object target, so its
+            // A compact map belongs to the ordinary target, so its
             // identity flag is that target's [[Extensible]] state.
             if ref_test!(compact_map, null) {
                 if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
@@ -39110,6 +39329,47 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             set_property(target, name, create_property(value));
+        }
+
+        // The two intrinsic prototypes are ordinary, but their properties
+        // may change. Use the current maps' absence filters, and let the
+        // general walk handle a changed chain, a hit, or a filter collision.
+        fn fs_function_default_chain_lacks_name(function: Function, name: i32) -> i32 {
+            let parent: anyref = function.own_prototype;
+            if !ref_test!(parent, Function) || !ref_test!(global_function_prototype, Function) { return 0; }
+            let function_prototype: Function = parent as Function;
+            if !(function_prototype == (global_function_prototype as Function)) { return 0; }
+            let base: anyref = function_prototype.own_prototype;
+            if !ref_test!(base, Object) || !ref_test!(global_object_prototype, Object) { return 0; }
+            let object_prototype: Object = base as Object;
+            if !(object_prototype == (global_object_prototype as Object)) { return 0; }
+            if !ref_test!(object_prototype.own_prototype, null) || !ref_test!(object_prototype.value, null) { return 0; }
+            // Exclude deferred function metadata. The installed intrinsic
+            // normally already has a map for its methods and accessors.
+            let properties: anyref = function_prototype.properties;
+            if !ref_test!(properties, PropertyMap) || (function_prototype.builtin & 96) == 64 { return 0; }
+            return !fs_map_may_hold(properties as PropertyMap, name) && !fs_map_may_hold(object_prototype, name);
+        }
+
+        // A function's ordinary properties can use the same compact stores
+        // as object literals. Resolve lazy function metadata before looking
+        // for an own key, and keep accessors on the general assignment path.
+        fn fs_try_function_assignment(function: Function, name: i32, value: anyref) -> i32 {
+            if name <= 0 || ref_test!(value, AccessorMethod) { return 0; }
+            let map: PropertyMap = fs_function_properties(function);
+            if ref_test!(map.shape, null) { return 0; }
+            let slot: i32 = fs_compact_slot(map, name);
+            if slot < 0 {
+                if map.identity >= 0 && fs_function_default_chain_lacks_name(function, name) {
+                    if fs_compact_store(map, name, value) { return 1; }
+                }
+                fs_set_named_after_own_miss(function, name, value, map as Nullable<PropertyMap>);
+                return 1;
+            }
+            if (fs_shape_flags(map.shape as PropertyShape, slot) & 25) != PROPERTY_WRITABLE { return 0; }
+            let values: PropertyValuesArray = map.values;
+            values[slot] = value;
+            return 1;
         }
 
         // A named store with its own slot hint at `site` (see
@@ -39332,6 +39592,9 @@ pub fn generate_module() -> WatModule {
                 if ((target as Array).length_writable & 1) == 0 { fs_assignment_rejected(); return; }
                 ArraySetLength(target as Array, value, 0);
                 return;
+            }
+            if ref_test!(target, Function) {
+                if fs_try_function_assignment(target as Function, name, value) { return; }
             }
 
             let property: Nullable<Property> = get_own_property(target, name);
@@ -53664,6 +53927,9 @@ pub fn generate_module() -> WatModule {
                 if ((target as Array).length_writable & 1) == 0 { fs_assignment_rejected(); return; }
                 ArraySetLength(target as Array, value, 0);
                 return;
+            }
+            if ref_test!(target, Function) {
+                if fs_try_function_assignment(target as Function, name, value) { return; }
             }
 
             let property: Nullable<Property> = get_own_property(target, name);

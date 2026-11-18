@@ -42,6 +42,8 @@ const AGENT_GLOBALS: &[&str] = &[
     "$pollables",
     "$symbols",
     "$fs_property_shape_hints",
+    "$fs_function_strict_initial_shape",
+    "$fs_function_sloppy_initial_shape",
     // Field-run cells and the allocation count are agent-wide. The cache
     // stores structural shapes and numeric prototype identities, not realms.
     "$fs_field_caches",

@@ -1,0 +1,14 @@
+5 rank,group 3 2
+decorated 1 true
+{"value":3,"writable":true,"enumerable":true,"configurable":true}
+decorated:1,decorated:3 false 2
+3
+4 5 false
+TypeError
+9 true false
+rank 11 true
+false
+17 false
+23 true
+decorated 9
+false
