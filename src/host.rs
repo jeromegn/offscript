@@ -27,6 +27,8 @@ pub(crate) struct Host {
     /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
     pub allow_module_load: Option<bool>,
     #[cfg(test)]
+    pub fetch_probe: Option<crate::host_fetch::Probe>,
+    #[cfg(test)]
     pub compilation_policy: Option<Box<dyn Fn(crate::embedding::RealmId, Option<crate::units::DynamicKind>) -> bool + Send>>,
 }
 
@@ -35,6 +37,19 @@ impl crate::embedding::Host for Host {
     fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
     fn shared_memory_state(&mut self) -> &mut crate::embedding::SharedMemoryState { &mut self.shared }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
+    #[cfg(test)]
+    fn start_fetch(&mut self, realm:u64, id:crate::embedding::FetchId, request:crate::embedding::FetchRequest)->bool {
+        let Some(probe)=&mut self.fetch_probe else{return false};
+        probe.starts.push((realm,id,request));true
+    }
+    #[cfg(test)]
+    fn fetch_event(&mut self, realm:u64, id:crate::embedding::FetchId, event:crate::embedding::FetchEvent) {
+        if let Some(probe)=&mut self.fetch_probe {probe.events.push((realm,id,event))}
+    }
+    #[cfg(test)]
+    fn fetch_upload_limit(&self,_:u64)->usize {self.fetch_probe.as_ref().map_or(0,|p|p.limit)}
+    #[cfg(test)]
+    fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
     fn allow_dynamic(&self, realm: crate::embedding::RealmId, kind: crate::units::DynamicKind) -> bool {
@@ -1254,14 +1269,8 @@ pub(crate) fn initialize_with_deadline(
 
 pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
-    crate::javascript::link_host(&mut linker)?;
-    crate::web_compression::link(&mut linker)?;
-    crate::engines::link_host(&mut linker)?;
-    crate::script_sources::link(&mut linker)?;
-    crate::stack_traces::link(&mut linker)?;
+    crate::embedding::link_page(&mut linker)?;
     crate::test262_agents::link(&mut linker)?;
-    crate::temporal::link_host(&mut linker)?;
-    crate::intl::link_host(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",
         "fd_write",

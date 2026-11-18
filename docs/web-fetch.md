@@ -590,11 +590,11 @@ The final Body checkpoint selects 147 WPT tests across 16 files: 147 pass, no fa
 Fetch's class/control algorithms are part of the same compiled, native-marked
 prelude as Request/Response. URL processing, percent/base64 decoding, blob ranges,
 header filtering, validation, copying and weak bookkeeping are native Wasm.
-There is no new Wasm struct/array type or host import. HTTP(S) goes through the
-single optional `JAWSM.setFetchHandler`, with the complete minimal record shapes
-and responsibilities in [the host contract](host-contract.md#server-fetch-transport-jawsmsetfetchhandler).
+The default JavaScript transport adds no Wasm struct/array type or host import.
+HTTP(S) uses `JAWSM.setFetchHandler` or the opt-in [realm-aware Rust transport](host-fetch.md).
+The JavaScript record shapes and responsibilities are in [the host contract](host-contract.md#server-fetch-transport-jawsmsetfetchhandler).
 
-The runtime constructs a Request with the intrinsic constructor, checks aborts,
+On the JavaScript transport path, the runtime constructs a Request with the intrinsic constructor, checks aborts,
 blocked ports and keepalive quota, supplies default headers, transfers a request
 byte stream to the handler, validates its result and creates a basic Response
 with immutable headers (unfiltered by name in server mode). Both streaming directions use captured original

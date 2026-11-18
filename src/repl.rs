@@ -38,6 +38,7 @@ fn options() -> crate::JavascriptOptions {
         web_fetch: None,
         web_crypto: true,
         web_fetch_browser_rules: false,
+        host_fetch: false,
         web_compression: None,
         web_linking: crate::WebLinking::Names,
         web_assembly: None,

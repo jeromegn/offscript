@@ -22,6 +22,7 @@ pub struct State {
 /// not grow every Store's Host state or change its frequently accessed layout.
 #[derive(Default)]
 struct NativeServices {
+    fetch: Option<Box<crate::host_fetch::Pending>>,
     temporal: Option<Box<crate::temporal::Zones>>,
     web_assembly: Option<Box<crate::web_assembly::State>>,
     shared_memory: Option<Box<crate::shared_memory::State>>,
@@ -214,6 +215,12 @@ impl Default for State {
     fn default() -> Self { Self::with_weak_limit(usize::MAX) }
 }
 impl State {
+    pub(crate) fn pending_fetches(&mut self) -> Option<&mut crate::host_fetch::Pending> {
+        self.native.as_mut()?.fetch.as_deref_mut()
+    }
+    pub(crate) fn init_fetches(&mut self) -> &mut crate::host_fetch::Pending {
+        self.native.get_or_insert_with(Default::default).fetch.get_or_insert_with(Default::default)
+    }
     fn shared_memory_mut(&mut self) -> &mut SharedMemoryState {
         self.native.get_or_insert_with(Default::default).shared_memory.get_or_insert_with(|| {
             let mut state = Box::<SharedMemoryState>::default();
@@ -369,6 +376,9 @@ pub(crate) fn realm_id_from_globals(
     }
 }
 
+pub use crate::host_fetch::{FetchId, FetchRequest, FetchHead, FetchKind, FetchEvent, FetchReply,
+    deliver_fetch, retire_fetches};
+
 pub trait Host: 'static {
     fn ferroscript(&self) -> &State;
     fn ferroscript_mut(&mut self) -> &mut State;
@@ -381,6 +391,14 @@ pub trait Host: 'static {
     fn runtime_charge(&mut self, bytes: usize) -> wasmtime::Result<()>;
     /// Deny author Wasm compilation even when the runtime includes the interface.
     fn allow_web_assembly(&self, _realm: RealmId) -> bool { true }
+    /// Start work on this Store's transport. Returning false rejects the fetch.
+    fn start_fetch(&mut self, _realm: RealmId, _id: FetchId, _request: FetchRequest) -> bool { false }
+    /// Demand or termination of a previously accepted fetch.
+    fn fetch_event(&mut self, _realm: RealmId, _id: FetchId, _event: FetchEvent) {}
+    /// Maximum buffered upload size, checked before copying bytes to the host.
+    fn fetch_upload_limit(&self, _realm: RealmId) -> usize { 0 }
+    /// A blob URL is resolved only in the fetching realm's registry.
+    fn allow_local_fetch(&self, _realm: RealmId, _url: &str) -> bool { true }
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _realm: RealmId, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.

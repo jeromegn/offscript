@@ -15,6 +15,10 @@ pub(crate) fn form_data(options: crate::JavascriptOptions, variant: Option<crate
     blob(options,variant) && options.web_form_data.unwrap_or(variant != Some(crate::units::Variant::Browser))
 }
 pub(crate) const SOURCE: &str = include_str!("web_fetch.js");
+pub(crate) const HOST_SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/host_fetch.js"));
+pub(crate) fn source(options: crate::JavascriptOptions) -> &'static str {
+    if options.host_fetch { HOST_SOURCE } else { SOURCE }
+}
 pub(crate) fn fetch(options:crate::JavascriptOptions,variant:Option<crate::units::Variant>)->bool {
     headers(options,variant) && form_data(options,variant) && options.web_clone && options.web_fetch.unwrap_or(variant!=Some(crate::units::Variant::Browser))
 }
@@ -109,6 +113,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     }
     let fetch_enabled=forms && headers(options,variant) && fetch(options,variant) && module.get_function("fs_web_fetch_register").is_some();
     crate::web_builtins::group(module,"fs_web_fetch_",fetch_enabled,FETCH_TEXTS,true);
+    if fetch_enabled && options.host_fetch { crate::host_fetch::configure(module); }
     if fetch_enabled && module.globals.contains_key("$fs_web_nav_agent") {
         use tarnik_ast::WatInstruction as W;
         if let Some(f)=module.get_function_mut("fs_web_fetch_agent") { let mut body=vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_nav_agent ref.is_null i32.eqz if global.get $fs_web_nav_agent return end"))];body.extend(crate::call_arguments::detach(&f.body.borrow()));f.set_body(body); }
@@ -121,6 +126,168 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_fetch_option_round_trips_independently() {
+        use crate::{JavascriptOptions,units::{option_bits,options_from_bits}};
+        for browser in [false,true] {
+            let js=JavascriptOptions{web_fetch_browser_rules:browser,..Default::default()};
+            let host=JavascriptOptions{host_fetch:true,..js};
+            assert_eq!(option_bits(host)^option_bits(js),1u64<<47);
+            let restored=options_from_bits(option_bits(host));
+            assert!(restored.host_fetch);
+            assert_eq!(restored.web_fetch_browser_rules,browser);
+            let mut old=serde_json::to_value(host).unwrap();
+            old.as_object_mut().unwrap().remove("host_fetch");
+            assert!(!serde_json::from_value::<JavascriptOptions>(old).unwrap().host_fetch);
+        }
+    }
+
+    // Run the same linked Script runtime a worker can instantiate. The host
+    // sees only owned request data and an opaque ticket across checkpoints.
+    fn script_fetch_driver(options: crate::JavascriptOptions, source:&str) -> (wasmtime::Store<crate::host::Host>,wasmtime::Instance) {
+        use crate::units::{self,Variant,testing};
+        let linked=testing::linked(Variant::Script,options);
+        let wasm=testing::units(Variant::Script,options,&[source]).remove(0);
+        let module=wasmtime::Module::new(testing::engine(),wasm).unwrap();
+        let mut store=wasmtime::Store::new(testing::engine(),crate::host::Host::default());
+        store.data_mut().fetch_probe=Some(Default::default());
+        let (runtime,unit)=units::instantiate(&mut store,&crate::host::linker(testing::engine()).unwrap(),&linked.module,&module).unwrap();
+        unit.get_typed_func::<(),i32>(&mut store,"wasi:cli/run@0.2.1#run").unwrap().call(&mut store,()).unwrap();
+        (store,runtime)
+    }
+
+    fn ok_head()->crate::embedding::FetchHead {
+        crate::embedding::FetchHead{kind:crate::embedding::FetchKind::Basic,status:200,status_text:"OK".into(),url:None,
+            redirected:false,headers:vec![]}
+    }
+
+    #[test]
+    fn host_fetch_worker_churn() {
+        use crate::embedding::{FetchReply::*,FetchEvent,deliver_fetch};
+        let options=crate::JavascriptOptions{host_fetch:true,..Default::default()};
+        let mut live=Vec::new();
+        for count in [1000,10000] {
+            let source=format!(r#"
+                (async function(){{
+                  for(let i=0;i<{count};i++){{
+                    const kind=i%4;
+                    const c=kind===2?new AbortController():undefined;
+                    const p=fetch('https://churn.test/'+kind,c===undefined?undefined:{{signal:c.signal}});
+                    if(c!==undefined)c.abort('aborted');
+                    try{{const r=await p;if(kind===0)await r.bytes();else if(kind!==3)throw Error('unexpected response')}}
+                    catch(e){{if(!((kind===1&&e.name==='TypeError')||(kind===2&&e==='aborted')))throw e}}
+                  }}
+                  console.log('complete');
+                }})();"#);
+            let (mut store,runtime)=script_fetch_driver(options,&source);
+            let drain=runtime.get_typed_func::<(),()>(&mut store,"func/fs_promise_drain").unwrap();
+            let mut seen=0;
+            let mut aborted=0;
+            let mut collected=0;
+            while seen<count {
+                let starts=std::mem::take(&mut store.data_mut().fetch_probe.as_mut().unwrap().starts);
+                assert!(!starts.is_empty(),"fetch loop stalled at {seen}");
+                for (realm,id,request) in starts {
+                    assert_eq!(realm,0);
+                    match request.url.as_bytes().last().unwrap(){
+                        b'0'=>assert!(deliver_fetch(&mut store,id,Complete(ok_head(),Some(b"x"))).unwrap()),
+                        b'1'=>assert!(deliver_fetch(&mut store,id,NetworkError).unwrap()),
+                        b'2'=>assert!(!deliver_fetch(&mut store,id,End).unwrap()),
+                        b'3'=>assert!(deliver_fetch(&mut store,id,Head(ok_head())).unwrap()),
+                        _=>unreachable!(),
+                    }
+                    seen+=1;
+                }
+                if seen%128==0 {store.gc(None).unwrap();}
+                drain.call(&mut store,()).unwrap();
+            }
+            for _ in 0..4 {store.gc(None).unwrap();drain.call(&mut store,()).unwrap();}
+            store.gc(None).unwrap();
+            for (_,_,event) in &store.data().fetch_probe.as_ref().unwrap().events {
+                match event {FetchEvent::Aborted=>aborted+=1,FetchEvent::Collected=>collected+=1,_=>panic!("unexpected {event:?}")}
+            }
+            assert_eq!((aborted,collected),(count/4,count/4));
+            assert_eq!(store.data().stdout,b"complete\n");
+            live.push(store.gc_heap_allocated_bytes());
+        }
+        eprintln!("host fetch mixed 1000/10000 live={live:?}");
+        assert!(live[1].abs_diff(live[0])<16384,"{live:?}");
+    }
+
+    #[test]
+    #[ignore="diagnostic: compare equivalent warm 1 KiB and 16 MiB fetches without collections"]
+    fn host_fetch_transfer_costs() {
+        use crate::embedding::{deliver_fetch,FetchReply::*};
+        for size in [1024,16*1024*1024] {
+            for native in [false,true] {
+                let options=crate::JavascriptOptions{host_fetch:native,..Default::default()};
+                let setup=format!(r#"
+                    const size={size};
+                    if(typeof JAWSM.setFetchHandler==='function')JAWSM.setFetchHandler(function(){{
+                        if(size===1024)return {{status:200,statusText:'OK',body:new Uint8Array(size)}};
+                        let left=size;
+                        return {{status:200,statusText:'OK',body:new ReadableStream({{type:'bytes',pull(c){{
+                            c.enqueue(new Uint8Array(65536));left-=65536;if(!left)c.close()
+                        }}}})}};
+                    }});
+                    globalThis.measure=async function(){{
+                        const r=await fetch('https://cost.test');
+                        let n=0;if(size===1024)n=(await r.bytes()).length;
+                        else{{const reader=r.body.getReader();for(;;){{const item=await reader.read();if(item.done)break;n+=item.value.length}}}}
+                        if(n!==size)throw Error('wrong size');console.log(n)
+                    }};
+                    void fetch;
+                "#);
+                let(mut store,runtime)=script_fetch_driver(options,&setup);
+                let global=runtime.get_global(&mut store,"global/global_this").unwrap().get(&mut store);
+                // Resolve the call once, outside the allocation census.
+                let make=runtime.get_func(&mut store,"func/fs_string_from_ascii_bytes").unwrap();
+                let ty=make.ty(&store).param(0).unwrap().unwrap_ref().heap_type().unwrap_concrete_array().clone();
+                let pre=wasmtime::ArrayRefPre::new(&mut store,ty);
+                let bytes=wasmtime::ArrayRef::new_from_i8_slice(&mut store,&pre,b"measure").unwrap();
+                let mut key=[wasmtime::Val::null_any_ref()];
+                make.call(&mut store,&[wasmtime::Val::AnyRef(Some(bytes.to_anyref())),wasmtime::Val::I32(7)],&mut key).unwrap();
+                let mut function=[wasmtime::Val::null_any_ref()];
+                runtime.get_func(&mut store,"func/get_property_value_str").unwrap().call(&mut store,&[global,key[0]],&mut function).unwrap();
+                let args=runtime.get_global(&mut store,"global/fs_empty_js_args").unwrap().get(&mut store);
+                let call=runtime.get_func(&mut store,"func/call_function").unwrap();
+                let drain=runtime.get_typed_func::<(),()>(&mut store,"func/fs_promise_drain").unwrap();
+                let data=vec![0;65536];
+                store.gc_heap_grow(128<<20).unwrap();store.enable_gc_diagnostics();
+                for round in 0..2{
+                    store.gc(None).unwrap();
+                    let census=|s:&wasmtime::Store<crate::host::Host>|s.gc_heap_object_statistics().unwrap().iter().map(|r|r.1).sum::<u64>();
+                    let collections=|s:&wasmtime::Store<crate::host::Host>|s.gc_heap_diagnostics().into_iter().find(|r|r.0=="collections").unwrap().1;
+                    let gc=collections(&store);let objects=census(&store);let occupancy=store.gc_heap_allocated_bytes();
+                    let before=store.data().import_calls;
+                    call.call(&mut store,&[function[0],wasmtime::Val::null_any_ref(),args,wasmtime::Val::null_any_ref()],&mut[wasmtime::Val::null_any_ref()]).unwrap();
+                    if native{
+                        let (_,id,_)=store.data_mut().fetch_probe.as_mut().unwrap().starts.pop().unwrap();
+                        if size==1024{deliver_fetch(&mut store,id,Complete(ok_head(),Some(&data[..1024]))).unwrap();}
+                        else{
+                            deliver_fetch(&mut store,id,Head(ok_head())).unwrap();
+                            for _ in 0..size/65536{
+                                drain.call(&mut store,()).unwrap();
+                                deliver_fetch(&mut store,id,Chunk(&data)).unwrap();
+                            }
+                            deliver_fetch(&mut store,id,End).unwrap();
+                        }
+                    }
+                    drain.call(&mut store,()).unwrap();
+                    assert_eq!(String::from_utf8_lossy(&store.data().stdout).trim(),size.to_string());
+                    store.data_mut().stdout.clear();
+                    if round==1 {
+                        assert_eq!(collections(&store),gc,"a collection invalidated the allocation census");
+                        eprintln!("fetch-cost host={native} size={size} objects={} guest_bytes={} charged_calls={} pulls={}",
+                            census(&store)-objects,store.gc_heap_allocated_bytes()-occupancy,store.data().import_calls-before,
+                            store.data().fetch_probe.as_ref().unwrap().events.len());
+                    }
+                    store.data_mut().fetch_probe.as_mut().unwrap().events.clear();
+                }
+            }
+        }
+    }
+
     #[test]
     fn browser_header_policy_identity_and_configuration() {
         use crate::{JavascriptOptions,units::{Variant,testing,option_bits}};

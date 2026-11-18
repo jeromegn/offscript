@@ -15,6 +15,7 @@ function define(o,k,d){setPrototype(d,null);return defineIntrinsic(o,k,d)}
 let classes;
 function initialize(){
 if(classes!==undefined)return classes;
+const hostTransport=undefined;
 const browserRules=op(75,undefined,undefined);
 
 const initFields=['body','cache','credentials','duplex','headers','integrity','keepalive','method','mode','priority','redirect','referrer','referrerPolicy','signal','window'];
@@ -137,16 +138,17 @@ getters(Response.prototype,1,['type','url','redirected','status','statusText','h
 function finishClass(C,name){define(C.prototype,tag,{value:name,configurable:true});for(let part=0;part<2;part++){const target=part===0?C:C.prototype;const names=ownNames(target);for(let i=0;i<names.length;i++){const key=names[i];if(key==='constructor'||key==='name'||key==='length'||key==='prototype')continue;const d=getDescriptor(target,key);d.enumerable=true;define(target,key,d)}}}
 finishClass(Request,'Request');finishClass(Response,'Response');
 let inflightKeepaliveBytes=0;
-function watchFetch(target,cell){if(cell.finished)return;const id=op(71,target,cell);cell.owners++;if(cell.watch1===undefined)cell.watch1=id;else cell.watch2=id}
+function watchFetch(target,cell){if(cell.finished)return;const id=op(71,target,cell);if(hostTransport!==undefined&&cell.hostState!==undefined)op(86,cell.hostState,id);cell.owners++;if(cell.watch1===undefined)cell.watch1=id;else cell.watch2=id}
 function fetchReleased(cell){return function(){collectFetch(cell)}}
 function watchFetchStream(stream,cell){watchFetch(stream,cell);if(!cell.finished)streamState(stream).c.fetchRelease=fetchReleased(cell)}
 function abandonFetch(cell){if(cell.finished)return;cell.owners--;collectFetch(cell)}
-function collectFetch(cell){if(cell.finished||cell.owners!==0)return;if(cell.controller!==undefined&&streamStateOp(cell.controller,undefined).stream.reader!==undefined)return;if(cell.upstream!==undefined&&!streamState(cell.upstream).reader)ignore(invokeStream(8,cell.upstream,undefined));if(cell.reader!==undefined)ignore(invokeStream(4,cell.reader,undefined));finishFetch(cell)}
+function collectFetch(cell){if(cell.finished||cell.owners!==0)return;if(cell.controller!==undefined&&streamStateOp(cell.controller,undefined).stream.reader!==undefined)return;if(hostTransport!==undefined)hostTransport.stop(cell,3);if(cell.upstream!==undefined&&!streamState(cell.upstream).reader)ignore(invokeStream(8,cell.upstream,undefined));if(cell.reader!==undefined)ignore(invokeStream(4,cell.reader,undefined));finishFetch(cell)}
 function finishFetch(cell){
  if(cell.finished)return;cell.finished=true;
+ if(hostTransport!==undefined)hostTransport.stop(cell,2);
  if(cell.watch1!==undefined){op(72,cell.watch1,undefined);cell.watch1=undefined}if(cell.watch2!==undefined){op(72,cell.watch2,undefined);cell.watch2=undefined}cell.owners=0;
  if(cell.token!==undefined){abortOp(5,cell.token,undefined);cell.token=undefined}
- if(cell.keepaliveBytes){inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}
+ if(cell.keepaliveBytes){if(hostTransport===undefined)inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}
  if(cell.reader!==undefined){try{invokeStream(3,cell.reader,undefined)}catch(e){}cell.reader=undefined}
  if(cell.body!==undefined){cell.body.source=undefined;if(!cell.aborted||cell.body.used)cell.body.fetchCell=undefined}
  cell.body=undefined;cell.upstream=undefined;cell.controller=undefined;cell.signal=undefined;cell.promise=undefined;cell.blob=undefined;cell.request=undefined;cell.upload=null;
@@ -155,7 +157,7 @@ function ignoreFailure(){}
 function ignore(p){if(p!==undefined)react(p,undefined,ignoreFailure)}
 function fetchAbortCallback(cell){return function(){abortFetch(cell)}}
 function abortFetch(cell){
- if(cell.finished)return;cell.aborted=true;cell.error=abortOp(3,cell.signal,undefined);
+ if(cell.finished)return;if(hostTransport!==undefined)hostTransport.stop(cell,1);cell.aborted=true;cell.error=abortOp(3,cell.signal,undefined);
  const error=cell.error,p=cell.promise;
  if(p!==undefined){cell.promise=undefined;rejectPromise(p,error)}
  if(cell.controller!==undefined){try{invokeStream(12,cell.controller,error)}catch(e){}}
@@ -171,6 +173,7 @@ function fetchStream(cell){
    if(cell.aborted){invokeStream(12,controller,cell.error);return}cell.controller=controller;
   },pull(controller){
    if(cell.aborted){invokeStream(12,controller,cell.error);return}
+   if(hostTransport!==undefined&&cell.streaming)return hostTransport.pull(cell,controller);
    let reading;try{if(cell.reader===undefined){if(cell.upstream===undefined)cell.upstream=op(12,cell.blob,undefined);cell.reader=invokeStream(0,cell.upstream,undefined)}reading=op(52,cell.reader,undefined)}catch(error){finishFetch(cell);throw error}
    return chain(reading,function(record){
     if(cell.aborted)return;
@@ -212,7 +215,7 @@ function fetchResponse(record,request,cell,local){
 function networkError(cell,error){if(cell.aborted)return;if(cell.upload!==null)ignore(op(74,cell.upload,error));if(cell.promise!==undefined){const p=cell.promise;cell.promise=undefined;rejectPromise(p,new TypeErrorCtor(error===undefined?'Fetch network error':error))}finishFetch(cell)}
 function attachFetchResult(promise,cell){
  react(promise,function(value){
-  cell.upload=null;if(cell.keepaliveBytes){inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}if(cell.aborted)return;
+  cell.upload=null;if(cell.keepaliveBytes){if(hostTransport===undefined)inflightKeepaliveBytes-=cell.keepaliveBytes;cell.keepaliveBytes=0}if(cell.aborted)return;
   const request=cell.request;cell.request=undefined;const p=cell.promise;
   try{const response=fetchResponse(value,request,cell,false);if(!cell.aborted){cell.promise=undefined;resolvePromise(p,response)}}
   catch(e){if(!cell.aborted){cell.promise=undefined;rejectPromise(p,e instanceof TypeErrorCtor?e:new TypeErrorCtor('Invalid fetch response'));finishFetch(cell)}}
@@ -223,11 +226,13 @@ function fetch(input,init=undefined){
  try{if(arguments.length===0)op(47,'Fetch input is required',undefined);request=new Request(input,init);s=state(request,0)}catch(e){return rejected(e)}
  const result=newPromise();
  const cell={signal:s.signal,promise:result,token:undefined,finished:false,aborted:false,error:undefined,keepaliveBytes:0,owners:0,watch1:undefined,watch2:undefined,body:undefined,reader:undefined,upstream:undefined,controller:undefined,upload:null,blob:undefined,request:undefined};
+ if(hostTransport!==undefined)setPrototype(cell,null);
  cell.upload=s.body===null||s.body.stream===undefined?null:s.body.stream;
  if(abortOp(2,s.signal,undefined)){const error=abortOp(3,s.signal,undefined);if(cell.upload!==null)ignore(op(74,cell.upload,error));rejectPromise(result,error);return result}
  cell.token=abortOp(4,s.signal,fetchAbortCallback(cell));
 
  try{
+  if(hostTransport!==undefined&&(s.scheme==='data'||s.scheme==='blob')&&!op(78,s.url,undefined))op(47,'Local fetch refused',undefined);
   if((s.scheme==='data'||s.scheme==='blob')&&s.integrity!=='')op(47,'Local URL integrity verification is not implemented',undefined);
   if(s.scheme==='data'){
    const data=op(54,s.urlRecord,undefined);const bytes=data[0];
@@ -245,13 +250,14 @@ function fetch(input,init=undefined){
   }
   if(s.scheme!=='http'&&s.scheme!=='https')op(47,'Unsupported fetch URL scheme',undefined);
   if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
-  const handler=op(26,undefined,undefined);if(handler===undefined){networkError(cell,'no fetch handler is installed');return result}
+  const handler=hostTransport===undefined?op(26,undefined,undefined):hostTransport;if(handler===undefined){networkError(cell,'no fetch handler is installed');return result}
   if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
   if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);
   if(op(2,s.headers,'user-agent')===null)op(60,s.headers,['user-agent',op(59,undefined,undefined)]);
   if(s.body!==null&&s.body.length!==undefined&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length',op(30,s.body.length,undefined)]);
   else if(s.body===null&&(s.method==='POST'||s.method==='PUT')&&op(2,s.headers,'content-length')===null)op(60,s.headers,['content-length','0']);
-  if(browserRules&&s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;inflightKeepaliveBytes+=s.body.length}
+  if(browserRules&&s.keepalive&&s.body!==null){if(s.body.length===undefined||inflightKeepaliveBytes+s.body.length>65536)op(47,'Keepalive body quota exceeded',undefined);cell.keepaliveBytes=s.body.length;if(hostTransport===undefined)inflightKeepaliveBytes+=s.body.length}
+  if(hostTransport!==undefined){hostTransport.start(s,cell);return result}
   cell.upload=bodyStream(s.body);
   const record={method:s.method,url:op(63,s.urlRecord,undefined),headers:op(4,s.headers,undefined),body:cell.upload,signal:s.signal,redirect:s.redirect,cache:s.cache,credentials:s.credentials,mode:s.mode,referrer:s.referrer,referrerPolicy:s.referrerPolicy,integrity:s.integrity,keepalive:s.keepalive,duplex:s.duplex};
   cell.request={method:s.method,urlRecord:s.urlRecord,redirect:s.redirect};

@@ -55045,6 +55045,9 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_web_fetch_install() {
             let i: i32=0; while i<3 { set_property(global_this,fs_web_fetch_text(i),Property {value:AccessorMethod {get:fs_web_fetch_function(i*2,3+i*2,0),set:fs_web_fetch_function(i*2+1,4+i*2,1)},flags:PROPERTY_IS_GETTER|PROPERTY_IS_SETTER|PROPERTY_CONFIGURABLE,key:0}); i+=1; }
+            fs_web_fetch_install_handler();
+        }
+        fn fs_web_fetch_install_handler() {
             let namespace: anyref=get_variable(global_scope as Scope,data!("JAWSM")); set_property(namespace,fs_web_fetch_text(9),Property {value:fs_web_fetch_function(9,9,1),flags:5,key:0});
         }
         fn fs_web_fetch_blob(value: anyref) -> anyref {

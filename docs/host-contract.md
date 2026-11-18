@@ -1516,7 +1516,7 @@ normal Store/source lifetime release and memory-pressure entry points unchanged.
 ## Server Fetch transport: `JAWSM.setFetchHandler`
 
 The `web_fetch` runtime group supplies Request, Response and fetch. Script
-runtimes include it by default; Browser and Test262 runtimes omit it. It requires
+runtimes include it by default. Browser runtimes opt in with `web_fetch: Some(true)`. Test262 runtimes omit it. It requires
 Headers, FormData, Blob/File, Streams, URL, text codecs and the structured-clone
 option. Disabling a dependency
 removes the dependent group. `JavascriptOptions.web_fetch = Some(false)` removes
@@ -1524,7 +1524,13 @@ this group; regenerate precompiled runtime/cache artifacts with matching options
 All public globals are writable/configurable and may be replaced by an embedder.
 See [Fetch implementation and measurements](web-fetch.md).
 
-There is one optional, per-realm transport hook:
+With the default transport, one optional JavaScript handler serves every realm
+of the runtime. A realm with access to JAWSM can replace that shared handler.
+Browser embedders can select `JavascriptOptions.host_fetch` to omit the
+setter entirely and dispatch to Rust with the fetching function's realm ID.
+See [the Rust fetch contract](host-fetch.md).
+
+The JavaScript setter accepts a function or a nullish value.
 
 ```js
 JAWSM.setFetchHandler(handler); // callable; null/undefined uninstalls it

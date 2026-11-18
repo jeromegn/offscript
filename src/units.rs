@@ -112,6 +112,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         crate::web_crypto::enabled(options, None),
         options.web_assembly.is_some(),
         options.web_assembly == Some(true),
+        options.host_fetch,
     ]
     .iter()
     .enumerate()
@@ -130,7 +131,7 @@ pub(crate) fn options_from_bits(bits:u64)->crate::JavascriptOptions {
         text_codecs:yes(11),web_exceptions:yes(12),web_base64:yes(13),web_events:tri(14),web_abort:tri(16),
         web_clone:yes(18),web_url:yes(19),web_url_pattern:yes(20),web_streams:yes(21),web_global_events:tri(22),
         web_timers:tri(24),web_performance:tri(26),web_navigator:tri(28),web_messaging:tri(30),web_headers:tri(32),
-        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),..Default::default()
+        web_blob:tri(34),web_form_data:tri(36),web_fetch:tri(38),web_fetch_browser_rules:yes(40),web_compression:tri(41),web_crypto:yes(44),web_assembly:tri(45),host_fetch:yes(47),..Default::default()
     }
 }
 
@@ -564,7 +565,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     // the existing runtime sources and their late Temporal/Intl layers.
     if options.web_streams && variant != Variant::Test262 { sources.push(crate::web_streams::source(options.text_codecs)); }
     if crate::web_compression::enabled(options,Some(variant)) { sources.push(crate::web_compression::SOURCE); }
-    if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::SOURCE); }
+    if crate::web_fetch::fetch(options,Some(variant)) { sources.push(crate::web_fetch::source(options)); }
     if crate::web_crypto::enabled(options,Some(variant)) { sources.push(crate::web_crypto::SOURCE); }
     if crate::web_assembly::enabled(options,Some(variant)) { sources.push(crate::web_assembly::SOURCE); }
     let (forwarding, scalar) = call_options(variant, options);

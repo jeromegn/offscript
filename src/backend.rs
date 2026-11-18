@@ -431,7 +431,7 @@ fn start_scripts_options(
             module.retain_functions(|f| !f.name.starts_with("fs_web_crypto_"));
             module.globals.retain(|name,_| !name.starts_with("$fs_web_crypto_"));
         }
-        if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE) {
+        if !sources.iter().any(|source| *source==crate::web_fetch::SOURCE || *source==crate::web_fetch::HOST_SOURCE) {
             module.retain_functions(|f| !f.name.starts_with("fs_web_fetch_"));
             module.globals.retain(|name,_| !name.starts_with("$fs_web_fetch_"));
         }
@@ -529,6 +529,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
         web_fetch: None,
         web_crypto: true,
         web_fetch_browser_rules: false,
+        host_fetch: false,
         web_compression: None,
         web_linking: crate::WebLinking::Names,
         web_assembly: None,

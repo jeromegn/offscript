@@ -240,6 +240,9 @@ pub struct JavascriptOptions {
     /// Browser header guards, opaque manual redirects and keepalive quota; false for server semantics.
     #[serde(default)]
     pub web_fetch_browser_rules: bool,
+    /// Select the private, realm-aware Rust transport for the native fetch group.
+    #[serde(default)]
+    pub host_fetch: bool,
     /// Compression streams; requires web_streams and the web-compression Cargo feature.
     /// None selects Script on / Browser off; Test262 always omits the group.
     #[serde(default)]
@@ -350,6 +353,7 @@ impl JavascriptOptions {
         web_fetch: None,
         web_crypto: true,
         web_fetch_browser_rules: false,
+        host_fetch: false,
         web_compression: None,
         web_linking: WebLinking::Names,
         web_assembly: None,
@@ -392,6 +396,7 @@ impl Default for JavascriptOptions {
         web_fetch: None,
         web_crypto: true,
         web_fetch_browser_rules: false,
+        host_fetch: false,
         web_compression: None,
         web_linking: WebLinking::Names,
         web_assembly: None,
@@ -795,6 +800,7 @@ mod web_builtins;
 mod web_streams;
 mod web_platform;
 mod web_fetch;
+mod host_fetch;
 mod web_compression;
 mod web_assembly;
 mod wasm_import_entries;

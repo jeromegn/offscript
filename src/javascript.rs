@@ -564,6 +564,7 @@ pub(crate) fn discard_linear_range<T: 'static>(
 }
 
 pub fn link_host<T: crate::embedding::Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
+    crate::host_fetch::link(linker)?;
     linker.func_wrap(
         "ferroscript:weak", "ref",
         |mut caller: Caller<'_, T>, operation: i32, value: Option<wasmtime::Rooted<wasmtime::AnyRef>>|

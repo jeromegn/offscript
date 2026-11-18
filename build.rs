@@ -64,6 +64,11 @@ fn main() {
         "cargo:rustc-env=FERROSCRIPT_HOST_TRIPLE={}",
         env::var("TARGET").unwrap()
     );
+    let fetch = include_str!("src/web_fetch.js");
+    let marker = "const hostTransport=undefined;";
+    assert_eq!(fetch.matches(marker).count(), 1);
+    std::fs::write(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("host_fetch.js"),
+        fetch.replace(marker, include_str!("src/host_fetch.js"))).expect("assemble host Fetch prelude");
     let identity = source_identity();
     println!("cargo:rustc-env=FERROSCRIPT_RUNTIME_BUILD_ID={identity}");
     println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_BIN");

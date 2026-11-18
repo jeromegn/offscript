@@ -3389,6 +3389,180 @@ mod tests {
     }
 
 
+    fn host_fetch_fixture() -> PolicyFixture {
+        let mut f = PolicyFixture::with_options(crate::JavascriptOptions {
+            web_abort:Some(true),web_headers:Some(true),web_blob:Some(true),web_form_data:Some(true),
+            web_fetch:Some(true),web_fetch_browser_rules:true,host_fetch:true,..Default::default()
+        });
+        crate::embedding::set_realm_id(&mut f.store,f.runtime,111).unwrap();
+        f.script("function __ferroJobs(){__fsDrain()}");
+        f.store.data_mut().fetch_probe=Some(crate::host_fetch::Probe{limit:4,..Default::default()});
+        f
+    }
+
+    fn fetch_head(kind:crate::embedding::FetchKind)->crate::embedding::FetchHead {
+        crate::embedding::FetchHead{kind,status:201,status_text:"Created".into(),url:Some("https://answer.test/final#private".into()),
+            redirected:true,headers:vec![("x-visible".into(),"yes".into()),("Set-Cookie".into(),"secret".into())]}
+    }
+
+    #[test]
+    fn host_fetch_realm_dispatch_and_responses() {
+        use crate::embedding::{deliver_fetch, FetchKind::*, FetchReply::*};
+        let mut f=host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        let child=f.prepared_child(222);
+        f.expose("other",child);
+        let old=f.enter(child);
+        f.script("check(typeof JAWSM.setFetchHandler==='undefined','child setter');check(fetch.toString().includes('[native code]'),'fetch source');globalThis.foreignFetch=function(){return fetch('https://child.test')};globalThis.back=function(callback){return callback()};");
+        f.call("func/fs_realm_restore",&[old]);
+        f.script(r#"
+            check(typeof JAWSM.setFetchHandler==='undefined','parent setter');
+            JAWSM.setFetchHandler=function(){throw Error('replacement')};
+            globalThis.out=[];
+            function collect(p){p.then(async function(r){const clone=r.clone();
+                const line=[r.type,r.status,r.statusText,r.ok,r.url,r.redirected,r.headers.get('x-visible'),r.headers.has('set-cookie'),r.body===null,await clone.text()].join('|');
+                out.push(line)},function(e){out.push(e.name)})}
+            collect(other.fetch('https://child.test/post',{method:'POST',body:'ü',credentials:'include'}));
+            collect(other.foreignFetch());
+            collect(other.back(function(){return fetch('https://parent.test')}));
+            collect(fetch('https://redirect.test')); collect(fetch('https://error.test'));
+            check(out.length===0,'pending');
+        "#);
+        let starts=std::mem::take(&mut f.store.data_mut().fetch_probe.as_mut().unwrap().starts);
+        assert_eq!(starts.iter().map(|e|e.0).collect::<Vec<_>>(),[222,222,111,111,111]);
+        assert_eq!(starts[0].2.body.as_deref(),Some("ü".as_bytes()));
+        assert_eq!(starts[0].2.credentials,"include");
+        for ((_,id,_),kind) in starts.into_iter().zip([Some(Basic),Some(Cors),Some(Opaque),Some(OpaqueRedirect),None]){
+            let reply=kind.map_or(NetworkError,|k|Complete(fetch_head(k),Some(b"hi")));
+            assert!(deliver_fetch(&mut f.store,id,reply).unwrap());
+            assert!(!deliver_fetch(&mut f.store,id,NetworkError).unwrap());
+            f.call("page_jobs",&[]);
+        }
+        f.script(r#"
+            check(out[0]==='basic|201|Created|true|https://answer.test/final|true|yes|false|false|hi','basic '+out);
+            check(out[1]==='cors|201|Created|true|https://answer.test/final|true|yes|false|false|hi','cors '+out);
+            check(out[2]==='opaque|0||false||false||false|true|','opaque '+out);
+            check(out[3]==='opaqueredirect|0||false|https://answer.test/final|true||false|true|','redirect '+out);
+            check(out[4]==='TypeError','error '+out);
+        "#);
+    }
+
+    #[test]
+    fn host_fetch_streams_abort_retire_and_local_policy() {
+        use crate::embedding::{FetchEvent, FetchKind::Basic, FetchReply::*, deliver_fetch, retire_fetches};
+        let mut f=host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        f.script(r#"
+            globalThis.events=[];
+            function opened(){
+                globalThis.ac=new AbortController();
+                fetch('https://stream.test',{signal:ac.signal}).then(function(r){globalThis.res=r},e=>events.push(e.name))
+            }
+            opened();
+        "#);
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts[0].1;
+        assert!(deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap());
+        f.call("page_jobs",&[]);
+        assert!(deliver_fetch(&mut f.store,id,Chunk(b"no credit")).is_err());
+        f.script("globalThis.reader=res.body.getReader();reader.read().then(r=>events.push(r.value[0]));__fsDrain()");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Pull(65536))));
+        assert!(deliver_fetch(&mut f.store,id,Chunk(&[42])).unwrap());
+        f.call("page_jobs",&[]);
+        f.script("check(events.join()==='42','chunk');reader.read().then(r=>events.push(r.done));__fsDrain()");
+        assert!(deliver_fetch(&mut f.store,id,End).unwrap());
+        f.call("page_jobs",&[]);
+        f.script("check(events.join()==='42,true','end');opened();ac.abort();__fsDrain()");
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().1;
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Aborted)));
+        assert!(!deliver_fetch(&mut f.store,id,NetworkError).unwrap());
+        f.script("check(events.pop()==='AbortError','abort');opened()");
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().1;
+        deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap();f.call("page_jobs",&[]);
+        f.script("ac.abort('after head');res.text().catch(e=>events.push(e));__fsDrain();check(events.pop()==='after head','body abort');opened()");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Aborted)));
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().1;
+        deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap();f.call("page_jobs",&[]);
+        f.script("res.body.cancel();__fsDrain();opened()");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Cancelled)));
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().1;
+        deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap();f.call("page_jobs",&[]);
+        f.script("res=undefined;ac=undefined;");
+        for _ in 0..4{f.store.gc(None).unwrap();f.call("page_jobs",&[]);}
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Collected)));
+
+        let child=f.prepared_child(222);f.expose("child",child);
+        f.store.data_mut().fetch_probe.as_mut().unwrap().deny_local=Some(222);
+        f.script(r#"
+            globalThis.blobURL=URL.createObjectURL(new Blob(['local']));
+            child.fetch('data:,private').catch(e=>events.push(e.name));
+            child.fetch(blobURL).catch(e=>events.push(e.name));
+            fetch(blobURL).then(r=>r.text()).then(t=>events.push(t));
+            fetch('https://too-large.test',{method:'POST',body:'12345'}).catch(e=>events.push(e.name));
+            __fsDrain();
+            check(events.slice(-4).sort().join()==='TypeError,TypeError,TypeError,local','local policy/buffer bound '+events);
+            child.fetch('https://retire.test').then(()=>events.push('ran'),()=>events.push('ran'));
+            opened();
+        "#);
+        let starts=&f.store.data().fetch_probe.as_ref().unwrap().starts;
+        let child_id=starts[starts.len()-2].1;let parent_id=starts.last().unwrap().1;
+        assert_eq!(retire_fetches(&mut f.store,222).unwrap(),1);
+        assert!(!deliver_fetch(&mut f.store,child_id,NetworkError).unwrap());
+        assert!(deliver_fetch(&mut f.store,parent_id,NetworkError).unwrap());
+        f.call("page_jobs",&[]);
+        f.script("check(events.indexOf('ran')===-1,'retired callbacks');check(events.pop()==='TypeError','live parent')");
+    }
+    #[test]
+    fn retired_host_fetch_releases_child_realm() {
+        use crate::embedding::{deliver_fetch,FetchKind,FetchReply,retire_fetches};
+        use wasmtime::{RootScope,Val};
+        let mut f=host_fetch_fixture();
+        let runtime=f.runtime;
+        f.script("function startInChild(child){child.fetch('https://pending.test');child.fetch('https://unread.test').then(r=>{globalThis.hadHead=true})}");
+        let parent=f.global();let start=f.get(parent,"startInChild");
+        let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
+        let ty=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        {
+            let mut s=RootScope::new(&mut f.store);
+            let child=crate::embedding::create_realm(&mut s,runtime,222).unwrap();
+            let args=runtime.get_typed_func::<_,Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&mut s,"func/create_arguments_1").unwrap().call(&mut s,child).unwrap();
+            runtime.get_func(&mut s,"func/call_function").unwrap().call(&mut s,&[start,Val::null_any_ref(),Val::AnyRef(args),Val::null_any_ref()],&mut[Val::null_any_ref()]).unwrap();
+        }
+        let starts=&f.store.data().fetch_probe.as_ref().unwrap().starts;
+        assert_eq!(starts.len(),2);let second=starts[1].1;
+        deliver_fetch(&mut f.store,second,FetchReply::Head(fetch_head(FetchKind::Basic))).unwrap();
+        f.call("page_jobs",&[]);
+        f.script("if(!globalThis.hadHead)throw Error('missing head')");
+        assert_eq!(retire_fetches(&mut f.store,222).unwrap(),2);
+        for _ in 0..3{f.store.gc(None).unwrap();f.call("page_jobs",&[]);}
+        f.store.gc(None).unwrap();
+        let rows=f.store.gc_heap_object_statistics().unwrap();
+        assert_eq!(rows.iter().find(|r|r.0==ty).map_or(0,|r|r.1),1,"{:?}",f.store.gc_retaining_paths(ty,&[]).unwrap());
+    }
+    #[test]
+    fn host_fetch_byob_and_terminal_before_first_read() {
+        use crate::embedding::{deliver_fetch,FetchEvent,FetchKind::Basic,FetchReply::*};
+        let mut f=host_fetch_fixture();
+        f.script("function check(x,m){if(!x)throw Error(m)};function begin(){fetch('https://read.test').then(r=>globalThis.r=r)};begin()");
+        for (i,fail) in [false,true].into_iter().enumerate() {
+            let id=f.store.data().fetch_probe.as_ref().unwrap().starts[i].1;
+            deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap();
+            deliver_fetch(&mut f.store,id,if fail {NetworkError}else{End}).unwrap();
+            f.call("page_jobs",&[]);
+            f.script("globalThis.text=undefined;r.text().then(t=>text=t,e=>text=e.name);__fsDrain()");
+            f.script(if fail{"check(text==='TypeError','early failure');begin()"}else{"check(text==='','early EOF');begin()"});
+        }
+        let id=f.store.data().fetch_probe.as_ref().unwrap().starts.last().unwrap().1;
+        deliver_fetch(&mut f.store,id,Head(fetch_head(Basic))).unwrap();
+        f.call("page_jobs",&[]);
+        f.script("globalThis.reader=r.body.getReader({mode:'byob'});function read(){reader.read(new Uint8Array(3)).then(item=>text=[item.done,item.value.length,item.value[0]].join('|'))};read();__fsDrain()");
+        assert_eq!(f.store.data().fetch_probe.as_ref().unwrap().events.last(),Some(&(111,id,FetchEvent::Pull(3))));
+        assert!(deliver_fetch(&mut f.store,id,Chunk(b"four")).is_err());
+        deliver_fetch(&mut f.store,id,Chunk(b"ab")).unwrap();f.call("page_jobs",&[]);
+        f.script("check(text==='false|2|97','BYOB chunk '+text);read();__fsDrain()");
+        deliver_fetch(&mut f.store,id,End).unwrap();f.call("page_jobs",&[]);
+        f.script("check(text==='true|0|','BYOB end '+text)");
+    }
+
     #[test]
     fn realm_policy_browser_jawsm_services_are_agent_wide() {
         let mut f=PolicyFixture::with_options(crate::JavascriptOptions {
