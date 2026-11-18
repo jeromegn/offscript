@@ -208,10 +208,10 @@ impl Options {
             // memory.md); each HTTP session has its own heap, so `serve`
             // keeps 2 MiB.
             heap: match command {
-                "serve" => 2,
-                "run" => 16,
-                _ => 4,
-            } * 1024 * 1024,
+                "serve" => 2 << 20,
+                "run" => ferroscript::precompiled::CLI_INITIAL_HEAP,
+                _ => 4 << 20,
+            },
             fuel: None,
             microtask_budget: 0,
             max_call_depth: None,

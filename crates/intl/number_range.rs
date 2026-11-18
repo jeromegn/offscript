@@ -1,6 +1,6 @@
 //! ECMA-402 number ranges over CLDR patterns. Sharing is restricted to
 //! equivalent affix layers; number fields always retain their endpoint.
-use super::{Options, Parts, DATA, data, encode, format_value, format_value_plural, scaled, value};
+use super::{DATA, Formatter, Options, Parts, data, encode, format_value, scaled, value};
 use crate::{Args, Error, Global, Result};
 use alloc::{boxed::Box, string::String, vec::Vec};
 use icu_pattern::{DoublePlaceholderKey, DoublePlaceholderPattern, PatternItem};
@@ -38,16 +38,16 @@ fn metadata(options: &Options, plural: bool) -> Result<&'static RangeData> {
 fn numeric(kind: &str) -> bool {
     matches!(kind, "integer" | "group" | "decimal" | "fraction" | "nan" | "infinity" | "exponentSeparator" | "exponentMinusSign" | "exponentInteger")
 }
-fn plural(text: &str, options: &Options, rules: &PluralRules) -> Result<PluralCategory> {
-    let Ok(number) = value(text) else { return Ok(PluralCategory::Other); };
-    let (mut rounded, exponent) = scaled(&number, options, options.formatter()?);
+fn plural(text: &str, options: &Options, formatter: &Formatter, rules: &PluralRules) -> PluralCategory {
+    let Ok(number) = value(text) else { return PluralCategory::Other; };
+    let (mut rounded, exponent) = scaled(&number, options, formatter);
     let operands = if options.notation == 3 {
         PluralOperands::from_significand_and_exponent(&rounded.absolute, exponent as u8)
     } else {
         if exponent != 0 { rounded.multiply_pow10(exponent); }
         PluralOperands::from(&rounded)
     };
-    Ok(rules.category_for(operands))
+    rules.category_for(operands)
 }
 #[derive(Clone, Copy)]
 struct Affixes { number_start: usize, number_end: usize, outer_prefix: usize, outer_suffix: usize }
@@ -88,8 +88,11 @@ pub(super) fn format(args: &Args, with_parts: bool) -> Result<String> {
     let options = Options::read(args)?;
     let a = args.string(15);let b = args.string(16);
     if a == "NaN" || b == "NaN" { return Err(Error::Range("NaN range endpoint")); }
-    let mut left = format_value(args, &options, &a)?;
-    let mut right = format_value(args, &options, &b)?;
+    // All endpoint rendering and plural selection use this same locale and
+    // rounding configuration. Resolve the guest cache entry once for the range.
+    let formatter = options.formatter()?;
+    let mut left = format_value(args, &options, formatter, &a, None)?;
+    let mut right = format_value(args, &options, formatter, &b, None)?;
     let names = options.style == 3 || options.style == 2 && args.int(19,0)==3;
     if left.iter().flat_map(|p| p.1.chars()).eq(right.iter().flat_map(|p| p.1.chars())) {
         let range_data = metadata(&options, false)?;
@@ -110,14 +113,14 @@ pub(super) fn format(args: &Args, with_parts: bool) -> Result<String> {
     if names {
         let rules = range_data.plurals.as_ref().ok_or(DATA)?;
         let index = |c| match c { PluralCategory::Zero => 0, PluralCategory::One => 1, PluralCategory::Two => 2, PluralCategory::Few => 3, PluralCategory::Many => 4, PluralCategory::Other => 5 };
-        let category = match range_data.matrix[index(plural(&a,&options,rules)?)*6+index(plural(&b,&options,rules)?)] {
+        let category = match range_data.matrix[index(plural(&a, &options, formatter, rules)) * 6 + index(plural(&b, &options, formatter, rules))] {
             b'0' => PluralCategory::Zero, b'1' => PluralCategory::One, b'2' => PluralCategory::Two,
             b'3' => PluralCategory::Few, b'4' => PluralCategory::Many, _ => PluralCategory::Other,
         };
         // Packed ICU values are selected directly by the resolved category;
         // explicit 0/1 overrides apply only to individual values.
-        left = format_value_plural(args,&options,&a,Some(category))?;
-        right = format_value_plural(args,&options,&b,Some(category))?;
+        left = format_value(args, &options, formatter, &a, Some(category))?;
+        right = format_value(args, &options, formatter, &b, Some(category))?;
     }
     let unit_percent = options.style == 3 && args.string(18)=="percent" && args.int(19,0)!=2;
     let outer = if options.style == 3 && !unit_percent { Some("unit") } else if options.style == 2 && args.int(19,0)==3 { Some("currency") } else { None };

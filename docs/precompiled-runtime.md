@@ -14,7 +14,7 @@ ferroscript precompile --out /absolute/staging/ferroscript-runtimes --config cli
 ferroscript precompile --out /absolute/staging/ferroscript-runtimes --config bowser
 ```
 
-`--config cli` matches ordinary CLI runs (4 MiB initial heap, fuel disabled).
+`--config cli` matches ordinary CLI runs (16 MiB initial heap, fuel disabled).
 Heap/fuel overrides need their own variants through the library API. The prepare
 probe's `PROBE_CONFIG=cli` instead uses an 8 MiB heap; package that exact config
 through the API if needed.
@@ -153,6 +153,12 @@ scripts/build-embedded.sh
 # Or include only one profile:
 FERROSCRIPT_PRECOMPILE_CONFIGS=bowser scripts/build-embedded.sh
 ```
+
+Set `FERROSCRIPT_PRECOMPILE_TARGET=native` for an exact-CPU deployment.
+The package carries one full Intl guest. Its native artifact requires an
+exact engine and ISA match, even when
+other parts of a conservative-baseline package can load. See the measured
+sizes and fallback behavior in [intl-cold.md](intl-cold.md).
 
 The script uses the required agent build wrapper. `FERROSCRIPT_BUILD_FEATURES`
 adds the same comma-separated semantic features to both builds. `build.rs` invokes

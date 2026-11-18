@@ -93,6 +93,9 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     ensure!(code_limit.is_none() || compiler.supports_ferroscript_code_limits(),"compiler does not support bounded native code emission");
     let tunables = engine.tunables();
 
+    #[cfg(feature = "cranelift-timing")]
+    let timings = std::env::var_os("FERROSCRIPT_WASM_PHASES")
+        .map(|_| std::time::Instant::now());
     // First a `ModuleEnvironment` is created which records type information
     // about the wasm module. This is where the WebAssembly is parsed and
     // validated. Afterwards `types` will have all the type information for
@@ -155,7 +158,11 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         host_entries,
         code_limit.is_some() || quick || tunables.inlining == Inlining::No,
     );
+    #[cfg(feature = "cranelift-timing")]
+    let timings = wasm_phase(timings, "module-decode-and-prepare");
     let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types,code_limit)?;
+    #[cfg(feature = "cranelift-timing")]
+    let timings = wasm_phase(timings, "function-compilation");
     let PreLinkOutput {
         needs_gc_heap,
         compiled_funcs,
@@ -204,7 +211,17 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
 
     compiler.release_caches();
 
+    #[cfg(feature = "cranelift-timing")]
+    wasm_phase(timings, "native-link");
     Ok((result, Some((info, index, types))))
+}
+
+#[cfg(feature = "cranelift-timing")]
+fn wasm_phase(started: Option<std::time::Instant>, name: &str) -> Option<std::time::Instant> {
+    started.map(|start| {
+        eprintln!("ferroscript-wasm-phase {name} ns={}", start.elapsed().as_nanos());
+        std::time::Instant::now()
+    })
 }
 
 /// Performs the compilation phase for a component, translating and

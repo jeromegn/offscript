@@ -316,7 +316,8 @@
     "Resolve WeakRef slots after strong traversal in the copying, mark-compact and generational collectors. Trace targets kept through the current job and release those roots at its checkpoint. See docs/weak-references.md.",
     "Owned private author continuations: isolated lazy compiler/provenance, bounded Store-owned leases and stacks, moving-GC tracing/retirement, raw-pointer launch protocol and cold continuation-ID storage. See docs/wasm-jspi.md.",
     "Public JSPI: park suspended GC edges in the awaited Promise reaction, restore through affine leases, and propagate typed stack-capacity errors.",
-    "Fetch upload page ranges append directly to a host Vec. Private blob-registry weak guards can be created and inspected through scoped roots without extending JavaScript kept-object lifetimes. See docs/host-fetch.md."
+    "Fetch upload page ranges append directly to a host Vec. Private blob-registry weak guards can be created and inspected through scoped roots without extending JavaScript kept-object lifetimes. See docs/host-fetch.md.",
+    "Optional compiler diagnostics for Intl guest preparation, function compilation and native linking. See docs/intl-cold.md."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -381,12 +382,12 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "5bb76729bace3dcc12967c2782abf7080b24f58d2f52b8e318341147b70bdf76",
+  "patch_sha256": "604004a5c2bbb7abbd6dac3832e63a8078837d69cacd9bda17c14aa97a8cb19e",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
     "src/compile/runtime.rs": "681793e8af51ebe8b6234096436415df4ac2191c99761be3cb2a50826d596a6e",
-    "src/compile.rs": "be74b25ab4eb6cbacc2901cb97a5931bcb67406f9cbaf282523c8b4c3f205fd8",
+    "src/compile.rs": "65886b3996bb0af32652a19d5ad4d47f2e26a6c37b2d573d11bc39916d05c52b",
     "src/config.rs": "063f9fe3932f6fb4752ec8de44253bdc4abbf118a9187afea22eebe61121543a",
     "src/engine/serialization.rs": "4d9f0de23f053dede7afc01bb115368db33fcd3b5bad0e1c75fa687c64b42085",
     "src/engine.rs": "9a5cd7ae8638c32091c190f7c96bb350f0f121bdebb27d35cb9810f362c3c861",

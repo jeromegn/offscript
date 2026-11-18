@@ -17,6 +17,7 @@
 //!   payloads from the host's compiled data, and the locale services.
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
+use std::borrow::Cow;
 use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
 
 /// The JavaScript layer.
@@ -49,17 +50,17 @@ pub(crate) fn is_source(source: &str) -> bool {
         })
 }
 
-/// Copy only the requested factory; unused constructor source stays host-held.
-fn part_source(index: usize) -> Option<String> {
-    let part = *[
+/// Read only the requested factory; unused constructor source stays host-held.
+fn part_source(index: usize) -> Option<&'static str> {
+    [
         include_str!("intl/locale.js"),
         include_str!("intl/supportedvaluesof.js"),
         include_str!("intl/displaynames.js"),
         include_str!("intl/segmenter.js"),
         include_str!("intl/durationformat.js"),
     ]
-    .get(index)?;
-    Some(part.to_owned())
+    .get(index)
+    .copied()
 }
 
 /// The engine's exports that the runtime calls, with their parameter counts.
@@ -176,7 +177,7 @@ fn helpers(m: &mut tarnik_ast::WatModule) {
         &[],
         Some(T::I32),
         &[],
-        "global.get $fs_intl_base i32.const -1 i32.eq if call $fs_intl_io_stub global.set $fs_intl_base end global.get $fs_intl_base",
+        "global.get $fs_intl_base i32.const 0 i32.lt_s if call $fs_intl_io_stub global.set $fs_intl_base end global.get $fs_intl_base",
     );
     // Copy `length` UTF-16 units of a string into the engine's memory.
     raw(
@@ -657,14 +658,16 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
             .and_then(|export| export.into_memory())
             .ok_or_else(|| wasmtime::format_err!("missing Intl engine memory"))
     }
-    fn read_string<T: crate::embedding::Host>(caller: &mut Caller<'_, T>, memory: Memory, pointer: i32, length: i32) -> wasmtime::Result<String> {
+    fn read_string<'a, T: crate::embedding::Host>(
+        caller: &'a mut Caller<'_, T>, memory: Memory, pointer: i32, length: i32,
+    ) -> wasmtime::Result<Cow<'a, str>> {
         let length = usize::try_from(length).map_err(wasmtime::Error::msg)?;
         let start = pointer as u32 as usize;
-        wasmtime::ensure!(length <= 65536 && start.checked_add(length).is_some_and(|end| end <= memory.data_size(&*caller)), "Intl input exceeds bounds");
+        let end = start.checked_add(length)
+            .filter(|&end| length <= 65536 && end <= memory.data_size(&*caller))
+            .ok_or_else(|| wasmtime::format_err!("Intl input exceeds bounds"))?;
         caller.data_mut().runtime_charge(length)?;
-        let mut bytes = vec![0; length];
-        memory.read(&*caller, pointer as u32 as usize, &mut bytes)?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(String::from_utf8_lossy(&memory.data(&*caller)[start..end]))
     }
     linker.func_wrap(
         HOST_MODULE,
@@ -706,24 +709,28 @@ pub(crate) fn link_host<T: crate::embedding::Host>(linker: &mut wasmtime::Linker
         |mut caller: Caller<'_, T>, op: i32, input: i32, length: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
             let memory = memory(&mut caller)?;
             let input = read_string(&mut caller, memory, input, length)?;
-            let result = match op {
-                0 => ferroscript_intl_host::canonicalize(&input),
-                1 => Some(ferroscript_intl_host::default_locale().to_string()),
-                2 => ferroscript_intl_host::best_available(&input),
-                3 => ferroscript_intl_host::maximize(&input),
-                4 => ferroscript_intl_host::minimize(&input),
-                5 => ferroscript_intl_host::time_zone(&input),
-                6 => input.split_once('\x1e').and_then(|(name, epoch)| {
-                    let offset = ferroscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
-                    Some(offset.to_string())
-                }),
-                7 => ferroscript_intl_host::collations(&input),
-                8 => ferroscript_intl_host::region_time_zones(&input),
-                9 => ferroscript_intl_host::text_direction(&input),
-                10 => ferroscript_intl_host::supported_values(&input),
-                11 => Some(ferroscript_intl_host::segmenter_dictionaries().to_string()),
-                12 => input.parse::<usize>().ok().and_then(part_source),
-                _ => None,
+            let result = if op == 12 {
+                input.parse::<usize>().ok().and_then(part_source).map(Cow::Borrowed)
+            } else {
+                let result = match op {
+                    0 => ferroscript_intl_host::canonicalize(&input),
+                    1 => Some(ferroscript_intl_host::default_locale().to_string()),
+                    2 => ferroscript_intl_host::best_available(&input),
+                    3 => ferroscript_intl_host::maximize(&input),
+                    4 => ferroscript_intl_host::minimize(&input),
+                    5 => ferroscript_intl_host::time_zone(&input),
+                    6 => input.split_once('\x1e').and_then(|(name, epoch)| {
+                        let offset = ferroscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
+                        Some(offset.to_string())
+                    }),
+                    7 => ferroscript_intl_host::collations(&input),
+                    8 => ferroscript_intl_host::region_time_zones(&input),
+                    9 => ferroscript_intl_host::text_direction(&input),
+                    10 => ferroscript_intl_host::supported_values(&input),
+                    11 => Some(ferroscript_intl_host::segmenter_dictionaries().to_string()),
+                    _ => None,
+                };
+                result.map(Cow::Owned)
             };
             let Some(result) = result else { return Ok(-1) };
             if result.len() <= capacity.max(0) as usize {

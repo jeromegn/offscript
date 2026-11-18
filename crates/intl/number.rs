@@ -453,9 +453,11 @@ struct Options {
 
 impl Options {
     fn read(args: &Args) -> Result<Self> {
+        let tag = args.string(0);
+        let locale = Locale::try_from_str(&tag).map_err(|_| Error::Range("invalid locale"))?;
         Ok(Options {
-            locale: locale(args)?,
-            tag: args.string(0),
+            locale,
+            tag,
             style: args.int(1, 0),
             digits: Digits::read(args),
             notation: args.int(11, 0),
@@ -512,11 +514,14 @@ fn scaled(x: &Decimal, options: &Options, formatter: &Formatter) -> (Decimal, i1
     (rounded, exponent)
 }
 
-/// FormatNumericToParts of one value.
-fn format_value(args: &Args, options: &Options, text: &str) -> Result<Parts> { format_value_plural(args, options, text, None) }
-
-fn format_value_plural(args: &Args, options: &Options, text: &str, range_plural: Option<PluralCategory>) -> Result<Parts> {
-    let formatter = options.formatter()?;
+/// FormatNumericToParts of one value with the caller's resolved formatter.
+fn format_value(
+    args: &Args,
+    options: &Options,
+    formatter: &Formatter,
+    text: &str,
+    range_plural: Option<PluralCategory>,
+) -> Result<Parts> {
     let percent = options.style == 1;
     match value(text) {
         Ok(x) => {
@@ -587,12 +592,12 @@ fn format_value_plural(args: &Args, options: &Options, text: &str, range_plural:
 fn format(args: &Args, with_parts: bool) -> Result<String> {
     let options = Options::read(args)?;
     let input = args.string(15);
+    let formatter = options.formatter()?;
     // Scalar standard output does not need a collector, annotation ranges,
     // per-part strings or a parts Vec. Keep the general path for parts,
     // styles, nonstandard notation and special values.
     if !with_parts && options.notation == 0 && options.style <= 1 {
         if let Ok(x) = value(&input) {
-            let formatter = options.formatter()?;
             let (mut rounded, _) = scaled(&x, &options, formatter);
             rounded.apply_sign_display(sign_display(options.signs));
             if options.style == 1 {
@@ -603,7 +608,7 @@ fn format(args: &Args, with_parts: bool) -> Result<String> {
             return Ok(formatter.decimal.format(&rounded).write_to_string().into_owned());
         }
     }
-    let parts = format_value(args, &options, &input)?;
+    let parts = format_value(args, &options, formatter, &input, None)?;
     // Single-value output needs no source column or intermediate triple Vec.
     let mut out = String::with_capacity(parts.iter().map(|(kind, value)| value.len() + if with_parts { kind.len() + 2 } else { 0 }).sum());
     for (kind, value) in parts {

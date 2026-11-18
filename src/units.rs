@@ -1985,6 +1985,12 @@ fn finish_unit(
         scratch_end = scratch + SCRATCH_BYTES,
         capture_old_pages = if clip_zero { format!("memory.size local.set {old_pages}") } else { String::new() },
     );
+    if manifest.globals.get("$fs_intl_base").is_some() {
+        let parts = crate::engines::intl_names(sources);
+        if parts != 0 {
+            link.push_str(&crate::engines::note_intl_names(parts));
+        }
+    }
     if let Some((offset, size)) = index {
         // Both table and index were populated from these names and copied
         // above. Publish their matching count so the first native batch can
@@ -4660,6 +4666,12 @@ fn compile_dynamic_unit(
         }
         if !options.optimize_function_tables && tier0.as_ref().is_some_and(|(_, _, patches)| !patches.is_empty()) { link.push_str(" call $fs_tier0_patch_creators "); }
         for instruction in &module.unit_initializers {write!(link," {instruction}")?;}
+        if manifest.globals.get("$fs_intl_base").is_some() {
+            let parts = crate::engines::intl_names(&[&request.body]);
+            if parts != 0 {
+                link.push_str(&crate::engines::note_intl_names(parts));
+            }
+        }
         // The host may run one instance again for the same source, so link only
         // once, and keep a running evaluation's context if the same instance is
         // entered recursively.
@@ -5682,6 +5694,29 @@ pub(crate) fn engine_hash(engine: &wasmtime::Engine) -> u64 {
     hasher.finish()
 }
 
+/// A content identity for exact-target Intl package selection. The framed
+/// Hasher input comes from Wasmtime's compiler/ISA/ABI compatibility record.
+fn engine_content_hash(engine: &wasmtime::Engine) -> String {
+    use sha2::{Digest, Sha256};
+    use std::hash::{Hash, Hasher};
+
+    struct HashWriter(Sha256);
+    impl Hasher for HashWriter {
+        fn finish(&self) -> u64 {
+            let digest = self.0.clone().finalize();
+            u64::from_le_bytes(digest[..8].try_into().unwrap())
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.update((bytes.len() as u64).to_le_bytes());
+            self.0.update(bytes);
+        }
+    }
+    let mut hash = HashWriter(Sha256::new());
+    hash.0.update(b"ferroscript Intl native ABI v1");
+    engine.precompile_compatibility_hash().hash(&mut hash);
+    format!("{:x}", hash.0.finalize())
+}
+
 /// SHA-256 of `bytes`, in hex: the cache's content keys.
 pub(crate) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -5711,39 +5746,142 @@ fn program_key(sources: &[&str]) -> String {
 /// tokens: a patched Wasmtime of the same version would otherwise reuse
 /// native code another build compiled).
 pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, spec: &crate::regex_engine::Spec) -> Result<wasmtime::Module> {
-    if crate::precompiled::available() {
-        if let Some(module) = crate::precompiled::module(engine, &engine_key(spec)) { return Ok(module); }
+    cached_engine_part(engine, spec.key(), spec.module_hash(), false, || Ok(std::borrow::Cow::Borrowed(spec.module())))
+}
+
+mod intl_partitions {
+    include!(concat!(env!("OUT_DIR"), "/intl_partitions.rs"));
+}
+
+fn intl_part_wasm(part: usize) -> Result<Vec<u8>> {
+    crate::intl_partition::module(
+        crate::regex_engine::INTL.module(), part, intl_partitions::OWNERS,
+        intl_partitions::SHARED,
+    )
+}
+
+pub(crate) fn cached_intl_module(engine: &wasmtime::Engine, part: usize) -> Result<wasmtime::Module> {
+    let key = crate::intl_partition::NAMES[part];
+    cached_engine_part(engine, key, intl_partitions::HASHES[part], true, || {
+        let bytes = crate::timings::time("engine intl partition", || intl_part_wasm(part))?;
+        Ok(std::borrow::Cow::Owned(bytes))
+    })
+}
+
+fn intl_batch_key(parts: crate::intl_partition::Parts) -> String {
+    format!("IntlBatch{parts:03x}")
+}
+
+fn intl_batch_wasm(parts: crate::intl_partition::Parts) -> Result<std::borrow::Cow<'static, [u8]>> {
+    let spec = &crate::regex_engine::INTL;
+    if parts == crate::intl_partition::ALL {
+        return Ok(std::borrow::Cow::Borrowed(spec.module()));
     }
-    let key = spec.key();
+    crate::timings::time("engine intl partition", || {
+        crate::intl_partition::fused(spec.module(), parts, intl_partitions::OWNERS, intl_partitions::SHARED)
+            .map(std::borrow::Cow::Owned)
+    })
+}
+
+pub(crate) fn cached_intl_batch(
+    engine: &wasmtime::Engine, parts: crate::intl_partition::Parts,
+) -> Result<wasmtime::Module> {
+    // The source digest, mask and executable build key uniquely determine
+    // the transformed module. The native name also binds the engine.
+    cached_engine_part(engine, &intl_batch_key(parts), crate::regex_engine::INTL.module_hash(),
+        true, || intl_batch_wasm(parts))
+}
+
+pub(crate) fn packaged_intl(engine: &wasmtime::Engine) -> Option<wasmtime::Module> {
+    if !crate::precompiled::available() { return None; }
+    let key = intl_batch_key(crate::intl_partition::ALL);
+    crate::precompiled::module(engine, &precompiled::intl_package_key(
+        engine, &key, crate::regex_engine::INTL.module_hash(),
+    ))
+}
+
+fn cached_engine_part<'a>(
+    engine: &wasmtime::Engine,
+    key: &str,
+    digest: &str,
+    exact_target: bool,
+    wasm: impl FnOnce() -> Result<std::borrow::Cow<'a, [u8]>>,
+) -> Result<wasmtime::Module> {
+    if crate::precompiled::available() {
+        let package_key = if exact_target {
+            precompiled::intl_package_key(engine, key, digest)
+        } else {
+            format!("engine-{key}-{digest}")
+        };
+        if let Some(module) = crate::precompiled::module(engine, &package_key) {
+            return Ok(module);
+        }
+    }
     let store = FileStore::open();
-    let name = precompiled::private_engine_name(engine, spec);
+    let name = precompiled::private_engine_part_name(engine, key, digest);
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
             return Ok(module);
         }
     }
+    compile_engine_part(engine, key, exact_target, store.as_ref(), name.as_deref(), wasm)
+}
+
+// Keep the compiler and publication state off the stack used by a cache hit.
+#[cold]
+#[inline(never)]
+fn compile_engine_part<'a>(
+    engine: &wasmtime::Engine,
+    key: &str,
+    exact_target: bool,
+    store: Option<&FileStore>,
+    name: Option<&str>,
+    wasm: impl FnOnce() -> Result<std::borrow::Cow<'a, [u8]>>,
+) -> Result<wasmtime::Module> {
     // Share the page-load publication path with background precompile.
     static BUILDING_ENGINE: [std::sync::Mutex<()>; 5] = [const { std::sync::Mutex::new(()) }; 5];
     // An unrelated engine must not hold up a page behind background warm-up.
     // Cache hits return above; only cold publications select a lock.
     let slot = match key { "regex" => 0, "normalizer" => 1, "Temporal" => 2, "Intl" => 3, _ => 4 };
-    let _building = store.as_ref().map(|_| BUILDING_ENGINE[slot].lock().unwrap_or_else(|e| e.into_inner()));
-    if let (Some(store), Some(name)) = (&store, &name) {
+    let _building = store.map(|_| BUILDING_ENGINE[slot].lock().unwrap_or_else(|e| e.into_inner()));
+    if let (Some(store), Some(name)) = (store, name) {
         if let Some(module) = map_native(engine, store, name) { return Ok(module); }
     }
-    crate::runtime::note_compiled(name.as_deref());
-    let phase = match key {
-        "regex" => "engine regex compile",
-        "Intl" => "engine intl compile",
-        "normalizer" => "engine normalizer compile",
-        _ => "engine other compile",
-    };
-    let module = crate::timings::time(phase, || wasmtime::Module::new(engine, spec.module()))
-        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let (Some(store), Some(name)) = (&store, &name) {
-        if let Ok(bytes) = module.serialize() {
-            let _ = store.write(name, &bytes);
+    crate::runtime::note_compiled(name);
+    let phase = if exact_target {
+        "engine intl compile"
+    } else {
+        match key {
+            "regex" => "engine regex compile",
+            "normalizer" => "engine normalizer compile",
+            _ => "engine other compile",
         }
+    };
+    let wasm = wasm()?;
+    let mut builder = wasmtime::CodeBuilder::new(engine);
+    builder.wasm_binary(wasm.as_ref(), None)
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    if exact_target && let (Some(store), Some(name)) = (store, name) {
+        let native = crate::timings::time(phase, || builder.compile_module_serialized())
+            .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+        let mapped = crate::timings::time("engine cache publication", || {
+            store.write(name, &native).ok().and_then(|()| map_native(engine, store, name))
+        });
+        if let Some(module) = mapped {
+            return Ok(module);
+        }
+        // SAFETY: these bytes were compiled in this function for this engine.
+        return unsafe { wasmtime::Module::deserialize(engine, &native) }
+            .map_err(|err| anyhow::anyhow!("{err:#}"));
+    }
+    let module = crate::timings::time(phase, || builder.compile_module())
+        .map_err(|err| anyhow::anyhow!("{err:#}"))?;
+    if let (Some(store), Some(name)) = (store, name) {
+        crate::timings::time("engine cache publication", || {
+            if let Ok(bytes) = module.serialize() {
+                let _ = store.write(name, &bytes);
+            }
+        });
     }
     Ok(module)
 }

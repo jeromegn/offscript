@@ -1,5 +1,7 @@
 # Intl (ECMA-402): measured design
 
+First-use compilation and native package measurements are in [intl-cold.md](intl-cold.md).
+
 Current constructor status (the design history below predates implementation):
 
 | API | Support |

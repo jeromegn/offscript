@@ -43,6 +43,25 @@ pub(super) fn entry_key(engine: &wasmtime::Engine, code: &[u8], full: bool) -> S
     )
 }
 
+pub(super) fn intl_package_key(engine: &wasmtime::Engine, key: &str, digest: &str) -> String {
+    format!("engine-{key}-{digest}-{}", engine_content_hash(engine))
+}
+
+fn linked_engine_specs() -> impl Iterator<Item = &'static crate::regex_engine::Spec> {
+    crate::regex_engine::ENGINES[..crate::engines::INTL_BASE].iter().copied()
+}
+
+/// First-use batches an explicit private warm-up prepares. Other sets can
+/// still be compiled as one batch when a script first needs them.
+fn intl_warm_batches() -> impl Iterator<Item = crate::intl_partition::Parts> {
+    [0, 1 << 1, 1 << 2, 1 << 3, 1 << 4, (1 << 5) | (1 << 1),
+        1 << 6, 1 << 7, 1 << 8, 1 << 9, (1 << 10) | (1 << 1), crate::intl_partition::ALL].into_iter()
+}
+
+fn private_intl_batch_name(engine: &wasmtime::Engine, parts: crate::intl_partition::Parts) -> Option<String> {
+    private_engine_part_name(engine, &intl_batch_key(parts), crate::regex_engine::INTL.module_hash())
+}
+
 #[cfg(unix)]
 pub(crate) fn precompile_distribution(
     engine: &wasmtime::Engine,
@@ -106,7 +125,7 @@ pub(crate) fn precompile_distribution(
             Ok(())
         })?;
     }
-    for spec in crate::regex_engine::ENGINES {
+    for spec in linked_engine_specs() {
         crate::precompiled::publish(
             engine,
             files,
@@ -116,6 +135,15 @@ pub(crate) fn precompile_distribution(
             false,
         )?;
     }
+    // A package carries the shared code once, for any set of operations.
+    // Consumers explicitly enabling it trade that single mapping for JIT.
+    let parts = crate::intl_partition::ALL;
+    crate::precompiled::publish(
+        engine, files, index,
+        &intl_package_key(engine, &intl_batch_key(parts), crate::regex_engine::INTL.module_hash()),
+        &intl_batch_wasm(parts)?,
+        false,
+    )?;
     Ok(())
 }
 
@@ -191,11 +219,23 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        for config in [
+        for mut config in [
             crate::precompiled::cli_runtime_config(),
             crate::bowser_runtime_config(),
         ] {
             let engine = wasmtime::Engine::new(&config).unwrap();
+            crate::configure_precompile_target(&mut config, crate::PrecompileTarget::Baseline)
+                .unwrap();
+            let exact = wasmtime::Engine::new(&config).unwrap();
+            config.consume_fuel(true);
+            let incompatible = wasmtime::Engine::new(&config).unwrap();
+            let name = intl_batch_key(crate::intl_partition::ALL);
+            let digest = crate::regex_engine::INTL.module_hash();
+            let key = intl_package_key(&exact, &name, digest);
+            let intl = crate::precompiled::map_candidates(&exact, &files, &index, &key)
+                .expect("the package contains an exact-target Intl batch");
+            assert!(intl.exports().any(|export| export.name() == crate::intl_partition::DISPATCH));
+            assert!(!index.contains_key(&intl_package_key(&incompatible, &name, digest)));
             on_compiler_thread(|| {
                 let (runtime, _) = load_from(
                     &files,
@@ -215,7 +255,7 @@ mod tests {
                     )
                     .is_some()
                 );
-                for spec in crate::regex_engine::ENGINES {
+                for spec in linked_engine_specs() {
                     assert!(
                         crate::precompiled::map_candidates(
                             &engine,
@@ -262,13 +302,16 @@ pub(super) fn private_engine_name(
     engine: &wasmtime::Engine,
     spec: &crate::regex_engine::Spec,
 ) -> Option<String> {
+    private_engine_part_name(engine, spec.key(), spec.module_hash())
+}
+
+pub(super) fn private_engine_part_name(
+    engine: &wasmtime::Engine,
+    key: &str,
+    digest: &str,
+) -> Option<String> {
     build_tokens().map(|(_, current)| {
-        format!(
-            "runtime-engine-{}{current}-{}-{:016x}.cwasm",
-            spec.key(),
-            spec.module_hash(),
-            engine_hash(engine)
-        )
+        format!("runtime-engine-{key}{current}-{digest}-{:016x}.cwasm", engine_hash(engine))
     })
 }
 pub(super) fn private_runtime_name(
@@ -369,8 +412,14 @@ fn discover_ready(
             ));
         }
     }
-    for spec in crate::regex_engine::ENGINES {
+    for spec in linked_engine_specs() {
         names.push(private_engine_name(engine, spec)?);
+    }
+    for (part, &key) in crate::intl_partition::NAMES.iter().enumerate().skip(1) {
+        names.push(private_engine_part_name(engine, key, intl_partitions::HASHES[part])?);
+    }
+    for parts in intl_warm_batches() {
+        names.push(private_intl_batch_name(engine, parts)?);
     }
     names.sort();
     names.dedup();
@@ -518,10 +567,23 @@ pub(crate) fn precompile_private(
                     )?;
                     metadata_names.extend([raw, manifest]);
                 }
-                for spec in crate::regex_engine::ENGINES {
+                for spec in linked_engine_specs() {
                     native(
                         private_engine_name(engine, spec).context("engine cache identity")?,
                         &mut || cached_engine_module(engine, spec),
+                    )?;
+                }
+                for (part, &key) in crate::intl_partition::NAMES.iter().enumerate().skip(1) {
+                    native(
+                        private_engine_part_name(engine, key, intl_partitions::HASHES[part])
+                            .context("Intl engine cache identity")?,
+                        &mut || cached_intl_module(engine, part),
+                    )?;
+                }
+                for parts in intl_warm_batches() {
+                    native(
+                        private_intl_batch_name(engine, parts).context("Intl batch cache identity")?,
+                        &mut || cached_intl_batch(engine, parts),
                     )?;
                 }
                 Ok(())

@@ -67,11 +67,14 @@ pub fn configure_precompile_target(config: &mut Config, target: PrecompileTarget
     Ok(())
 }
 
-/// The CLI's default run configuration (4 MiB initial guest heap, no fuel).
+#[doc(hidden)]
+pub const CLI_INITIAL_HEAP: u64 = 16 << 20;
+
+/// The CLI's default run configuration (16 MiB initial guest heap, no fuel).
 /// Heap overrides and fuel-enabled runs require their own package variants.
 pub fn cli_runtime_config() -> Config {
     let mut config = crate::runtime_config();
-    config.gc_heap_initial_size(4 << 20).consume_fuel(false);
+    config.gc_heap_initial_size(CLI_INITIAL_HEAP).consume_fuel(false);
     config
 }
 

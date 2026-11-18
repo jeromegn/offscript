@@ -12,7 +12,14 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tarnik_ast::{Global, Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
+use crate::intl_partition;
 use crate::regex_engine::{ENGINES, Spec};
+
+pub(crate) const INTL_BASE: usize = 3;
+const INTL_OP_BITS: i32 = 10;
+const INTL_INITIAL: i32 = 1 << (INTL_OP_BITS + intl_partition::CALLS.len() as i32);
+const MODULE_COUNT: usize = INTL_BASE + intl_partition::CALLS.len();
+const BATCH_CACHE: usize = 8;
 
 /// The runtime's table of engine entry points, and its export.
 const TABLE: &str = "$fs_engines";
@@ -72,6 +79,23 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             W::call("$fs_regex_type_error"),
         ]);
         module.add_function(thrower);
+        if engine == INTL_BASE {
+            let invoke = module.get_function_mut("fs_intl_invoke").context("missing Intl bridge")?;
+            invoke.add_local_exact("$intl_hint", T::I32);
+            invoke.prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&format!(r#"
+                global.get $fs_intl_base i32.const 0 i32.lt_s
+                if
+                    global.get $fs_intl_base local.tee $intl_hint
+                    i32.const -1 i32.xor i32.const {INTL_OP_BITS} i32.shl
+                    local.get $op i32.const 1023 i32.and i32.or
+                    i32.const {INTL_INITIAL} i32.or i32.const -1 i32.xor global.set $fs_intl_base
+                    i32.const {INTL_BASE} call {LOAD}
+                    local.get $intl_hint global.set $fs_intl_base
+                    i32.eqz
+                    if call ${unavailable} end
+                end
+            "#)))]);
+        }
         for (entry, internal) in stubs {
             let slot = trampolines.len();
             let function = module
@@ -182,41 +206,140 @@ pub(crate) fn request_loader(module:&mut WatModule) {
     );
 }
 
-/// Compiled engine modules, per Wasmtime engine and engine index. A process
-/// normally has one engine; the few most recent are kept, so a process that
-/// creates many (tests) does not retain their code.
-static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
+/// The named Intl operations a script may call. A hint only affects what is
+/// compiled together. The guest resolves operations that were not named here
+/// (for example, ones reached through computed keys, eval or later scripts).
+pub(crate) fn intl_names(sources: &[&str]) -> intl_partition::Parts {
+    let mut parts = 0;
+    for source in sources {
+        for (at, _) in source.match_indices("Intl") {
+            if source[..at].chars().next_back().is_some_and(identifier_char) {
+                continue;
+            }
+            let rest = source[at + 4..].trim_start();
+            let name = if let Some(rest) = rest.strip_prefix('.').or_else(|| rest.strip_prefix("?.")) {
+                let rest = rest.trim_start();
+                rest.split(|c| !identifier_char(c)).next().unwrap_or("")
+            } else if let Some(rest) = rest.strip_prefix('[') {
+                let rest = rest.trim_start();
+                let Some(quote @ ('"' | '\'')) = rest.chars().next() else { continue };
+                let Some((name, tail)) = rest[1..].split_once(quote) else { continue };
+                if !tail.trim_start().starts_with(']') { continue; }
+                name
+            } else {
+                continue;
+            };
+            let part = match name {
+                "NumberFormat" | "PluralRules" => 1,
+                "DateTimeFormat" => 2,
+                "Collator" => 3,
+                "ListFormat" => 4,
+                "RelativeTimeFormat" => 5,
+                "DisplayNames" => 6,
+                "Segmenter" => 7,
+                "Locale" => 8,
+                "supportedValuesOf" => 9,
+                "DurationFormat" => 10,
+                _ => continue,
+            };
+            parts |= 1 << part;
+        }
+    }
+    parts
+}
+
+fn identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$' | '\u{200c}' | '\u{200d}')
+}
+
+fn initial_parts(request: i32) -> intl_partition::Parts {
+    let named = ((request >> INTL_OP_BITS) as intl_partition::Parts) & intl_partition::ALL;
+    let op = request & ((1 << INTL_OP_BITS) - 1);
+    let part = intl_partition::part_for(op);
+    // An unannotated numbering operation commonly comes from NumberFormat.
+    // Relative and Duration also use NumberFormat for their numeric elements.
+    let mut parts = named | ((1 << part) & intl_partition::ALL);
+    if (parts == 0 && matches!(op, 4 | 5)) || parts & ((1 << 5) | (1 << 10)) != 0 {
+        parts |= 1 << 1;
+    }
+    parts
+}
+
+/// Encode the hint in the uninitialized I/O address, avoiding another
+/// runtime global. Once the guest's buffer address is installed, this is
+/// a no-op. A subsequent script can add to the hint until the first use.
+pub(crate) fn note_intl_names(parts: intl_partition::Parts) -> String {
+    format!("global.get $fs_intl_base i32.const 0 i32.lt_s if
+        global.get $fs_intl_base i32.const {} i32.and global.set $fs_intl_base end", !i32::from(parts))
+}
+
+/// A process normally has one engine. Bound the native mappings kept by
+/// this cache independently of the (potentially different) group sets of
+/// active stores. A store keeps its own instantiated code alive.
+struct Modules {
+    engine: wasmtime::Engine,
+    fixed: [Option<wasmtime::Module>; MODULE_COUNT],
+    batches: Vec<(intl_partition::Parts, wasmtime::Module)>,
+    packaged_intl: Option<Option<wasmtime::Module>>,
+}
+
+static MODULES: Mutex<Vec<Modules>> = Mutex::new(Vec::new());
 const CACHED_ENGINES: usize = 4;
 
 pub(crate) fn trim_cache(engine: &wasmtime::Engine) -> usize {
     let Ok(mut modules) = MODULES.try_lock() else { return 0 };
     let mut bytes = 0;
-    modules.retain(|(known, entries)| {
-        if wasmtime::Engine::same(known, engine) {
-            bytes += entries.iter().flatten().map(|m| m.text().len()).sum::<usize>();
-            false
-        } else { true }
+    modules.retain(|entry| {
+        if !wasmtime::Engine::same(&entry.engine, engine) {
+            return true;
+        }
+        bytes += entry.fixed.iter().flatten().chain(entry.batches.iter().map(|entry| &entry.1))
+            .chain(entry.packaged_intl.as_ref().and_then(Option::as_ref))
+            .map(|m| m.text().len()).sum::<usize>();
+        false
     });
     bytes
 }
 
-fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
+fn module(engine: &wasmtime::Engine, index: usize, batch: Option<intl_partition::Parts>) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
-    let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {
+    let position = match modules.iter().position(|known| wasmtime::Engine::same(&known.engine, engine)) {
         Some(position) => position,
         None => {
             if modules.len() == CACHED_ENGINES {
                 modules.remove(0);
             }
-            modules.push((engine.clone(), vec![None; ENGINES.len()]));
+            modules.push(Modules { engine: engine.clone(), fixed: Default::default(), batches: Vec::new(), packaged_intl: None });
             modules.len() - 1
         }
     };
-    if let Some(module) = &modules[position].1[index] {
+    let entry = &mut modules[position];
+    if let Some(parts) = batch {
+        if let Some(packaged) = entry.packaged_intl.get_or_insert_with(|| crate::units::packaged_intl(engine)) {
+            return Ok(packaged.clone());
+        }
+        if let Some(found) = entry.batches.iter().position(|(known, _)| *known == parts) {
+            let pair = entry.batches.remove(found);
+            let module = pair.1.clone();
+            entry.batches.push(pair);
+            return Ok(module);
+        }
+        let module = crate::units::cached_intl_batch(engine, parts)?;
+        if entry.batches.len() == BATCH_CACHE {
+            entry.batches.remove(0);
+        }
+        entry.batches.push((parts, module.clone()));
+        return Ok(module);
+    }
+    if let Some(module) = &entry.fixed[index] {
         return Ok(module.clone());
     }
-    let module = compile(engine, ENGINES[index])?;
-    modules[position].1[index] = Some(module.clone());
+    let module = if index > INTL_BASE {
+        crate::units::cached_intl_module(engine, index - INTL_BASE)?
+    } else {
+        crate::units::cached_engine_module(engine, ENGINES[index])?
+    };
+    entry.fixed[index] = Some(module.clone());
     Ok(module)
 }
 
@@ -224,24 +347,25 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
     anyhow::anyhow!("{error:#}")
 }
 
-/// An engine's module, compiled once and kept with the runtime's native code
-/// in the private cache (`units::cached_engine_module`): mapped rather than
-/// read, under a name that binds this build, the engine's Wasm (SHA-256) and
-/// Wasmtime's compatibility hash, and retired with the build's runtime.
-fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<wasmtime::Module> {
-    crate::units::cached_engine_module(engine, spec)
-}
-
-/// Instantiate engine `index` into the calling runtime's store and fill its
-/// slots. Only the runtime's trampolines call this, so the caller is the
-/// runtime instance.
-fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: i32) -> Result<i32> {
-    let Some(spec) = usize::try_from(index).ok().and_then(|index| ENGINES.get(index)) else {
-        return Ok(0);
-    };
-    let started = std::time::Instant::now();
-    let module = module(caller.engine(), index as usize)?;
-    let compiled = started.elapsed();
+/// Instantiate the engine into the calling runtime's store and fill its slots.
+fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, request: i32) -> Result<i32> {
+    let debug = std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").is_some();
+    let start = debug.then(std::time::Instant::now);
+    let Ok(index) = usize::try_from(request) else { return Ok(0); };
+    if index >= ENGINES.len() { return Ok(0); }
+    // Keep the engine index ABI for hosts that provide their own loader.
+    // They can ignore the temporary hint and install the ordinary guest.
+    let batch = if index == INTL_BASE {
+        caller.get_export("global/fs_intl_base")
+            .and_then(wasmtime::Extern::into_global)
+            .and_then(|slot| slot.get(&mut *caller).i32())
+            .map(|value| !value)
+            .filter(|hint| (INTL_INITIAL..INTL_INITIAL * 2).contains(hint))
+            .map(initial_parts)
+    } else { None };
+    let spec = ENGINES[index];
+    let module = module(caller.engine(), index, batch)?;
+    let compiled = start.map(|start| start.elapsed());
     let export = |caller: &mut wasmtime::Caller<'_, T>, name: &str| {
         caller.get_export(name).with_context(|| format!("the runtime lacks {name}"))
     };
@@ -252,11 +376,16 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: 
         .into_table()
         .context("engine table export is not a table")?;
     // The engine's memory is the runtime's placeholder, grown to the
-    // engine's minimum; its other imports are the host functions it needs.
+    // engine's minimum. Connect only the callbacks the engine imports.
     let mut linker = wasmtime::Linker::new(caller.engine());
     match spec.key() {
         "Temporal" => crate::temporal::link_host(&mut linker).map_err(wasm)?,
-        "Intl" => crate::intl::link_host(&mut linker).map_err(wasm)?,
+        "Intl" => {
+            crate::intl::link_host(&mut linker).map_err(wasm)?;
+            if module.imports().any(|import| import.module() == intl_partition::LATE_IMPORT) {
+                linker.func_wrap(intl_partition::LATE_IMPORT, "dispatch", load_intl_late::<T>).map_err(wasm)?;
+            }
+        }
         _ => {}
     }
     for import in module.imports() {
@@ -265,44 +394,89 @@ fn load<T: crate::embedding::Host>(caller: &mut wasmtime::Caller<'_, T>, index: 
             if current < ty.minimum() {
                 memory.grow(&mut *caller, ty.minimum() - current).map_err(wasm)?;
             }
-            linker
-                .define(&mut *caller, import.module(), import.name(), memory)
-                .map_err(wasm)?;
+            linker.define(&mut *caller, import.module(), import.name(), memory).map_err(wasm)?;
         }
     }
     let instance = linker.instantiate(&mut *caller, &module).map_err(wasm)?;
     if let Some((memory, backtrack)) = crate::regex_engine::embedder_limits().filter(|_| spec.key() == "regex") {
-        // The embedder's bounds on the RegExp engine (docs/regexp-engine.md).
         let set = instance.get_typed_func::<(u32, u32), ()>(&mut *caller, "fs_regex_set_limits").map_err(wasm)?;
         set.call(&mut *caller, (memory, backtrack)).map_err(wasm)?;
     }
-    let entries: Vec<(String, wasmtime::Func)> = instance
-        .exports(&mut *caller)
-        .filter_map(|export| {
+    let publish = |caller: &mut wasmtime::Caller<'_, T>, name: &str, func: wasmtime::Func| -> Result<()> {
+        let Some(slot) = caller.get_export(&slot_export(spec, name)) else {
+            return Ok(());
+        };
+        let slot = slot.into_global().context("engine slot export is not a global")?
+            .get(&mut *caller).i32().context("engine slot is not an i32")?;
+        table.set(&mut *caller, u64::try_from(slot)?, wasmtime::Ref::Func(Some(func))).map_err(wasm)?;
+        Ok(())
+    };
+    if index == INTL_BASE {
+        for name in intl_partition::IO.into_iter().chain([intl_partition::DISPATCH]) {
+            let func = instance.get_func(&mut *caller, name)
+                .with_context(|| format!("missing Intl entry {name}"))?;
+            publish(caller, name, func)?;
+        }
+    } else {
+        let entries: Vec<_> = instance.exports(&mut *caller).filter_map(|export| {
             let name = export.name().to_owned();
             export.into_func().map(|func| (name, func))
-        })
-        .collect();
-    for (name, func) in entries {
-        let Some(slot) = caller.get_export(&slot_export(spec, &name)) else {
-            continue;
-        };
-        let slot = slot
-            .into_global()
-            .context("engine slot export is not a global")?
-            .get(&mut *caller)
-            .i32()
-            .context("engine slot is not an i32")?;
-        table.set(&mut *caller, u64::try_from(slot)?, wasmtime::Ref::Func(Some(func))).map_err(wasm)?;
+        }).collect();
+        for (name, func) in entries {
+            publish(caller, &name, func)?;
+        }
     }
-    if std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").is_some() {
-        eprintln!(
-            "ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
-            spec.key(),
-            started.elapsed() - compiled
-        );
+    if let (Some(start), Some(compiled)) = (start, compiled) {
+        if let Some(parts) = batch {
+            let parts = if module.exports().any(|export| export.name() == intl_partition::CALLS[1]) {
+                intl_partition::ALL
+            } else {
+                parts
+            };
+            eprintln!("ferroscript: loaded the Intl batch {parts:03x}: module {compiled:?}, instantiation {:?}",
+                start.elapsed() - compiled);
+        } else {
+            eprintln!("ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
+                spec.key(), start.elapsed() - compiled);
+        }
     }
     Ok(1)
+}
+
+/// First call to an operation outside the initial batch. The caller is
+/// the Intl core, currently executing its dispatcher. The component shares
+/// its memory, Rust stack pointer and table. After patching the slot,
+/// subsequent calls go directly from Wasm to Wasm.
+fn load_intl_late<T: crate::embedding::Host>(
+    mut caller: wasmtime::Caller<'_, T>, op: i32, count: i32,
+) -> wasmtime::Result<i32> {
+    let mut load = || -> Result<_> {
+        let part = intl_partition::part_for(op);
+        ensure!(part != 0, "invalid deferred Intl operation");
+        let start = std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").map(|_| std::time::Instant::now());
+        let module = module(caller.engine(), INTL_BASE + part, None)?;
+        let compiled = start.map(|start| start.elapsed());
+        let imports = module.imports().map(|import| {
+            let name = if matches!(import.ty(), wasmtime::ExternType::Memory(_)) {
+                intl_partition::MEMORY_EXPORT
+            } else {
+                import.name()
+            };
+            caller.get_export(name).with_context(|| format!("missing common Intl export {name}"))
+        }).collect::<Result<Vec<_>>>()?;
+        let instance = wasmtime::Instance::new(&mut caller, &module, &imports).map_err(wasm)?;
+        let entry = instance.get_typed_func::<(i32, i32), i32>(&mut caller, intl_partition::CALLS[part]).map_err(wasm)?;
+        let table = caller.get_export("table").and_then(wasmtime::Extern::into_table)
+            .context("missing Intl table")?;
+        let slot = intl_partition::late_slot(table.size(&caller), part);
+        table.set(&mut caller, slot, wasmtime::Ref::Func(Some(*entry.func()))).map_err(wasm)?;
+        if let (Some(start), Some(compiled)) = (start, compiled) {
+            eprintln!("ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
+                intl_partition::NAMES[part], start.elapsed() - compiled);
+        }
+        Ok(entry)
+    };
+    load().map_err(|error| wasmtime::Error::msg(format!("{error:#}")))?.call(&mut caller, (op, count))
 }
 
 /// Provide `ferroscript:engines` `load` to every runtime.
@@ -357,8 +531,17 @@ mod tests {
         }
         let module = wasmtime::Module::new(&engine, &unit).unwrap();
         let mut linker = crate::host::linker(&engine).unwrap();
-        if !available {
-            linker.allow_shadowing(true);
+        linker.allow_shadowing(true);
+        if available {
+            linker.func_wrap(
+                super::LOAD_MODULE,
+                super::LOAD_NAME,
+                |mut caller: wasmtime::Caller<'_, crate::host::Host>, index: i32| -> wasmtime::Result<i32> {
+                    assert!((0..crate::regex_engine::ENGINES.len() as i32).contains(&index));
+                    super::load(&mut caller, index).map_err(|error| wasmtime::Error::msg(format!("{error:#}")))
+                },
+            ).unwrap();
+        } else {
             linker
                 .func_wrap(super::LOAD_MODULE, super::LOAD_NAME, |_: i32| -> i32 { 0 })
                 .unwrap();

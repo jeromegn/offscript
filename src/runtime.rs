@@ -142,8 +142,11 @@ mod tests {
                     Default::default(),
                 )?;
                 let module = runtime.module(&engine)?;
-                for spec in crate::regex_engine::ENGINES {
+                for spec in &crate::regex_engine::ENGINES[..crate::engines::INTL_BASE] {
                     crate::units::cached_engine_module(&engine, spec)?;
+                }
+                for part in 0..crate::intl_partition::CALLS.len() {
+                    crate::units::cached_intl_module(&engine, part)?;
                 }
                 drop(module);
                 Ok(())

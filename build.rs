@@ -1,6 +1,31 @@
 use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf};
 
+#[allow(dead_code)]
+#[path = "src/intl_partition.rs"]
+mod intl_partition;
+
+fn intl_partitions() {
+    use std::fmt::Write;
+    let wasm = std::fs::read("src/intl.wasm").expect("read Intl Wasm");
+    let (owners, common) = intl_partition::plan(&wasm).expect("plan Intl components");
+    let mut source = format!(
+        "pub const OWNERS: &[u8] = &{owners:?};\npub const SHARED: &[u32] = &{common:?};\n"
+    );
+    let count = intl_partition::CALLS.len();
+    writeln!(source, "pub const HASHES: [&str; {count}] = [").unwrap();
+    for part in 0..count {
+        let bytes = intl_partition::module(&wasm, part, &owners, &common)
+            .expect("encode Intl component");
+        writeln!(source, "    \"{:x}\",", Sha256::digest(&bytes)).unwrap();
+    }
+    source.push_str("];\n");
+    std::fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("intl_partitions.rs"),
+        source,
+    ).expect("write the Intl partition plan");
+}
+
 fn source_identity() -> String {
     fn collect(root: &std::path::Path, paths: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(root).expect("read source directory") {
@@ -73,6 +98,7 @@ fn main() {
     println!("cargo:rustc-env=FERROSCRIPT_RUNTIME_BUILD_ID={identity}");
     println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_BIN");
     println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_CONFIGS");
+    println!("cargo:rerun-if-env-changed=FERROSCRIPT_PRECOMPILE_TARGET");
     #[cfg(feature = "embed-precompiled-runtimes")]
     embed_runtimes(&identity);
     // Cache hits must not fault in the embedded engines just to hash their
@@ -97,6 +123,8 @@ fn main() {
         hashes,
     )
     .expect("write embedded engine identities");
+
+    intl_partitions();
 
     println!("cargo:rustc-check-cfg=cfg(ferroscript_cli_startup_layout)");
     println!("cargo:rerun-if-changed=link/host-startup.ld");
@@ -151,6 +179,7 @@ fn embed_runtimes(identity: &str) {
     let configs =
         env::var("FERROSCRIPT_PRECOMPILE_CONFIGS").unwrap_or_else(|_| "cli,bowser".into());
     assert!(!configs.is_empty(), "select at least one embedded config");
+    let target = env::var("FERROSCRIPT_PRECOMPILE_TARGET").unwrap_or_else(|_| "baseline".into());
     for config in configs.split(',') {
         assert!(
             matches!(config, "cli" | "bowser"),
@@ -159,7 +188,7 @@ fn embed_runtimes(identity: &str) {
         let status = std::process::Command::new(&producer)
             .args(["precompile", "--out"])
             .arg(&output)
-            .args(["--config", config, "--target", "baseline"])
+            .args(["--config", config, "--target", &target])
             .env("FERROSCRIPT_CACHE_DIR", &cache)
             .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
             .status()

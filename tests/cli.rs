@@ -1429,3 +1429,70 @@ fn wasm_esm_cli_requires_declared_response_types() {
     fs::write(dir.0.join("entry.mjs"),"try { await import.source('./binary.js'); console.log('accepted'); } catch(e) { console.log(e instanceof TypeError); }").unwrap();
     assert_eq!(success(run(true)),"true\n");
 }
+
+#[test]
+fn intl_compiles_one_initial_batch_and_links_later_operations() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let fixture = include_str!("js/intl-cold-first.js");
+    let (probes, _) = fixture.split_once("];").unwrap();
+    let outputs = include_str!("js/intl-cold-first.stdout");
+    let masks = [0x002, 0x100, 0x200, 0x040, 0x080, 0x402, 0x004, 0x002, 0x008, 0x010, 0x022];
+    let execute = |scripts: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("FERROSCRIPT_ENGINES_DEBUG", "1")
+            .env_remove("FERROSCRIPT_PRECOMPILED_DIR")
+            .arg("run")
+            .args(scripts)
+            .output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let loaded = stderr.lines()
+            .filter_map(|line| line.strip_prefix("ferroscript: loaded the Intl"))
+            .filter_map(|rest| rest.split_once(':').map(|(phase, _)| phase.to_owned()))
+            .collect::<Vec<_>>();
+        (success(output), loaded)
+    };
+    let run = |source: &str| {
+        fs::write(dir.0.join("probe.js"), source).unwrap();
+        execute(&["probe.js"])
+    };
+
+    let expressions = probes.lines().filter_map(|line| {
+        line.trim().strip_prefix("() => ").and_then(|line| line.strip_suffix(','))
+    }).collect::<Vec<_>>();
+    assert_eq!(masks.len(), expressions.len());
+    assert_eq!(masks.len() + 1, outputs.lines().count());
+    for (index, ((expression, expected), mask)) in expressions.iter().zip(outputs.lines()).zip(masks).enumerate() {
+        let (stdout, loaded) = run(&format!("print(JSON.stringify({expression}));"));
+        assert_eq!(stdout.trim_end(), expected);
+        assert_eq!(loaded, [format!(" batch {mask:03x}")]);
+        if index == 0 {
+            // The number-only process started with a fresh cache. The
+            // single native artifact must contain only core and number code.
+            let artifacts: Vec<_> = fs::read_dir(cache.join("runtimes")).unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.starts_with("runtime-engine-Intl") && name.ends_with(".cwasm"))
+                .map(|name| name.split_once("-p").unwrap().0.to_owned())
+                .collect();
+            assert_eq!(artifacts, ["runtime-engine-IntlBatch002"]);
+        }
+    }
+
+    let (stdout, loaded) = run(fixture);
+    assert_eq!(stdout, outputs);
+    assert_eq!(loaded, [" batch 7fe"]);
+
+    let (_, deferred) = fixture.split_once("// Deferred dispatch").unwrap().1.split_once('\n').unwrap();
+    let (stdout, loaded) = run(deferred);
+    assert_eq!(stdout.trim_end(), outputs.lines().last().unwrap());
+    assert_eq!(loaded, [" batch 002", "Collator engine"]);
+
+    let script = |index| format!("print(JSON.stringify({}));", expressions[index]);
+    fs::write(dir.0.join("number.js"), script(0)).unwrap();
+    fs::write(dir.0.join("collator.js"), script(8)).unwrap();
+    let (stdout, loaded) = execute(&["number.js", "collator.js"]);
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), [outputs.lines().next().unwrap(), outputs.lines().nth(8).unwrap()]);
+    assert_eq!(loaded, [" batch 00a"]);
+}

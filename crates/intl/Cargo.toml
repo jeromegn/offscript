@@ -35,9 +35,9 @@ icu_casemap = { version = "=2.3.0", default-features = false, features = ["serde
 dlmalloc = { version = "=0.2.14", default-features = false, features = ["global"] }
 
 [profile.release]
-# Formatter calls dominate this cold-loaded engine. Speed optimization avoids
-# instruction regressions as additional Intl implementations share helpers.
-opt-level = 3
+# Keep formatter throughput while limiting Wasm that Cranelift compiles on
+# first use. Size-oriented optimization regressed currency and range probes.
+opt-level = 2
 lto = true
 codegen-units = 1
 panic = "abort"

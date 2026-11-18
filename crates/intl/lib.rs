@@ -184,21 +184,48 @@ fn write_output(text: &str) {
     output.extend(text.encode_utf16());
 }
 
-/// Run operation `op` with `count` operands.
+// These entry points are the roots for the loader's independently compiled
+// modules. The whole-module linker still calls the same dispatcher.
+macro_rules! component {
+    ($name:ident, $operations:path) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name(op: u32, count: u32) -> i32 {
+            let args = Args { count: (count as usize).min(SLOTS) };
+            return_result($operations(op, &args))
+        }
+    };
+}
+
+component!(fs_intl_locale_basic, locale::basic);
+component!(fs_intl_number, number::call);
+component!(fs_intl_datetime, datetime::call);
+component!(fs_intl_collator, collator::call);
+component!(fs_intl_list, list::call);
+component!(fs_intl_relative, relative::call);
+component!(fs_intl_displaynames, displaynames::call);
+component!(fs_intl_segmenter, segmenter::call);
+component!(fs_intl_locale_info, locale::information);
+component!(fs_intl_values, locale::values);
+component!(fs_intl_duration, locale::duration);
+
 #[unsafe(no_mangle)]
 pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
-    let args = Args { count: (count as usize).min(SLOTS) };
-    let result = match op {
-        1..=99 => locale::call(op, &args),
-        100..=199 => number::call(op, &args),
-        200..=299 => datetime::call(op, &args),
-        300..=399 => collator::call(op, &args),
-        400..=499 => list::call(op, &args),
-        500..=599 => relative::call(op, &args),
-        600..=699 => displaynames::call(op, &args),
-        700..=799 => segmenter::call(op, &args),
-        _ => Err(Error::Type("unknown Intl operation")),
-    };
+    match op {
+        100..=199 => fs_intl_number(op, count),
+        200..=299 => fs_intl_datetime(op, count),
+        300..=399 => fs_intl_collator(op, count),
+        400..=499 => fs_intl_list(op, count),
+        500..=599 => fs_intl_relative(op, count),
+        600..=699 => fs_intl_displaynames(op, count),
+        700..=799 => fs_intl_segmenter(op, count),
+        12..=16 | 18 => fs_intl_locale_info(op, count),
+        19 => fs_intl_values(op, count),
+        20 => fs_intl_duration(op, count),
+        _ => fs_intl_locale_basic(op, count),
+    }
+}
+
+fn return_result(result: Result<Value>) -> i32 {
     match result {
         Ok(Value::Undefined) => 0,
         Ok(Value::Number(value)) => {

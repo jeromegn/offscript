@@ -55,6 +55,7 @@ pub mod cli_process_exit;
 /// `embedding::settle_tier_up_compiles` when it suits them instead.
 pub fn set_tier_settle_default(ms: u64) { host::set_tier_settle_default(ms) }
 mod intl;
+mod intl_partition;
 #[cfg(feature = "http")]
 pub mod http;
 mod hybrid;

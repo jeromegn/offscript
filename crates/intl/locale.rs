@@ -20,7 +20,7 @@ pub(crate) const MINIMIZE: u32 = 7;
 pub(crate) const TIME_ZONE: u32 = 8;
 pub(crate) const TIME_ZONE_OFFSET: u32 = 9;
 
-pub(crate) fn call(op: u32, args: &Args) -> Result<Value> {
+pub(crate) fn basic(op: u32, args: &Args) -> Result<Value> {
     match op {
         CANONICALIZE => locale_op(host::CANONICALIZE, &args.string(0))
             .map(Value::Text)
@@ -49,18 +49,30 @@ pub(crate) fn call(op: u32, args: &Args) -> Result<Value> {
         }
         NUMBERING_SYSTEM_SUPPORTED => Ok(Value::Boolean(digits_exist(&args.string(0)))),
         DEFAULT_NUMBERING_SYSTEM => default_numbering_system(&args.string(0)),
+        21 => Ok(locale_op(12, &args.string(0)).map_or(Value::Undefined, Value::Text)),
+        17 => Ok(Value::Text(guest_tag(&args.string(0)))),
+        _ => Err(Error::Type("unknown basic locale operation")),
+    }
+}
+
+pub(crate) fn information(op: u32, args: &Args) -> Result<Value> {
+    match op {
         12 => calendar_preferences(&args.string(0)).map(Value::Text),
         13 => Ok(locale_op(7, &args.string(0)).map_or(Value::Undefined, Value::Text)),
         14 => Ok(locale_op(8, &args.string(0)).map_or(Value::Undefined, Value::Text)),
         15 => Ok(locale_op(9, &args.string(0)).map_or(Value::Undefined, Value::Text)),
         16 => week_info(&args.string(0)).map(Value::Text),
         18 => hour_cycle(&args.string(0)).map(Value::Text),
-        21 => Ok(locale_op(12,&args.string(0)).map_or(Value::Undefined,Value::Text)),
-        20 => duration_info(&args.string(0)).map(Value::Text),
-        19 => supported_values(&args.string(0)),
-        17 => Ok(Value::Text(guest_tag(&args.string(0)))),
         _ => Err(Error::Type("unknown locale operation")),
     }
+}
+
+pub(crate) fn values(_op: u32, args: &Args) -> Result<Value> {
+    supported_values(&args.string(0))
+}
+
+pub(crate) fn duration(_op: u32, args: &Args) -> Result<Value> {
+    duration_info(&args.string(0)).map(Value::Text)
 }
 
 /// Whether the host has digits for numbering system `nu`: the numbering

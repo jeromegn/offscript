@@ -119,6 +119,9 @@ web-crypto = ["dep:ferroscript-crypto-host"]
 web-compression = ["dep:flate2", "dep:brotli"]
 
 [build-dependencies]
+anyhow = "1"
+wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = { version = "0.262", default-features = false, features = ["std", "simd"] }
 zstd = { version = "0.13.3", optional = true, default-features = false }
 sha2 = "0.10"
 

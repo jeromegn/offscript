@@ -179,6 +179,7 @@ const CAPACITY: usize = 16;
 
 fn formatter(args: &Args) -> Result<&'static DateTimeFormatter<CompositeFieldSet>> {
     let mut key = args.string(0);
+    let locale_length = key.len();
     for index in 1..7 {
         key.push(':');
         let value = args.int(index, -9);
@@ -190,7 +191,8 @@ fn formatter(args: &Args) -> Result<&'static DateTimeFormatter<CompositeFieldSet
     let index = match cache.iter().position(|f| f.key == key) {
         Some(index) => index,
         None => {
-            let locale = locale(args)?;
+            let locale = Locale::try_from_str(&key[..locale_length])
+                .map_err(|_| Error::Range("invalid locale"))?;
             let formatter = DateTimeFormatter::try_new_unstable(
                 &HostProvider.as_deserializing(),
                 prefs(args, &locale),
