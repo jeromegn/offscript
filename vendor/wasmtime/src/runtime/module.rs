@@ -164,6 +164,11 @@ struct ModuleInner {
     /// instantiated.
     memory_images: OnceLock<Option<ModuleMemoryImages>>,
 
+    // Materialize on the first root or retirement walk, shared by instances
+    // of this Module. None means enumeration should fall back to Wasm types.
+    #[cfg(feature = "gc")]
+    reference_globals: OnceLock<Option<Box<[wasmtime_environ::DefinedGlobalIndex]>>>,
+
     /// Flag indicating whether this module can be serialized or not.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     serializable: bool,
@@ -584,6 +589,8 @@ impl Module {
                 engine: engine.clone(),
                 code,
                 memory_images: OnceLock::new(),
+                #[cfg(feature = "gc")]
+                reference_globals: OnceLock::new(),
                 module,
                 #[cfg(any(feature = "cranelift", feature = "winch"))]
                 serializable,
@@ -702,6 +709,25 @@ impl Module {
 
     pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
         self.compiled_module().module()
+    }
+
+    #[cfg(feature = "gc")]
+    pub(crate) fn reference_globals(&self) -> Option<&[wasmtime_environ::DefinedGlobalIndex]> {
+        use wasmtime_environ::{DefinedGlobalIndex, WasmValType};
+
+        self.inner.reference_globals.get_or_init(|| {
+            let module = self.env_module();
+            let mut indices = TryVec::new();
+            for (index, global) in module.globals.as_values_slice()[module.num_imported_globals..]
+                .iter()
+                .enumerate()
+            {
+                if matches!(global.wasm_ty, WasmValType::Ref(_)) {
+                    indices.push(DefinedGlobalIndex::from_u32(index as u32)).ok()?;
+                }
+            }
+            indices.into_boxed_slice().ok()
+        }).as_deref()
     }
 
     /// Original module-local index for cold JavaScript type reflection.

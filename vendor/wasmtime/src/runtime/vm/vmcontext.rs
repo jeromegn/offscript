@@ -185,6 +185,9 @@ pub enum VMGlobalKind {
     /// Flags for a component instance, stored in `VMComponentContext`.
     #[cfg(feature = "component-model")]
     ComponentFlags(wasmtime_environ::component::RuntimeComponentInstanceIndex),
+    /// An immutable i32 private to the importing instance.
+    #[cfg(feature = "gc")]
+    PrivateI32,
 }
 
 // SAFETY: the above enum is repr(C) and stores nothing else

@@ -6920,6 +6920,175 @@ mod tests {
     }
 
     #[test]
+    fn relocation_globals_retire_with_classic_script_units() {
+        use crate::{embedding, lazy::LazyOptions};
+        use wasmtime::{ExternType, RootScope, Store, Val};
+
+        let engine = testing::engine();
+        let options = crate::JavascriptOptions::default();
+        let linked = testing::linked(Variant::Browser, options);
+        let mut linker = crate::host::linker(engine).unwrap();
+        linker.alias("wasi_snapshot_preview1", "fd_write", "bowser_console_v1", "fd_write").unwrap();
+        for import in linked.module.imports() {
+            if matches!(import.module(), "bowser_document_v1" | "bowser_page_io_v1") {
+                let ExternType::Func(ty) = import.ty() else { panic!("invalid browser bridge import") };
+                let value = if import.name() == "trusted_script_next" { -1 } else { 0 };
+                linker.func_new(import.module(), import.name(), ty, move |_, _, results| {
+                    if let Some(result) = results.first_mut() {
+                        *result = Val::I32(value);
+                    }
+                    Ok(())
+                }).unwrap();
+            }
+        }
+
+        let scripts = [
+            "function row(n) { return {n, text: 'r'+n} } var rows = []; for (var n=0; n<8; n++) rows.push(row(n));",
+            "if (rows[7].text !== 'r7') throw Error('row'); rows.length=0;",
+            "if (rows.length !== 0) throw Error('rows not cleared');",
+        ];
+        let snapshot = |source: &str| embedding::ScriptSnapshot::independent(Variant::Browser, options, source.to_owned());
+        for threshold in [None, Some(u32::MAX), Some(2)] {
+            let mut store = Store::new(engine, crate::host::Host::default());
+            crate::host::configure_gc_heap(&mut store);
+            let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+            embedding::enable_dynamic(&mut store, runtime, Variant::Browser, options).unwrap();
+            runtime.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start")
+                .unwrap().call(&mut store, ()).unwrap();
+            runtime.get_typed_func::<(), i32>(&mut store, "page_init")
+                .unwrap().call(&mut store, ()).unwrap();
+            let bootstrap = embedding::compile_script_unit(&mut store, "function __ferroJobs() { __fsDrain(); }").unwrap();
+            let module = quick_module(engine, &bootstrap.wasm).unwrap();
+            embedding::link_script_unit(&mut store, &bootstrap, &module)
+                .unwrap().call(&mut store, &[], &mut [Val::null_any_ref()]).unwrap();
+
+            let pos = runtime.get_typed_func::<i32, i32>(&mut store, "page_alloc")
+                .unwrap().call(&mut store, 6).unwrap();
+            runtime.get_memory(&mut store, "memory").unwrap()
+                .write(&mut store, pos as usize, b"Object").unwrap();
+            let mut key = [Val::null_any_ref()];
+            runtime.get_func(&mut store, "func/br_decode").unwrap()
+                .call(&mut store, &[Val::I32(pos), Val::I32(6)], &mut key).unwrap();
+            let property = runtime.get_func(&mut store, "func/get_property_value_str").unwrap();
+            let enter = runtime.get_func(&mut store, "func/fs_realm_enter_probe").unwrap();
+            let restore = runtime.get_func(&mut store, "func/fs_realm_restore").unwrap();
+            let jobs = runtime.get_typed_func::<(), i32>(&mut store, "page_jobs").unwrap();
+
+            let mut eager = Vec::new();
+            let mut lazy = Vec::new();
+            for source in scripts {
+                if let Some(threshold) = threshold {
+                    let policy = LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+                    let snapshot = embedding::LazyScriptSnapshot::independent(
+                        Variant::Browser, options, source.to_owned(), 0, policy);
+                    let unit = embedding::compile_lazy_script_snapshot(&snapshot).unwrap();
+                    let module = quick_module(engine, &unit.unit.wasm).unwrap();
+                    lazy.push((unit, module));
+                } else {
+                    let unit = embedding::compile_script_snapshot(&snapshot(source)).unwrap();
+                    let module = quick_module(engine, &unit.wasm).unwrap();
+                    eager.push((unit, module));
+                }
+            }
+            let mut first_round = None;
+            for round in 1..=240 {
+                {
+                    let mut scope = RootScope::new(&mut store);
+                    let child = embedding::create_realm(&mut scope, runtime, round).unwrap();
+                    let mut probe = [Val::null_any_ref()];
+                    property.call(&mut scope, &[Val::AnyRef(child), key[0]], &mut probe).unwrap();
+                    let mut parent = [Val::null_any_ref()];
+                    enter.call(&mut scope, &probe, &mut parent).unwrap();
+                    for (unit, module) in &eager {
+                        embedding::link_script_unit(&mut scope, unit, module)
+                            .unwrap().call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                    }
+                    for (unit, module) in &lazy {
+                        embedding::link_lazy_script_unit(&mut scope, unit, module)
+                            .unwrap().call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                    }
+                    assert!(wasmtime::ferroscript::instance_retention_statistics(&scope).private_i32_imports > 0);
+                    restore.call(&mut scope, &parent, &mut []).unwrap();
+                }
+                embedding::finish_tier_up(&mut store).unwrap();
+                assert_eq!(jobs.call(&mut store, ()).unwrap(), 0);
+                // Unit entry handles and child roots were dropped above.
+                let retired = unsafe { embedding::release_unused_script_units(&mut store) }.unwrap();
+                assert!(retired >= 3, "mode {threshold:?} round {round}: retired {retired}");
+                if threshold == Some(2) {
+                    assert!(retired > 3, "the callable should have tiered up");
+                }
+                store.gc(None).unwrap();
+                let stats = wasmtime::ferroscript::instance_retention_statistics(&store);
+                assert_eq!(stats.host_globals, 0, "mode {threshold:?} round {round}");
+                assert_eq!(stats.private_i32_imports, 0, "mode {threshold:?} round {round}");
+                // Root visits and live bytes are deterministic compilation- and
+                // scheduler-independent proxies for the measured GC work.
+                let costs = (stats.instances, stats.reference_global_scan_candidates, store.gc_heap_allocated_bytes());
+                assert_eq!(costs, *first_round.get_or_insert(costs), "mode {threshold:?} round {round}");
+            }
+        }
+    }
+
+    #[test]
+    fn private_constant_imports_require_unexported_immutable_i32() {
+        use wasmtime::{Instance, Module, Store};
+        let engine = testing::engine();
+        let mut store = Store::new(engine, ());
+        for source in [
+            r#"(module (import "x" "constant" (global $v i32)) (export "escaped" (global $v)))"#,
+            r#"(module (import "x" "constant" (global (mut i32))))"#,
+            r#"(module (import "x" "constant" (global i64)))"#,
+        ] {
+            let module = Module::new(engine, source).unwrap();
+            assert!(Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &[(0, 7)]).is_err());
+        }
+        let module = Module::new(engine,
+            r#"(module (import "x" "a" (global $a i32)) (import "x" "b" (global $b i32))
+                (func (export "sum") (result i32) global.get $a global.get $b i32.add))"#).unwrap();
+        for positions in [[(1, 7), (0, 8)], [(0, 7), (0, 8)], [(0, 7), (2, 8)]] {
+            assert!(Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &positions).is_err());
+        }
+        let instance = Instance::ferroscript_new_with_i32_imports(&mut store, &module, &[], &[(0, -7), (1, 8)]).unwrap();
+        assert_eq!(instance.get_typed_func::<(), i32>(&mut store, "sum").unwrap().call(&mut store, ()).unwrap(), 1);
+    }
+
+    #[test]
+    fn only_reference_definitions_hold_global_gc_roots() {
+        use wasmtime::{ExternRef, Global, GlobalType, Instance, Module, Mutability, RootScope, Store, Val, ValType};
+        let engine = testing::engine();
+        let mut store = Store::new(engine, ());
+        let module = Module::new(engine, format!(r#"(module
+            (import "host" "root" (global (mut externref)))
+            (global (export "guest") (mut externref) (ref.null extern))
+            {})"#, "(global i32 (i32.const 1))".repeat(128))).unwrap();
+        let root = Global::new(&mut store, GlobalType::new(ValType::EXTERNREF, Mutability::Var), Val::ExternRef(None)).unwrap();
+        let instance = Instance::new(&mut store, &module, &[root.into()]).unwrap();
+        let guest = instance.get_global(&mut store, "guest").unwrap();
+        let ty = GlobalType::new(ValType::I32, Mutability::Const);
+        for value in 0..128 {
+            Global::new(&mut store, ty.clone(), Val::I32(value)).unwrap();
+        }
+        {
+            let mut scope = RootScope::new(&mut store);
+            for (global, value) in [(root, 41u32), (guest, 42)] {
+                let reference = ExternRef::new(&mut scope, value).unwrap();
+                global.set(&mut scope, Val::ExternRef(Some(reference))).unwrap();
+            }
+        }
+        store.gc(None).unwrap();
+        let stats = wasmtime::ferroscript::instance_retention_statistics(&store);
+        assert_eq!(stats.host_globals, 129);
+        assert_eq!(stats.host_reference_globals, 1);
+        assert_eq!(stats.reference_global_scan_candidates, 2, "the imported root is visited once");
+        for (global, expected) in [(root, 41u32), (guest, 42)] {
+            let value = global.get(&mut store);
+            let data = value.unwrap_externref().unwrap().data(&store).unwrap().unwrap();
+            assert_eq!(data.downcast_ref::<u32>(), Some(&expected));
+        }
+    }
+
+    #[test]
     fn native_unit_primitives_match_the_runtime_compiler_view() {
         on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, Default::default())?;

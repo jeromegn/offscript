@@ -1446,7 +1446,9 @@ impl StoreOpaque {
 
     fn trace_vmctx_roots(&mut self, gc_roots_list: &mut GcRootsList) {
         log::trace!("Begin trace GC roots :: vmctx");
-        self.for_each_global(|store, global| global.trace_root(store, gc_roots_list));
+        // SAFETY: the collection has exclusive access to the Store. The
+        // iterator only borrows the index, and yields each definition once.
+        self.for_each_reference_global(|global| unsafe { global.trace_root(self, gc_roots_list) });
         self.for_each_table(|store, table| table.trace_roots(store, gc_roots_list));
         log::trace!("End trace GC roots :: vmctx");
     }
@@ -1856,11 +1858,15 @@ impl StoreOpaque {
         use alloc::collections::BTreeSet;
         let mut result=crate::ferroscript::InstanceRetentionStatistics::default();
         result.host_globals=self.host_globals.len();
+        result.host_reference_globals=self.host_reference_globals.len();
+        self.for_each_reference_global(|_| result.reference_global_scan_candidates += 1);
         result.host_global_bytes=result.host_globals*core::mem::size_of::<crate::trampoline::VMHostGlobalContext>();
         let mut images=BTreeSet::new();
         for (_,instance) in &self.instances {
             let crate::store::StoreInstanceKind::Real{module_id}=instance.kind else {continue};
             result.instances+=1;
+            result.private_i32_imports += instance.private_i32_imports.as_ref()
+                .map_or(0, |imports| imports.get().len());
             result.instance_allocation_bytes+=instance.handle.get().ferroscript_allocation_bytes();
             if let Some(module)=self.modules.module_by_id(module_id) {
                 let image=module.image_range();
@@ -1982,13 +1988,17 @@ impl StoreOpaque {
                 format!("instance {id:?}.{name}")
             }).collect();
             for (i,label) in labels.iter().enumerate() {
-                crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);
+                // SAFETY: this diagnostic has exclusive Store access and
+                // drains the temporary root list below.
+                unsafe {crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);}
                 take(&mut list,label)?;
             }
         }
         // Host-created globals are not in an instance's defined-global range.
-        for id in self.host_globals.keys() {
-            let global=crate::Global::new_host(self,id);global.trace_root(self,&mut list);
+        for &id in &self.host_reference_globals {
+            let global=crate::Global::new_host(self,id);
+            // SAFETY: exclusive Store access and a single-use root list.
+            unsafe {global.trace_root(self,&mut list);}
             take(&mut list,&format!("host global {global:?}"))?;
         }
         self.for_each_table(|store,table| {

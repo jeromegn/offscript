@@ -394,6 +394,14 @@ impl Instance {
         unsafe { Pin::new_unchecked(ptr.as_mut()) }
     }
 
+    #[cfg(feature = "gc")]
+    pub(crate) fn reference_globals(&self) -> Option<&[DefinedGlobalIndex]> {
+        match &self.runtime_info {
+            ModuleRuntimeInfo::Module(module) => module.reference_globals(),
+            ModuleRuntimeInfo::Bare(_) => None,
+        }
+    }
+
     pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
         self.runtime_info.env_module()
     }
@@ -518,22 +526,23 @@ impl Instance {
         unsafe { self.vmctx_plus_offset_raw(self.offsets().globals().at(index)) }
     }
 
-    /// Get all globals within this instance.
-    ///
-    /// Returns both import and defined globals.
-    ///
-    /// Returns both exported and non-exported globals.
-    ///
-    /// Gives access to the full globals space.
+    /// Get imported and defined globals in index order. Private relocation
+    /// imports have no Global handle and are omitted from core dumps.
+    #[cfg(feature = "coredump")]
     pub fn all_globals(
         &self,
         store: StoreId,
-    ) -> impl ExactSizeIterator<Item = (GlobalIndex, crate::Global)> + '_ {
+    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Option<crate::Global>)> + '_ {
         let module = self.env_module();
-        module
-            .globals
-            .keys()
-            .map(move |idx| (idx, self.get_exported_global(store, idx)))
+        module.globals.keys().map(move |idx| {
+            #[cfg(feature = "gc")]
+            if module.defined_global_index(idx).is_none()
+                && matches!(self.imported_global(idx).kind, VMGlobalKind::PrivateI32)
+            {
+                return (idx, None);
+            }
+            (idx, Some(self.get_exported_global(store, idx)))
+        })
     }
 
     /// Get the globals defined in this instance (not imported).
@@ -541,10 +550,11 @@ impl Instance {
         &self,
         store: StoreId,
     ) -> impl ExactSizeIterator<Item = (DefinedGlobalIndex, crate::Global)> + '_ {
-        let module = self.env_module();
-        self.all_globals(store)
-            .skip(module.num_imported_globals)
-            .map(move |(i, global)| (module.defined_global_index(i).unwrap(), global))
+        let instance = StoreInstanceId::new(store, self.id);
+        (0..self.env_module().num_defined_globals()).map(move |index| {
+            let index = DefinedGlobalIndex::new(index);
+            (index, crate::Global::from_core(instance, index))
+        })
     }
 
     /// Return a pointer to the interrupts structure
@@ -732,6 +742,8 @@ impl Instance {
         let import = self.imported_global(index);
         match import.kind {
             VMGlobalKind::Host(index) => crate::Global::from_host(store, index),
+            #[cfg(feature = "gc")]
+            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports cannot be exported"),
             VMGlobalKind::Instance(index) => {
                 // SAFETY: validity of this `&Instance` means validity of its
                 // imports meaning we can read the id of the vmctx within.

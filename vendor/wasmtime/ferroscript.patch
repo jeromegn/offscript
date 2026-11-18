@@ -1842,13 +1842,19 @@
      /// Obtain a frame-table parser on this module's frame state slot
 --- a/src/runtime/externals/global.rs
 +++ b/src/runtime/externals/global.rs
-@@ -308,16 +308,67 @@
-
+@@ -306,18 +306,72 @@
+         Ok(())
+     }
+ 
++    /// # Safety
++    /// The caller must have exclusive access to the Store for the lifetime
++    /// of the roots. A moving collector may update the definition in place.
      #[cfg(feature = "gc")]
-     pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
+-    pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
 -        if let Some(ref_ty) = self._ty(store).content().as_ref() {
 -            if !ref_ty.is_vmgcref_type_and_points_to_object() {
 -                return;
++    pub(crate) unsafe fn trace_root(&self, store: &StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
 +        // Ferroscript: decide from the module's Wasm type. Building the public
 +        // `GlobalType` (`_ty`) registers and roots the global's type, which
 +        // cost every collection that much per global. A global of a bottom
@@ -1892,7 +1898,7 @@
 +            if *word==0 {*word=1;} // zero is the native readers' invalid stamp
 +        }
 +    }
-
+ 
 -            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
 -                unsafe {
 -                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
@@ -1916,11 +1922,29 @@
 +            _ => None,
          }
      }
-
-@@ -397,6 +448,49 @@
+ 
+@@ -359,6 +413,8 @@
+                 &module.globals[index]
+             }
+             VMGlobalKind::Host(index) => unsafe { &store.host_globals()[index].get().as_ref().ty },
++            #[cfg(feature = "gc")]
++            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
+             #[cfg(feature = "component-model")]
+             VMGlobalKind::ComponentFlags(_) => {
+                 const TY: wasmtime_environ::Global = wasmtime_environ::Global {
+@@ -377,6 +433,8 @@
+                 Some(VMOpaqueContext::from_vmcontext(store.instance(instance).vmctx()).into())
+             }
+             VMGlobalKind::Host(_) => None,
++            #[cfg(feature = "gc")]
++            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
+             #[cfg(feature = "component-model")]
+             VMGlobalKind::ComponentFlags(_) => {
+                 let instance = crate::component::ComponentInstanceId::from_u32(self.instance);
+@@ -397,6 +455,49 @@
          store.id() == self.store
      }
-
+ 
 +    /// Bind a private growth signal to author resources in this Store.
 +    ///
 +    /// # Safety
@@ -1967,6 +1991,26 @@
      /// Returns a stable identifier for this global within its store.
      ///
      /// This allows distinguishing globals when introspecting them
+@@ -406,6 +507,8 @@
+         match self.kind {
+             VMGlobalKind::Instance(idx) => u64::from(self.instance) << 32 | u64::from(idx.as_u32()),
+             VMGlobalKind::Host(idx) => u64::from(u32::MAX) << 32 | u64::from(idx.as_u32()),
++            #[cfg(feature = "gc")]
++            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
+             #[cfg(feature = "component-model")]
+             VMGlobalKind::ComponentFlags(idx) => {
+                 u64::from(self.instance) << 32 | u64::from(idx.as_u32())
+@@ -432,7 +535,9 @@
+             }
+             VMGlobalKind::Host(index) => unsafe {
+                 NonNull::from(&mut store.host_globals()[index].get().as_mut().global)
+-            },
++            }
++            #[cfg(feature = "gc")]
++            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
+             #[cfg(feature = "component-model")]
+             VMGlobalKind::ComponentFlags(index) => {
+                 let instance = crate::component::ComponentInstanceId::from_u32(self.instance);
 --- a/src/runtime/externals/table.rs
 +++ b/src/runtime/externals/table.rs
 @@ -515,6 +515,32 @@
@@ -2064,7 +2108,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,224 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2154,8 +2198,14 @@
 +    pub instance_allocation_bytes: usize,
 +    /// Host-created globals, including scalar unit-import contexts.
 +    pub host_globals: usize,
++    /// Host globals whose declared type can hold a reference.
++    pub host_reference_globals: usize,
++    /// Host and guest definition slots visited by the reference-global scan.
++    pub reference_global_scan_candidates: usize,
 +    /// Host global context payload bytes, excluding vector capacity/allocator overhead.
 +    pub host_global_bytes: usize,
++    /// Instance-owned, private immutable i32 import definitions.
++    pub private_i32_imports: usize,
 +    /// Distinct native image mapping sizes, including code and data.
 +    pub native_image_bytes: usize,
 +    /// Distinct native text section bytes.
@@ -2764,10 +2814,10 @@
      /// # Errors
 --- a/src/runtime/instance.rs
 +++ b/src/runtime/instance.rs
-@@ -128,6 +128,29 @@
+@@ -128,6 +128,154 @@
          })
      }
-
+ 
 +    /// Ferroscript needs to charge retained instances even if active segment
 +    /// initialization traps. `allocated` becomes true exactly when the VM
 +    /// instance has entered the Store; import mismatches never set it.
@@ -2791,14 +2841,155 @@
 +        Ok(instance)
 +    }
 +
++    /// Instantiate using private immutable i32 imports at the given import
++    /// positions. Positions are strictly increasing. `externs` supplies the
++    /// remaining imports, in declaration order. The module cannot re-export a
++    /// private import, so its definition has exactly the instance's lifetime.
++    #[cfg(feature = "gc")]
++    #[doc(hidden)]
++    pub fn ferroscript_new_with_i32_imports(
++        mut store: impl AsContextMut,
++        module: &Module,
++        externs: &[Extern],
++        constants: &[(usize, i32)],
++    ) -> Result<Instance> {
++        use crate::runtime::vm::{StoreBox, VMGlobalDefinition, VMGlobalKind};
++        use wasmtime_environ::WasmValType;
++
++        if constants.is_empty() {
++            return Self::new(store, module, externs);
++        }
++        let mut store = store.as_context_mut();
++        store.0.validate_sync_call()?;
++        let count = module.env_module().imports().len();
++        ensure!(
++            count.checked_sub(constants.len()) == Some(externs.len())
++                && constants.last().is_none_or(|&(index, _)| index < count)
++                && constants.windows(2).all(|w| w[0].0 < w[1].0),
++            "invalid private i32 import positions"
++        );
++        let bindings = || {
++            let mut next_extern = externs.iter();
++            let mut next_constant = constants.iter().peekable();
++            (0..count).map(move |index| {
++                if next_constant.next_if(|&&(slot, _)| slot == index).is_some() {
++                    ImportBinding::I32
++                } else {
++                    ImportBinding::Extern(next_extern.next().expect("validated import counts"))
++                }
++            })
++        };
++        let mut function_index = 0;
++        typecheck(store.0.engine(), module, bindings(), |cx, ty, binding| {
++            match binding {
++                ImportBinding::Extern(item) => {
++                    ensure!(item.comes_from_same_store(store.0), "cross-`Store` import");
++                    cx.definition(ty, &DefinitionType::from(store.0, item))?;
++                    if let Extern::Func(function) = item {
++                        check_non_collecting_import(store.0, module, function_index, function)?;
++                        function_index += 1;
++                    }
++                    Ok(())
++                }
++                ImportBinding::I32 => {
++                    ensure!(
++                        matches!(ty, EntityType::Global(global)
++                            if !global.mutability && global.wasm_ty == WasmValType::I32),
++                        "expected an immutable i32 global"
++                    );
++                    Ok(())
++                }
++            }
++        })?;
++
++        let mut definitions = TryVec::new();
++        definitions.reserve_exact(constants.len())?;
++        for &(_, value) in constants {
++            let mut def = VMGlobalDefinition::new();
++            // SAFETY: the definition is aligned, initialized and used as i32.
++            unsafe { *def.as_i32_mut() = value; }
++            definitions.push(def).expect("reserved capacity");
++        }
++        let definitions = StoreBox::from_box(definitions.into_boxed_slice()?);
++        let definitions_ptr = definitions.get().as_ptr().cast::<VMGlobalDefinition>();
++        Self::prepare_import_trampolines(store.0, module)?;
++        let mut imports = OwnedImports::new(module)?;
++        let mut externs = externs;
++        let mut start = 0;
++        for (constant, &(position, _)) in constants.iter().enumerate() {
++            let (chunk, remaining) = externs.split_at(position - start);
++            for item in chunk {
++                imports.push(item, store.0)?;
++            }
++            imports.globals.push(VMGlobalImport {
++                from: NonNull::new(definitions_ptr.wrapping_add(constant)).unwrap().into(),
++                vmctx: None,
++                kind: VMGlobalKind::PrivateI32,
++            })?;
++            externs = remaining;
++            start = position + 1;
++        }
++        for item in externs {
++            imports.push(item, store.0)?;
++        }
++        // No public Global handle may alias a retiring instance's private
++        // definitions. Test the actual resolved bindings, including mixed
++        // imported and defined globals.
++        for export in module.env_module().exports.values() {
++            if let EntityIndex::Global(index) = export {
++                ensure!(
++                    imports.globals.get(*index).is_none_or(|import|
++                        !matches!(import.kind, VMGlobalKind::PrivateI32)),
++                    "a private i32 import cannot be re-exported"
++                );
++            }
++        }
++
++        let counts = store.0.ferroscript_resource_count_snapshot();
++        let outcome = {
++            let (mut limiter, store) = store.0.resource_limiter_and_store_opaque();
++            // SAFETY: all imports were validated. Move their stable backing
++            // owner into the instance before startup can run guest code.
++            vm::assert_ready(unsafe { Self::new_raw(store, limiter.as_mut(), module, imports.as_ref()) })
++        };
++        let (instance, needs_startup) = match outcome {
++            Ok(value) => value,
++            Err(error) => {
++                store.0.ferroscript_rollback_unallocated_counts(counts);
++                return Err(error);
++            }
++        };
++        store.0.own_private_i32_imports(instance.id.instance(), definitions);
++        if needs_startup {
++            instance.start_raw(&mut store)?;
++        }
++        Ok(instance)
++    }
++
      /// Same as [`Instance::new`], except for usage in [asynchronous stores].
      ///
      /// For more details about this function see the documentation on
-@@ -223,6 +246,14 @@
+@@ -219,11 +367,33 @@
+             }
+         }
+ 
+-        typecheck(store.engine(), module, imports, |cx, ty, item| {
++        typecheck(store.engine(), module, imports.iter(), |cx, ty, item| {
              let item = DefinitionType::from(store, item);
              cx.definition(ty, &item)
          })?;
+ 
++        Self::check_extern_effects(store, module, imports)?;
++        Self::prepare_import_trampolines(store, module)?;
 +
++        let mut owned_imports = OwnedImports::new(module)?;
++        for import in imports {
++            owned_imports.push(import, store)?;
++        }
++        Ok(owned_imports)
++    }
++
++    fn check_extern_effects(store: &StoreOpaque, module: &Module, imports: &[Extern]) -> Result<()> {
 +        let mut function_index = 0;
 +        for import in imports {
 +            if let Extern::Func(function) = import {
@@ -2806,14 +2997,31 @@
 +                function_index += 1;
 +            }
 +        }
-
++        Ok(())
++    }
++
++    fn prepare_import_trampolines(store: &mut StoreOpaque, module: &Module) -> Result<()> {
          // When pushing functions into `OwnedImports` it's required that their
          // `wasm_call` fields are all filled out. This `module` is guaranteed
-@@ -298,6 +329,16 @@
-     ) -> Result<(Instance, bool)> {
+         // to have any trampolines necessary for functions so register the
+@@ -237,12 +407,7 @@
+         modules.register_module(module, engine, breakpoints)?;
+         let (funcrefs, modules) = store.func_refs_and_modules();
+         funcrefs.fill(modules);
+-
+-        let mut owned_imports = OwnedImports::new(module)?;
+-        for import in imports {
+-            owned_imports.push(import, store)?;
+-        }
+-        Ok(owned_imports)
++        Ok(())
+     }
+ 
+     /// Internal function to create an instance and run the start function.
+@@ -299,6 +464,16 @@
          if !Engine::same(store.engine(), module.engine()) {
              bail!("cross-`Engine` instantiation is not currently supported");
-+        }
+         }
 +        // An annotation is an import requirement, never an assertion trusted
 +        // from the input binary. Check even InstancePre's fast path, before
 +        // allocating an instance or executing its start function.
@@ -2823,10 +3031,29 @@
 +            {
 +                bail!("function import {index} requires a proven non-collecting callee");
 +            }
-         }
++        }
          store.bump_resource_counts(module)?;
-
-@@ -969,6 +1010,27 @@
+ 
+         // Allocate the GC heap, if necessary.
+@@ -615,7 +790,7 @@
+     pub(crate) fn all_globals<'a>(
+         &'a self,
+         store: &'a mut StoreOpaque,
+-    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Global)> + 'a {
++    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Option<Global>)> + 'a {
+         let store_id = store.id();
+         store[self.id].all_globals(store_id)
+     }
+@@ -828,7 +1003,7 @@
+         module: &Module,
+         items: TryVec<Definition>,
+     ) -> Result<InstancePre<T>> {
+-        typecheck(engine, module, &items, |cx, ty, item| {
++        typecheck(engine, module, items.iter(), |cx, ty, item| {
+             cx.definition(ty, &item.ty())
+         })?;
+ 
+@@ -969,6 +1144,27 @@
      func_refs: &Arc<TryVec<VMFuncRef>>,
      asyncness: Asyncness,
  ) -> Result<OwnedImports> {
@@ -2854,7 +3081,55 @@
      // Register this module and use it to fill out any funcref wasm_call holes
      // we can. For more comments on this see `typecheck_externs`.
      let (modules, engine, breakpoints) = store.modules_and_engine_and_breakpoints_mut();
-@@ -1101,3 +1163,15 @@
+@@ -1038,6 +1234,30 @@
+     fn engine(&self) -> Option<&Engine>;
+ }
+ 
++// SAFETY: borrowing preserves the underlying argument's engine.
++unsafe impl<I: ImportArg> ImportArg for &I {
++    fn engine(&self) -> Option<&Engine> {
++        (*self).engine()
++    }
++}
++
++#[cfg(feature = "gc")]
++enum ImportBinding<'a> {
++    Extern(&'a Extern),
++    I32,
++}
++
++// SAFETY: a private i32 has no engine. Other bindings delegate to Extern.
++#[cfg(feature = "gc")]
++unsafe impl ImportArg for ImportBinding<'_> {
++    fn engine(&self) -> Option<&Engine> {
++        match self {
++            Self::Extern(item) => item.engine(),
++            Self::I32 => None,
++        }
++    }
++}
++
+ // SAFETY: `Extern::SharedMemory` is the only variant with an `Engine` handle.
+ unsafe impl ImportArg for Extern {
+     fn engine(&self) -> Option<&Engine> {
+@@ -1069,8 +1289,8 @@
+ fn typecheck<I>(
+     engine: &Engine,
+     module: &Module,
+-    import_args: &[I],
+-    check: impl Fn(&matching::MatchCx<'_>, &EntityType, &I) -> Result<()>,
++    import_args: impl ExactSizeIterator<Item = I>,
++    mut check: impl FnMut(&matching::MatchCx<'_>, &EntityType, &I) -> Result<()>,
+ ) -> Result<()>
+ where
+     I: ImportArg,
+@@ -1096,8 +1316,20 @@
+                  different engine than the module being instantiated"
+             );
+         }
+-        check(&cx, &expected_ty, actual)
++        check(&cx, &expected_ty, &actual)
+             .with_context(|| format!("incompatible import type for `{name}::{field}`"))?;
      }
      Ok(())
  }
@@ -3218,7 +3493,19 @@
      /// Returns an object if this `pc` is known to some previously registered
 --- a/src/runtime/module.rs
 +++ b/src/runtime/module.rs
-@@ -192,6 +192,14 @@
+@@ -164,6 +164,11 @@
+     /// instantiated.
+     memory_images: OnceLock<Option<ModuleMemoryImages>>,
+ 
++    // Materialize on the first root or retirement walk, shared by instances
++    // of this Module. None means enumeration should fall back to Wasm types.
++    #[cfg(feature = "gc")]
++    reference_globals: OnceLock<Option<Box<[wasmtime_environ::DefinedGlobalIndex]>>>,
++
+     /// Flag indicating whether this module can be serialized or not.
+     #[cfg(any(feature = "cranelift", feature = "winch"))]
+     serializable: bool,
+@@ -192,6 +197,14 @@
  }
  
  impl Module {
@@ -3233,7 +3520,7 @@
      /// Creates a new WebAssembly `Module` from the given in-memory `bytes`.
      ///
      /// The `bytes` provided must be in one of the following formats:
-@@ -520,11 +528,21 @@
+@@ -520,11 +533,21 @@
          // Acquire this module's metadata and type information, deserializing
          // it from the provided artifact if it wasn't otherwise provided
          // already.
@@ -3256,7 +3543,16 @@
          // Register function type signatures into the engine for the lifetime
          // of the `Module` that will be returned. This notably also builds up
          // maps for trampolines to be used for this module when inserted into
-@@ -575,6 +593,22 @@
+@@ -566,6 +589,8 @@
+                 engine: engine.clone(),
+                 code,
+                 memory_images: OnceLock::new(),
++                #[cfg(feature = "gc")]
++                reference_globals: OnceLock::new(),
+                 module,
+                 #[cfg(any(feature = "cranelift", feature = "winch"))]
+                 serializable,
+@@ -575,6 +600,22 @@
          })
      }
  
@@ -3279,7 +3575,7 @@
      /// Validates `binary` input data as a WebAssembly binary given the
      /// configuration in `engine`.
      ///
-@@ -649,6 +683,10 @@
+@@ -649,6 +690,10 @@
          // situation. If you're reading this and feel that the situation should
          // be different please feel free to open an issue.
          if !self.inner.serializable {
@@ -3290,10 +3586,29 @@
              bail!("cannot serialize a module exported from a component");
          }
          Ok(self.engine_code().image().to_vec())
-@@ -666,6 +704,14 @@
+@@ -666,6 +711,33 @@
          self.compiled_module().module()
      }
  
++    #[cfg(feature = "gc")]
++    pub(crate) fn reference_globals(&self) -> Option<&[wasmtime_environ::DefinedGlobalIndex]> {
++        use wasmtime_environ::{DefinedGlobalIndex, WasmValType};
++
++        self.inner.reference_globals.get_or_init(|| {
++            let module = self.env_module();
++            let mut indices = TryVec::new();
++            for (index, global) in module.globals.as_values_slice()[module.num_imported_globals..]
++                .iter()
++                .enumerate()
++            {
++                if matches!(global.wasm_ty, WasmValType::Ref(_)) {
++                    indices.push(DefinedGlobalIndex::from_u32(index as u32)).ok()?;
++                }
++            }
++            indices.into_boxed_slice().ok()
++        }).as_deref()
++    }
++
 +    /// Original module-local index for cold JavaScript type reflection.
 +    #[doc(hidden)]
 +    pub fn ferroscript_reference_index(&self,heap:&crate::HeapType)->Option<u32>{
@@ -3305,7 +3620,7 @@
      pub(crate) fn types(&self) -> &ModuleTypes {
          self.inner.code.module_types()
      }
-@@ -1098,6 +1144,15 @@
+@@ -1098,6 +1170,15 @@
  
      /// Get this module's code object's `.text` section, containing its compiled
      /// executable code.
@@ -4115,7 +4430,18 @@
      fn trace_wasm_continuation_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          use crate::vm::{VMPayloads, VMStackState, ValRaw};
  
-@@ -966,6 +1505,19 @@
+@@ -907,7 +1446,9 @@
+ 
+     fn trace_vmctx_roots(&mut self, gc_roots_list: &mut GcRootsList) {
+         log::trace!("Begin trace GC roots :: vmctx");
+-        self.for_each_global(|store, global| global.trace_root(store, gc_roots_list));
++        // SAFETY: the collection has exclusive access to the Store. The
++        // iterator only borrows the index, and yields each definition once.
++        self.for_each_reference_global(|global| unsafe { global.trace_root(self, gc_roots_list) });
+         self.for_each_table(|store, table| table.trace_roots(store, gc_roots_list));
+         log::trace!("End trace GC roots :: vmctx");
+     }
+@@ -966,6 +1507,19 @@
              .insert(ty.index(), (ty, trace_info));
      }
  
@@ -4135,7 +4461,7 @@
      /// Performs a lazy allocation of the `GcStore` within this store, returning
      /// the previous allocation if it's already present.
      ///
-@@ -1153,6 +1705,7 @@
+@@ -1153,6 +1707,7 @@
      bytes_needed: u64,
      gc_heap_capacity: usize,
      last_gc_heap_usage: usize,
@@ -4143,7 +4469,7 @@
  ) -> bool {
      debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
  
-@@ -1194,14 +1747,57 @@
+@@ -1194,14 +1749,57 @@
  
      // Common case: to balance collection frequency (and its time overhead) with
      // GC heap growth (and its space overhead), only prefer growing first if the
@@ -4205,7 +4531,7 @@
      use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
  
      #[test]
-@@ -1254,3 +1850,198 @@
+@@ -1254,3 +1852,206 @@
          Ok(())
      }
  }
@@ -4215,11 +4541,15 @@
 +        use alloc::collections::BTreeSet;
 +        let mut result=crate::ferroscript::InstanceRetentionStatistics::default();
 +        result.host_globals=self.host_globals.len();
++        result.host_reference_globals=self.host_reference_globals.len();
++        self.for_each_reference_global(|_| result.reference_global_scan_candidates += 1);
 +        result.host_global_bytes=result.host_globals*core::mem::size_of::<crate::trampoline::VMHostGlobalContext>();
 +        let mut images=BTreeSet::new();
 +        for (_,instance) in &self.instances {
 +            let crate::store::StoreInstanceKind::Real{module_id}=instance.kind else {continue};
 +            result.instances+=1;
++            result.private_i32_imports += instance.private_i32_imports.as_ref()
++                .map_or(0, |imports| imports.get().len());
 +            result.instance_allocation_bytes+=instance.handle.get().ferroscript_allocation_bytes();
 +            if let Some(module)=self.modules.module_by_id(module_id) {
 +                let image=module.image_range();
@@ -4341,13 +4671,17 @@
 +                format!("instance {id:?}.{name}")
 +            }).collect();
 +            for (i,label) in labels.iter().enumerate() {
-+                crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);
++                // SAFETY: this diagnostic has exclusive Store access and
++                // drains the temporary root list below.
++                unsafe {crate::Global::new_instance(self,id,DefinedGlobalIndex::from_u32(i as u32)).trace_root(self,&mut list);}
 +                take(&mut list,label)?;
 +            }
 +        }
 +        // Host-created globals are not in an instance's defined-global range.
-+        for id in self.host_globals.keys() {
-+            let global=crate::Global::new_host(self,id);global.trace_root(self,&mut list);
++        for &id in &self.host_reference_globals {
++            let global=crate::Global::new_host(self,id);
++            // SAFETY: exclusive Store access and a single-use root list.
++            unsafe {global.trace_root(self,&mut list);}
 +            take(&mut list,&format!("host global {global:?}"))?;
 +        }
 +        self.for_each_table(|store,table| {
@@ -5921,8 +6255,8 @@
 +        // Globals, of host and of every instance (a candidate's own globals
 +        // can refer to itself).
 +        let mut globals = Vec::new();
-+        self.for_each_global(|store, global| {
-+            if let Some(address) = global.ferroscript_func_ref_address(store) {
++        self.for_each_reference_global(|global| {
++            if let Some(address) = global.ferroscript_func_ref_address(self) {
 +                globals.push((global, address));
 +            }
 +        });
@@ -6025,7 +6359,7 @@
  #[cfg(not(feature = "gc"))]
  mod gc_disabled;
  
-@@ -466,9 +468,17 @@
+@@ -466,14 +468,24 @@
      // Contains all continuations ever allocated throughout the lifetime of this
      // store.
      #[cfg(feature = "stack-switching")]
@@ -6044,7 +6378,14 @@
  
      signal_handler: Option<SignalHandler>,
      modules: ModuleRegistry,
-@@ -551,6 +561,22 @@
+     func_refs: FuncRefs,
+     host_globals: TryPrimaryMap<DefinedGlobalIndex, StoreBox<VMHostGlobalContext>>,
++    #[cfg(feature = "gc")]
++    host_reference_globals: TryVec<DefinedGlobalIndex>,
+     // GC-related fields.
+     gc_store: Option<GcStore>,
+     #[cfg(feature = "gc")]
+@@ -551,6 +563,22 @@
      frame_data_cache: FrameDataCache,
  }
  
@@ -6067,7 +6408,18 @@
  /// Self-pointer to `StoreInner<T>` from within a `StoreOpaque` which is chiefly
  /// used to copy into instances during instantiation.
  ///
-@@ -693,6 +719,11 @@
+@@ -676,6 +704,10 @@
+ struct StoreInstance {
+     handle: InstanceHandle,
+     kind: StoreInstanceKind,
++    /// Stable backing definitions for immutable i32 imports that this
++    /// instance cannot export. Drop them only after deallocating its VMContext.
++    #[cfg(feature = "gc")]
++    private_i32_imports: Option<StoreBox<[vm::VMGlobalDefinition]>>,
+ }
+ 
+ enum StoreInstanceKind {
+@@ -693,6 +725,11 @@
      /// Regardless of the configured instance allocator for the engine, dummy
      /// instances always use the on-demand allocator to deallocate the instance.
      Dummy,
@@ -6079,7 +6431,7 @@
  }
  
  impl<T> Store<T> {
-@@ -730,7 +761,12 @@
+@@ -730,7 +767,12 @@
              vm_store_context: Default::default(),
              #[cfg(feature = "stack-switching")]
              continuations: Vec::new(),
@@ -6092,7 +6444,16 @@
              signal_handler: None,
              gc_store: None,
              #[cfg(feature = "gc")]
-@@ -1285,6 +1321,17 @@
+@@ -738,6 +780,8 @@
+             modules: ModuleRegistry::default(),
+             func_refs: FuncRefs::default(),
+             host_globals: TryPrimaryMap::new(),
++            #[cfg(feature = "gc")]
++            host_reference_globals: TryVec::new(),
+             instance_count: 0,
+             instance_limit: crate::DEFAULT_INSTANCE_LIMIT,
+             memory_count: 0,
+@@ -1285,6 +1329,17 @@
  }
  
  impl<'a, T> StoreContextMut<'a, T> {
@@ -6110,7 +6471,7 @@
      /// Access the underlying data owned by this `Store`.
      ///
      /// Same as [`Store::data`].
-@@ -1522,6 +1569,49 @@
+@@ -1522,6 +1577,49 @@
          self.store_data.id()
      }
  
@@ -6160,7 +6521,29 @@
      pub fn bump_resource_counts(&mut self, module: &Module) -> Result<()> {
          fn bump(slot: &mut usize, max: usize, amt: usize, desc: &str) -> Result<()> {
              let new = slot.saturating_add(amt);
-@@ -1622,7 +1712,7 @@
+@@ -1613,16 +1711,26 @@
+         &self.host_globals
+     }
+ 
+-    pub(crate) fn host_globals_mut(
++    pub(crate) fn insert_host_global(
+         &mut self,
+-    ) -> &mut TryPrimaryMap<DefinedGlobalIndex, StoreBox<VMHostGlobalContext>> {
+-        &mut self.host_globals
++        global: StoreBox<VMHostGlobalContext>,
++        is_reference: bool,
++    ) -> Result<DefinedGlobalIndex> {
++        #[cfg(feature = "gc")]
++        if is_reference {
++            self.host_reference_globals.reserve(1)?;
++            let index = self.host_globals.push(global)?;
++            self.host_reference_globals.push(index).expect("reserved capacity");
++            return Ok(index);
++        }
++        let _ = is_reference;
++        Ok(self.host_globals.push(global)?)
+     }
+ 
      pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
          instance.store_id().assert_belongs_to(self.id());
          match self.instances[instance.instance()].kind {
@@ -6169,7 +6552,7 @@
              StoreInstanceKind::Real { module_id } => {
                  let module = self
                      .modules()
-@@ -1730,7 +1820,7 @@
+@@ -1730,7 +1838,7 @@
              .instances
              .iter()
              .filter_map(|(id, inst)| {
@@ -6178,7 +6561,53 @@
                      None
                  } else {
                      Some(id)
-@@ -2147,6 +2237,12 @@
+@@ -1768,6 +1876,7 @@
+     }
+ 
+     /// Iterate over all globals (host- or Wasm-defined) within this store.
++    #[cfg(feature = "coredump")]
+     pub fn for_each_global(&mut self, mut f: impl FnMut(&mut Self, Global)) {
+         // First enumerate all the host-created globals.
+         for global in self.host_globals.keys() {
+@@ -1785,6 +1894,37 @@
+         }
+     }
+ 
++    /// Visit reference-typed definitions once, regardless of how many
++    /// instances import a definition.
++    #[cfg(feature = "gc")]
++    pub(crate) fn for_each_reference_global(&self, mut f: impl FnMut(Global)) {
++        use wasmtime_environ::WasmValType;
++
++        for &index in &self.host_reference_globals {
++            f(Global::new_host(self, index));
++        }
++        for (id, instance) in &self.instances {
++            let instance = instance.handle.get();
++            if let Some(indices) = instance.reference_globals() {
++                for &index in indices {
++                    f(Global::new_instance(self, id, index));
++                }
++                continue;
++            }
++            // Bare instances have no compiled-module metadata. Also used if
++            // allocating the index for a real module failed.
++            let module = instance.env_module();
++            for (index, global) in module.globals.as_values_slice()[module.num_imported_globals..]
++                .iter()
++                .enumerate()
++            {
++                if matches!(global.wasm_ty, WasmValType::Ref(_)) {
++                    f(Global::new_instance(self, id, DefinedGlobalIndex::new(index)));
++                }
++            }
++        }
++    }
++
+     #[cfg(all(feature = "std", any(unix, windows)))]
+     pub fn set_signal_handler(&mut self, handler: Option<SignalHandler>) {
+         self.signal_handler = handler;
+@@ -2147,6 +2287,12 @@
      /// throughout the store's lifetime.
      #[cfg(feature = "stack-switching")]
      pub fn allocate_continuation(&mut self) -> Result<*mut VMContRef> {
@@ -6191,7 +6620,7 @@
          // FIXME(frank-emrich) Do we need to pin this?
          let mut continuation = Box::new(VMContRef::empty());
          let stack_size = self.engine.config().async_stack_size;
-@@ -2196,7 +2292,10 @@
+@@ -2196,7 +2342,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
  
@@ -6203,7 +6632,7 @@
  
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
-@@ -2216,33 +2315,49 @@
+@@ -2216,31 +2365,51 @@
                  .await?
          };
  
@@ -6223,6 +6652,8 @@
 +                StoreInstance {
 +                    handle,
 +                    kind: StoreInstanceKind::Real { module_id },
++                    #[cfg(feature = "gc")]
++                    private_i32_imports: None,
 +                }
              }
              AllocateInstanceKind::Dummy { .. } => {
@@ -6239,10 +6670,12 @@
 +                StoreInstance {
 +                    handle,
 +                    kind: StoreInstanceKind::Dummy,
++                    #[cfg(feature = "gc")]
++                    private_i32_imports: None,
 +                }
-             }
-         };
- 
++            }
++        };
++
 +        let actual = match reuse {
 +            Some(reused) => {
 +                self.released_instances.pop();
@@ -6256,20 +6689,28 @@
 +                    ondemand.deallocate_module(&mut placeholder.handle);
 +                }
 +                reused
-+            }
+             }
 +            None => self
 +                .instances
 +                .push(instance)
 +                .expect("capacity was reserved above"),
-+        };
-+
+         };
+ 
          // double-check we didn't accidentally allocate two instances and our
-         // prediction of what the id would be is indeed the id it should be.
-         assert_eq!(id, actual);
-@@ -2250,6 +2365,33 @@
+@@ -2250,6 +2419,44 @@
          Ok(id)
      }
  
++    #[cfg(feature = "gc")]
++    pub(crate) fn own_private_i32_imports(
++        &mut self,
++        id: InstanceId,
++        imports: StoreBox<[vm::VMGlobalDefinition]>,
++    ) {
++        debug_assert!(self.instances[id].private_i32_imports.is_none());
++        self.instances[id].private_i32_imports = Some(imports);
++    }
++
 +    /// Ferroscript: an instance of the empty module for slot `id`, which
 +    /// `release_instances` puts in place of a released instance.
 +    #[cfg(feature = "gc")]
@@ -6294,13 +6735,14 @@
 +        Ok(StoreInstance {
 +            handle,
 +            kind: StoreInstanceKind::Released,
++            private_i32_imports: None,
 +        })
 +    }
 +
      #[cfg(target_has_atomic = "64")]
      pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
          // Set a new deadline based on the "epoch deadline delta".
-@@ -2456,6 +2598,12 @@
+@@ -2456,6 +2663,12 @@
  
  impl Drop for StoreOpaque {
      fn drop(&mut self) {
@@ -6313,7 +6755,7 @@
          // NB it's important that this destructor does not access `self.data`.
          // That is deallocated by `Drop for Store<T>` above.
  
-@@ -2478,7 +2626,7 @@
+@@ -2478,7 +2691,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
                  let allocator = match instance.kind {
@@ -15343,10 +15785,25 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -416,6 +417,17 @@
+@@ -393,6 +394,14 @@
+         unsafe { Pin::new_unchecked(ptr.as_mut()) }
+     }
+ 
++    #[cfg(feature = "gc")]
++    pub(crate) fn reference_globals(&self) -> Option<&[DefinedGlobalIndex]> {
++        match &self.runtime_info {
++            ModuleRuntimeInfo::Module(module) => module.reference_globals(),
++            ModuleRuntimeInfo::Bare(_) => None,
++        }
++    }
++
+     pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
+         self.runtime_info.env_module()
+     }
+@@ -416,6 +425,17 @@
          self.runtime_info.offsets()
      }
-
+ 
 +    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
 +    /// the `VMFuncRef`s of its functions.
 +    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
@@ -15361,10 +15818,71 @@
      /// Return the indexed `VMFunctionImport`.
      fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
          unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
-@@ -946,15 +958,24 @@
+@@ -506,22 +526,23 @@
+         unsafe { self.vmctx_plus_offset_raw(self.offsets().globals().at(index)) }
+     }
+ 
+-    /// Get all globals within this instance.
+-    ///
+-    /// Returns both import and defined globals.
+-    ///
+-    /// Returns both exported and non-exported globals.
+-    ///
+-    /// Gives access to the full globals space.
++    /// Get imported and defined globals in index order. Private relocation
++    /// imports have no Global handle and are omitted from core dumps.
++    #[cfg(feature = "coredump")]
+     pub fn all_globals(
+         &self,
+         store: StoreId,
+-    ) -> impl ExactSizeIterator<Item = (GlobalIndex, crate::Global)> + '_ {
++    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Option<crate::Global>)> + '_ {
+         let module = self.env_module();
+-        module
+-            .globals
+-            .keys()
+-            .map(move |idx| (idx, self.get_exported_global(store, idx)))
++        module.globals.keys().map(move |idx| {
++            #[cfg(feature = "gc")]
++            if module.defined_global_index(idx).is_none()
++                && matches!(self.imported_global(idx).kind, VMGlobalKind::PrivateI32)
++            {
++                return (idx, None);
++            }
++            (idx, Some(self.get_exported_global(store, idx)))
++        })
+     }
+ 
+     /// Get the globals defined in this instance (not imported).
+@@ -529,10 +550,11 @@
+         &self,
+         store: StoreId,
+     ) -> impl ExactSizeIterator<Item = (DefinedGlobalIndex, crate::Global)> + '_ {
+-        let module = self.env_module();
+-        self.all_globals(store)
+-            .skip(module.num_imported_globals)
+-            .map(move |(i, global)| (module.defined_global_index(i).unwrap(), global))
++        let instance = StoreInstanceId::new(store, self.id);
++        (0..self.env_module().num_defined_globals()).map(move |index| {
++            let index = DefinedGlobalIndex::new(index);
++            (index, crate::Global::from_core(instance, index))
++        })
+     }
+ 
+     /// Return a pointer to the interrupts structure
+@@ -720,6 +742,8 @@
+         let import = self.imported_global(index);
+         match import.kind {
+             VMGlobalKind::Host(index) => crate::Global::from_host(store, index),
++            #[cfg(feature = "gc")]
++            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports cannot be exported"),
+             VMGlobalKind::Instance(index) => {
+                 // SAFETY: validity of this `&Instance` means validity of its
+                 // imports meaning we can read the id of the vmctx within.
+@@ -946,15 +970,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
-
+ 
 -        let module_with_code = ModuleWithCode::in_store(
 +        let module_with_code = ModuleWithCode::for_instance(
              registry,
@@ -15372,7 +15890,7 @@
                  .expect("funcref impossible in fake module"),
          )
          .expect("module not in store");
-
+ 
 -        let array_call =
 -            VmPtr::from(NonNull::from(module_with_code.function(array_to_wasm_key)).cast());
 +        // Ferroscript: a module compiled with
@@ -15386,13 +15904,13 @@
 +                    .cast::<VMArrayCallFunction>(),
 +            ),
 +        };
-
+ 
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -967,6 +988,13 @@
+@@ -967,6 +1000,13 @@
              .unwrap(),
          ));
-
+ 
 +        let non_collecting = match wasm_key {
 +            FuncKey::DefinedWasmFunction(_, index) => {
 +                let module = self.env_module();
@@ -15401,17 +15919,17 @@
 +            _ => 0,
 +        };
          let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
-
+ 
          // SAFETY: the offset calculated here should be correct with
-@@ -981,6 +1009,7 @@
+@@ -981,6 +1021,7 @@
                  wasm_call,
                  vmctx,
                  type_index,
 +                non_collecting,
              });
          }
-
-@@ -1887,3 +1916,18 @@
+ 
+@@ -1887,3 +1928,18 @@
          &mut self.elements
      }
  }
@@ -16826,7 +17344,17 @@
              },
 --- a/src/runtime/vm/vmcontext.rs
 +++ b/src/runtime/vm/vmcontext.rs
-@@ -822,6 +822,7 @@
+@@ -185,6 +185,9 @@
+     /// Flags for a component instance, stored in `VMComponentContext`.
+     #[cfg(feature = "component-model")]
+     ComponentFlags(wasmtime_environ::component::RuntimeComponentInstanceIndex),
++    /// An immutable i32 private to the importing instance.
++    #[cfg(feature = "gc")]
++    PrivateI32,
+ }
+ 
+ // SAFETY: the above enum is repr(C) and stores nothing else
+@@ -822,6 +825,7 @@
      fn default() -> VMStoreContext {
          VMStoreContext {
              fuel_consumed: UnsafeCell::new(0),
@@ -17707,3 +18235,48 @@
          }
  
          // Note that after this function returns, wasmtime_continuation_start
+--- a/src/runtime/coredump.rs
++++ b/src/runtime/coredump.rs
+@@ -304,9 +304,7 @@
+                     .collect::<Vec<_>>()
+                     .into_iter()
+                     .map(|(_i, global)| {
+-                        global_to_idx
+-                            .get(&global.hash_key(&store.0))
+-                            .copied()
++                        global.and_then(|global| global_to_idx.get(&global.hash_key(&store.0)).copied())
+                             .unwrap_or(u32::MAX)
+                     })
+                     .collect::<Vec<_>>();
+--- a/src/runtime/trampoline/global.rs
++++ b/src/runtime/trampoline/global.rs
+@@ -83,6 +83,7 @@
+         }
+     }
+ 
+-    let index = store.host_globals_mut().push(ctx)?;
++    let is_reference = matches!(global.wasm_ty, wasmtime_environ::WasmValType::Ref(_));
++    let index = store.insert_host_global(ctx, is_reference)?;
+     Ok(crate::Global::from_host(store.id(), index))
+ }
+--- a/src/runtime/vm/store_box.rs
++++ b/src/runtime/vm/store_box.rs
+@@ -17,12 +17,16 @@
+     /// Allocates space on the heap to store `val` and returns a pointer to it
+     /// living on the heap.
+     pub fn new(val: T) -> Result<StoreBox<T>, OutOfMemory> {
+-        let ptr = Box::into_raw(try_new(val)?);
+-        Ok(StoreBox(SendSyncPtr::from(NonNull::new(ptr).unwrap())))
++        Ok(Self::from_box(try_new(val)?))
+     }
+ }
+ 
+ impl<T: ?Sized> StoreBox<T> {
++    pub(crate) fn from_box(value: Box<T>) -> Self {
++        let ptr = Box::into_raw(value);
++        StoreBox(SendSyncPtr::from(NonNull::new(ptr).unwrap()))
++    }
++
+     /// Returns the underlying pointer to `T` which is owned by the store.
+     pub fn get(&self) -> NonNull<T> {
+         self.0.as_non_null()

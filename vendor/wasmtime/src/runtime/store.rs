@@ -484,6 +484,8 @@ pub struct StoreOpaque {
     modules: ModuleRegistry,
     func_refs: FuncRefs,
     host_globals: TryPrimaryMap<DefinedGlobalIndex, StoreBox<VMHostGlobalContext>>,
+    #[cfg(feature = "gc")]
+    host_reference_globals: TryVec<DefinedGlobalIndex>,
     // GC-related fields.
     gc_store: Option<GcStore>,
     #[cfg(feature = "gc")]
@@ -702,6 +704,10 @@ impl Drop for AutoAssertNoGc<'_> {
 struct StoreInstance {
     handle: InstanceHandle,
     kind: StoreInstanceKind,
+    /// Stable backing definitions for immutable i32 imports that this
+    /// instance cannot export. Drop them only after deallocating its VMContext.
+    #[cfg(feature = "gc")]
+    private_i32_imports: Option<StoreBox<[vm::VMGlobalDefinition]>>,
 }
 
 enum StoreInstanceKind {
@@ -774,6 +780,8 @@ impl<T> Store<T> {
             modules: ModuleRegistry::default(),
             func_refs: FuncRefs::default(),
             host_globals: TryPrimaryMap::new(),
+            #[cfg(feature = "gc")]
+            host_reference_globals: TryVec::new(),
             instance_count: 0,
             instance_limit: crate::DEFAULT_INSTANCE_LIMIT,
             memory_count: 0,
@@ -1703,10 +1711,20 @@ impl StoreOpaque {
         &self.host_globals
     }
 
-    pub(crate) fn host_globals_mut(
+    pub(crate) fn insert_host_global(
         &mut self,
-    ) -> &mut TryPrimaryMap<DefinedGlobalIndex, StoreBox<VMHostGlobalContext>> {
-        &mut self.host_globals
+        global: StoreBox<VMHostGlobalContext>,
+        is_reference: bool,
+    ) -> Result<DefinedGlobalIndex> {
+        #[cfg(feature = "gc")]
+        if is_reference {
+            self.host_reference_globals.reserve(1)?;
+            let index = self.host_globals.push(global)?;
+            self.host_reference_globals.push(index).expect("reserved capacity");
+            return Ok(index);
+        }
+        let _ = is_reference;
+        Ok(self.host_globals.push(global)?)
     }
 
     pub fn module_for_instance(&self, instance: StoreInstanceId) -> Option<&'_ Module> {
@@ -1858,6 +1876,7 @@ impl StoreOpaque {
     }
 
     /// Iterate over all globals (host- or Wasm-defined) within this store.
+    #[cfg(feature = "coredump")]
     pub fn for_each_global(&mut self, mut f: impl FnMut(&mut Self, Global)) {
         // First enumerate all the host-created globals.
         for global in self.host_globals.keys() {
@@ -1871,6 +1890,37 @@ impl StoreOpaque {
                 let index = DefinedGlobalIndex::new(index);
                 let global = Global::new_instance(self, id, index);
                 f(self, global);
+            }
+        }
+    }
+
+    /// Visit reference-typed definitions once, regardless of how many
+    /// instances import a definition.
+    #[cfg(feature = "gc")]
+    pub(crate) fn for_each_reference_global(&self, mut f: impl FnMut(Global)) {
+        use wasmtime_environ::WasmValType;
+
+        for &index in &self.host_reference_globals {
+            f(Global::new_host(self, index));
+        }
+        for (id, instance) in &self.instances {
+            let instance = instance.handle.get();
+            if let Some(indices) = instance.reference_globals() {
+                for &index in indices {
+                    f(Global::new_instance(self, id, index));
+                }
+                continue;
+            }
+            // Bare instances have no compiled-module metadata. Also used if
+            // allocating the index for a real module failed.
+            let module = instance.env_module();
+            for (index, global) in module.globals.as_values_slice()[module.num_imported_globals..]
+                .iter()
+                .enumerate()
+            {
+                if matches!(global.wasm_ty, WasmValType::Ref(_)) {
+                    f(Global::new_instance(self, id, DefinedGlobalIndex::new(index)));
+                }
             }
         }
     }
@@ -2324,6 +2374,8 @@ at https://bytecodealliance.org/security.
                 StoreInstance {
                     handle,
                     kind: StoreInstanceKind::Real { module_id },
+                    #[cfg(feature = "gc")]
+                    private_i32_imports: None,
                 }
             }
             AllocateInstanceKind::Dummy { .. } => {
@@ -2334,6 +2386,8 @@ at https://bytecodealliance.org/security.
                 StoreInstance {
                     handle,
                     kind: StoreInstanceKind::Dummy,
+                    #[cfg(feature = "gc")]
+                    private_i32_imports: None,
                 }
             }
         };
@@ -2365,6 +2419,16 @@ at https://bytecodealliance.org/security.
         Ok(id)
     }
 
+    #[cfg(feature = "gc")]
+    pub(crate) fn own_private_i32_imports(
+        &mut self,
+        id: InstanceId,
+        imports: StoreBox<[vm::VMGlobalDefinition]>,
+    ) {
+        debug_assert!(self.instances[id].private_i32_imports.is_none());
+        self.instances[id].private_i32_imports = Some(imports);
+    }
+
     /// Ferroscript: an instance of the empty module for slot `id`, which
     /// `release_instances` puts in place of a released instance.
     #[cfg(feature = "gc")]
@@ -2389,6 +2453,7 @@ at https://bytecodealliance.org/security.
         Ok(StoreInstance {
             handle,
             kind: StoreInstanceKind::Released,
+            private_i32_imports: None,
         })
     }
 

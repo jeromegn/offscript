@@ -151,6 +151,131 @@ impl Instance {
         Ok(instance)
     }
 
+    /// Instantiate using private immutable i32 imports at the given import
+    /// positions. Positions are strictly increasing. `externs` supplies the
+    /// remaining imports, in declaration order. The module cannot re-export a
+    /// private import, so its definition has exactly the instance's lifetime.
+    #[cfg(feature = "gc")]
+    #[doc(hidden)]
+    pub fn ferroscript_new_with_i32_imports(
+        mut store: impl AsContextMut,
+        module: &Module,
+        externs: &[Extern],
+        constants: &[(usize, i32)],
+    ) -> Result<Instance> {
+        use crate::runtime::vm::{StoreBox, VMGlobalDefinition, VMGlobalKind};
+        use wasmtime_environ::WasmValType;
+
+        if constants.is_empty() {
+            return Self::new(store, module, externs);
+        }
+        let mut store = store.as_context_mut();
+        store.0.validate_sync_call()?;
+        let count = module.env_module().imports().len();
+        ensure!(
+            count.checked_sub(constants.len()) == Some(externs.len())
+                && constants.last().is_none_or(|&(index, _)| index < count)
+                && constants.windows(2).all(|w| w[0].0 < w[1].0),
+            "invalid private i32 import positions"
+        );
+        let bindings = || {
+            let mut next_extern = externs.iter();
+            let mut next_constant = constants.iter().peekable();
+            (0..count).map(move |index| {
+                if next_constant.next_if(|&&(slot, _)| slot == index).is_some() {
+                    ImportBinding::I32
+                } else {
+                    ImportBinding::Extern(next_extern.next().expect("validated import counts"))
+                }
+            })
+        };
+        let mut function_index = 0;
+        typecheck(store.0.engine(), module, bindings(), |cx, ty, binding| {
+            match binding {
+                ImportBinding::Extern(item) => {
+                    ensure!(item.comes_from_same_store(store.0), "cross-`Store` import");
+                    cx.definition(ty, &DefinitionType::from(store.0, item))?;
+                    if let Extern::Func(function) = item {
+                        check_non_collecting_import(store.0, module, function_index, function)?;
+                        function_index += 1;
+                    }
+                    Ok(())
+                }
+                ImportBinding::I32 => {
+                    ensure!(
+                        matches!(ty, EntityType::Global(global)
+                            if !global.mutability && global.wasm_ty == WasmValType::I32),
+                        "expected an immutable i32 global"
+                    );
+                    Ok(())
+                }
+            }
+        })?;
+
+        let mut definitions = TryVec::new();
+        definitions.reserve_exact(constants.len())?;
+        for &(_, value) in constants {
+            let mut def = VMGlobalDefinition::new();
+            // SAFETY: the definition is aligned, initialized and used as i32.
+            unsafe { *def.as_i32_mut() = value; }
+            definitions.push(def).expect("reserved capacity");
+        }
+        let definitions = StoreBox::from_box(definitions.into_boxed_slice()?);
+        let definitions_ptr = definitions.get().as_ptr().cast::<VMGlobalDefinition>();
+        Self::prepare_import_trampolines(store.0, module)?;
+        let mut imports = OwnedImports::new(module)?;
+        let mut externs = externs;
+        let mut start = 0;
+        for (constant, &(position, _)) in constants.iter().enumerate() {
+            let (chunk, remaining) = externs.split_at(position - start);
+            for item in chunk {
+                imports.push(item, store.0)?;
+            }
+            imports.globals.push(VMGlobalImport {
+                from: NonNull::new(definitions_ptr.wrapping_add(constant)).unwrap().into(),
+                vmctx: None,
+                kind: VMGlobalKind::PrivateI32,
+            })?;
+            externs = remaining;
+            start = position + 1;
+        }
+        for item in externs {
+            imports.push(item, store.0)?;
+        }
+        // No public Global handle may alias a retiring instance's private
+        // definitions. Test the actual resolved bindings, including mixed
+        // imported and defined globals.
+        for export in module.env_module().exports.values() {
+            if let EntityIndex::Global(index) = export {
+                ensure!(
+                    imports.globals.get(*index).is_none_or(|import|
+                        !matches!(import.kind, VMGlobalKind::PrivateI32)),
+                    "a private i32 import cannot be re-exported"
+                );
+            }
+        }
+
+        let counts = store.0.ferroscript_resource_count_snapshot();
+        let outcome = {
+            let (mut limiter, store) = store.0.resource_limiter_and_store_opaque();
+            // SAFETY: all imports were validated. Move their stable backing
+            // owner into the instance before startup can run guest code.
+            vm::assert_ready(unsafe { Self::new_raw(store, limiter.as_mut(), module, imports.as_ref()) })
+        };
+        let (instance, needs_startup) = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                store.0.ferroscript_rollback_unallocated_counts(counts);
+                return Err(error);
+            }
+        };
+        store.0.own_private_i32_imports(instance.id.instance(), definitions);
+        if needs_startup {
+            instance.start_raw(&mut store)?;
+        }
+        Ok(instance)
+    }
+
     /// Same as [`Instance::new`], except for usage in [asynchronous stores].
     ///
     /// For more details about this function see the documentation on
@@ -242,11 +367,22 @@ impl Instance {
             }
         }
 
-        typecheck(store.engine(), module, imports, |cx, ty, item| {
+        typecheck(store.engine(), module, imports.iter(), |cx, ty, item| {
             let item = DefinitionType::from(store, item);
             cx.definition(ty, &item)
         })?;
 
+        Self::check_extern_effects(store, module, imports)?;
+        Self::prepare_import_trampolines(store, module)?;
+
+        let mut owned_imports = OwnedImports::new(module)?;
+        for import in imports {
+            owned_imports.push(import, store)?;
+        }
+        Ok(owned_imports)
+    }
+
+    fn check_extern_effects(store: &StoreOpaque, module: &Module, imports: &[Extern]) -> Result<()> {
         let mut function_index = 0;
         for import in imports {
             if let Extern::Func(function) = import {
@@ -254,7 +390,10 @@ impl Instance {
                 function_index += 1;
             }
         }
+        Ok(())
+    }
 
+    fn prepare_import_trampolines(store: &mut StoreOpaque, module: &Module) -> Result<()> {
         // When pushing functions into `OwnedImports` it's required that their
         // `wasm_call` fields are all filled out. This `module` is guaranteed
         // to have any trampolines necessary for functions so register the
@@ -268,12 +407,7 @@ impl Instance {
         modules.register_module(module, engine, breakpoints)?;
         let (funcrefs, modules) = store.func_refs_and_modules();
         funcrefs.fill(modules);
-
-        let mut owned_imports = OwnedImports::new(module)?;
-        for import in imports {
-            owned_imports.push(import, store)?;
-        }
-        Ok(owned_imports)
+        Ok(())
     }
 
     /// Internal function to create an instance and run the start function.
@@ -656,7 +790,7 @@ impl Instance {
     pub(crate) fn all_globals<'a>(
         &'a self,
         store: &'a mut StoreOpaque,
-    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Global)> + 'a {
+    ) -> impl ExactSizeIterator<Item = (GlobalIndex, Option<Global>)> + 'a {
         let store_id = store.id();
         store[self.id].all_globals(store_id)
     }
@@ -869,7 +1003,7 @@ impl<T: 'static> InstancePre<T> {
         module: &Module,
         items: TryVec<Definition>,
     ) -> Result<InstancePre<T>> {
-        typecheck(engine, module, &items, |cx, ty, item| {
+        typecheck(engine, module, items.iter(), |cx, ty, item| {
             cx.definition(ty, &item.ty())
         })?;
 
@@ -1100,6 +1234,30 @@ unsafe trait ImportArg {
     fn engine(&self) -> Option<&Engine>;
 }
 
+// SAFETY: borrowing preserves the underlying argument's engine.
+unsafe impl<I: ImportArg> ImportArg for &I {
+    fn engine(&self) -> Option<&Engine> {
+        (*self).engine()
+    }
+}
+
+#[cfg(feature = "gc")]
+enum ImportBinding<'a> {
+    Extern(&'a Extern),
+    I32,
+}
+
+// SAFETY: a private i32 has no engine. Other bindings delegate to Extern.
+#[cfg(feature = "gc")]
+unsafe impl ImportArg for ImportBinding<'_> {
+    fn engine(&self) -> Option<&Engine> {
+        match self {
+            Self::Extern(item) => item.engine(),
+            Self::I32 => None,
+        }
+    }
+}
+
 // SAFETY: `Extern::SharedMemory` is the only variant with an `Engine` handle.
 unsafe impl ImportArg for Extern {
     fn engine(&self) -> Option<&Engine> {
@@ -1131,8 +1289,8 @@ unsafe impl ImportArg for Definition {
 fn typecheck<I>(
     engine: &Engine,
     module: &Module,
-    import_args: &[I],
-    check: impl Fn(&matching::MatchCx<'_>, &EntityType, &I) -> Result<()>,
+    import_args: impl ExactSizeIterator<Item = I>,
+    mut check: impl FnMut(&matching::MatchCx<'_>, &EntityType, &I) -> Result<()>,
 ) -> Result<()>
 where
     I: ImportArg,
@@ -1158,7 +1316,7 @@ where
                  different engine than the module being instantiated"
             );
         }
-        check(&cx, &expected_ty, actual)
+        check(&cx, &expected_ty, &actual)
             .with_context(|| format!("incompatible import type for `{name}::{field}`"))?;
     }
     Ok(())

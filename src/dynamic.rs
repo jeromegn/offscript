@@ -1715,6 +1715,25 @@ struct RuntimeImports {
     scratch: Vec<wasmtime::Extern>,
 }
 
+enum UnitImport {
+    Extern(wasmtime::Extern),
+    I32(i32),
+}
+
+#[derive(Default)]
+struct UnitImports {
+    externs: Vec<wasmtime::Extern>,
+    constants: Vec<(usize, i32)>,
+}
+
+impl UnitImports {
+    fn instantiate(
+        &self, store: impl wasmtime::AsContextMut, module: &wasmtime::Module,
+    ) -> wasmtime::Result<wasmtime::Instance> {
+        wasmtime::Instance::ferroscript_new_with_i32_imports(store, module, &self.externs, &self.constants)
+    }
+}
+
 impl RuntimeImports {
     fn recycle(&mut self, mut imports: Vec<wasmtime::Extern>) {
         imports.clear();
@@ -1731,8 +1750,8 @@ impl RuntimeImports {
         runtime: wasmtime::Instance,
         module: &wasmtime::Module,
         cache: bool,
-        mut relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<wasmtime::Extern>>,
-    ) -> Result<Vec<wasmtime::Extern>> {
+        mut relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<UnitImport>>,
+    ) -> Result<UnitImports> {
         if self.runtime != Some(runtime) {
             self.exports.clear();
             self.name_bytes = 0;
@@ -1741,12 +1760,17 @@ impl RuntimeImports {
         }
         let mut imports = std::mem::take(&mut self.scratch);
         let descriptors = module.imports();
-        imports.reserve_exact(descriptors.len());
+        imports.reserve_exact(descriptors.len().min(IMPORT_SCRATCH_ENTRIES));
+        let mut constants = Vec::new();
         let census = crate::timings::enabled();
         let mut resolved = 0;
         let result = (|| {
-            for import in descriptors {
-                if let Some(value) = relocation(store, &import)? { imports.push(value); continue; }
+            for (position, import) in descriptors.enumerate() {
+                match relocation(store, &import)? {
+                    Some(UnitImport::I32(value)) => { constants.push((position, value)); continue; }
+                    Some(UnitImport::Extern(value)) => { imports.push(value); continue; }
+                    None => {}
+                }
                 let name = import.name();
                 if cache && let Some(value) = self.exports.get(name) {
                     imports.push(value.clone());
@@ -1764,12 +1788,12 @@ impl RuntimeImports {
             Ok(())
         })();
         if census {
-            eprintln!("[timings] runtime imports: total {}, cached {}, resolved {resolved}, retained {} entries/{} capacity, {} name bytes, {} argument capacity, Extern {} bytes",
-                imports.len(), imports.len().saturating_sub(resolved), self.exports.len(), self.exports.capacity(),
+            eprintln!("[timings] runtime imports: total {}, relocation {}, cached {}, resolved {resolved}, retained {} entries/{} capacity, {} name bytes, {} argument capacity, Extern {} bytes",
+                imports.len() + constants.len(), constants.len(), imports.len().saturating_sub(resolved), self.exports.len(), self.exports.capacity(),
                 self.name_bytes, imports.capacity(), std::mem::size_of::<wasmtime::Extern>());
         }
         match result {
-            Ok(()) => Ok(imports),
+            Ok(()) => Ok(UnitImports { externs: imports, constants }),
             Err(error) => {
                 self.recycle(imports);
                 Err(error)
@@ -1778,17 +1802,18 @@ impl RuntimeImports {
     }
 }
 
+#[cfg(test)]
 fn runtime_imports<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
     runtime: wasmtime::Instance,
     module: &wasmtime::Module,
 ) -> Result<Vec<wasmtime::Extern>> {
-    runtime_imports_with(store, runtime, module, |_,_| Ok(None))
+    Ok(runtime_imports_with(store, runtime, module, |_,_| Ok(None))?.externs)
 }
 fn runtime_imports_with<T: crate::embedding::Host, S: wasmtime::AsContextMut<Data = T>>(
     store: &mut S, runtime: wasmtime::Instance, module: &wasmtime::Module,
-    relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<wasmtime::Extern>>,
-) -> Result<Vec<wasmtime::Extern>> {
+    relocation: impl FnMut(&mut S, &wasmtime::ImportType<'_>) -> Result<Option<UnitImport>>,
+) -> Result<UnitImports> {
     let (managed, cache, mut imports) = {
         let mut context = store.as_context_mut();
         let state = context.data_mut().ferroscript_mut().dynamic.as_mut();
@@ -3763,7 +3788,7 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
     let module = module.context("native unit module")?;
     let record = wasm.map(crate::units::script_record::read).transpose().map_err(Failure::Trap)?.flatten();
     let imports = runtime_imports_with(caller, runtime, module, |caller, import| {
-        if import.module()=="ferroscript:wasm" && import.name()=="bootstrap" {return Ok(Some(crate::web_assembly::bootstrap_func(caller).into()));}
+        if import.module()=="ferroscript:wasm" && import.name()=="bootstrap" {return Ok(Some(UnitImport::Extern(crate::web_assembly::bootstrap_func(caller).into())));}
         if import.module() != "ferroscript:unit" { return Ok(None); }
         let base = if matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
             let record = record.context("script entry record missing")?;
@@ -3771,12 +3796,10 @@ fn link_unit_with_hashed_names<'a, T: crate::embedding::Host>(
         } else if import.name() == "fs_unit_lazy_base" {
             caller.data().ferroscript().dynamic.as_ref().unwrap().next_lazy_base()
         } else { return Ok(None); };
-        Ok(Some(wasmtime::Global::new(&mut *caller,
-            wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const),
-            wasmtime::Val::I32(base as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into()))
+        Ok(Some(UnitImport::I32(base as i32)))
     })?;
-    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, module, &imports));
-    recycle_runtime_imports(caller, runtime, imports);
+    let instance = crate::timings::time("dynamic unit: instantiate", || imports.instantiate(&mut *caller, module));
+    recycle_runtime_imports(caller, runtime, imports.externs);
     let instance = instance.map_err(convert)?;
     if let Some(wasm)=wasm {register_unit_gc_caches(caller,instance,wasm).map_err(Failure::Trap)?;}
     if record.is_some() {
@@ -4353,20 +4376,20 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
     let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
         .map_err(|name| anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     let bound = lazy.map(|(lazy, base)| lazy.program.bind(base, Ok)).transpose()?;
-    let mut imports = Vec::new();
-    for import in module.imports() {
+    let mut imports = UnitImports::default();
+    for (position, import) in module.imports().enumerate() {
         if import.module() == "ferroscript:unit" && matches!(import.name(), "fs_unit_record" | "fs_unit_policy_threshold") {
             let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
             let value = if import.name() == "fs_unit_record" { record.root } else { record.threshold };
-            imports.push(wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(value as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into());
+            imports.constants.push((position, value as i32));
             continue;
         }
         if import.module() == "ferroscript:unit" && import.name() == "fs_unit_lazy_base" {
             let base = lazy.context("lazy namespace missing")?.1;
-            imports.push(wasmtime::Global::new(&mut *store, wasmtime::GlobalType::new(wasmtime::ValType::I32, wasmtime::Mutability::Const), wasmtime::Val::I32(base as i32)).map_err(|e| anyhow::anyhow!("{e:#}"))?.into());
+            imports.constants.push((position, base as i32));
             continue;
         }
-        imports.push(
+        imports.externs.push(
             runtime
                 .get_export(&mut *store, import.name())
                 .with_context(|| format!("runtime lacks {}", import.name()))?,
@@ -4395,7 +4418,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         None => register_names(store, runtime, memory, borrowed_names(&unit.names))?,
     }
     let instance =
-        wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        imports.instantiate(&mut *store, module).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     register_script_gc_caches(store,instance,unit)?;
     track_script_instance_count(store,instance,table_length as u32,script_code_count(unit)?,lazy.map(|(_,base)|base))?;
     // Its functions join the code tables now, before the next unit links.
@@ -4418,7 +4441,6 @@ fn link_independent_script<T:crate::embedding::Host>(
     data_start:u32,table_length:u32,unit:&ScriptUnit,module:&wasmtime::Module,
     lazy: Option<(&LazyScriptUnit, u32)>, promotion: Option<u32>,
 )->Result<wasmtime::Func> {
-    use wasmtime::{Extern,Global,GlobalType,Mutability,Val,ValType};
     let unit_names = lazy.map_or_else(|| lazy_script::NameEntries::Owned(unit.names.iter()), |(unit, _)| unit.name_entries());
     let names_phase = crate::timings::phase("script link: names");
     // A unit restored from its cache file leaves its data there (`Placed`):
@@ -4507,7 +4529,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let table_end=data_end.checked_add(u32::try_from(keys.len()*4)?).context("unit key table overflow")?;
     drop(names_phase);
     let imports_phase = crate::timings::phase("script link: imports");
-    let imports=runtime_imports_with(store,runtime,module, |store,import| {
+    let imports=runtime_imports_with(store,runtime,module, |_,import| {
         if import.module()=="ferroscript:unit" {
             let name=import.name();
             let value=if name=="fs_unit_record" || name=="fs_unit_policy_threshold" {
@@ -4521,8 +4543,7 @@ fn link_independent_script<T:crate::embedding::Host>(
             else if let Some(index)=name.strip_prefix("fs_unit_code_") {
                 table_length.checked_add(index.parse::<u32>()?.checked_sub(unit.table_length).context("code relocation precedes unit")?).context("function table overflow")?
             }else {bail!("unknown unit relocation import");};
-            let global=Global::new(&mut *store,GlobalType::new(ValType::I32,Mutability::Const),Val::I32(value as i32)).map_err(|e|anyhow::anyhow!("{e:#}"))?;
-            Ok(Some(Extern::Global(global)))
+            Ok(Some(UnitImport::I32(value as i32)))
         }else {Ok(None)}
     })?;
     drop(imports_phase);
@@ -4577,8 +4598,8 @@ fn link_independent_script<T:crate::embedding::Host>(
         (name.physical, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))))?;
     drop(data_phase);
     let _instantiate_phase = crate::timings::phase("script link: instantiation and tables");
-    let instance=wasmtime::Instance::new(&mut *store,module,&imports);
-    recycle_runtime_imports(store,runtime,imports);
+    let instance=imports.instantiate(&mut *store,module);
+    recycle_runtime_imports(store,runtime,imports.externs);
     let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     register_script_gc_caches(store,instance,unit)?;
     if promotion.is_none() {track_script_instance_count(store,instance,table_length,script_code_count(unit)?,lazy.map(|(_,base)|base))?;}
@@ -6253,8 +6274,45 @@ mod tests {
         assert_eq!(left.cache_bucket_material().unwrap(),right.cache_bucket_material().unwrap());
         let mut unit=super::compile_script_snapshot(&left).unwrap();assert!(unit.position_independent);assert!(right.adopt_cached(&mut unit));
         let native=crate::units::quick_module(testing::engine(),&unit.wasm).unwrap();
-        for store in [&mut first,&mut second] {super::link_script_unit(&mut *store,&unit,&native).unwrap().call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();}
+        let bytes=native.serialize().unwrap();
+        // SAFETY: these bytes came from this Engine's serialization above.
+        let cached=unsafe {wasmtime::Module::deserialize(testing::engine(), &bytes)}.unwrap();
+        let private_count=cached.imports().filter(|import|import.module()=="ferroscript:unit").count();
+        assert!(private_count > 0);
+        for store in [&mut first,&mut second] {
+            super::link_script_unit(&mut *store,&unit,&cached).unwrap()
+                .call(&mut *store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            assert_eq!(stats.host_globals, 0);
+            assert_eq!(stats.private_i32_imports, private_count);
+        }
         assert_eq!(first.data().stdout,b"42\n");assert_eq!(second.data().stdout,b"43\n");
+
+        // This unit has no live Functions once its completion value is
+        // dropped. The cachedClosure from the earlier unit is still callable.
+        let transient=super::compile_script_snapshot(&super::ScriptSnapshot::independent(
+            Variant::Script, options, "({differentRelocation: 'retire this unit'}).differentRelocation;".into(),
+        )).unwrap();
+        let ephemeral=crate::units::quick_module(testing::engine(),&transient.wasm).unwrap();
+        for store in [&mut first,&mut second] {
+            {
+                let mut scope=wasmtime::RootScope::new(&mut *store);
+                super::link_script_unit(&mut scope,&transient,&ephemeral).unwrap()
+                    .call(&mut scope,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            }
+            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            assert!(stats.private_i32_imports > private_count);
+            // SAFETY: the host holds no linked entry handles. Guest Functions
+            // are kept by the code-index reachability walk.
+            assert!(unsafe {crate::embedding::release_unused_script_units(store)}.unwrap() > 0);
+            let stats=wasmtime::ferroscript::instance_retention_statistics(&*store);
+            assert_eq!(stats.private_i32_imports, private_count);
+            let verify=super::compile_script_unit(store,
+                "if(cachedClosure(1)!==configuration.answer+3)throw Error('retired live relocation');").unwrap();
+            let module=crate::units::quick_module(testing::engine(),&verify.wasm).unwrap();
+            super::link_script_unit(&mut *store,&verify,&module).unwrap()
+                .call(store,&[],&mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        }
     }
     #[test]
     fn script_snapshot_roundtrip_compiles_large_later_script_with_finalization() {

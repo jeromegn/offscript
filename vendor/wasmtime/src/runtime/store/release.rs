@@ -253,8 +253,8 @@ impl StoreOpaque {
         // Globals, of host and of every instance (a candidate's own globals
         // can refer to itself).
         let mut globals = Vec::new();
-        self.for_each_global(|store, global| {
-            if let Some(address) = global.ferroscript_func_ref_address(store) {
+        self.for_each_reference_global(|global| {
+            if let Some(address) = global.ferroscript_func_ref_address(self) {
                 globals.push((global, address));
             }
         });

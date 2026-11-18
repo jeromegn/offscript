@@ -306,8 +306,11 @@ impl Global {
         Ok(())
     }
 
+    /// # Safety
+    /// The caller must have exclusive access to the Store for the lifetime
+    /// of the roots. A moving collector may update the definition in place.
     #[cfg(feature = "gc")]
-    pub(crate) fn trace_root(&self, store: &mut StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
+    pub(crate) unsafe fn trace_root(&self, store: &StoreOpaque, gc_roots_list: &mut vm::GcRootsList) {
         // Ferroscript: decide from the module's Wasm type. Building the public
         // `GlobalType` (`_ty`) registers and roots the global's type, which
         // cost every collection that much per global. A global of a bottom
@@ -410,6 +413,8 @@ impl Global {
                 &module.globals[index]
             }
             VMGlobalKind::Host(index) => unsafe { &store.host_globals()[index].get().as_ref().ty },
+            #[cfg(feature = "gc")]
+            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
             #[cfg(feature = "component-model")]
             VMGlobalKind::ComponentFlags(_) => {
                 const TY: wasmtime_environ::Global = wasmtime_environ::Global {
@@ -428,6 +433,8 @@ impl Global {
                 Some(VMOpaqueContext::from_vmcontext(store.instance(instance).vmctx()).into())
             }
             VMGlobalKind::Host(_) => None,
+            #[cfg(feature = "gc")]
+            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
             #[cfg(feature = "component-model")]
             VMGlobalKind::ComponentFlags(_) => {
                 let instance = crate::component::ComponentInstanceId::from_u32(self.instance);
@@ -500,6 +507,8 @@ impl Global {
         match self.kind {
             VMGlobalKind::Instance(idx) => u64::from(self.instance) << 32 | u64::from(idx.as_u32()),
             VMGlobalKind::Host(idx) => u64::from(u32::MAX) << 32 | u64::from(idx.as_u32()),
+            #[cfg(feature = "gc")]
+            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
             #[cfg(feature = "component-model")]
             VMGlobalKind::ComponentFlags(idx) => {
                 u64::from(self.instance) << 32 | u64::from(idx.as_u32())
@@ -526,7 +535,9 @@ impl Global {
             }
             VMGlobalKind::Host(index) => unsafe {
                 NonNull::from(&mut store.host_globals()[index].get().as_mut().global)
-            },
+            }
+            #[cfg(feature = "gc")]
+            VMGlobalKind::PrivateI32 => unreachable!("private i32 imports have no Global handle"),
             #[cfg(feature = "component-model")]
             VMGlobalKind::ComponentFlags(index) => {
                 let instance = crate::component::ComponentInstanceId::from_u32(self.instance);

@@ -87,8 +87,14 @@ pub struct InstanceRetentionStatistics {
     pub instance_allocation_bytes: usize,
     /// Host-created globals, including scalar unit-import contexts.
     pub host_globals: usize,
+    /// Host globals whose declared type can hold a reference.
+    pub host_reference_globals: usize,
+    /// Host and guest definition slots visited by the reference-global scan.
+    pub reference_global_scan_candidates: usize,
     /// Host global context payload bytes, excluding vector capacity/allocator overhead.
     pub host_global_bytes: usize,
+    /// Instance-owned, private immutable i32 import definitions.
+    pub private_i32_imports: usize,
     /// Distinct native image mapping sizes, including code and data.
     pub native_image_bytes: usize,
     /// Distinct native text section bytes.
