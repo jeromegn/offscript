@@ -87,7 +87,8 @@ fn local_entries(module: &mut WatModule, used: [bool; 2]) {
 }
 
 const LOCAL_READ: &str = "$fs_local_module_read_at";
-/// A constant binding's read entry, by key (`place`).
+/// Shared by the binding emitter and `dynamic::unit_gc_caches`. The
+/// environment owns the value. A native unit can drop its cached copy at GC.
 pub(crate) const CONSTANT_PREFIX: &str = "$fs_module_constant_";
 
 /// The read entry of the constant binding `key`: its value, once a read

@@ -1745,6 +1745,10 @@ mod tests {
             if threshold == Some(2) {
                 crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, units::script_module).unwrap();
             }
+            f.store.data_mut().module_loader = Some(Box::new(|_, _, key, _| crate::embedding::ModuleAnswer::Ready {
+                key: key.into(), url: key.into(), source:
+                    "const linkedClosure=globalThis.suspendedClosure; export function read(){return linkedClosure()} globalThis.suspendedClosure=read;".into(),
+            }));
             let boundary = Func::wrap(&mut f.store, |mut c: wasmtime::Caller<'_, crate::host::Host>| OwnedContinuation::check_current_suspend_boundary(&mut c));
             let bytes = wat::parse_str(crate::web_assembly::jspi_tests::ADAPTER).unwrap();
             let mut builder = CodeBuilder::new(testing::engine());
@@ -1774,6 +1778,7 @@ mod tests {
                     crate::dynamic::link_script_unit(&mut scope, &unit, &native).unwrap()
                 };
                 entry.call(&mut scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                assert_eq!(crate::embedding::import_module(&mut scope, runtime, "parked").unwrap(), crate::embedding::ModuleEntry::Evaluated);
                 let mut closure = [Val::null_any_ref()];
                 runtime.get_func(&mut scope, "func/get_property_value_str").unwrap().call(&mut scope, &[Val::AnyRef(child), closure_key], &mut closure).unwrap();
                 let value = ExternRef::convert_any(&mut scope, closure[0].unwrap_anyref().copied().unwrap()).unwrap();
@@ -1813,6 +1818,7 @@ mod tests {
             let paths = f.store.gc_retaining_paths(realm_id, &[]).unwrap();
             for path in &paths { eprintln!("abandoned activation {threshold:?}: {path}"); }
             assert_eq!(paths.len(), 1, "abandoned stack must release the discarded realm");
+            assert_eq!(crate::dynamic::retention_host_counts(&f.store).2, 0, "abandoned module graph");
             assert_eq!(OwnedContinuation::usage(&f.store).allocated_stacks, 0);
         }
     }
@@ -2518,37 +2524,274 @@ mod tests {
         fixture.script("if (childWeak.deref() !== undefined) throw Error('child is reachable');");
     }
 
+    fn retention_script(store: &mut impl wasmtime::AsContextMut<Data=crate::host::Host>, source:&str, threshold:Option<u32>) {
+        let entry=if let Some(threshold)=threshold {
+            let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
+            let unit=crate::dynamic::compile_lazy_script_unit(store,source,0,&policy).unwrap();
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
+            crate::dynamic::link_lazy_script_unit(store,&unit,&module).unwrap()
+        } else {
+            let unit=crate::dynamic::compile_script_unit(store,source).unwrap();
+            if std::env::var_os("FERROSCRIPT_RETENTION_DEBUG").is_some() {
+                for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
+                    if let wasmparser::Payload::CustomSection(section)=payload.unwrap() {if let wasmparser::KnownCustom::Name(parts)=section.as_known() {
+                        for part in parts {if let wasmparser::Name::Global(names)=part.unwrap() {for name in names {let name=name.unwrap();eprintln!("unit-global {} {}",name.index,name.name);}}}
+                    }}
+                }
+            }
+            let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+            crate::dynamic::link_script_unit(store,&unit,&module).unwrap()
+        };
+        entry.call(store,&[],&mut[wasmtime::Val::null_any_ref()]).unwrap();
+    }
+
+    // The body runs with the child's realm current. Its transient host roots
+    // go out of scope after the parent has been restored.
+    fn retention_child(f: &mut PolicyFixture, object_key: wasmtime::Val, tag: u64,
+        body: impl FnOnce(&mut wasmtime::RootScope<&mut wasmtime::Store<crate::host::Host>>)) {
+        use wasmtime::Val;
+        let runtime = f.runtime;
+        let mut scope = wasmtime::RootScope::new(&mut f.store);
+        let child = crate::embedding::create_realm(&mut scope, runtime, tag).unwrap();
+        let mut object = [Val::null_any_ref()];
+        runtime.get_func(&mut scope, "func/get_property_value_str").unwrap()
+            .call(&mut scope, &[Val::AnyRef(child), object_key], &mut object).unwrap();
+        let mut previous = [Val::null_any_ref()];
+        runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap().call(&mut scope, &object, &mut previous).unwrap();
+        body(&mut scope);
+        runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
+    }
+
+    #[test]
+    fn realm_retention_same_module_reloaded_after_retirement() {
+        use crate::embedding::{ModuleAnswer, ModuleEntry};
+        // A module-local constant array, its elements, and the exported
+        // closure's home scope all die with the frame.
+        let payload = "const rows=[]; function row(n){return {label:'row-'+n,values:[n,n+1,n+2]}} for(let i=0;i<16000;i++) rows.push(row(i)); globalThis.readRow=function(i){return rows[i].label};";
+        let mut failures = Vec::new();
+        for threshold in [None, Some(2), Some(u32::MAX)] {
+            for route in ["classic", "module", "cached-module"] {
+                let mut f = PolicyFixture::new();
+                let runtime = f.runtime;
+                let key = f.text("Object");
+                let ty = runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
+                let realm = f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+                f.store.data_mut().module_cache = Some(route == "cached-module");
+                f.store.data_mut().module_loader = Some(Box::new(move |_, _, name, _| ModuleAnswer::Ready {
+                    key: name.into(), url: "https://frame.test/payload.js".into(), source: payload.into(),
+                }));
+                if threshold == Some(2) {
+                    crate::dynamic::enable_background_tier_up_workers(&mut f.store, 32, 1, true, crate::units::script_module).unwrap();
+                }
+                let mut warm_instances = None;
+                let mut settled_heap = None;
+                for round in 1..=20 {
+                    retention_child(&mut f, key, round, |scope| {
+                        if route == "classic" {
+                            retention_script(scope, payload, threshold);
+                        } else {
+                            assert_eq!(crate::embedding::import_module(&mut *scope, runtime, "payload").unwrap(), ModuleEntry::Evaluated);
+                        }
+                        retention_script(scope, "function __ferroJobs(){__fsDrain()} function lookup(){return readRow(15999)} for(let i=0;i<4;i++) if(lookup()!=='row-15999') throw Error('reload')", threshold);
+                        assert_eq!(runtime.get_typed_func::<(),i32>(&mut *scope,"page_jobs").unwrap().call(scope,()).unwrap(),0);
+                    });
+                    crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+                    // No Wasmtime entry or export handles escape the child.
+                    unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+                    f.store.gc(None).unwrap();
+                    let realms = f.store.gc_heap_object_statistics().unwrap().iter().find(|r| r.0 == realm).unwrap().1;
+                    let instances = wasmtime::ferroscript::instance_retention_statistics(&f.store).instances;
+                    let heap = f.store.gc_heap_allocated_bytes();
+                    if matches!(round, 1 | 2 | 10 | 20) {
+                        eprintln!("module-retention {threshold:?} {route} round={round} realms={realms} instances={instances} heap={heap}");
+                    }
+                    if round >= 10 {
+                        assert_eq!(heap, *settled_heap.get_or_insert(heap), "settled module heap: {threshold:?} {route} frame {round}");
+                    }
+                    if round == 1 && realms > 1 {
+                        for path in f.store.gc_retaining_paths(realm, &[]).unwrap() { eprintln!("module-retention path {path}"); }
+                    }
+                    if realms != 1 || instances != *warm_instances.get_or_insert(instances) {
+                        failures.push((threshold, route, round, realms, instances));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "module retirement: {failures:?}");
+    }
+
+    // Count after the host has dropped all child handles. The debug
+    // maintenance walk also checks all surviving functions' code slots.
+    fn retire_module_frame(f: &mut PolicyFixture) -> (u64, usize) {
+        unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+        f.store.gc(None).unwrap();
+        let ty = f.runtime.get_global(&mut f.store, "global/fs_realm").unwrap().ty(&f.store);
+        let realm = f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
+        let count = f.store.gc_heap_object_statistics().unwrap().iter().find(|r| r.0 == realm).unwrap().1;
+        (count, wasmtime::ferroscript::instance_retention_statistics(&f.store).instances)
+    }
+
+    #[test]
+    fn realm_retention_module_exports_and_suspended_evaluation() {
+        use crate::embedding::{ModuleAnswer, ModuleEntry};
+        for cached in [false, true] {
+            let mut f = PolicyFixture::new();
+            let runtime = f.runtime;
+            let object = f.text("Object");
+            let parent = f.global();
+            let parent_key = f.text("parentState");
+            let saved_key = f.text("saved");
+            f.script("globalThis.seed=1;globalThis.finished=0;function __ferroJobs(){__fsDrain()}");
+            f.store.data_mut().module_cache = Some(cached);
+            f.store.data_mut().module_loader = Some(Box::new(|_, _, name, _| {
+                let source = match name {
+                    "lib" => "const item={seed:globalThis.seed}; export function read(){return item.seed} export function* iterate(){yield read();yield read()+1} globalThis.localRead=read;",
+                    "function" => "import {read} from 'lib';globalThis.saved=read;",
+                    "namespace" => "import * as ns from 'lib';globalThis.saved=ns;",
+                    "iterator" => "import {iterate} from 'lib';const gen=iterate();if(gen.next().value!==40)throw Error('initial yield');globalThis.saved=gen;",
+                    "dynamic" => "globalThis.saved=import('lib');",
+                    "unobserved" => "await new Promise(()=>{});",
+                    "pending" => "const input=await new Promise(resolve=>{globalThis.saved=resolve});globalThis.parentState.finished=input+2;",
+                    _ => return ModuleAnswer::Failed(name.into()),
+                };
+                ModuleAnswer::Ready {key:name.into(),url:name.into(),source:source.into()}
+            }));
+            assert_eq!(crate::embedding::import_module(&mut f.store, runtime, "lib").unwrap(), ModuleEntry::Evaluated);
+            for (round, (escape, check)) in [
+                ("function", "saved()===40"),
+                ("namespace", "saved.read()===40"),
+                ("iterator", "saved.next().value===41 && saved.next().done"),
+                ("pending", "finished===42"),
+                ("dynamic", "(()=>{let value;saved.then(ns=>{value=ns.read()});__fsDrain();return value===40})()"),
+            ].into_iter().enumerate() {
+                retention_child(&mut f, object, round as u64 + 1, |scope| {
+                    let global = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
+                    runtime.get_func(&mut *scope, "func/set_property_value_str").unwrap()
+                        .call(&mut *scope, &[global, parent_key, parent], &mut []).unwrap();
+                    retention_script(scope, "globalThis.seed=40", None);
+                    let expected = if escape == "pending" { ModuleEntry::Pending } else { ModuleEntry::Evaluated };
+                    assert_eq!(crate::embedding::import_module(&mut *scope, runtime, escape).unwrap(), expected);
+                    let mut value = [wasmtime::Val::null_any_ref()];
+                    runtime.get_func(&mut *scope,"func/get_property_value_str").unwrap().call(&mut *scope,&[global,saved_key],&mut value).unwrap();
+                    assert!(value[0].unwrap_anyref().is_some(), "module did not publish {escape}");
+                    runtime.get_func(&mut *scope,"func/set_property_value_str").unwrap().call(&mut *scope,&[parent,saved_key,value[0]],&mut []).unwrap();
+                });
+                f.script(&format!("if(!globalThis.saved)throw Error('escape {round} was never published')"));
+                assert_eq!(retire_module_frame(&mut f).0, 2, "the escaped value keeps the graph: {round}");
+                if escape == "pending" {
+                    f.script("saved(40)");
+                    assert_eq!(f.call("page_jobs", &[])[0].unwrap_i32(), 0);
+                }
+                f.script(&format!("if(localRead()!==1 || !({check}))throw Error('module was released early');delete globalThis.saved"));
+                let (realms, instances) = retire_module_frame(&mut f);
+                assert_eq!(realms, 1, "dropped export or settled evaluation retained its realm: {round}");
+                // The runtime, parent's policy and __ferroJobs scripts and lib.
+                assert_eq!(instances, 4, "dead module instance survived: {round}");
+                assert_eq!(crate::dynamic::retention_host_counts(&f.store).2, 1);
+                assert_eq!(crate::dynamic::retention_host_counts(&f.store).7, 1);
+            }
+            // The suspended graph has no observer outside the detached realm.
+            retention_child(&mut f, object, 100, |scope| {
+                assert_eq!(crate::embedding::import_module(scope, runtime, "unobserved").unwrap(), ModuleEntry::Pending);
+            });
+            assert_eq!(retire_module_frame(&mut f), (1, 4));
+        }
+    }
+
+    #[test]
+    fn realm_retention_evaluated_wasm_module_graph() {
+        use crate::embedding::{ModuleAnswer, ModuleEntry};
+        use wasmtime::Val;
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let object = f.text("Object");
+        let export = f.text("wasmExport");
+        let parent = f.global();
+        let bytes: std::sync::Arc<[u8]> = wat::parse_str(r#"(module
+            (type $row (struct (field i32)))
+            (func $initialize) (start $initialize)
+            (func $value (export "value") (result i32) i32.const 42)
+            (func (export "nullable") (result (ref null $row)) ref.null $row)
+            (export "alias" (func $value)))"#).unwrap().into();
+        let failed: std::sync::Arc<[u8]> = wat::parse_str("(module (func $initialize unreachable) (start $initialize))").unwrap().into();
+        f.store.data_mut().module_loader = Some(Box::new(move |_,_,name,_| {
+            if name == "entry" {
+                ModuleAnswer::Ready { key:name.into(), url:name.into(), source:
+                    "import * as ns from 'binary';const instance=WebAssembly.namespaceInstance(ns);if(ns.value()!==42||ns.value!==ns.alias||ns.value!==instance.exports.value||ns.nullable.type().results[0]!=='(ref null 0)')throw Error('Wasm export');globalThis.wasmExport=ns.value;".into() }
+            } else if name == "failed" {
+                ModuleAnswer::Wasm { key:name.into(), url:name.into(), bytes:failed.clone() }
+            } else {
+                ModuleAnswer::Wasm { key:name.into(), url:name.into(), bytes:bytes.clone() }
+            }
+        }));
+        // First materialize WebAssembly in a child. The shared native facade
+        // may survive, but its first caller and the binary module must collect.
+        unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+        let baseline = wasmtime::ferroscript::instance_retention_statistics(&f.store).instances;
+        retention_child(&mut f, object, 50, |scope| {
+            let outcome = crate::embedding::import_module(scope, runtime, "failed").unwrap();
+            assert!(matches!(outcome, ModuleEntry::Threw(_)), "start trap: {outcome:?}");
+        });
+        assert_eq!(retire_module_frame(&mut f), (1, baseline + 1), "trapped start retained an instance");
+        for round in 1..=4 {
+            retention_child(&mut f, object, round, |scope| {
+                assert_eq!(crate::embedding::import_module(&mut *scope, runtime, "entry").unwrap(), ModuleEntry::Evaluated);
+                let child = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
+                let mut function = [Val::null_any_ref()];
+                runtime.get_func(&mut *scope,"func/get_property_value_str").unwrap().call(&mut *scope,&[child,export],&mut function).unwrap();
+                runtime.get_func(&mut *scope,"func/set_property_value_str").unwrap().call(&mut *scope,&[parent,export,function[0]],&mut []).unwrap();
+            });
+            assert_eq!(retire_module_frame(&mut f).0, 2);
+            {
+                // The completion value can be a promising wrapper. Its native
+                // handle is a genuine owner until this host RootScope ends.
+                let mut scope = wasmtime::RootScope::new(&mut f.store);
+                retention_script(&mut scope, "if(wasmExport()!==42||wasmExport.type().results[0]!=='i32')throw Error('discarded live Wasm function');if(WebAssembly.promising)WebAssembly.promising(wasmExport)", None);
+            }
+            if round == 4 {
+                f.script("globalThis.nativeTable=new WebAssembly.Table({element:'anyfunc',initial:1});wasmExport.marker=17;nativeTable.set(0,wasmExport);delete globalThis.wasmExport");
+                assert_eq!(retire_module_frame(&mut f).0, 2);
+                f.script("if(nativeTable.get(0).marker!==17||nativeTable.get(0)()!==42)throw Error('lost native table entry')");
+            } else {
+                f.script("delete globalThis.wasmExport");
+                let (realms, instances) = retire_module_frame(&mut f);
+                eprintln!("wasm-module-retention round={round} realms={realms} instances={instances}");
+                assert_eq!(realms, 1);
+                let owners = crate::web_assembly::esm_native_owners(&f.store.data().embedded);
+                assert_eq!(owners, (0, 0), "private instance and type reflection context retired");
+                assert_eq!(instances, baseline + 1, "only the shared facade remains");
+                assert_eq!(crate::dynamic::retention_host_counts(&f.store).2, 0);
+            }
+        }
+    }
+
     #[test]
     fn realm_retention_browser_churn() {
         use wasmtime::{RootScope,Val};
-        fn run(store: &mut impl wasmtime::AsContextMut<Data=crate::host::Host>, source:&str, threshold:Option<u32>) {
-            let entry=if let Some(threshold)=threshold {
-                let policy=crate::lazy::LazyOptions{tier_threshold:Some(threshold),batch_bytes:1,..Default::default()};
-                let unit=crate::dynamic::compile_lazy_script_unit(store,source,0,&policy).unwrap();
-                let module=crate::units::quick_module(crate::units::testing::engine(),&unit.unit.wasm).unwrap();
-                crate::dynamic::link_lazy_script_unit(store,&unit,&module).unwrap()
-            } else {
-                let unit=crate::dynamic::compile_script_unit(store,source).unwrap();
-                if std::env::var_os("FERROSCRIPT_RETENTION_DEBUG").is_some() {
-                    for payload in wasmparser::Parser::new(0).parse_all(&unit.wasm) {
-                        if let wasmparser::Payload::CustomSection(section)=payload.unwrap() {if let wasmparser::KnownCustom::Name(parts)=section.as_known() {
-                            for part in parts {if let wasmparser::Name::Global(names)=part.unwrap() {for name in names {let name=name.unwrap();eprintln!("unit-global {} {}",name.index,name.name);}}}
-                        }}
-                    }
-                }
-                let module=crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
-                crate::dynamic::link_script_unit(store,&unit,&module).unwrap()
-            };
-            entry.call(store,&[],&mut[Val::null_any_ref()]).unwrap();
-        }
         let sources=[
             "__ferroTTInstall(function(x){return x},function(x){return x});var captured={value:1};function RetiredConstructor(x){this.field=x;}class RetiredClass{constructor(x){this.x=x}value(){return this.x}}function realmClosure(){return captured.value}function childReentry(){return retentionParent(realmClosure)}function retentionColdLater(x){return captured.value+x}retentionParent(realmClosure,true);",
             "for(var i=0;i<12;i++){new RetiredConstructor(i);new RetiredClass(i).value();realmClosure();childReentry()}Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured}});var retiredDynamic=Function('return function lateDynamic(x){return x+1}')();var target=new EventTarget();target.addEventListener('ping',function(){captured.value++});target.dispatchEvent(new Event('ping'));Promise.resolve().then(function(){captured.value++});setTimeout(function(){captured.value++},0);",
-            "for(var i=0;i<12;i++){realmClosure();childReentry()}if(retentionColdLater(41)!==captured.value+41||retiredDynamic(41)!==42)throw Error('cold after maintenance');globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
+            "if(moduleAnswer!==42)throw Error('dynamic module job');for(var i=0;i<12;i++){realmClosure();childReentry()}if(retentionColdLater(41)!==captured.value+41||retiredDynamic(41)!==42)throw Error('cold after maintenance');globalThis.retirePayload=function(){return captured.value};if(retiredGetter!==captured)throw Error('getter');",
         ];
-        for threshold in [None,Some(u32::MAX),Some(2),Some(2)] {
+        // Run the synchronous tier twice for cold and process-cache hits.
+        for (threshold, background) in [(None,false),(Some(u32::MAX),false),(Some(2),false),(Some(2),false),(Some(2),true)] {
             let mut f=PolicyFixture::with_options(crate::JavascriptOptions{web_events:Some(true),web_timers:Some(true),..Default::default()});
             f.script("var retentionWeak;function retentionParent(fn,remember){if(remember)retentionWeak=new WeakRef(fn);return fn()}function checkWeak(){if(retentionWeak.deref()!==undefined)throw Error('retired closure still reachable')}var retentionTimers=[];void setTimeout;JAWSM.setAbortTimeout(function(cb){var record={cb:cb};retentionTimers.push(record);return function(){record.cb=null}});function __ferroJobs(){while(retentionTimers.length){var r=retentionTimers.shift(),cb=r.cb;r.cb=null;if(cb)cb()}__fsDrain()}");
+            // Reload a cyclic module graph and an asynchronously imported third
+            // module in every child. Access the imported class and its closure
+            // after a maintenance pass just as a later script on the page can.
+            f.store.data_mut().module_loader = Some(Box::new(|_,_,name,_| {
+                let source = match name {
+                    "frame" => "import {View} from 'view';export function read(){return 42}const v=new View();import('late').then(m=>Promise.resolve().then(()=>{globalThis.moduleAnswer=m.run(v)}));",
+                    "view" => "import {read} from 'frame';export class View {get lookup(){return ()=>read()}}",
+                    "late" => "export function run(view){return view.lookup()}",
+                    _ => return crate::embedding::ModuleAnswer::Failed(name.into()),
+                };
+                crate::embedding::ModuleAnswer::Ready {key:name.into(),url:name.into(),source:source.into()}
+            }));
+            if background {
+                crate::dynamic::enable_background_tier_up_workers(&mut f.store,32,1,true,crate::units::script_module).unwrap();
+            }
             let runtime=f.runtime;let key=f.text("Object");let parent=f.global();let callback=f.get(parent,"retentionParent");let callback_key=f.text("retentionParent");let check_weak=f.get(parent,"checkWeak");let empty_args=f.call("func/create_arguments_0",&[])[0];
             let ty=runtime.get_global(&mut f.store,"global/fs_realm").unwrap().ty(&f.store);
             let realm_id=f.store.gc_heap_type_id(ty.content().as_ref().unwrap().heap_type()).unwrap();
@@ -2561,8 +2804,9 @@ mod tests {
                     let mut previous=[Val::null_any_ref()];runtime.get_func(&mut scope,"func/fs_realm_enter_probe").unwrap().call(&mut scope,&object,&mut previous).unwrap();
                     runtime.get_func(&mut scope,"func/set_property_value_str").unwrap().call(&mut scope,&[Val::AnyRef(child),callback_key,callback],&mut[]).unwrap();
                     runtime.get_func(&mut scope,"func/bp_install").unwrap().call(&mut scope,&[],&mut[]).unwrap();
+                    assert_eq!(crate::embedding::import_module(&mut scope,runtime,"frame").unwrap(),crate::embedding::ModuleEntry::Evaluated);
                     for (index,source) in sources.iter().enumerate() {
-                        run(&mut scope,source,threshold);
+                        retention_script(&mut scope,source,threshold);
                         if index==(round as usize % 3) {
                             unsafe{crate::embedding::release_unused_script_units(&mut scope).unwrap();}
                         }
@@ -2591,14 +2835,18 @@ mod tests {
                     let initial=initial_types.get(&id).copied().unwrap_or((0,0));
                     if initial!=(count,bytes) {eprintln!("churn-type {threshold:?} type={id} {:?} -> {:?}",initial,(count,bytes)); if threshold.is_none() {for path in f.store.gc_retaining_paths(id,&[]).unwrap().into_iter().rev().take(6){eprintln!("growth-path {path}");}}}
                 }}
+                let maintained = std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none();
+                let host_counts=crate::dynamic::retention_host_counts(&f.store);
+                if maintained {
+                    assert_eq!((host_counts.2, host_counts.7), (0, 0), "retired module keys or URLs");
+                }
+                let outside=wasmtime::ferroscript::instance_retention_statistics(&f.store);
+                let native = (outside.instances, outside.instance_allocation_bytes, outside.native_image_bytes, outside.native_text_bytes,
+                    outside.host_globals, outside.host_global_bytes, outside.private_i32_imports, outside.reference_global_scan_candidates);
+                if round==9 {native_warm=Some(native);}
+                if round>=9 && maintained {assert_eq!(Some(native),native_warm,"native instance retention: {threshold:?}");}
                 if round==0 || round==9 || round==49 || round==99 {
-                    let host_counts=crate::dynamic::retention_host_counts(&f.store);
                     let linear=runtime.get_memory(&mut f.store,"memory").unwrap().data_size(&f.store);
-                    let outside=wasmtime::ferroscript::instance_retention_statistics(&f.store);
-                    let native=(outside.instances,outside.instance_allocation_bytes,outside.native_image_bytes,outside.native_text_bytes);
-                    if round==9 {native_warm=Some(native);}
-                    if round==99 && std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none(){assert_eq!(Some(native),native_warm,"native instance retention: {threshold:?}");}
-
                     eprintln!("churn {threshold:?} round={} realms={count} heap={} linear={linear} outside={outside:?}",round+1,bytes.last().unwrap());
                     let memory=runtime.get_memory(&mut f.store,"memory").unwrap();
                     let resident=crate::embedding::resident_pages(memory.data_ptr(&f.store) as usize,linear);
@@ -2615,7 +2863,7 @@ mod tests {
             eprintln!("churn {threshold:?} counts={counts:?} bytes={bytes:?}");
             if std::env::var_os("FERROSCRIPT_RETENTION_REFERENCE").is_none() {
                 assert!(counts.iter().all(|&n|n==1),"churn retains realms: {threshold:?} {counts:?}");
-                assert!(bytes[99].abs_diff(bytes[9])<128,"unbounded live heap: {threshold:?} {bytes:?}");
+                assert!(bytes[9..].iter().all(|n| *n == bytes[9]),"unbounded live heap: {threshold:?} {bytes:?}");
             }
         }
     }

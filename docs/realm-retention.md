@@ -145,7 +145,7 @@ pub unsafe fn release_unused_script_units<T: Host>(
 ) -> anyhow::Result<usize>;
 ```
 
-The result is the number of ordinary linked script instances actually released.
+The result counts released instances. It includes ordinary scripts, module units and eligible native Wasm module instances.
 It collects, censuses live Function code indices and source namespaces, clears
 unused numeric lazy cache slots, asks Wasmtime to release unreferenced instances,
 then collects their primitive constants. Live closures and suspended generators
@@ -632,9 +632,304 @@ Maintenance-path review:
 | Tier-up requests and late results | Store/serial tickets remain distinct; dead ordinary namespaces cancel outstanding tickets and drop their cache indexes. A completed old ticket cannot install after the same source links again. Both manual and managed queues pass. |
 | Source-free native cache | Bound Program SHA-256 identity includes the namespace base and remapped free-name keys; background identity also includes the base explicitly. Native placement/name checks and cache-root ownership remain active. The churn's warm native path reports 500 hits. |
 | Shared structural/call feedback | Call cells hold scalar source/code identities, not closures. Snapshotting validates namespace/source descriptors. Native calls guard the loaded Function's current code/flags; external scalar entries resolve again at link and unavailable entries remain generic. Shape feedback does not supply executable identity by source hash alone. |
-| Module records | Loaded sets/URL maps are pruned by live realm tags; executable exports remain ordinary GC Functions. Module-native resources keep their existing owners. No module bookkeeping is changed in this branch. |
+| Module records | Loaded sets/URL maps are pruned by live realm tags; executable exports remain ordinary GC Functions. The subsequent module-retirement section below describes instance ownership and when maintenance releases those resources. |
 
 The reported browser teardown order agrees with the existing API contract; no
 browser teardown change or new embedding call is needed. The engine tests
 reproduce the mechanism and the trap's three innermost frames, not the browser
 run itself: the full Speedometer run has not been repeated on the fixed engine.
+
+## Retiring a frame that loaded modules
+
+The twenty-frame regression uses a single Browser Store and the generational
+collector. Every frame loads the same source. It builds 16,000 records, saves
+a closure that reads the array and checks the last record from a separate page
+script. It runs the child's `page_jobs`, restores the parent, drops its
+RootScope, finishes background tier-up, runs `release_unused_script_units`
+and collects before taking each sample. The two module lanes call
+`embedding::import_module` with a host loader. One disables the compiled
+module cache, the other reuses a position-independent native module. The third
+links the payload as a classic script. The entry and page callback obey the
+selected execution policy. ECMAScript module bodies use the existing native
+module compiler in all three modes.
+
+### The reference that kept the child alive
+
+This is the shortest path printed after the first uncached module load on
+`7b1fc4d7`. The engine-local global and type indices come from that run.
+
+```text
+instance InstanceId(3).global[20][0]
+  -> type 85.field[4] -> type 48.field[6] -> type 30.element[1]
+  -> type 53.field[0] -> type 49.field[0] -> type 49.field[1]
+  -> type 30.element[0] -> type 84 @ 0xb758
+```
+
+The emitted unit's Wasm name section identifies global 20 as
+`fs_module_constant_918100_value`, the last value read for the
+module's constant `rows`. Its cached value is the payload Array. Field 4
+is the Array's own prototype, the child's Array.prototype. That Object's
+field 6 is its dense property values. Element 1 contains a Function whose
+field 0 is its Scope. The Scope's parent has an entries array with the
+Realm sentinel in slot 0. In the cached unit the same path starts at
+global 35, `fs_module_constant_720896_value`, and ends at `type 84 @ 0xb750`.
+The parent has the expected direct root at
+`instance InstanceId(1).global/fs_realm[0]`.
+The browser's property-dictionary version goes through Object.entries,
+PropertyEntriesArray[1] and Property.value before Function.scope. The two
+paths in the engine reproduction were resolved against generated units from
+`FERROSCRIPT_UNITS_WASM_DUMP`.
+
+A native instance outlives a discarded frame unless maintenance retires it.
+The module's constant-read cache held its binding value strongly, which made
+the detached realm appear live even after the last application reference was
+gone. Uncached module links also omitted instance registration entirely.
+Cached module links registered the instance as an ordinary script without
+recording which realm owned the graph.
+
+### Ownership and the browser checkpoint
+
+The JS module map, records, bindings, environments and namespaces are guest
+objects owned by their loading realm. Cycles between records can collect
+together. An escaped namespace, exported function, generator, reachable
+pending evaluation or queued reaction can keep its module environment and
+realm live. The compiled artifact may be reused by another realm. Each link
+gets its own instance, constant-cache cells and graph.
+
+Both loaders now register the linked instance's native code range and the
+engine's internal realm tag. The tag is scalar, unique within the Store, and
+independent of the host's policy identifier. A collection clears the native
+module-constant caches alongside constructor and global-read caches. A miss
+reloads the same binding from its environment. The native code for reading
+a binding and calling a function is unchanged. Reusable compiled module
+records now carry the cache indices and code count so subsequent links can
+reuse that metadata.
+
+Maintenance reuses the existing live-realm census for the URL and loaded-key
+partitions. It keeps a module's entire graph while its realm is live, or
+when it cannot enumerate live realms. A missing realm makes an instance
+eligible for the existing live-Function range and Wasmtime reference checks.
+The invariant walk still checks every remaining Function's code slot and
+lazy registration after every maintenance call in the tests.
+
+The browser's existing teardown order is sufficient. Finish the frame's
+checkpoint, restore the surviving realm, drop host-owned roots and native
+entry handles, then call `embedding::release_unused_script_units` between
+turns. A live callback remains callable across that operation. There is no new
+embedding method or signature.
+
+### Escaped exports, pending evaluations and binary modules
+
+The tests run the same library in two realms with different binding values.
+The parent keeps a child export, its namespace, a suspended generator, a
+fulfilled dynamic-import promise and a resolver for top-level await in separate
+runs. Maintenance keeps both realms. Invoking the saved value, or resolving
+the promise and draining jobs, still uses the
+child bindings. After the parent drops the value, only the parent's graph
+and its loaded keys remain. A pending graph with no outside observer can
+collect before it settles. The owned-continuation test parks a module export
+whose binding holds a closure from a separate linked script. Its shortest
+path starts at `continuation stack/payload[0]` and runs through Function.scope,
+two parent scopes and the Realm slot. It returns 42 after collection and
+releases the realm when the activation is abandoned.
+
+An imported binary has a guest module record, a source Module, a native
+instance and JavaScript wrappers for its exports. The Wasm facade previously
+stored every exported Function in an agent-wide address-to-wrapper cache at
+first access. In a function-only binary the cache could be the only owner of
+both the wrapper and the realm whose Function prototype it inherited. For
+an ESM binary with no native imports, address-taken functions or exported
+resources, the engine can establish that its instance exports own every
+way to obtain one of its function addresses. Aliases use the same exports
+object and wrapper. Checking the type or calling the exported function leaves
+that ownership intact. Supplying the function to a native consumer publishes
+the wrapper in the shared identity cache. A table in a surviving realm can
+then return the original Function with its own properties.
+
+The Store records a weak reference to the instance wrapper and one
+descriptor per distinct exported function for these binaries. After collection, maintenance can
+release the native instance when the guest instance wrapper and all its
+exported functions are gone. It also removes each released address from
+the function indexes and the module-local type reflection registry. Native
+call adapters, imported functions, address-taken functions and exported
+resources have additional possible owners. A reference-valued native global
+can itself hold a guest object. Wasmtime also checks its tables,
+globals, frames, outstanding continuations and native code references, and
+vetoes instances that define a memory, table or tag. These cases keep their
+native owners. Public native addresses and resource wrappers may keep their
+JavaScript realm until Store drop. Reclaiming all such graphs would require
+tracking the lifetimes of those native owners and their address caches.
+A closed binary is registered before running its start function. The test
+loads one that traps and then reloads one with a successful start, two aliases
+of the same exported function and a concrete reference signature. Each clean
+retirement leaves the shared Wasm facade and zero private instance or
+reflection records. A table in the parent exercises the native handoff.
+The existing cumulative Store limits still apply, including 256 author
+instances, 10,000 function slots and 64 MiB of binary module-record code.
+The separate 256-attempt budget for binary module records is cumulative as well. Retirement retains those budget
+counters even when it releases their native allocations.
+
+### Twenty frames
+
+Each cell is **live realms / live native instances / live GC bytes** after
+retirement. The reference columns reproduced exactly on both the reported engine
+(`7b1fc4d7`) and main with instance-owned relocation globals
+(`894d700f`). The retaining path and all nine frame-20 samples matched.
+The cached module loader shares compiled code across frames. Every frame gets
+a fresh module graph. The fixed module heap reached 385,632 bytes in frame 2
+and stayed there through frame 20.
+
+| Page script mode | Payload loader | Reference frame 1 | Reference frame 20 | Fixed frame 1 | Fixed frame 20 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| All three | Classic script | 1 / 2 / 379,440 | 1 / 2 / 379,440 | 1 / 2 / 379,440 | 1 / 2 / 379,440 |
+| Eager | Module | 2 / 4 / 3,911,192 | 21 / 42 / 70,919,408 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+| Eager | Cached module | 2 / 4 / 3,911,184 | 21 / 42 / 70,919,248 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+| Tier 2 + background | Module | 2 / 5 / 3,911,200 | 21 / 62 / 70,918,808 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+| Tier 2 + background | Cached module | 2 / 5 / 3,911,192 | 21 / 62 / 70,918,648 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+| Interpreter | Module | 2 / 4 / 3,911,144 | 21 / 42 / 70,918,448 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+| Interpreter | Cached module | 2 / 4 / 3,911,136 | 21 / 42 / 70,918,288 | 1 / 2 / 385,552 | 1 / 2 / 385,632 |
+
+### One hundred frames and costs outside the GC heap
+
+Each frame links three page scripts and loads the same three-module graph.
+Two modules import each other. A dynamic import and Promise reaction call
+an imported class through a getter and closure. Retirement also runs between
+different links while the child is current. All 500 frame retirements across
+five runs left one realm. In the two synchronous tier-up runs the second
+recorded 500 native-cache hits. The background run finished worker installs
+before each final retirement. The code and lazy-registration invariant walk
+ran at every maintenance call.
+
+| Page script mode | Live GC bytes, frames 10–100 | New live GC bytes, instances and native image bytes per frame | Code-table bytes per frame | Host relocation globals per frame before the companion fix (storage bytes) | Host relocation globals per frame on merged main |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eager | 398,432 | 0 / 0 / 0 | 600 | 40 (3,840) | 0 |
+| Interpreter | 398,608 | 0 / 0 / 0 | 288 | 46 (4,416) | 0 |
+| Tier 2, synchronous | 398,608 | 0 / 0 / 0 | 408 | 46 (4,416) | 0 |
+| Tier 2, background | 398,608 | 0 / 0 / 0 | 408 | 56 (5,376) | 0 |
+
+All four configurations kept three native instances (223,164 bytes of
+instance storage), 11,224,928 native image bytes including 6,995,968 text
+bytes, two cache groups and 405 cache entries. The linked code tables retain
+address space for the cleared slots. Canonical linear data grew 196,608
+addressable bytes per frame. Between frames 10 and 100 its resident portion
+grew 12,288 bytes per frame eager. The other runs touched an additional
+4 KiB page over those 90 frames, averaging 12,334 resident bytes per frame. The allocation survives until Store
+drop. Host-side module key and URL partitions returned to zero after every
+retirement. One lazy Program (509 bytes) and one linked dynamic entry stayed
+live. Name storage stayed at 4,292 bytes eager and 2,884 bytes in the other
+modes. The process module-artifact cache keeps at most 256 distinct units
+and 64 MiB of data plus Wasm input under its existing size accounting.
+Native image sizes depend on compiler output and the entry limit. The
+entries own compiled artifacts, independent of realm objects. Source
+text for function reflection has a separate process-wide registry. Reloading
+identical source reuses its entry. Different sources can accumulate until
+its 64 MiB eviction threshold (a single larger source may survive). The
+separate stack-name registry holds up to 4,096 source identities. Neither
+registry holds a guest reference. Discarding a frame does not flush them.
+
+After releasing compiler scratch and purging the host allocator, whole-process
+anonymous RSS at frames 10 and 100 was 120,632 → 116,052 KiB eager,
+114,768 → 115,864 KiB interpreter, 114,604 → 115,896 KiB synchronous tier 2
+(114,288 → 115,380 KiB with the warm cache) and 116,800 → 117,976 KiB
+background tier 2. The live-object and mapping counts above separate frame
+ownership from allocator fluctuations. Wasmtime reuses the slots of retired
+instances. Its registered GC types can outlive individual instances.
+
+The companion change on main (`894d700f`) puts the relocation constants
+on their importing instance. At frames 1, 10, 50 and 100 the combined test has
+zero host globals, zero private i32 imports and 1,494 slots in the collector's
+reference-global scan. The warm-frame assertion checks these counts as well
+as the retained instance and native image sizes. The module change passes a
+scalar owner into `link_independent_script` and registers the instance beside
+its code range. The linker also reserves the first unit's name records at their
+known size and skips canonical lookup when the name table is empty. The
+relocation-global creation and Wasmtime global scanner changes come from main.
+
+### Reproducing the measurements
+
+The first test below prints frames 1, 2, 10 and 20 for each loader and
+execution policy. The churn test includes the 100-frame cache reload and
+background-worker cases. Run it with one test thread to measure the process's
+anonymous RSS in isolation.
+
+```sh
+scripts/agent-cargo.sh test --lib -- realm_retention_same_module_reloaded_after_retirement --nocapture
+FERROSCRIPT_RETENTION_SETTLED=1 scripts/agent-cargo.sh test --lib -- realm_retention_browser_churn --test-threads=1 --nocapture
+```
+
+### Module loading and startup cost
+
+The shipping reference was built at `894d700f`. Runs alternated on CPU 3
+with separate warmed caches. The presence probes used the default tiering
+policy. Each of the 15 cached artifacts matched byte for byte, including
+the runtime and the page's native code and link records. The JS module graph
+has 64 leaves sharing one dependency, a two-module cycle and the entry,
+and prints 3108. A second graph calls a function imported from another module
+100,000 times. Each call reads a module-local constant array and adds its
+element to the accumulator. Both binaries printed 300000.
+
+| Workload | Pairs | Reference instructions | Branch instructions | Median paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Empty tiered script | 101 | 20,988,440 | 20,977,309 | −0.052% |
+| Warm tiered page | 101 | 120,538,956 | 119,350,724 | −0.986% |
+| 68-module JS graph | 31 | 58,004,782 | 56,504,777 | −2.572% |
+| 100,000 imported function calls | 31 | 368,010,917 | 367,961,042 | −0.014% |
+
+Median sampled peak RssAnon was 6,164 → 6,188 KiB on the 68-module graph
+and 8,072 → 8,076 KiB on the call loop. These are separate short-lived CLI
+processes. The frame census above measures retained memory in a long-lived
+Browser Store.
+
+The first implementation, measured against `d6b40792`, added 0.262% on
+the warm page. Profiling included the linker's per-name iterator and
+canonical lookup. Avoiding empty-table probes, reserving the first
+registration array once and reusing each added name's hash brought the
+warm page to −0.923% against that same reference (51 pairs). The table
+reports the final comparison with the relocation changes present in both
+binaries.
+
+### Landing checks
+
+| Check on the combined branch | Result |
+| --- | --- |
+| Browser reload, module exports, pending evaluation, Wasm graph, owned continuations and churn | All five tests passed. The isolated 100-frame churn also passed in every execution policy. |
+| JavaScript regressions | 901 passed |
+| Library | 681 passed, 32 ignored |
+| CLI | 28 passed |
+| Interpreter corpus, threshold 2, encode checks | 1,802 passed, 9,616 compilations |
+| Interpreter corpus, threshold infinity, encode checks | 1,802 passed, zero compilations |
+| Agent branch check | Passed |
+| Hosted WebAssembly WPT at `daaca7cb`, including ESM | 1,323 passed, two existing Module IDL prototype-parent failures. ESM passed 35/35 and JSPI passed 21/21. Three HTML drivers require a browser. |
+
+The final checks were serialized on the merged code against the reference
+built from `894d700f`. During the earlier checkout transition the new
+reference build overlapped the preceding revision's interpreter run. The
+receipts in this section come from the fresh post-merge checks.
+
+The release gate passed **54/54 comparisons** against `894d700f` with the
+5% score, 15% compile-time and 2% size budgets. It used 15 score runs and
+seven compiles per workload. All seven compiled outputs, including the
+minimal program, had the same SHA-256. String-append scaling was 3.993.
+
+| Zoo workload | Fixed-work instructions | Score | Compile CPU time | Compile instructions | Run peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Raytrace | +0.00% | −0.98% | +1.34% | +0.46% | +0.00% |
+| Richards | +0.00% | +0.09% | −0.96% | +0.47% | +0.00% |
+| Navier–Stokes | −0.00% | +0.60% | −0.31% | +0.48% | +0.00% |
+| Deltablue | −0.00% | −0.85% | +6.49% | +0.49% | +3.62% |
+| Splay | +0.00% | +9.93% | +0.40% | +0.48% | +0.31% |
+| Crypto | +0.01% | +0.56% | +0.20% | +0.48% | +0.00% |
+
+The first merged gate (nine score runs) missed Splay's 5% budget. Its best
+scores were 7,839 → 7,291 and its medians were 7,188 → 7,036. A separate 25
+pairs on CPU 3 gave highest scores of 7,416 → 7,522 and medians of 6,479 → 6,236.
+The median paired score change was −6.70%, with a 95% bootstrap interval of
+−9.85% to +2.36%. The full repeat gave highest scores of 7,302 → 8,027. The reversal
+and spread make the wall-clock result a poor estimate of a speed change.
+
+A fixed-work Splay control ran 600 iterations, alternating 31 pairs on CPU 3.
+Each CLI independently produced the same Wasm and the same Wasmtime native
+image. Both then ran from the same native cache inode. Median instructions
+were 14,430,212,058 → 14,430,206,771. The paired change in cycles was +0.31%
+(95% interval −0.40% to +1.18%) and the paired change in CPU time was
++0.49% (−0.50% to +1.12%).

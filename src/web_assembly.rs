@@ -1241,6 +1241,9 @@ struct EsmState {
     code_bytes: usize,
     // SHA-256 keys; weak code-only values cannot retain a realm or code.
     compiled: HashMap<[u8; 32], Weak<Compiled>>,
+    // Instances whose function addresses are private until JS passes a
+    // wrapper back into Wasm. Native handles here never root guest objects.
+    private_instances: Vec<PrivateModuleInstance>,
 }
 fn esm<'a, T: Host>(s: &'a mut wasmtime::StoreContextMut<'_, T>) -> &'a mut EsmState {
     state(s).esm.get_or_insert_with(Default::default)
@@ -1684,7 +1687,7 @@ fn snapshot<T: Host>(
 }
 
 #[derive(Default)]
-struct CompileOptions { js_string: bool, strings: Option<String>, duplicates: bool }
+struct CompileOptions { js_string: bool, strings: Option<String>, duplicates: bool, esm: bool }
 #[derive(Clone)]
 enum BuiltinImport { String(String), Function(u8), Internalize, Externalize }
 const STRING_BUILTINS: [&str;13] = ["cast","test","fromCharCodeArray","intoCharCodeArray","fromCharCode","fromCodePoint","charCodeAt","codePointAt","length","concat","substring","equals","compare"];
@@ -1702,7 +1705,7 @@ fn compile_options<T:Host>(r:&Runtime,s:&mut wasmtime::StoreContextMut<'_,T>,v:J
         Some(char::decode_utf16(text.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]]))).map(|c|c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect())
     } else {None};
     let duplicates=if a.len(&*s)?>2 {let value=arg(s,a,2)?;r.bits.call(&mut *s,(0,value))?!=0} else {false};
-    Ok(CompileOptions{js_string,strings,duplicates})
+    Ok(CompileOptions{js_string,strings,duplicates,esm:false})
 }
 // This does no compilation or type registration. Core validation has already
 // checked the types; only the signatures reserved by the compile options remain.
@@ -1848,7 +1851,14 @@ fn instantiate_builtin<T:Host>(r:&Arc<Runtime>,s:&mut wasmtime::StoreContextMut<
     }
 }
 
+struct PrivateModuleInstance {
+    instance: Instance,
+    wrapper: Weak<InstanceData>,
+    functions: Vec<(usize, Arc<Function>)>,
+}
+
 struct Compiled {
+    private_exports: bool,
     module: Module,
     metadata_bytes:usize,
     concrete_signatures:bool,
@@ -1891,7 +1901,7 @@ struct Function {
     params: Vec<ValType>,
     results: Vec<ValType>,
     index: u32,
-    id: u32,
+    id: i32,
     js_compatible: bool,
     scalar_compatible:bool,
     fast_index: std::sync::OnceLock<u32>,
@@ -2042,7 +2052,7 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
         if bytes.len() > MAX_MODULE_BYTES { return Err(api(0, "Module byte limit exceeded")); }
         c.data_mut().runtime_charge(bytes.len())?;
         let options = CompileOptions { js_string: true,
-            strings: Some("wasm:js/string-constants".into()), duplicates: false };
+            strings: Some("wasm:js/string-constants".into()), duplicates: false, esm: true };
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(b"ferroscript-wasm-esm-v1\0"); hash.update(bytes);
@@ -2092,6 +2102,52 @@ pub(crate) fn import_source<T: Host>(c: &mut Caller<'_, T>, bytes: &[u8], typed:
 pub(crate) fn esm_statistics(state: &crate::embedding::State) -> Option<(usize, usize, usize, usize)> {
     let esm = state.web_assembly()?.esm.as_ref()?;
     Some((esm.records, esm.compiled.len(), esm.compiled.values().filter(|entry| entry.strong_count() != 0).count(), esm.code_bytes))
+}
+
+#[cfg(test)]
+pub(crate) fn esm_native_owners(state: &crate::embedding::State) -> (usize, usize) {
+    let service = state.web_assembly().unwrap();
+    (service.esm.as_ref().unwrap().private_instances.len(),
+     service.reflection_modules.as_ref().map_or(0, HashMap::len))
+}
+
+/// Called between turns, immediately after a full collection. An instance
+/// wrapper or any JS function/export handle keeps its native payload. Native
+/// adapters have their own Store-lifetime imports and also veto retirement.
+pub(crate) fn retire_private_module_instances<T: Host>(s: &mut wasmtime::StoreContextMut<'_, T>) -> anyhow::Result<usize> {
+    let Some(service) = s.data().ferroscript().web_assembly() else { return Ok(0) };
+    let Some(esm) = service.esm.as_ref() else { return Ok(0) };
+    let candidates: Vec<_> = esm.private_instances.iter().filter(|record| {
+        record.wrapper.strong_count() == 0 && record.functions.iter().all(|(_, f)| {
+            Arc::strong_count(f) == 1 && f.fast_index.get().is_none() && f.raw_entry.get().is_none()
+        })
+    }).map(|record| record.instance).collect();
+    if candidates.is_empty() { return Ok(0); }
+    // SAFETY: no guest wrapper/handle survives. These modules have no native
+    // imports, exported resources, or address-taken functions. An address
+    // passed from JS to Wasm has a published wrapper and fails the count
+    // above. No author table or runtime dispatch slot is cleared here.
+    let released = unsafe { wasmtime::ferroscript::release_instances(&mut *s, &candidates, &[]) }
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    let mut gone = candidates.into_iter().zip(released).filter_map(|(i, yes)| yes.then_some(i)).peekable();
+    let state = state(s);
+    let mut count = 0;
+    state.esm.as_mut().unwrap().private_instances.retain(|record| {
+        if gone.peek() != Some(&record.instance) { return true; }
+        gone.next();
+        for (key, _) in &record.functions {
+            state.function_indices.remove(key);
+            state.functions.remove(key);
+            // Concrete type indices use module-local numbering. A later
+            // instance may receive the same native function address.
+            if let Some(contexts) = &mut state.reflection_modules {
+                contexts.remove(&(0, *key));
+            }
+        }
+        count += 1;
+        false
+    });
+    Ok(count)
 }
 
 fn reserved_esm_name(name: &str) -> bool {
@@ -2461,6 +2517,12 @@ fn signature<T: Host>(
     func: Func,
     index: u32,
 ) -> Arc<Function> {
+    export_signature(s, func, index, false)
+}
+
+fn export_signature<T: Host>(
+    s: &mut wasmtime::StoreContextMut<'_, T>, func: Func, index: u32, private: bool,
+) -> Arc<Function> {
     let key = func.to_raw(&mut *s) as usize;
     if let Some(f) = state(s).functions.get(&key).and_then(Weak::upgrade) {
         return f;
@@ -2478,7 +2540,9 @@ fn signature<T: Host>(
         params: ty.params().collect(),
         results: ty.results().collect(),
         index,
-        id: st.serial,
+        // A negative id defers publication in the address-to-wrapper cache
+        // until JS actually supplies this function to a native consumer.
+        id: if private { -(st.serial as i32) } else { st.serial as i32 },
         js_compatible: ty.params().chain(ty.results()).all(|t| js_compatible(&t)),
         scalar_compatible:ty.ferroscript_plain_signature(),
         fast_index: Default::default(),
@@ -2765,6 +2829,7 @@ fn operation<T: Host>(
                     crate::shared_memory::prepare_native(s,&memory).map_err(|e|api(1,e.to_string()))?;
                 }
             }
+            let mut owned_functions = Vec::new();
             for (index, name) in &m.function_exports {
                 let f = instance
                     .get_func(&mut *s, name)
@@ -2778,13 +2843,23 @@ fn operation<T: Host>(
                     state(s).function_indices.insert(key, imported.index);
                 } else {
                     state(s).function_indices.entry(key).or_insert(*index);
+                    if m.private_exports {
+                        owned_functions.push((key, export_signature(s, f, *index, true)));
+                    }
                 }
             }
-            if let Some(start) = m.start {
+            let wrapper = Arc::new(InstanceData {instance, module: m});
+            if wrapper.module.private_exports {
+                esm(s).private_instances.push(PrivateModuleInstance {
+                    instance, wrapper: Arc::downgrade(&wrapper), functions: owned_functions,
+                });
+            }
+            // A trap in the start function still leaves an allocated instance.
+            if let Some(start) = wrapper.module.start {
                 if state(s).depth >= MAX_DEPTH {
                     return Err(api(4, "Maximum call stack size exceeded"));
                 }
-                let name = &m
+                let name = &wrapper.module
                     .function_exports
                     .iter()
                     .find(|(i, _)| *i == start)
@@ -2798,13 +2873,7 @@ fn operation<T: Host>(
                 state(s).depth -= 1;
                 result?;
             }
-            handle(
-                s,
-                Native::Instance(Arc::new(InstanceData {
-                    instance,
-                    module: m,
-                })),
-            )
+            handle(s, Native::Instance(wrapper))
         }
         4 => {
             let Native::Instance(i) = native(s, v)? else {
@@ -4156,12 +4225,7 @@ fn validate(engine: &wasmtime::Engine, bytes: &[u8], collect: bool) -> Result<Pa
                 parsed.functions += r.count();
                 parsed.defined_functions += r.count();
             }
-            Payload::StartSection { func, .. } => {
-                parsed.start = Some(func);
-                if collect {
-                    parsed.address_taken.insert(func);
-                }
-            }
+            Payload::StartSection { func, .. } => parsed.start = Some(func),
             Payload::GlobalSection(r) => {
                 parsed.globals += r.count() as usize;
                 parsed.defined_globals += r.count() as usize;
@@ -4313,7 +4377,11 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     use wasm_encoder::{ExportKind, ExportSection, RawSection};
     let started = std::time::Instant::now();
     let original_length=bytes.len();
-    let (prepared_bytes,parsed) = prepare(engine, bytes, true)?;
+    let (prepared_bytes,mut parsed) = prepare(engine, bytes, true)?;
+    // The host calls the start function by index. That alone gives author
+    // code no way to obtain its address. An explicit ref.func still does.
+    let private_functions = options.esm && parsed.address_taken.is_empty();
+    if let Some(start) = parsed.start { parsed.address_taken.insert(start); }
     let bytes=prepared_bytes.as_ref();
     let mut builtin_imports=validate_builtins(engine,bytes,options)?;
     let validated = started.elapsed();
@@ -4458,8 +4526,14 @@ fn compile_with_options(engine: &wasmtime::Engine, bytes: &[u8], options:&Compil
     if module.text().len() > 64 * 1024 * 1024 {
         return Err(api(0, "Compiled WebAssembly code limit exceeded"));
     }
+    // Without imports, address-taken functions or resource exports, a JS
+    // consumer can obtain one of these function addresses only through the
+    // instance exports. Aliases there already share their wrapper. Passing
+    // it on as a funcref publishes it in the ordinary agent identity cache.
+    let private_exports = private_functions && module.imports().len() == 0
+        && parsed.exports.iter().all(|e| e.kind == 0);
     Ok(Compiled {
-        module,
+        private_exports, module,
         concrete_signatures:parsed.concrete_signatures,
         metadata_bytes:original_length.saturating_mul(4)+parsed.types*256+parsed.type_fields*64+parsed.functions as usize*256,
         custom: parsed.custom,

@@ -59,6 +59,7 @@ pub(crate) enum NameEntries<'a> {
 }
 impl<'a> Iterator for NameEntries<'a> {
     type Item = (u32, &'a [u8]);
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Owned(entries) => entries.next().map(|(offset, bytes)| (*offset, bytes.as_slice())),

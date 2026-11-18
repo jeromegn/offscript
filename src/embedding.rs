@@ -803,7 +803,7 @@ pub use crate::dynamic::{enable_background_tier_up, take_tier_up_requests, insta
 /// Enable Web Crypto for a standalone artifact before its run entry.
 pub use crate::web_crypto::enable as enable_crypto;
 
-/// Release ordinary script-unit instances after discarding their host handles.
+/// Release unused script units and the ECMAScript module units of collected realms.
 /// See [`crate::dynamic::release_unused_script_units`] for the safety contract.
 ///
 /// # Safety

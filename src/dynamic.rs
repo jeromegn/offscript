@@ -1562,7 +1562,7 @@ pub(crate) struct State {
     releasable: Vec<Releasable>,
     // Public script entries are reusable host handles. Only the explicit unsafe
     // between-turn release API can retire their instances.
-    script_instances: Vec<(wasmtime::Instance, std::ops::Range<u32>, Option<u32>)>,
+    script_instances: Vec<(wasmtime::Instance, std::ops::Range<u32>, InstanceOwner)>,
     realm_caches_ready: bool,
     lazy_diagnostic: Option<Box<lazy_diagnostic::History>>,
     /// Weight (`link_unit`) of the units linked since the last release pass,
@@ -2528,7 +2528,7 @@ fn compile<T: crate::embedding::Host>(
         _ => (kind, parameters, body),
     };
     if kind == DynamicKind::Module && crate::units::module_cache::enabled() && caller.data().module_cache() {
-        let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body)?;
+        let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body, module_realm)?;
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
         return Ok(entry);
     }
@@ -2604,7 +2604,7 @@ fn compile<T: crate::embedding::Host>(
     }
     let below_floor = request.names_start.is_some() && kind != DynamicKind::DirectEval;
     let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve, below_floor)?;
-    let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve);
+    let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve, module_realm);
     if switched { restore_arena(caller, runtime)?; }
     if kind == DynamicKind::Module && placed.is_ok() {
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
@@ -2708,7 +2708,7 @@ fn restore_arena<T: crate::embedding::Host>(
 fn place_and_link<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, kind: DynamicKind, key: Option<[u8; 32]>,
-    table_length: usize, threshold: Option<u32>, request: &mut DynamicRequest, mut reserve: usize,
+    table_length: usize, threshold: Option<u32>, request: &mut DynamicRequest, mut reserve: usize, module_realm: i32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
@@ -2809,6 +2809,11 @@ fn place_and_link<T: crate::embedding::Host>(
         Some(base)
     } else { None };
     let count = code_count(&unit.wasm);
+    if kind == DynamicKind::Module {
+        let instance = instance.context("module has no native instance")?;
+        track_instance(caller, instance, u32::try_from(table_length).context("module code base")?,
+            count.context("module code count")?, InstanceOwner::Module(module_realm))?;
+    }
     let sources = std::mem::take(&mut unit.sources);
     let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
     // Only a data root of the direct path that made no new canonical name
@@ -3831,18 +3836,36 @@ pub(crate) fn prepare_realm_gc_caches<T:crate::embedding::Host>(
     Ok(())
 }
 
+// Only scalar identities: registering an instance must not root its realm.
+#[derive(Clone, Copy, Debug)]
+enum InstanceOwner {
+    Script,
+    Lazy(u32),
+    Module(i32),
+}
+
+impl InstanceOwner {
+    fn script(namespace: Option<u32>) -> Self {
+        namespace.map_or(Self::Script, Self::Lazy)
+    }
+}
+
 fn track_script_instance<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,
     instance:wasmtime::Instance,base:u32,wasm:&[u8],namespace:Option<u32>)->Result<()> {
     track_script_instance_count(store,instance,base,code_count(wasm).context("script code count")?,namespace)
 }
 fn track_script_instance_count<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMut<Data=T>,instance:wasmtime::Instance,base:u32,count:u32,namespace:Option<u32>)->Result<()> {
+    track_instance(store, instance, base, count, InstanceOwner::script(namespace))
+}
+fn track_instance<T: crate::embedding::Host>(store: &mut impl wasmtime::AsContextMut<Data=T>,
+    instance: wasmtime::Instance, base: u32, count: u32, owner: InstanceOwner) -> Result<()> {
+    let end = base.checked_add(count).context("instance code range")?;
     store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
-        .script_instances.push((instance,base..base.checked_add(count).context("script code range")?,namespace));
+        .script_instances.push((instance, base..end, owner));
     Ok(())
 }
 
-/// Retire ordinary script instances with no live JavaScript function pointing
-/// into their code. This does not reclaim canonical linear data or lazy metadata.
+/// Retire unused ordinary script instances and the module units of collected realms. This does not reclaim canonical linear data or lazy metadata.
 ///
 /// # Safety
 /// The host must have discarded every entry Func and other Wasmtime handle
@@ -3861,9 +3884,11 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     let has_units=!state.script_instances.is_empty();
     if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
     // Scalar module keys/URLs need not accumulate after their realm dies.
     // The current tag also covers the pre-record singleton state.
     let current_tag=runtime.get_global(&mut *store,"global/fs_realm_tag").and_then(|g|g.get(&mut *store).i32()).unwrap_or(0);
+    let mut live_module_realms = None;
     if let Some(global)=runtime.get_global(&mut *store,"global/fs_realm") {
         if let wasmtime::ValType::Ref(reference)=global.ty(&*store).content() {
             if let wasmtime::HeapType::ConcreteStruct(realm)=reference.heap_type() {
@@ -3872,6 +3897,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
                     if wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,realm,0,|tag|{tags.insert(tag);}).map_err(|e|anyhow::anyhow!("{e:#}"))? {
                         store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.retain(|tag,_|tags.contains(tag));
                         store.data_mut().ferroscript_mut().module_urls.retain(|tag,_|tags.contains(tag));
+                        live_module_realms = Some(tags);
                     }
                 }
             }
@@ -3880,15 +3906,15 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     if !has_units{
         #[cfg(test)]
         assert_script_retirement_invariants(store)?;
-        return Ok(0)
+        return Ok(binary_released)
     }
     let function=runtime.get_func(&mut *store,"func/fs_function_with_site").context("Function type")?
         .ty(&*store).params().next().context("Function parameter")?;
-    let wasmtime::ValType::Ref(reference)=function else {return Ok(0)};
-    let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(0)};
-    if !matches!(function.field(FUNCTION_CODE_FIELD).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(0)}
+    let wasmtime::ValType::Ref(reference)=function else {return Ok(binary_released)};
+    let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(binary_released)};
+    if !matches!(function.field(FUNCTION_CODE_FIELD).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(binary_released)}
     let mut live=std::collections::BTreeSet::new();
-    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|index|{if let Ok(index)=u32::try_from(index){live.insert(index);}}).map_err(|e|anyhow::anyhow!("{e:#}"))? {return Ok(0)}
+    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|index|{if let Ok(index)=u32::try_from(index){live.insert(index);}}).map_err(|e|anyhow::anyhow!("{e:#}"))? {return Ok(binary_released)}
     // A lazy Function's code field can still name the shared trampoline.
     // Its source descriptor, not that code index, protects installed bodies.
     let frame=runtime.get_func(&mut *store,"func/fs_tier0_new_frame").and_then(|make|make.ty(&*store).results().next()).and_then(|value|match value {wasmtime::ValType::Ref(reference)=>match reference.heap_type(){wasmtime::HeapType::ConcreteStruct(frame)=>Some(frame.clone()),_=>None},_=>None});
@@ -3901,12 +3927,12 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         let Some(header)=at.checked_sub(back).and_then(|at|data.get(at..at+12))else{return};
         source_live.insert((u64::from_le_bytes(header[..8].try_into().unwrap()),u32::from_le_bytes(header[8..].try_into().unwrap())));
     };
-    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(0)}
+    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(binary_released)}
     // Suspended anonymous activations can outlive their original Function.
     // Their descriptor protects the namespace's installed bodies too.
     if let Some(frame)=frame {
-        if !matches!(frame.field(7).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(0)}
-        if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,&frame,7,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(0)}
+        if !matches!(frame.field(7).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(binary_released)}
+        if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,&frame,7,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(binary_released)}
     }
     let dead:std::collections::HashSet<_>=store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.iter()
         .filter(|script|script.dynamic_key.is_none() && !script.program.scripts.iter().any(|s|source_live.contains(&s.identity))).map(|script|script.base).collect();
@@ -3946,7 +3972,17 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         state.lazy_scripts.retain(|script|script.dynamic_key.is_some() || protected.contains(&script.base));
     }
     let units=&store.data().ferroscript().dynamic.as_ref().unwrap().script_instances;
-    let instances:Vec<_>=units.iter().filter(|(_,code,namespace)|!namespace.is_some_and(|base|protected.contains(&base))&&live.range(code.clone()).next().is_none()).map(|(instance,_,_)|*instance).collect();
+    let instances: Vec<_> = units.iter().filter(|(_, code, owner)| {
+        let kept = match owner {
+            InstanceOwner::Script => false,
+            InstanceOwner::Lazy(base) => protected.contains(base),
+            // A namespace, a pending evaluation or an escaped module function
+            // can still use this realm's graph. Keep all its instances unless
+            // the collector has positively established that the realm is gone.
+            InstanceOwner::Module(tag) => live_module_realms.as_ref().is_none_or(|tags| tags.contains(tag)),
+        };
+        !kept && live.range(code.clone()).next().is_none()
+    }).map(|(instance, _, _)| *instance).collect();
     let clear:Vec<_>=CODE_TABLES.iter().filter_map(|name|runtime.get_table(&mut *store,name)).collect();
     // SAFETY: host-owned script handles were discarded by the caller; JS code
     // indices are absent from Function objects. Wasmtime checks stack/other refs.
@@ -3963,7 +3999,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     #[cfg(test)]
     assert_script_retirement_invariants(store)?;
-    Ok(gone.len())
+    Ok(binary_released + gone.len())
 }
 
 /// Test oracle: retirement must leave every live callable's code and lazy
@@ -3991,7 +4027,7 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
         {
             let state=store.as_context().data().ferroscript().dynamic.as_ref().unwrap();
             for (_,range,base) in &state.script_instances {
-                if range.contains(&code) {if let Some(base)=base {
+                if range.contains(&code) {if let InstanceOwner::Lazy(base)=base {
                     ensure!(state.lazy_scripts.iter().any(|s|s.base==*base),"live native Function code {code} lost namespace {base}");
                 }}
             }
@@ -4057,7 +4093,8 @@ pub(crate) fn unit_gc_caches(wasm:&[u8])->Result<Vec<(u32,Option<i32>)>> {
             if let KnownCustom::Name(names)=section.as_known() {
                 for name in names {if let Name::Global(globals)=name? {for entry in globals {
                     let entry=entry?;let name=entry.name.trim_start_matches('$');
-                    let reset=if name.starts_with("fs_new_site_") || name.starts_with("fs_global_const_") {
+                    let reset=if name.starts_with("fs_new_site_") || name.starts_with("fs_global_const_")
+                        || name.starts_with(crate::module_sites::CONSTANT_PREFIX.trim_start_matches('$')) {
                         Some(None)
                     } else if name.starts_with("fs_global_record_") {
                         Some(if name.ends_with("_epoch") || name.ends_with("_hit") {Some(0)}else{None})
@@ -4363,7 +4400,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
         let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
         let data_start = u32::try_from(memory.data_size(&*store))?;
         let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
-        return link_independent_script(store, runtime, memory, data_start, table_length, unit, module, lazy, None);
+        return link_independent_script(store, runtime, memory, data_start, table_length, unit, module, lazy, None, InstanceOwner::script(lazy.map(|(_,base)|base)));
     }
     ensure!(lazy.is_none_or(|(lazy, _)| lazy.placed.is_none()), "a unit placed from its file must be position independent");
     let (runtime, memory, names_digest, data_start, table_length) = link_state(store)?;
@@ -4439,7 +4476,7 @@ fn link_script_unit_with_lazy<T: crate::embedding::Host>(
 fn link_independent_script<T:crate::embedding::Host>(
     store:&mut impl wasmtime::AsContextMut<Data=T>,runtime:wasmtime::Instance,memory:wasmtime::Memory,
     data_start:u32,table_length:u32,unit:&ScriptUnit,module:&wasmtime::Module,
-    lazy: Option<(&LazyScriptUnit, u32)>, promotion: Option<u32>,
+    lazy: Option<(&LazyScriptUnit, u32)>, promotion: Option<u32>, owner: InstanceOwner,
 )->Result<wasmtime::Func> {
     let unit_names = lazy.map_or_else(|| lazy_script::NameEntries::Owned(unit.names.iter()), |(unit, _)| unit.name_entries());
     let names_phase = crate::timings::phase("script link: names");
@@ -4470,8 +4507,11 @@ fn link_independent_script<T:crate::embedding::Host>(
         index, slots: indexed_slots };
     // One temporary record serves canonical resolution, map-local filtering
     // and bulk registration. The indexed path hashes a name just once.
-    struct AddedName<'a> { physical: u32, virtual_address: u32, text: &'a [u8], hash: Option<u32> }
-    let mut addresses=Vec::new();let mut added=Vec::new();
+    struct AddedName<'a> { physical: u32, virtual_address: u32, text: &'a [u8], hash: u32 }
+    let mut addresses = Vec::new();
+    // Every name in the first unit is new. Reserve its registration records
+    // once and bypass the empty canonical table below.
+    let mut added = if count == 0 { Vec::with_capacity(unit_names.len()) } else { Vec::new() };
     // Encoded literals' keys among the unit's names read their addresses
     // from a table of every name's, in order (units::index_data_literal_keys).
     let mut keys:Vec<u32>=if key_table {Vec::with_capacity(unit_names.len())} else {Vec::new()};
@@ -4480,7 +4520,13 @@ fn link_independent_script<T:crate::embedding::Host>(
         ensure!((relative as usize).checked_add(text.len()).is_some_and(|end|end<=data_len),"unit name outside data");
         let physical=data_start.checked_add(relative).context("unit data address overflow")?;
         let hash = fallback.is_none().then(|| name_hash(text));
-        let resolved=match &fallback { Some(names) => names.get(text).copied(), None => existing.find(text,hash.unwrap())? }.unwrap_or(physical);
+        let resolved = if count == 0 {
+            physical
+        } else if let Some(names) = &fallback {
+            names.get(text).copied().unwrap_or(physical)
+        } else {
+            existing.find(text, hash.unwrap())?.unwrap_or(physical)
+        };
         // Only aliases differ from the ordinary data-base translation. Keep
         // the relocation search proportional to aliases, not every new name.
         if resolved != physical {
@@ -4488,7 +4534,9 @@ fn link_independent_script<T:crate::embedding::Host>(
             addresses.push((offset,resolved,text.len() as u32));
         }
         if key_table {keys.push(resolved);}
-        if resolved==physical {added.push(AddedName { physical, virtual_address: offset, text, hash });}
+        if resolved == physical {
+            added.push(AddedName { physical, virtual_address: offset, text, hash: hash.unwrap_or_else(|| name_hash(text)) });
+        }
     }
     addresses.sort_unstable_by_key(|(offset,_,_)| *offset);
     // Addresses beyond the last aliased name use the ordinary translation.
@@ -4511,7 +4559,7 @@ fn link_independent_script<T:crate::embedding::Host>(
     let filter=global_i32(store,runtime, RuntimeGlobal::InternedFilter)? as usize;
     let mut values = None;
     let kept=interned_hashed_names_with_values(memory.data(&*store),filter,added.iter().map(|name|
-        (name.virtual_address, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))), |offset| {
+        (name.virtual_address, name.text, name.hash)), |offset| {
         values.get_or_insert_with(|| crate::units::value_names(&unit.wasm, &added.iter().map(|name| name.virtual_address).collect::<Vec<_>>())).binary_search(&offset).is_ok()
     }).map_err(|name|anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     if let Some(kept)=kept {
@@ -4595,14 +4643,14 @@ fn link_independent_script<T:crate::embedding::Host>(
     }
     set_arena(store,runtime,table_end,end)?;
     register_hashed_names(store,runtime,memory,added.iter().map(|name|
-        (name.physical, name.text, name.hash.unwrap_or_else(|| name_hash(name.text)))))?;
+        (name.physical, name.text, name.hash)))?;
     drop(data_phase);
     let _instantiate_phase = crate::timings::phase("script link: instantiation and tables");
     let instance=imports.instantiate(&mut *store,module);
     recycle_runtime_imports(store,runtime,imports.externs);
     let instance=instance.map_err(|e|anyhow::anyhow!("{e:#}"))?;
     register_script_gc_caches(store,instance,unit)?;
-    if promotion.is_none() {track_script_instance_count(store,instance,table_length,script_code_count(unit)?,lazy.map(|(_,base)|base))?;}
+    if promotion.is_none() {track_instance(store, instance, table_length, script_code_count(unit)?, owner)?;}
     instance.get_typed_func::<(),()>(&mut *store,"ferroscript.dynamic.link").map_err(|e|anyhow::anyhow!("{e:#}"))?.call(&mut *store,()).map_err(|e|anyhow::anyhow!("{e:#}"))?;
     let entry = instance.get_func(&mut *store,"ferroscript.dynamic").context("script unit entry")?;
     if let Some(program) = bound {
@@ -4629,9 +4677,7 @@ fn link_tier_up_unit<T: crate::embedding::Host>(
     let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
     let data_start = u32::try_from(memory.data_size(&*store))?;
     let table_length = runtime.get_table(&mut *store, "table/fs_js_code_table").map_or(0, |table| table.size(&*store) as u32);
-    let entry=link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion)?;
-    if promotion.is_none() {if let Some(unit)=store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().script_instances.last_mut(){unit.2=Some(base);}}
-    Ok(entry)
+    link_independent_script(store, runtime, memory, data_start, table_length, unit, module, None, promotion, InstanceOwner::Lazy(base))
 }
 
 /// A script unit's link record, including scalar cache ownership but no Wasm.
@@ -4853,7 +4899,7 @@ fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
 /// by the host (`Host::compile_native`).
 fn module_unit<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
-    variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str,
+    variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str, module_realm: i32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     use crate::units::module_cache;
     let engine = caller.engine().clone();
@@ -4893,7 +4939,11 @@ fn module_unit<T: crate::embedding::Host>(
                 }
             };
             let crate::units::CompiledLazyUnit { unit, dependencies, .. } = compiled;
-            let unit = ScriptUnit { cache_ownership:None, position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
+            // The indices belong to the compiled unit. Resolve them once, so
+            // another realm can register its own cache cells without decoding
+            // the same Wasm name and element sections again.
+            let ownership = script_unit_ownership(&unit.wasm)?;
+            let unit = ScriptUnit { cache_ownership:Some(ownership), position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
                 data_start, table_length: table_length as u32, names_digest: [0; 32], dependencies };
             let module = crate::timings::time("module unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, true))
                 .map_err(Failure::Trap)?;
@@ -4905,7 +4955,7 @@ fn module_unit<T: crate::embedding::Host>(
     if let Some(digest) = digest { module_cache::keep(digest, shared.clone()); }
     let data_start = u32::try_from(memory.data_size(&*caller)).context("memory size")?;
     let table_length = runtime.get_table(&mut *caller, "table/fs_js_code_table").map_or(0, |table| table.size(&*caller) as u32);
-    let entry = link_independent_script(caller, runtime, memory, data_start, table_length, &shared.0, &shared.1, None, None)?;
+    let entry = link_independent_script(caller, runtime, memory, data_start, table_length, &shared.0, &shared.1, None, None, InstanceOwner::Module(module_realm))?;
     // Its text for Function.prototype.toString, its name for stack traces.
     let identity = jawsm::script_identity(source);
     crate::script_sources::register_identified(identity, source);
