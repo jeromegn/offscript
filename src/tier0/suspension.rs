@@ -194,13 +194,14 @@ pub(super) fn install(module: &mut WatModule) -> Result<()> {
          end end
          local.get $registers i32.const 0 ref.null any local.get $size array.fill $AnyrefArray");
     let cleanup = "local.get $record i32.load offset=20 i32.const 32 i32.and if local.get $base local.get $size i32.add i32.const 1 i32.sub table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $current_scope block $done loop $unwind local.get $current_scope local.get $scope ref.eq br_if $done local.get $current_scope call $fs_tier0_leave_scope local.set $current_scope br $unwind end end end local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
-    let invoke = crate::allocator::flat_body(
+    let sample = super::profiling::argument("local.get $frame struct.get $fs_tier0_frame $descriptor");
+    let invoke = crate::allocator::flat_body(&format!(
         "local.get $pc local.get $record local.get $frame struct.get $fs_tier0_frame $identity
          ref.null any local.get $base
          local.get $frame struct.get $fs_tier0_frame $scope ref.cast (ref $Scope)
          local.get $frame struct.get $fs_tier0_frame $this
          local.get $frame struct.get $fs_tier0_frame $arguments ref.cast (ref $JSArgs)
-         local.get $frame struct.get $fs_tier0_frame $meta local.get $frame struct.get $fs_tier0_frame $var_scope ref.cast (ref $Scope) local.get $frame local.get $value call $fs_tier0_loop local.set $result");
+         local.get $frame struct.get $fs_tier0_frame $meta local.get $frame struct.get $fs_tier0_frame $var_scope ref.cast (ref $Scope) local.get $frame local.get $value {sample}call $fs_tier0_loop local.set $result"));
     let step = module.get_function_mut("fs_tier0_step").unwrap();
     step.add_instruction(W::r#try(vec![W::Identifier(invoke)],
         ["$JSException", "$GeneratorReturn"].into_iter().map(|tag| (tag.into(), vec![W::Identifier(crate::allocator::flat_body(&format!(

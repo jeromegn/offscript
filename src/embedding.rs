@@ -781,6 +781,7 @@ pub fn link_page<T: Host>(linker: &mut wasmtime::Linker<T>) -> wasmtime::Result<
     crate::web_compression::link(linker)?;
     crate::script_sources::link(linker)?;
     crate::stack_traces::link(linker)?;
+    crate::tier0::profiling::link(linker)?;
     crate::engines::link_host(linker)?;
     crate::temporal::link_host(linker)?;
     crate::intl::link_host(linker)

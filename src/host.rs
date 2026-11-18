@@ -1206,7 +1206,9 @@ pub fn runtime_config() -> Config {
     if let Some(directory) = std::env::var_os("FERROSCRIPT_EMIT_CLIF") {
         config.emit_clif(std::path::Path::new(&directory));
     }
-    if std::env::var_os("FERROSCRIPT_PERF_MAP").is_some_and(|value| value != "0") {
+    if crate::tier0::profiling::enabled()
+        || std::env::var_os("FERROSCRIPT_PERF_MAP").is_some_and(|value| value != "0")
+    {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
     config

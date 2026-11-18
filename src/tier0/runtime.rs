@@ -2,7 +2,10 @@ use anyhow::{Context, Result};
 use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {
+    use super::profiling;
+
     crate::call_feedback::install(module);
+    profiling::install(module);
     if super::scope_stats::enabled() {
         for name in super::scope_stats::NAMES {
             let name = format!("$fs_scope_stat_{name}");
@@ -236,7 +239,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if
            global.get $fs_tier0_side i32.eqz
            if
-             i32.const 17 memory.grow local.tee $capacity i32.const -1 i32.eq if {overflow} end
+             i32.const {side_pages} memory.grow local.tee $capacity i32.const -1 i32.eq if {overflow} end
              local.get $capacity i32.const 16 i32.shl global.set $fs_tier0_side
            end
            table.size $fs_tier0_registers i32.const 2 i32.mul local.tee $capacity
@@ -251,7 +254,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $capacity local.get $descriptor i32.store offset=4
          local.get $capacity local.get $record i32.store offset=8
          local.get $capacity i32.const 0 i32.store offset=12
-         local.get $end global.set $fs_tier0_top local.get $base"
+         local.get $end global.set $fs_tier0_top local.get $base",
+            side_pages = profiling::side_pages(),
         ),
     );
     crate::ecmascript::raw(
@@ -590,6 +594,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
         load=super::Op::Load as u8, ret=super::Op::Return as u8, this=get(3), first=rd(5));
+    let sample = profiling::argument("local.get $csource");
     let direct_call = if function_tables {
         format!(
             "block $ordinary_call
@@ -629,7 +634,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                  local.get $crecord i32.const 36 i32.add local.get $crecord local.get $cid local.get $callee
                  local.get $cbase local.get $cscope ref.as_non_null local.get $call_this local.get $args ref.as_non_null
                  ref.null any local.get $cscope ref.as_non_null ref.null $fs_tier0_frame ref.null any
-                 call $fs_tier0_loop local.set $acc
+                 {sample}call $fs_tier0_loop local.set $acc
                  {direct_cleanup}
                  global.get $fs_tier0_tail_args ref.is_null br_if $direct_returned
                  global.get $fs_tier0_tail_args local.set $args
@@ -1606,6 +1611,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ],
         "",
     );
+    if profiling::enabled() {
+        // This unused incoming argument is still passed by the native ABI.
+        // perf reads it from the interpreter's own frame, even in a helper.
+        module.get_function_mut("fs_tier0_loop").unwrap().add_param("$sample", &T::I64);
+    }
     if tarnik_ast::keep_body("fs_tier0_loop") {
         let caught = crate::allocator::flat_body(&format!(
             "local.set $acc {direct_abort} local.get $handler i32.eqz if local.get $acc throw $JSException end
@@ -1759,7 +1769,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // Structured EH lets the normal landing-pad pass restore the call budget,
     // and lets both the binary encoder and legacy formatter see the catches.
     let run = module.get_function_mut("fs_tier0_run").unwrap();
-    let invoke = W::Identifier(crate::allocator::flat_body(
+    let sample = profiling::argument(
+        "local.get $identity i32.const -1 i32.eq if (result i32) i32.const -1 else local.get $descriptor end",
+    );
+    let invoke = W::Identifier(crate::allocator::flat_body(&format!(
         "local.get $record i32.load offset=20 i32.const 1152 i32.and i32.const 128 i32.eq
          if
            local.get $this local.get $meta call $fs_tier0_initialize_fields
@@ -1768,8 +1781,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $record local.get $scope local.get $arguments local.get $base local.get $size call $fs_tier0_init local.set $scope i32.const 1 local.set $initialized
          local.get $record i32.load offset=20 i32.const 768 i32.and
          if local.get $record local.get $scope local.get $this local.get $arguments local.get $identity local.get $meta local.get $promise call $fs_tier0_new_frame local.tee $frame local.get $descriptor struct.set $fs_tier0_frame $descriptor end
-         local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any call $fs_tier0_loop local.set $result",
-    ));
+         local.get $record i32.const 36 i32.add local.get $record local.get $identity local.get $function local.get $base local.get $scope local.get $this local.get $arguments local.get $meta local.get $scope local.get $frame ref.null any {sample}call $fs_tier0_loop local.set $result"
+    )));
     let caught = |tag| {
         vec![W::Identifier(crate::allocator::flat_body(&format!(
             "local.set $result local.get $initialized if {cleanup} else local.get $base local.get $size call $fs_tier0_pop end

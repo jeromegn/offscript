@@ -113,6 +113,9 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         options.web_assembly.is_some(),
         options.web_assembly == Some(true),
         options.host_fetch,
+        // Process-wide code generation setting, also part of all runtime and
+        // unit artifact identities. The receiving process selects it locally.
+        crate::tier0::profiling::enabled(),
     ]
     .iter()
     .enumerate()

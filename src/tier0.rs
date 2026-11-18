@@ -27,6 +27,7 @@ mod class_recipes;
 mod recipes;
 mod islands;
 mod runtime;
+pub(crate) mod profiling;
 pub(crate) mod linked;
 mod suspension;
 mod resources;
