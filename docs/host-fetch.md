@@ -74,6 +74,53 @@ Fetch meaning. The final URL supplied by either transport is absolute.
 The default JavaScript transport keeps its absolute-only parsing. The
 two-document regression also changes a base between calls and counts hooks.
 
+### Host-served document schemes
+
+With a Browser runtime and `host_fetch: true`, implement
+`allow_fetch_scheme(realm, scheme)` to return true for schemes your transport
+serves, for example `file`. The default is false. The hook gets the fetching
+function's realm and the lowercase scheme without a colon. It runs once on
+the initial dispatch, before ticket allocation or reading a stream upload.
+A refusal rejects fetch with TypeError. An ordinary Request constructor
+only parses and validates its URL, so constructing or cloning a file Request
+does not consult policy. Borrowing a child realm's fetch applies the child's
+policy even when another realm constructed the Request.
+
+HTTP and HTTPS take their usual path, including the bad-port check. The
+runtime handles data and blob through their local policy hooks. It rejects
+about and javascript before the host hook. Script runtimes and the JavaScript
+transport retain their existing scheme rules. An approved custom scheme uses
+the ordinary transport for upload limits, abort, replies and realm retirement.
+Its URL may include a port blocked for HTTP. The host owns port and resource
+access policy for that scheme. Scope file access to the document in the host
+when opening the resolved path. The hook approves a scheme, while
+`start_fetch` receives the full normalized URL with its fragment removed.
+
+Normal Request validation still applies. The runtime rejects URL userinfo,
+forbidden methods (CONNECT, TRACE, TRACK), bodies on GET/HEAD, locked or
+disturbed bodies, invalid option combinations and disallowed no-CORS methods.
+Stream inputs require `duplex: "half"` and cors or same-origin mode. Browser
+header guards, snapshot and upload limits and keepalive rules also apply.
+Mode defaults to cors, credentials to same-origin, referrer to about:client
+and referrer policy to the empty string. An explicit relative referrer uses
+the document base. The host applies origin and credentials rules, computes
+the outgoing referrer using the fetching document, and selects the response
+kind for its resource. Fetch leaves file URL handling to the implementation.
+[Fetch scheme handling](https://fetch.spec.whatwg.org/#scheme-fetch).
+
+Other document policy decisions visible in the current implementation:
+
+- Before dispatch the engine supplies absent Accept (`*/*`), Accept-Language
+  (`*`) and User-Agent (the runtime navigator value or Ferroscript), and
+  derives Content-Length for known lengths and empty POST/PUT. A host with
+  document-specific language or network-header policy must apply it to the
+  outgoing request. The record does not identify synthesized headers.
+- RequestInit.priority is validated and discarded. The host cannot recover
+  the page's requested scheduling priority from FetchRequest.
+- Local data/blob integrity requests reject even after host approval. The
+  local policy hooks can veto these requests but cannot provide a verified
+  response. The runtime also enforces its 64 KiB per-realm keepalive quota.
+
 ## 3. Privacy
 
 Selecting `host_fetch` removes installation of the setter. Preludes in every
@@ -160,6 +207,7 @@ fn fetch_upload_limit(&self, realm: RealmId) -> usize;
 fn fetch_snapshot_limit(&self, realm: RealmId) -> Option<usize>;
 fn stream_fetch_upload(&self, realm: RealmId, request: &FetchRequest) -> bool;
 fn fetch_upload_event(&mut self, realm: RealmId, id: FetchId, event: FetchUpload);
+fn allow_fetch_scheme(&self, realm: RealmId, scheme: &str) -> bool;
 fn allow_local_fetch(&self, realm: RealmId, url: &str) -> bool;
 fn fetch_base_url(&self, realm: RealmId) -> Option<String>;
 fn allow_cross_realm_blob_fetch(&self, realm: RealmId, url: &str, owner: RealmId) -> bool;
@@ -185,7 +233,8 @@ pub fn retire_fetches<T: Host>(
 `start_fetch` transfers an owned FetchRequest to the embedder. Its fields
 are url, method, headers (alternating normalized name/value strings), mode,
 credentials, cache, redirect, referrer, referrer_policy, integrity, keepalive,
-duplex, body (`Option<Vec<u8>>`) and streaming_body (`bool`). Existing public field types are preserved.
+duplex, body (`Option<Vec<u8>>`), streaming_body (`bool`) and
+body_source_is_stream (`bool`). Existing public field types are preserved.
 Code that constructs or exhaustively destructures FetchRequest must account
 for the new field. Return true to accept a ticket or false
 to reject. Enforce network quotas before accepting. The default refuses. Keep the ticket in the network task and
@@ -220,6 +269,25 @@ allocation or embedder budget failure is an embedding error; the host can
 deliver NetworkError when a byte allocation fails before dispatch.
 
 ### Request metadata
+
+Use `FetchRequest.body_source_is_stream` when determining whether a CORS
+fetch requires preflight. It is true for a non-null body extracted from a
+ReadableStream, including when the engine buffers the upload into a Vec.
+It is already set when `stream_fetch_upload` is called. That callback chooses
+how to deliver the bytes, and its choice sets `streaming_body`.
+
+An absent body, string, BufferSource, Blob, FormData or URLSearchParams gives
+false. Reading a known-source Request's `.body` getter only exposes its stream.
+Cloning copies the body's source even when it tees the stream. Passing that
+stream itself as a fresh `init.body` does extract a stream body and gives true.
+These cases follow the Fetch algorithms for extraction and cloning.
+[Body extraction](https://fetch.spec.whatwg.org/#concept-bodyinit-extract)
+and [body cloning](https://fetch.spec.whatwg.org/#concept-body-clone).
+
+Both changes reuse the existing dispatch import. The scheme hook borrows a
+slice of the decoded URL, and the source flag comes from the existing upload
+operation. These decisions reuse the owned request record and require no
+additional host crossing, wire bytes, payload copy or scheme cache.
 
 The bridge encodes request metadata into one packed guest array. Rust borrows
 its bytes while GC is excluded and decodes directly into the public owned
@@ -440,6 +508,30 @@ samples. One base Script JS sample released about 16 MiB of anonymous memory
 during the interval. Its other two samples both measured +592 KiB.
 
 ## Verification
+
+### Round four
+
+All 696 active library tests, 904 JavaScript regressions and 29 CLI tests
+passed. Against `main-0c8afd0f-ferroscript`, all 54 performance-gate metrics
+passed at 5% score, 15% compile-time and 2% size budgets. The measured Wasm
+modules were byte-identical. Splay scored 5,916 against the reference's 5,876.
+
+The Browser regressions exercise a child realm's file base, a borrowed fetch,
+a custom scheme with an HTTP-blocked port, default refusal, upload limits,
+abort, retirement and an opaque response. The upload cases compare known
+sources, cloned bodies, an explicitly supplied stream and both delivery
+modes. Script tests exercise both transports with browser header rules on.
+
+For the allocation census, run the ignored `host_fetch_transfer_costs` test
+with `FERROSCRIPT_GC=mark-compact`. A run with the default collector collected
+during the 16 MiB transfer and invalidated its census. With mark-compact,
+seven of the eight guest allocation counts and byte totals matched the
+round-three table exactly, including the 1 KiB Rust download at 119 objects
+and 6,936 bytes. The 1 KiB Rust upload measured 146 objects and 6,808 bytes
+(previously 142 and 6,688). No additional payload copy or host crossing is
+needed. The 16 MiB Rust upload measured 12,225 objects and 17,214,944 bytes.
+
+### Round three
 
 The library passed 692 tests and ignored 33, the JavaScript suite passed all
 904 scripts, and the CLI passed all 29 tests. The final focused Fetch run

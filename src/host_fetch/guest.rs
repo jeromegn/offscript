@@ -2,7 +2,7 @@
 use crate::ecmascript::raw;
 use tarnik_ast::{Nullable, Signature, WasmType as T, WatInstruction as W, WatModule};
 
-pub(crate) fn configure(m: &mut WatModule) {
+pub(crate) fn configure(m: &mut WatModule, browser: bool) {
     if m.get_function("fs_web_fetch_deliver").is_some() {
         return;
     }
@@ -308,6 +308,8 @@ pub(crate) fn configure(m: &mut WatModule) {
           local.get $id call $ToNumber struct.get $Number $value local.get $storage local.get $offset local.get $n call $fs_web_fetch_host_upload
         end local.get $n call $new_boolean"#,
     );
+    raw(m, "fs_web_fetch_document_transport", &[], Some(T::I32), &[],
+        if browser { "i32.const 1" } else { "i32.const 0" });
     raw(
         m,
         "fs_web_fetch_private_op",
@@ -370,6 +372,7 @@ pub(crate) fn configure(m: &mut WatModule) {
             local.get $v ref.cast (ref $AnyrefArray) i32.const 2 array.get $AnyrefArray ref.is_null
             if (result i32) i32.const 2 else i32.const 3 end local.get $a array.set $AnyrefArray ref.null any return end
         local.get $op i32.const 87 i32.eq if local.get $v ref.cast (ref $AnyrefArray) call $fs_web_fetch_refund ref.null any return end
+        local.get $op i32.const 108 i32.eq if call $fs_web_fetch_document_transport call $new_boolean return end
         call $fs_web_fetch_fail ref.null any"#,
     );
     m.get_function_mut("fs_web_fetch_operator").unwrap().set_body(vec![W::Identifier(crate::allocator::flat_body(r#"

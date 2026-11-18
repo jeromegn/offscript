@@ -113,7 +113,7 @@ pub(crate) fn configure(module: &mut WatModule, options: crate::JavascriptOption
     }
     let fetch_enabled=forms && headers(options,variant) && fetch(options,variant) && module.get_function("fs_web_fetch_register").is_some();
     crate::web_builtins::group(module,"fs_web_fetch_",fetch_enabled,FETCH_TEXTS,true);
-    if fetch_enabled && options.host_fetch { crate::host_fetch::configure(module); }
+    if fetch_enabled && options.host_fetch { crate::host_fetch::configure(module, variant == Some(crate::units::Variant::Browser)); }
     if fetch_enabled && module.globals.contains_key("$fs_web_nav_agent") {
         use tarnik_ast::WatInstruction as W;
         if let Some(f)=module.get_function_mut("fs_web_fetch_agent") { let mut body=vec![W::Identifier(crate::allocator::flat_body("global.get $fs_web_nav_agent ref.is_null i32.eqz if global.get $fs_web_nav_agent return end"))];body.extend(crate::call_arguments::detach(&f.body.borrow()));f.set_body(body); }
@@ -159,6 +159,21 @@ mod tests {
     fn ok_head()->crate::embedding::FetchHead {
         crate::embedding::FetchHead{kind:crate::embedding::FetchKind::Basic,status:200,status_text:"OK".into(),url:None,
             redirected:false,headers:vec![]}
+    }
+
+    #[test]
+    fn script_fetch_rejects_extra_schemes() {
+        for host_fetch in [false, true] {
+            let options = crate::JavascriptOptions { host_fetch, web_fetch_browser_rules: true, ..Default::default() };
+            let (mut store, runtime) = script_fetch_driver(options, r#"
+                if (JAWSM.setFetchHandler) JAWSM.setFetchHandler(() => console.log('handler'));
+                fetch('file:///x').catch(e => console.log(e.name));
+            "#);
+            runtime.get_typed_func::<(),()>(&mut store,"func/fs_promise_drain").unwrap().call(&mut store,()).unwrap();
+            assert_eq!(store.data().stdout, b"TypeError\n");
+            let probe = store.data().fetch_probe.as_ref().unwrap();
+            assert!(probe.starts.is_empty() && probe.scheme_checks.borrow().is_empty());
+        }
     }
 
     #[test]

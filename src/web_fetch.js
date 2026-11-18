@@ -114,7 +114,8 @@ class Request {
   const supplied=o.body!==undefined&&o.body!==null;
   if((s.method==='GET'||s.method==='HEAD')&&(supplied||(original!==undefined&&original.body!==null)))op(47,'GET/HEAD cannot have a body',undefined);
   let uploadLimit;
-  if(bounded&&(s.scheme==='http'||s.scheme==='https')&&(supplied||(original!==undefined&&original.body!==null))&&(s.signal===undefined||!abortOp(2,s.signal,undefined))){
+  const sendingBody=bounded&&(supplied||(original!==undefined&&original.body!==null))&&(s.scheme==='http'||s.scheme==='https'||hostTransport.extraScheme(s.scheme))&&(s.signal===undefined||!abortOp(2,s.signal,undefined));
+  if(sendingBody){
    const buffered=supplied?streamState(o.body)===undefined:original.body.stream===undefined;
    if(buffered)uploadLimit=op(79,undefined,undefined);
   }
@@ -124,7 +125,7 @@ class Request {
     if(uploadLimit!==undefined&&o.body.length>uploadLimit)op(47,'Upload body exceeds the buffer limit',undefined);
     o.body=bodyValue(o.body,uploadLimit);
    }
-   if(bounded&&uploadLimit!==undefined&&(s.scheme==='http'||s.scheme==='https')&&op(56,o.body,undefined)){
+   if(sendingBody&&uploadLimit!==undefined&&op(56,o.body,undefined)){
     // This private Request dispatches synchronously after dictionary conversion.
     // The host Vec is the independent snapshot of the live BufferSource range.
     const part=op(105,o.body,uploadLimit);s.body=body(part,undefined,null);s.body.length=op(106,part,undefined);
@@ -266,8 +267,9 @@ function fetch(input,init=undefined){
    const bytes=op(69,data[0],undefined);response.body=body(bytes,undefined,null);response.body.fetchCell=cell;cell.body=response.body;cell.blob=bytes;
    const value=create(Response.prototype);op(70,value,response);watchFetch(value,cell);cell.promise=undefined;resolvePromise(result,value);return result;
   }
-  if(s.scheme!=='http'&&s.scheme!=='https')op(47,'Unsupported fetch URL scheme',undefined);
-  if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
+  if(s.scheme==='http'||s.scheme==='https'){
+   if(op(62,s.urlRecord,undefined))op(47,'Fetch URL uses a blocked port',undefined);
+  }else if(hostTransport===undefined||!hostTransport.extraScheme(s.scheme))op(47,'Unsupported fetch URL scheme',undefined);
   const handler=hostTransport===undefined?op(26,undefined,undefined):hostTransport;if(handler===undefined){networkError(cell,'no fetch handler is installed');return result}
   if(op(2,s.headers,'accept')===null)op(60,s.headers,['accept','*/*']);
   if(op(2,s.headers,'accept-language')===null)op(60,s.headers,['accept-language','*']);

@@ -1,5 +1,7 @@
 // Compiled only into runtimes using the private Rust transport.
 const hostTransport={
+ document:op(108,undefined,undefined),
+ extraScheme(scheme){return this.document&&scheme!=='data'&&scheme!=='blob'&&scheme!=='about'&&scheme!=='javascript'},
  start(s,cell){
   const packet=op(85,cell.token,hostReceiver(cell));
   if(cell.keepaliveBytes)op(107,packet,cell.keepaliveBytes);

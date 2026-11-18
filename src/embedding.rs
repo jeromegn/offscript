@@ -401,6 +401,8 @@ pub trait Host: 'static {
     fn fetch_event(&mut self, _realm: RealmId, _id: FetchId, _event: FetchEvent) {}
     /// Current API base URL for a relative Fetch input in this realm.
     fn fetch_base_url(&self, _realm: RealmId) -> Option<String> { None }
+    /// Allow a Browser host transport to serve this additional lowercase URL scheme (without a colon).
+    fn allow_fetch_scheme(&self, _realm: RealmId, _scheme: &str) -> bool { false }
     /// Maximum buffered upload size, checked before copying bytes to the host.
     fn fetch_upload_limit(&self, _realm: RealmId) -> usize { 0 }
     /// Maximum encoded size of a body snapshot made by Request or Response in this realm.

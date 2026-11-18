@@ -48,11 +48,19 @@ impl crate::embedding::Host for Host {
     }
     #[cfg(test)]
     fn stream_fetch_upload(&self,_:u64,request:&crate::embedding::FetchRequest)->bool {
+        assert!(request.body_source_is_stream && !request.streaming_body);
         self.fetch_probe.as_ref().is_some_and(|p|p.stream_uploads)||request.url.ends_with("/stream-upload")
     }
     #[cfg(test)]
     fn fetch_upload_event(&mut self,realm:u64,id:crate::embedding::FetchId,event:crate::embedding::FetchUpload) {
         if let Some(p)=&mut self.fetch_probe { p.uploads.push((realm,id,event)); }
+    }
+    #[cfg(test)]
+    fn allow_fetch_scheme(&self, realm:u64, scheme:&str)->bool {
+        self.fetch_probe.as_ref().is_some_and(|p| {
+            p.scheme_checks.borrow_mut().push((realm, scheme.into()));
+            p.extra_scheme_realm == Some(realm)
+        })
     }
     #[cfg(test)]
     fn fetch_base_url(&self, realm:u64) -> Option<String> {

@@ -3727,6 +3727,89 @@ mod tests {
     }
 
     #[test]
+    fn host_fetch_document_schemes() {
+        use crate::embedding::{deliver_fetch, retire_fetches, FetchEvent, FetchKind, FetchReply};
+        let mut f = host_fetch_fixture();
+        f.script(POLICY_PROBES);
+        let child = f.prepared_child(222);
+        f.expose("frame", child);
+        let probe = f.store.data_mut().fetch_probe.as_mut().unwrap();
+        probe.bases.insert(222, "file:///tmp/site/index.html".into());
+        f.script(r#"
+            globalThis.failure = undefined;
+            frame.fetch('data.json').catch(e => failure = e.name);
+            __fsDrain(); check(failure === 'TypeError', 'default refusal');
+        "#);
+        let probe = f.store.data_mut().fetch_probe.as_mut().unwrap();
+        assert!(probe.starts.is_empty());
+        probe.extra_scheme_realm = Some(222);
+        f.script(r#"
+            check(new frame.Request('file:///x').url === 'file:///x', 'file Request');
+            frame.fetch('data.json', {referrer: './from'}).then(r => globalThis.kind = r.type);
+            globalThis.ac = new AbortController();
+            frame.fetch('APP://assets:25/item#fragment', {method:'POST', body:'yes', signal:ac.signal})
+                .catch(e => globalThis.why = e);
+            function refused(p) {
+                let reason; p.catch(e => reason = e.name); __fsDrain();
+                check(reason === 'TypeError', 'refused before dispatch');
+            }
+            refused(fetch('file:///parent'));
+            refused(frame.fetch('about:blank'));
+            refused(frame.fetch('javascript:void(0)'));
+            refused(frame.fetch('http://assets:25/item'));
+            refused(frame.fetch('app://assets/large', {method:'POST', body:'12345'}));
+            refused(frame.fetch('app://assets/body', {method:'GET', body:'x'}));
+            frame.fetch('app:pending');
+        "#);
+        let p = f.store.data().fetch_probe.as_ref().unwrap();
+        assert_eq!(p.scheme_checks.borrow().as_slice(), &[(222,"file".into()), (222,"file".into()), (222,"app".into()),
+                            (111,"file".into()), (222,"app".into())]);
+        assert_eq!(p.starts.len(), 3);
+        let (realm, file_id, file) = &p.starts[0];
+        assert_eq!((*realm,file.url.as_str(),file.referrer.as_str()), (222,"file:///tmp/site/data.json","file:///tmp/site/from"));
+        assert_eq!((file.mode.as_str(),file.credentials.as_str()), ("cors","same-origin"));
+        let (realm, app_id, app) = &p.starts[1];
+        assert_eq!((*realm,app.url.as_str(),app.body.as_deref()), (222,"app://assets:25/item",Some(&b"yes"[..])));
+        let (file_id, app_id, retired_id) = (*file_id, *app_id, p.starts[2].1);
+        deliver_fetch(&mut f.store, file_id, FetchReply::Complete(fetch_head(FetchKind::Opaque), None)).unwrap();
+        f.script("ac.abort('bye'); __fsDrain(); check(kind==='opaque' && why==='bye','host result and abort')");
+        assert_eq!(retire_fetches(&mut f.store,222).unwrap(), 1);
+        let events = &f.store.data().fetch_probe.as_ref().unwrap().events;
+        assert!(events.contains(&(222,app_id,FetchEvent::Aborted)));
+        assert!(events.contains(&(222,retired_id,FetchEvent::Retired)));
+    }
+
+    #[test]
+    fn host_fetch_body_source_survives_buffering_and_clone() {
+        let mut f = host_fetch_fixture();
+        f.store.data_mut().fetch_probe.as_mut().unwrap().limit = 4096;
+        f.script(r#"
+            function init(body) {return {method:'POST', duplex:'half', body}}
+            const url='https://upload.test/';
+            function send(path,body) {fetch(url+path,init(body));__fsDrain()}
+            function stream(){return new ReadableStream({start(c){c.enqueue(new Uint8Array([42]));c.close()}})}
+            fetch(url+'none');
+            send('string','a'); send('view',new Uint8Array([1])); send('buffer',new ArrayBuffer(1));
+            send('blob',new Blob(['a'])); const form=new FormData();form.append('a','b');send('form',form);
+            send('params',new URLSearchParams('a=b')); send('stream',stream());
+            const known=new Request(url+'known-clone',init('a')); known.body; fetch(known.clone());__fsDrain();
+            const unknown=new Request(url+'stream-clone',init(stream())); fetch(unknown.clone());__fsDrain();
+            send('explicit-stream',new Request(url,init('a')).body);
+            send('stream-upload',stream());
+        "#);
+        let p = f.store.data().fetch_probe.as_ref().unwrap();
+        let seen: Vec<_> = p.starts.iter().map(|(_,_,r)| {
+            (r.url.strip_prefix("https://upload.test/").unwrap(), r.body_source_is_stream, r.streaming_body)
+        }).collect();
+        assert_eq!(seen, [
+            ("none",false,false), ("string",false,false), ("view",false,false), ("buffer",false,false),
+            ("blob",false,false), ("form",false,false), ("params",false,false), ("stream",true,false),
+            ("known-clone",false,false), ("stream-clone",true,false), ("explicit-stream",true,false),
+            ("stream-upload",true,true),
+        ]);
+    }
+
+    #[test]
     fn host_fetch_document_base() {
         let mut f = host_fetch_fixture();
         f.script(POLICY_PROBES);

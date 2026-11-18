@@ -40,6 +40,9 @@ pub struct FetchRequest {
     pub duplex: String,
     #[serde(skip)]
     pub body: Option<Vec<u8>>,
+    /// A present body whose Fetch source is null, including after buffering or cloning.
+    #[serde(skip)]
+    pub body_source_is_stream: bool,
     /// The host accepted incremental delivery and can grant upload credit.
     #[serde(skip)]
     pub streaming_body: bool,
@@ -346,8 +349,15 @@ pub(crate) fn link<T: Host>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
             else {
                 return Ok(0.);
             };
-            request.streaming_body =
-                paged == 2 && c.data().stream_fetch_upload(realm as u64, &request);
+            // The URL parser already normalized the scheme. Borrow it from the
+            // dispatch record before taking a ticket or touching upload storage.
+            let Some((scheme, _)) = request.url.split_once(':') else { return Ok(0.) };
+            if !matches!(scheme, "http" | "https") && !c.data().allow_fetch_scheme(realm as u64, scheme) {
+                return Ok(0.);
+            }
+            request.body_source_is_stream = paged == 2;
+            request.streaming_body = request.body_source_is_stream
+                && c.data().stream_fetch_upload(realm as u64, &request);
             let buffer = paged >= 2 && !request.streaming_body;
             request.body = upload
                 .map(|u| {
@@ -557,6 +567,7 @@ impl FetchRequest {
             keepalive,
             body: None,
             streaming_body: false,
+            body_source_is_stream: false,
         };
         if count > bytes.len() / 4 || count % 2 != 0 {
             return None;
@@ -748,6 +759,8 @@ pub fn retire_fetches<T: Host>(
 pub(crate) struct Probe {
     pub starts: Vec<(RealmId, FetchId, FetchRequest)>,
     pub events: Vec<(RealmId, FetchId, FetchEvent)>,
+    pub extra_scheme_realm: Option<RealmId>,
+    pub scheme_checks: std::cell::RefCell<Vec<(RealmId, String)>>,
     pub share_blobs: bool,
     pub blob_checks: std::cell::RefCell<Vec<(RealmId, String, RealmId)>>,
     pub bases: BTreeMap<RealmId, String>,
