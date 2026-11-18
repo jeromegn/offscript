@@ -25,8 +25,14 @@ fn count(file: &mut fs::File) -> u64 {
 }
 
 fn thread_ns() -> u64 {
-    let mut timestamp = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut timestamp) }, 0);
+    let mut timestamp = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut timestamp) },
+        0
+    );
     timestamp.tv_sec as u64 * 1_000_000_000 + timestamp.tv_nsec as u64
 }
 
@@ -44,7 +50,11 @@ fn execute(
     if let Err(err) = entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]) {
         f.script_error(err, &source[..source.len().min(160)]);
     }
-    Ok((count(counter) - before, start.elapsed().as_nanos(), thread_ns() - cpu))
+    Ok((
+        count(counter) - before,
+        start.elapsed().as_nanos(),
+        thread_ns() - cpu,
+    ))
 }
 
 fn page_sources(name: &str) -> Vec<String> {
@@ -66,7 +76,12 @@ fn page_sources(name: &str) -> Vec<String> {
         let cut = all.find("// Requires Handlebars").unwrap();
         return vec![all[..cut].to_owned(), all[cut..].to_owned()];
     }
-    let path = Path::new("bench/workloads").join(name);
+    let network_only = name == "page-network";
+    let path = Path::new("bench/workloads").join(if network_only {
+        "page-youtube-base"
+    } else {
+        name
+    });
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(path.join("workload.json")).unwrap()).unwrap();
     let mut units = vec![fs::read_to_string("bench/lib/prelude.js").unwrap()];
@@ -74,6 +89,13 @@ fn page_sources(name: &str) -> Vec<String> {
         let file = part.as_str().or_else(|| part["file"].as_str()).unwrap();
         let file = if let Some(file) = file.strip_prefix("@root/") {
             Path::new(file).into()
+        } else if let Some(file) = file.strip_prefix("@external/") {
+            let file = if network_only && file == "base.js" {
+                "network.js"
+            } else {
+                file
+            };
+            Path::new(manifest["external_dir"].as_str().unwrap()).join(file)
         } else if let Some(file) = file.strip_prefix("@lib/") {
             Path::new("bench/lib").join(file)
         } else {
@@ -133,12 +155,22 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
     if std::env::var_os("FS_OLD_STORE").is_some() {
         // Use the actual full canonical table, index and arena addresses.
         // All producer frames retire before linking the page being measured.
-        super::churn_named_frames(&mut f, 32, |_, _| {});
-        let count = f
+        // Admit full-length record fields on compact objects in retired
+        // documents until the text quota has less than one short field left.
+        let fields = "for(var i=0;i<128;i++){var k=('f'+(frameSequence*128+i).toString(36)+'_').padEnd(64,'x');var r={[k]:i};}";
+        super::churn_source_frames(&mut f, 64, fields, |_, _| {});
+        let units = f
             .runtime
-            .get_global(&mut f.store, "global/fs_runtime_name_count")
+            .get_global(&mut f.store, "global/fs_runtime_name_units")
             .unwrap();
-        assert_eq!(count.get(&mut f.store).unwrap_i32(), 16_384);
+        let used = units.get(&mut f.store).unwrap_i32();
+        // Consume the sub-64-unit tail with one additional eligible field.
+        if used < 524_288 {
+            let left = 524_288 - used;
+            assert!(left < 64);
+            f.script(&format!("var tailRecord={{['Q'.repeat({left})]:1}}"));
+        }
+        assert_eq!(units.get(&mut f.store).unwrap_i32(), 524_288);
     }
     let child = f.child();
     let object = f.get(child, "Object");
@@ -154,6 +186,7 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
             counter.set(&mut f.store, wasmtime::Val::I64(0)).unwrap();
         }
     }
+    let study = super::admission_study::Study::attach(&mut f);
     let mut totals = (0, 0, 0);
     let mut run = |f: &mut PolicyFixture, text: &str| -> anyhow::Result<(u64, u128, u64)> {
         let r = execute(f, text, perf)?;
@@ -228,6 +261,9 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
             fixture.replace_range(a..b, "const rows = pageRows.shift();");
             run(&mut f, data)?;
         }
+        if std::env::var_os("FS_CLASSIC_SOURCE").is_some() {
+            sources = vec![sources.join("\n;\n")];
+        }
         for source in sources {
             work = run(&mut f, &source)?;
         }
@@ -250,13 +286,16 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
         digest = String::from_utf8_lossy(&mem.data(&f.store)[p.unwrap_i32() as usize..][..n])
             .into_owned();
     }
+    if let Some(study) = study {
+        study.report(name, split);
+    }
     let counters = ["translations", "hits", "comparisons", "local_maps"].map(|n| {
         f.runtime
             .get_global(&mut f.store, &format!("global/fs_diag_{n}"))
             .map(|g| g.get(&mut f.store).unwrap_i64())
             .unwrap_or(0)
     });
-    let heap = if name == "records" {
+    let heap = if name == "records" || std::env::var_os("FS_PAGE_HEAP").is_some() {
         f.store.gc(None).unwrap();
         f.store
             .gc_heap_object_statistics()
@@ -267,9 +306,14 @@ fn probe(name: &str, split: bool, perf: &mut fs::File) -> anyhow::Result<()> {
     } else {
         0
     };
+    let linear = f
+        .runtime
+        .get_memory(&mut f.store, "memory")
+        .unwrap()
+        .data_size(&f.store);
     eprintln!(
         "PAGE {}",
-        serde_json::json!({"name":name,"split":split,"heap":heap,"instructions":totals.0,"ns":totals.1 as u64,"cpu_ns":totals.2,"work_cpu_ns":work.2,"first_instructions":first.0,"first_ns":first.1 as u64,"work_instructions":work.0,"work_ns":work.1 as u64,"digest":digest,"counters":counters})
+        serde_json::json!({"name":name,"split":split,"heap":heap,"linear":linear,"instructions":totals.0,"ns":totals.1 as u64,"cpu_ns":totals.2,"work_cpu_ns":work.2,"first_instructions":first.0,"first_ns":first.1 as u64,"work_instructions":work.0,"work_ns":work.1 as u64,"digest":digest,"counters":counters})
     );
     Ok(())
 }
@@ -294,6 +338,13 @@ fn child_name_workloads() {
         ]
         .map(String::from),
     );
+    if let Ok(cases) = std::env::var("FS_NAME_CASE") {
+        for page in ["page-network", "page-youtube-base", "page-youtube-all"] {
+            if cases.split(',').any(|case| case == page) {
+                names.push(page.into());
+            }
+        }
+    }
     names.sort();
     let mut errors = Vec::new();
     for name in names {

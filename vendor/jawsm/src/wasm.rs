@@ -27720,8 +27720,6 @@ pub fn generate_module() -> WatModule {
         // At most 128 short strings stay referenced between parses.
         static mut fs_json_key_names: AnyrefArray = [];
         static mut fs_json_key_offsets: I32Array = [];
-        static mut fs_json_key_epochs: I32Array = [];
-        static mut fs_json_epoch: i32 = 0;
         static mut fs_json_key: Nullable<String> = null;
 
         fn fs_json_unit(pos: i32) -> i32 {
@@ -28044,7 +28042,6 @@ pub fn generate_module() -> WatModule {
             let pos: i32 = start;
             let end: i32 = fs_json_end;
             let bits: i32 = 0;
-            let hash: i32 = -2128831035;
             let c: i32 = 0;
             let found: i32 = 0;
             if fs_json_wide == 1 {
@@ -28054,7 +28051,6 @@ pub fn generate_module() -> WatModule {
                     if c == 34 { found = 1; break; }
                     if c == 92 || c < 32 { break; }
                     bits = bits | c;
-                    hash = (hash ^ c) * 16777619;
                     pos += 1;
                 }
             } else {
@@ -28064,7 +28060,6 @@ pub fn generate_module() -> WatModule {
                     if c == 34 { found = 1; break; }
                     if c == 92 || c < 32 { break; }
                     bits = bits | c;
-                    hash = (hash ^ c) * 16777619;
                     pos += 1;
                 }
             }
@@ -28073,54 +28068,93 @@ pub fn generate_module() -> WatModule {
                 let named: String = fs_json_string() as String;
                 fs_json_key = named;
                 let named_offset: i32 = get_data_offset_str(named);
-                if named_offset == 0 { named_offset = fs_runtime_name(named); }
                 return named_offset;
             }
             fs_json_pos = pos + 1;
             let count: i32 = pos - start;
-            let slot: i32 = (hash ^ (hash >> 15)) & 127;
+            // Mix a bounded sample after validating the token. Keys with a
+            // common prefix still have independent buckets. Both kinds of
+            // cache hit compare the complete spelling.
+            let slot: i32 = 0;
             if count <= 32 {
+                if count != 0 {
+                    let first: i32 = fs_json_unit(start);
+                    let middle: i32 = fs_json_unit(start + (count >> 1));
+                    let last: i32 = fs_json_unit(pos - 1);
+                    let hash: i32 = ((first * 31 + middle) * 31 + last) * 31 + count;
+                    slot = (hash ^ (hash >> 7)) & 127;
+                }
                 if len!(fs_json_key_names) == 0 {
                     fs_json_key_names = [null; 128];
                     fs_json_key_offsets = [0; 128];
-                    fs_json_key_epochs = [0; 128];
                 }
                 let names: AnyrefArray = fs_json_key_names;
                 let entry: anyref = names[slot];
-                if ref_test!(entry, String) {
+                let offsets: I32Array = fs_json_key_offsets;
+                let offset: i32 = offsets[slot];
+                if offset > 0 {
+                    if (entry as i31ref) as i32 == count {
+                        if fs_json_matches_offset(offset, start, count) {
+                            fs_json_key = null;
+                            return offset;
+                        }
+                    }
+                } else if ref_test!(entry, String) {
                     let cached: String = entry as String;
                     if cached.length == count && fs_json_matches(cached, start) {
                         fs_json_key = cached;
-                        let offsets: I32Array = fs_json_key_offsets;
-                        let epochs: I32Array = fs_json_key_epochs;
-                        let known: i32 = offsets[slot];
-                        // A name in the index keeps its offset; one outside
-                        // it may have been registered by a unit since.
-                        if known == 0 && epochs[slot] != fs_json_epoch {
-                            known = get_data_offset_str(cached);
-                            if known == 0 { known = fs_runtime_name(cached); }
-                            offsets[slot] = known;
-                            epochs[slot] = fs_json_epoch;
-                        }
-                        return known;
+                        return 0;
                     }
                 }
             }
             let key: String = fs_json_slice(start, pos, bits, 1);
             let offset: i32 = get_data_offset_str(key);
-            // Every member key is stored: a key outside the index becomes a
-            // run-time name now, whose offset the cache keeps for good.
-            if offset == 0 { offset = fs_runtime_name(key); }
             fs_json_key = key;
             if count <= 32 {
                 let names_out: AnyrefArray = fs_json_key_names;
-                names_out[slot] = key;
+                if offset > 0 { names_out[slot] = count as i31ref; }
+                else { names_out[slot] = key; }
                 let offsets_out: I32Array = fs_json_key_offsets;
                 offsets_out[slot] = offset;
-                let epochs_out: I32Array = fs_json_key_epochs;
-                epochs_out[slot] = fs_json_epoch;
             }
             return offset;
+        }
+
+        // A positive bucket holds a permanent UTF-16 offset and an immediate
+        // length. Only an unresolved bucket needs to retain a guest String.
+        fn fs_json_matches_offset(offset: i32, start: i32, count: i32) -> i32 {
+            let i: i32 = 0;
+            if fs_json_wide {
+                let chars: StringChars = fs_json_chars;
+                while i < count { if chars[start + i] != memory::<u16>[offset + i * 2] { return 0; } i += 1; }
+            } else {
+                let bytes: StringBytes = fs_json_bytes;
+                while i < count { if bytes[start + i] != memory::<u16>[offset + i * 2] { return 0; } i += 1; }
+            }
+            return 1;
+        }
+
+        fn fs_json_cache_known(text: String, offset: i32) {
+            if text.length > 32 || len!(fs_json_key_names) == 0 { return; }
+            let count: i32 = text.length;
+            let slot: i32 = 0;
+            if count != 0 {
+                let first: i32 = fs_string_code(text, 0);
+                let middle: i32 = fs_string_code(text, count >> 1);
+                let last: i32 = fs_string_code(text, count - 1);
+                let hash: i32 = ((first * 31 + middle) * 31 + last) * 31 + count;
+                slot = (hash ^ (hash >> 7)) & 127;
+            }
+            let names: AnyrefArray = fs_json_key_names;
+            // A nested parse row can have displaced this bucket. The
+            // original String itself identifies an unresolved cache entry.
+            let entry: anyref = names[slot];
+            if ref_test!(entry, String) {
+                if (entry as String) == text {
+                    names[slot] = text.length as i31ref;
+                    fs_json_key_offsets[slot] = offset;
+                }
+            }
         }
 
         // Whether the source units from `start` equal the flat units of `key`.
@@ -28388,11 +28422,16 @@ pub fn generate_module() -> WatModule {
             while i < count {
                 let offset: i32 = offsets[base + i];
                 let value: anyref = values[base + i];
-                if offset != 0 {
-                    fs_define_literal_named(target, offset, value);
-                } else {
-                    current_string_lookup = names[base + i] as String;
-                    set_property(target, 0, create_property(value));
+                if offset != 0 { fs_define_literal_named(target, offset, value); } else {
+                    let text: String = names[base + i] as String;
+                    current_string_lookup = text;
+                    offset = propertymap_set(target, 0, create_property(value));
+                    // Other rows in the same parse can now take the cached
+                    // offset. A nested object may have replaced this bucket.
+                    if offset > 0 {
+                        offsets[base + i] = offset;
+                        fs_json_cache_known(text, offset);
+                    }
                 }
                 i += 1;
             }
@@ -28420,7 +28459,11 @@ pub fn generate_module() -> WatModule {
             while i < count {
                 let key: i32 = offsets[base + i];
                 let value: anyref = values[base + i];
-                if key == 0 { key = fs_runtime_name(names[base + i] as String); }
+                if key == 0 {
+                    let text: String = names[base + i] as String;
+                    key = get_data_offset_str(text);
+                    if key > 0 { offsets[base + i] = key; fs_json_cache_known(text, key); }
+                }
                 if key == 0 {
                     key = get_or_create_interned_string(fs_ensure_interner(map), names[base + i] as String);
                 }
@@ -28639,11 +28682,7 @@ pub fn generate_module() -> WatModule {
             fs_json_track = track;
             fs_json_top = 0;
             fs_json_high = 0;
-            fs_json_epoch = fs_json_epoch + 1;
-            if fs_json_epoch == 0 {
-                fs_json_epoch = 1;
-                if len!(fs_json_key_epochs) != 0 { array_fill(I32Array, fs_json_key_epochs, 0, 0, 128); }
-            }
+
             let value: anyref = fs_json_value(0);
             if fs_json_skip() != -1 { fs_json_fail(fs_json_pos); }
             if track { value = fs_json_node; }
@@ -35742,7 +35781,7 @@ pub fn generate_module() -> WatModule {
             let mut i: i32 = 0;
             let mut j: i32 = 0;
             let entries: PropertyEntriesArray = propertymap.entries;
-            let mut length: i32 = len!(entries);
+            let mut length: i32 = propertymap.size;
             let mut entries_count: i32 = 0;
             let mut property: Property;
             let mut count: i32 = 0;
@@ -35778,6 +35817,29 @@ pub fn generate_module() -> WatModule {
 
             let names: StringArray = [null; count];
 
+            // Resolve all local spellings in one pass. Reading the name of
+            // each physical key by scanning a shuffled interner is quadratic.
+            // Reuse the output when all own slots are included.
+            let local_names: Nullable<StringArray> = null;
+            let cold: Nullable<Interner> = fs_map_interner(propertymap);
+            if !ref_test!(cold, null) && propertymap.entries == entries && propertymap.size == length {
+                let interner: Interner = cold as Interner;
+                if interner.length >= 64 {
+                    let staging: StringArray = names;
+                    if count - len!(proto_names) != length { staging = [null; length]; }
+                    let rows: InternedStringArray = interner.entries;
+                    let row: i32 = 0;
+                    while row < interner.length {
+                        let name: InternedString = rows[row] as InternedString;
+                        if name.offset < 0 {
+                            let slot: i32 = fs_dictionary_slot(propertymap, name.offset);
+                            if slot >= 0 { staging[slot] = name.value; }
+                        }
+                        row += 1;
+                    }
+                    local_names = staging;
+                }
+            }
             i = 0;
             while i < length {
                 maybe_propertymap_entry = entries[i];
@@ -35786,7 +35848,10 @@ pub fn generate_module() -> WatModule {
                     propertymap_entry = maybe_propertymap_entry as Property;
                     property = propertymap_entry;
                     if flags == 0 || property.flags & flags != 0 {
-                        names[j] = get_property_name(propertymap, propertymap_entry.key);
+                        if propertymap_entry.key < 0 && !ref_test!(local_names, null) {
+                            let staging: StringArray = local_names as StringArray;
+                            names[j] = staging[i];
+                        } else { names[j] = get_property_name(propertymap, propertymap_entry.key); }
 
                         j += 1;
                     }
@@ -38575,12 +38640,54 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_or_array_value_general(target, prop_name);
         }
 
+        // A map-local integer is valid only on this receiver. An own hit
+        // needs neither the Store name index nor another prototype walk.
+        fn fs_own_string_entry(map: PropertyMap, key: String) -> Nullable<Property> {
+            if !ref_test!(map.shape, null) { return null; }
+            let cold: Nullable<Interner> = fs_map_interner(map);
+            if ref_test!(cold, null) { return null; }
+            let interner: Interner = cold as Interner;
+            if interner.length == 0 { return null; }
+            let hash: i32 = fs_string_hash(key);
+            let row: i32 = fs_interner_find(interner, key, hash);
+            let physical: i32 = 0;
+            if row < 0 {
+                // Mixed dictionaries often read then write the same key.
+                // A name resolved by the preceding read already has an exact
+                // identity hit in the realm's canonical offset cache.
+                if len!(fs_name_lookup_strings) == 0 { return null; }
+                let recent: i32 = (hash ^ (hash >> 10)) & 1023;
+                if fs_name_lookup_strings[recent] != (key as Nullable<String>) { return null; }
+                physical = fs_name_lookup_offsets[recent];
+            } else {
+                let names: InternedStringArray = interner.entries;
+                physical = (names[row] as InternedString).offset;
+                // Local rows and descriptors are usually appended after the
+                // same known-name prefix. Validate before using the slot.
+                let guess: i32 = map.size - interner.length + row;
+                if guess >= 0 && guess < map.size {
+                    let rows: PropertyEntriesArray = map.entries;
+                    let held: Nullable<Property> = rows[guess];
+                    if !ref_test!(held, null) { if (held as Property).key == physical { return held; } }
+                }
+            }
+            let slot: i32 = fs_dictionary_index(map, physical);
+            if slot < 0 { return null; }
+            let entries: PropertyEntriesArray = map.entries;
+            return entries[slot];
+        }
+
         fn fs_get_property_or_array_value_general(target: anyref, prop_name: anyref) -> anyref {
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
                 if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
                     if ref_test!((target as Object).value, null) {
+                        let map: PropertyMap = target as Object;
+                        if !ref_test!(map.interner, null) && ref_test!(prop_name, String) {
+                            let own: Nullable<Property> = fs_own_string_entry(map, prop_name as String);
+                            if !ref_test!(own, null) { return get_value_of_property(own, target); }
+                        }
                         let key_offset: i32 = fs_string_key_offset(prop_name);
                         if key_offset > 0 {
                             // An own property without the walk: a compact
@@ -38599,6 +38706,8 @@ pub fn generate_module() -> WatModule {
                             }
                             return fs_get_property_value_walk(target, key_offset);
                         }
+                        current_string_lookup = ToString(prop_name);
+                        return fs_get_property_value_walk(target, 0);
                     }
                 }
             }
@@ -38731,8 +38840,26 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Object) {
                 if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
                     if ref_test!((target as Object).value, null) {
+                        let map: PropertyMap = target as Object;
+                        if !ref_test!(map.interner, null) && ref_test!(prop_name, String) {
+                            let own: Nullable<Property> = fs_own_string_entry(map, prop_name as String);
+                            if !ref_test!(own, null) {
+                                let prop: Property = own as Property;
+                                if (prop.flags & 25) == PROPERTY_WRITABLE && !ref_test!(prop.value, AccessorMethod) && !ref_test!(value, AccessorMethod) && !fs_is_global_property_map(map) {
+                                    prop.value = value;
+                                    return;
+                                }
+                            }
+                        }
                         let key_offset: i32 = fs_string_key_offset(prop_name);
-                        if key_offset > 0 { set_property_value(target, key_offset, value); return; }
+                        if key_offset == 0 { current_string_lookup = ToString(prop_name); }
+                        else {
+                            if !ref_test!(map.shape, null) {
+                                if fs_try_compact_assignment(target as Object, key_offset, value) { return; }
+                            }
+                        }
+                        set_property_value(target, key_offset, value);
+                        return;
                     }
                 }
             }
@@ -39077,6 +39204,7 @@ pub fn generate_module() -> WatModule {
                 let mapped_index: i32 = fs_arguments_index_from_name(args, 0);
                 if mapped_index >= 0 { fs_arguments_unmap_index(args, mapped_index); }
             }
+            if offset < 0 { current_string_lookup = name; }
             delete_property(target, offset);
             return 1 as i31ref;
         }
@@ -39352,7 +39480,10 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(compact_map, null) {
                 let map: PropertyMap = compact_map as PropertyMap;
                 if map.identity < 0 { fs_assignment_rejected(); return; }
-                if fs_compact_store(map, name, value) { return; }
+                if name == 0 {
+                    name = fs_admit_property_name(lookup as String, map);
+                    if name > 0 { fs_sample_compact_record(map); }
+                } else if fs_compact_store(map, name, value) { return; }
                 fs_materialize_propertymap(map);
             }
             // Primitive receivers have no own properties to create.
@@ -39828,6 +39959,41 @@ pub fn generate_module() -> WatModule {
             }
             interner.index = index;
             return index;
+        }
+
+        fn fs_interner_bucket(index: I32Array, hash: i32, row: i32) -> i32 {
+            let mask: i32 = len!(index) - 1;
+            let b: i32 = hash & mask;
+            while index[b] != row + 1 { b = (b + 1) & mask; }
+            return b;
+        }
+
+        fn fs_remove_interner_row(interner: Interner, row: i32) {
+            let names: InternedStringArray = interner.entries;
+            let last: i32 = interner.length - 1;
+            let index: I32Array = interner.index;
+            let capacity: i32 = len!(index);
+            if capacity >= interner.length * 2 && last >= 8 && last * 8 >= capacity {
+                let mask: i32 = capacity - 1;
+                let hole: i32 = fs_interner_bucket(index, (names[row] as InternedString).hash, row);
+                let at: i32 = (hole + 1) & mask;
+                while index[at] != 0 {
+                    let home: i32 = (names[index[at] - 1] as InternedString).hash & mask;
+                    if ((hole - home) & mask) < ((at - home) & mask) {
+                        index[hole] = index[at]; hole = at;
+                    }
+                    at = (at + 1) & mask;
+                }
+                index[hole] = 0;
+                if row != last {
+                    let moved: i32 = fs_interner_bucket(index, (names[last] as InternedString).hash, last);
+                    index[moved] = row + 1;
+                }
+            } else { interner.index = fs_empty_i32_array; }
+            names[row] = names[last];
+            names[last] = null;
+            interner.length = last;
+            if last == 0 { interner.current_offset = -1; }
         }
 
         fn fs_interner_index_insert(index: I32Array, hash: i32, position: i32) {
@@ -40617,7 +40783,7 @@ pub fn generate_module() -> WatModule {
             // register it (fs_runtime_name), so the map can stay compact and
             // later units find it by its offset.
             if key_param == 0 {
-                let registered: i32 = fs_runtime_name(current_string_lookup as String);
+                let registered: i32 = fs_admit_property_name(current_string_lookup as String, map);
                 if registered > 0 { key_param = registered; }
             }
             if value.flags == 7 && !ref_test!(value.value, AccessorMethod) {
@@ -40937,20 +41103,17 @@ pub fn generate_module() -> WatModule {
                 if key >= 0 && interner.promoted == 0 { return; }
                 let names: InternedStringArray = interner.entries;
                 let j: i32 = 0;
+                if key < 0 && !ref_test!(current_string_lookup, null) {
+                    let text: String = current_string_lookup as String;
+                    let found: i32 = fs_interner_find(interner, text, fs_string_hash(text));
+                    if found >= 0 {
+                        if (names[found] as InternedString).offset == key { j = found; }
+                    }
+                }
                 while j < interner.length {
                     if (names[j] as InternedString).offset == key {
                         if key > 0 { interner.promoted = interner.promoted - 1; }
-                        j += 1;
-                        while j < interner.length {
-                            names[j - 1] = names[j];
-                            j += 1;
-                        }
-                        interner.length = interner.length - 1;
-                        names[interner.length] = null;
-                        interner.index = fs_empty_i32_array;
-                        // No live map-local keys remain. Reusing the
-                        // negative key space is now safe.
-                        if interner.length == 0 { interner.current_offset = 0; }
+                        fs_remove_interner_row(interner, j);
                         break;
                     }
                     j += 1;
@@ -45649,6 +45812,11 @@ pub fn generate_module() -> WatModule {
         // stays a map-local key: in a whole module (this stub), and in a
         // separately compiled runtime, whose src/dynamic.rs replaces the stub,
         // for names longer than 64 units and past the budget.
+        fn fs_sample_compact_record(map: PropertyMap) {}
+
+        fn fs_admit_property_name(name: String, map: PropertyMap) -> i32 { return 0; }
+
+        // Explicitly published names, including the lazy WebAssembly facade.
         fn fs_runtime_name(name: String) -> i32 {
             return 0;
         }
@@ -54052,7 +54220,10 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(compact_map, null) {
                 let map: PropertyMap = compact_map as PropertyMap;
                 if map.identity < 0 { fs_assignment_rejected(); return; }
-                if fs_compact_store(map, name, value) { return; }
+                if name == 0 {
+                    name = fs_admit_property_name(lookup as String, map);
+                    if name > 0 { fs_sample_compact_record(map); }
+                } else if fs_compact_store(map, name, value) { return; }
                 fs_materialize_propertymap(map);
             }
             // Primitive receivers have no own properties to create.

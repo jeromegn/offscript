@@ -422,17 +422,13 @@ and shares their names (Run-time names, below).
 ## Run-time names (implemented)
 
 In a split runtime, an eligible string first stored as a property key
-can become a *run-time name*. `propertymap_set` (every
-store with a key of 0), `JSON.parse`'s member keys (`fs_json_member_key`,
-whose key cache then keeps the offset) and its large-object path call
-`fs_runtime_name`, which copies the text into linear memory and appends
-it to the linked-unit name table and hash index that dynamic units already
-use (docs/runtime-split.md, "Canonical names"). Its offset is then its key
-everywhere, like a data offset: `get_data_offset_str` finds it through the
-unit index, and `offset_to_string` and the other offset-to-text paths read
-its text by offset range unchanged, so no lookup path changed. A dynamic
-unit compiled later that names the string gets the same offset, which is
-what made inline scripts reading a JSON-created config fail before.
+can become a *run-time name*. On an unresolved store, `propertymap_set`
+passes the spelling and its receiver to `fs_admit_property_name`. The small
+JSON-object builder uses this path when installing members, then caches a
+published offset. The large-object builder already uses a dictionary.
+It reuses known offsets and interns new spellings locally. A later compiled
+unit can publish a permanent address for any earlier map-local spelling.
+Its first matching dictionary lookup promotes the descriptor in place.
 
 - **Where.** The runtime does the whole registration in Wasm (raw WAT in
   `src/dynamic.rs`, put in place of a DSL stub that returns 0), with no
@@ -442,17 +438,14 @@ what made inline scripts reading a JSON-created config fail before.
   before the table changes, so a failure leaves it consistent and turns
   registration off. No import was added. In a whole module the stub
   stays and such keys stay map-local, as before.
-- **Bounds.** At most 16,384 run-time names of 1 to 64 UTF-16 units, 512
-  KiB of text in all, kept for the store's lifetime: the text (2 bytes a
-  unit), 8 bytes of table and 16 to 32 of index per name, with the copies
-  that geometric growth leaves behind, at most about 2 MiB. Past the budget
-  and for longer strings, keys are interned per map. All realms draw on
-  the same budget. A later unit can publish any map-local spelling. The
-  owning dictionary adopts its offset on the first matching lookup. See
-  [name canonicalization](name-canonicalization.md).
-- **Ids.** Keys that look like numbers (`"1001"`, `"01"`) register too.
-  Array-index keys still enumerate first and in ascending order (tested
-  with `Object.keys`, for-in and `JSON.stringify`).
+- **Bounds.** All realms share at most 32,768 run-time names of 1–64 UTF-16
+  units and 524,288 units (1 MiB of text) in all. The table and index grow on
+  demand. Permanent addresses survive until Store destruction.
+- **Admission.** A compact receiver can admit a field. One such receiver
+  can finish its first record after materialization, within the same 64-key width. Digit-only keys stay local. A field ending in three
+  or more ASCII digits needs a second recent observation. Integer indices
+  keep their ECMAScript enumeration order with either representation. See
+  [name canonicalization](name-canonicalization.md#spending-the-admission-budget).
 - **Lookups by such keys.** A string that is a run-time name is found in the
   unit index, whose probe compares the text with memory, where an interned
   key used to be found by string identity first. The last 1,024 strings the

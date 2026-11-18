@@ -1042,6 +1042,24 @@ fn describe(
     options: crate::JavascriptOptions,
     private: &HashSet<String>,
 ) -> Result<Manifest> {
+    // Runtime-internal property and parser probes have no ref.func users.
+    // An export or declarative element would allocate a VMFuncRef in every
+    // Store even if no run-time name were ever admitted.
+    module.direct_only = &[
+        "fs_admit_property_name", "fs_admission_eligible", "fs_admission_repeat", "fs_sample_compact_record",
+        "fs_own_string_entry", "fs_interner_bucket", "fs_remove_interner_row",
+        "fs_interner_find", "fs_interner_entry_equals", "fs_interner_reindex", "fs_interner_index_insert",
+        // Only fs_json_parse and its public facades invoke the parser.
+        // Member scanning, staging and recursive construction are direct
+        // calls within that runtime, including reviver source tracking.
+        "fs_json_member_key", "fs_json_define_members", "fs_json_define_large",
+        "fs_json_unit", "fs_json_release", "fs_json_hex", "fs_json_fail", "fs_json_skip",
+        "fs_json_push", "fs_json_push_member", "fs_json_grow", "fs_json_grow_members",
+        "fs_json_grow_nodes", "fs_json_run_end", "fs_json_escape", "fs_json_escaped",
+        "fs_json_string", "fs_json_matches", "fs_json_matches_offset", "fs_json_cache_known", "fs_json_pow10", "fs_json_number",
+        "fs_json_token", "fs_json_word", "fs_json_tracked", "fs_json_value", "fs_json_array",
+        "fs_json_object", "fs_json_run",
+    ];
     // Units append to the code tables.
     module.growable_tables = true;
     let mut tables: BTreeMap<_, _> = module
@@ -1133,6 +1151,7 @@ fn describe(
                 // Dictionary implementation details. Units import the public
                 // slot lookups, never these internal probes.
                 && !matches!(plain, "fs_late_property_slot" | "fs_local_alias")
+                && !module.direct_only.contains(&plain)
                 && !plain.strip_prefix("fs_scalar_body_").is_some_and(|body| private.contains(body))
                 && !name.starts_with("$fs_codec_") && !name.starts_with("$fs_scalar_body_fs_codec_")
                 && !name.starts_with("$fs_web_") && !name.starts_with("$fs_scalar_body_fs_web_") && name.as_str()!="$fs_engine_load"
@@ -1151,7 +1170,7 @@ fn describe(
                 // diagnostics only in library-test builds. Prelude new-site
                 // caches are private too: units begin at manifest.new_sites
                 // and allocate their own distinct cache globals.
-                .filter(|name| !name.starts_with("$fs_constant_number_")
+                .filter(|name| name.as_str() != "$fs_admission_sample" && !name.starts_with("$fs_constant_number_")
                     && !name.starts_with("$fs_constant_string_")
                     && !name.starts_with("$fs_new_site_module_")
                     && (cfg!(test) || name.as_str()=="$fs_web_asm_realm_state" || !name.starts_with("$fs_web_") && !name.starts_with("$fs_codec_")))
@@ -3287,6 +3306,10 @@ fn print_unit<'m>(
         if kind == "func" { function_uses.insert(name.to_string()); }
     }
     let mut imports = String::new();
+    #[cfg(test)]
+    if referenced.contains("$fs_admit_set_shape") {
+        let _ = writeln!(imports, "(import \"{namespace}\" \"func/fs_admit_set_shape\" (func $fs_admit_set_shape (param (ref null $PropertyMap) (ref null $PropertyShape))))");
+    }
     if native_extension {imports.push_str("(import \"ferroscript:wasm\" \"bootstrap\" (func $fs_web_asm_bootstrap (param i32) (result i32)))\n");}
     let _ = writeln!(
         imports,
@@ -3491,6 +3514,12 @@ fn emit_unit(
     baseline_globals: &HashSet<String>,
     entry: Entry<'_>,
 ) -> Result<(String, Vec<u8>)> {
+    #[cfg(test)]
+    if std::env::var_os("FS_ADMISSION_STUDY").is_some() {
+        crate::dynamic::admission_probe::observe_unit(module, |name| {
+            manifest.functions.get(&format!("${name}")).is_none()
+        });
+    }
     crate::realms::specialize_native_templates(module);
     let shared = module.function_tables.get(tarnik_ast::NameText::new("$fs_js_code_table"))
         .is_some_and(|table| table.functions.iter().any(|entry| {
@@ -5683,6 +5712,8 @@ fn uncached_build_tokens() -> Option<(String, String)> {
     if std::env::var_os("FS_NAME_COUNTERS").is_some() {
         identity.push_str("-instrumented-name-lookups");
     }
+    #[cfg(test)]
+    if std::env::var_os("FS_ADMISSION_STUDY").is_some() { identity.push_str("-admission-study"); }
     let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
     let current = format!("{owner}b{:016x}{}", fnv(identity.as_bytes()), crate::native_ops::cache_tag());
     Some((owner, current))

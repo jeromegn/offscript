@@ -20,6 +20,7 @@ pub struct RuntimeView {
     memories: HashMap<Name, (i32, Option<i32>)>,
     function_tables: IndexMap<Name, StaticFunctionTable>,
     growable_tables: bool,
+    direct_only: &'static [&'static str],
     reference_tables: std::collections::BTreeMap<Name, (u32, u32)>,
 }
 impl RuntimeView {
@@ -74,6 +75,7 @@ impl RuntimeView {
             memories: module.memories.clone(),
             function_tables: module.function_tables.clone(),
             growable_tables: module.growable_tables,
+            direct_only: module.direct_only,
             reference_tables: module.reference_tables.clone(),
         }
     }
@@ -112,6 +114,7 @@ impl RuntimeView {
         module.memories = self.memories.clone();
         module.function_tables = self.function_tables.clone();
         module.growable_tables = self.growable_tables;
+        module.direct_only = self.direct_only;
         module.reference_tables = self.reference_tables.clone();
         module
     }

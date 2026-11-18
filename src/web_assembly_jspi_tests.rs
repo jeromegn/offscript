@@ -738,7 +738,7 @@ fn promising_namespace_shell_publishes_names_without_native_facade() {
         assert!(store.data().embedded.web_assembly().is_none());
         if exhausted_name_budget {
             let count = runtime.get_global(&mut store, "global/fs_runtime_name_count").unwrap();
-            count.set(&mut store, Val::I32(16_384)).unwrap();
+            count.set(&mut store, Val::I32(32_768)).unwrap();
         }
         let run = |store: &mut Store<crate::host::Host>, source: &str| {
             let unit = crate::dynamic::compile_script_unit(store, source).unwrap();

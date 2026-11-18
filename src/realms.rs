@@ -949,6 +949,8 @@ mod tests {
     }
 
     #[cfg(target_os="linux")]
+    mod admission_study { include!("realms/admission_study.rs"); }
+    #[cfg(target_os="linux")]
     mod name_workloads { include!("realms/name_workloads.rs"); }
 
     // This fixture drives the Browser runtime directly, without a DOM adapter
@@ -3455,9 +3457,16 @@ mod tests {
         runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
     }
 
+    const CHURN_FIELDS: &str = "var rows = {}; for (var i=0;i<512;i++) rows['widgetField'+(frameSequence*512+i)]=i;";
+
     fn churn_named_frames(
+        f: &mut PolicyFixture, rounds: usize, retired: impl FnMut(&mut PolicyFixture, usize),
+    ) { churn_source_frames(f, rounds, CHURN_FIELDS, retired); }
+
+    fn churn_source_frames(
         f: &mut PolicyFixture,
         rounds: usize,
+        source: &str,
         mut retired: impl FnMut(&mut PolicyFixture, usize),
     ) {
         use crate::embedding as js;
@@ -3466,7 +3475,7 @@ mod tests {
         let engine = crate::units::testing::engine();
         let object = f.text("Object");
         let frame_key = f.text("frameSequence");
-        let source = "var rows = {}; for (var i=0;i<512;i++) rows['widgetField'+(frameSequence*512+i)]=i;";
+
         let unit =
             js::compile_script_snapshot(&js::snapshot_independent_script_unit(&mut f.store, source).unwrap())
                 .unwrap();
@@ -3535,6 +3544,90 @@ mod tests {
     }
 
     #[test]
+    fn computed_admission_preserves_live_dictionaries_and_nested_json() {
+        fn admitted(f: &mut PolicyFixture) -> i32 {
+            f.runtime
+                .get_global(&mut f.store, "global/fs_runtime_name_count")
+                .unwrap()
+                .get(&mut f.store)
+                .unwrap_i32()
+        }
+
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            var wide = {};
+            for (var i = 0; i < 90; i++) wide['widePrefix' + i] = i;
+            var numberKey = ['000', '9527'].join('');
+        "#);
+        let before = admitted(&mut f);
+        f.script(r#"
+            wide[['one', 'DictionaryOnly'].join('')] = 91;
+            wide[numberKey] = 92;
+            var numeric = {};
+            numeric[numberKey] = 1;
+        "#);
+        assert_eq!(admitted(&mut f), before);
+        f.script("var numbered = ['articleField', '98765'].join(''); var first = {}; first[numbered] = 37;");
+        assert_eq!(admitted(&mut f), before);
+        f.script("var second = {}; second[numbered] = 41;");
+        assert_eq!(admitted(&mut f), before + 1);
+        f.script(r#"
+            if (first.articleField98765 !== 37 || second.articleField98765 !== 41 ||
+                wide.oneDictionaryOnly !== 91 || wide[numberKey] !== 92) throw Error('physical key');
+        "#);
+
+        // Repeated deletion keeps this sampled dictionary narrow.
+        let before = admitted(&mut f);
+        f.script(r#"
+            var sampled = {};
+            for (var i = 0; i < 160; i++) {
+                var key = 'sampleField' + i.toString(36);
+                sampled[key] = i;
+                delete sampled[key];
+            }
+        "#);
+        assert!((1..=64).contains(&(admitted(&mut f) - before)));
+
+        f.script(r#"
+            var alone = {}, longKey = 'n'.repeat(80);
+            alone[longKey] = 1;
+            delete alone[longKey];
+            alone[longKey + 'x'] = 2;
+            if (JSON.stringify(alone) !== '{' + JSON.stringify(longKey + 'x') + ':2}')
+                throw Error('local row reuse');
+        "#);
+        f.script(r#"
+            var repeated = JSON.parse('[{"":1,"a":2,"accent":3},{"accented":4,"accent":5,"a":6,"":7,"abca":8,"axca":9}]');
+            var row = repeated[1];
+            if (row.accent !== 5 || row.accented !== 4 || row[''] !== 7 ||
+                row.abca !== 8 || row.axca !== 9) throw Error('JSON cache collision');
+            for (const bad of ['{"accent', '{"accentX":', '{"accent"x:1}']) {
+                try { JSON.parse(bad); throw Error('accepted truncated member'); }
+                catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+            }
+        "#);
+
+        // A wide dictionary gets the spelling first. A later narrow receiver
+        // in the same parse can publish it without changing the first value.
+        let field = "freshNestedField";
+        let wide = (0..70)
+            .map(|i| format!(r#""wideJson{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let wire = format!(r#"[{{{wide},"{field}":11}},{{"{field}":12,"{field}":13}},{{"{field}":14}}]"#);
+        let payload = f.text(&wire);
+        f.expose("admissionPayload", payload);
+        let before = admitted(&mut f);
+        f.script("var result = JSON.parse(admissionPayload);");
+        assert_eq!(admitted(&mut f), before + 1);
+        f.script(r#"
+            if (result[0].freshNestedField !== 11 || result[1].freshNestedField !== 13 ||
+                result[2].freshNestedField !== 14) throw Error('staged keys');
+            if (Object.keys(result[0]).pop() !== 'freshNestedField') throw Error('order');
+        "#);
+    }
+
+    #[test]
     fn retired_frame_names_do_not_block_links() {
         use crate::embedding as js;
         use wasmtime::Val;
@@ -3553,7 +3646,7 @@ mod tests {
             let names = u32::from_le_bytes(memory.data(&f.store)[table..table + 4].try_into().unwrap());
             let bytes: u64 = f.store.gc_heap_object_statistics().unwrap().iter().map(|r| r.2).sum();
             if frame >= 32 {
-                assert_eq!(count, 16_384);
+                assert!(count < 512, "stream of fresh IDs occupied {count} names");
                 let sample = (names, bytes);
                 assert_eq!(*settled.get_or_insert(sample), sample, "retained names and GC bytes at frame {frame}");
             }
@@ -3561,6 +3654,10 @@ mod tests {
                 eprintln!("frame={} runtime={count} table={names} heap={bytes}", frame);
             }
         });
+        // Exercise genuine local keys in both dictionary widths even when the
+        // selective admission policy has kept the churn budget almost empty.
+        runtime.get_global(&mut f.store, "global/fs_runtime_name_count").unwrap()
+            .set(&mut f.store, Val::I32(32_768)).unwrap();
         // A live dictionary can escape its frame. Keep both an indexed
         // dictionary and one small map, which uses the linear interner probe.
         let object = f.text("Object");
@@ -4099,7 +4196,7 @@ mod tests {
             });
             if owner == "local key" {
                 rt.get_global(&mut f.store, "global/fs_runtime_name_count").unwrap()
-                    .set(&mut f.store, wasmtime::Val::I32(16_384)).unwrap();
+                    .set(&mut f.store, wasmtime::Val::I32(32_768)).unwrap();
             }
             let install = match owner {
                 "job" => Some("Promise.resolve().then(heldHandler)"),

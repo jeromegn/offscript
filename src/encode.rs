@@ -910,7 +910,9 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
         let _ = writeln!(f, "  (global {name} {ty} {init})");
     }
     for function in &module.functions() {
-        let _ = writeln!(f, "  (elem declare func ${})", function.name);
+        if module.declares_funcref(function) {
+            let _ = writeln!(f, "  (elem declare func ${})", function.name);
+        }
     }
     for (name, export_type, internal_name) in &module.exports {
         let _ = writeln!(f, "  (export \"{name}\" ({export_type} {internal_name}))");

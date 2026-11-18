@@ -43,13 +43,15 @@ including errors, clears the references they hold. They are agent-wide
   their entries directly with one temporary
   hash set of keys (`fs_json_define_large`): `propertymap_set` scans the
   entries for every insertion, which made a 4,000-key dictionary quadratic.
-- **Keys** hash their units (FNV-1a) while scanning. A 128-entry cache of
-  names of at most 32 units maps them to their data offsets, so a repeated
-  key (arrays of records, the same small document parsed again) needs no
-  string and no name lookup. Offsets of names in the module's index never
-  change; an offset of 0 (a name outside it) is trusted only in the parse
-  that looked it up, since a unit linked later may register the name. At
-  most 128 short strings stay referenced between parses.
+- **Keys** of up to 32 UTF-16 units select a Store cache bucket from their
+  length and first, middle and last units. All 128 buckets use exact
+  comparison after the scanner validates the full spelling. A published key occupies an
+  offset and an immediate length. A hit compares the source directly with
+  the permanent UTF-16 text in linear memory. Only unresolved keys retain
+  a String in their bucket. At object construction, an unresolved key is
+  looked up again and can be admitted on an eligible receiver. An exact
+  match updates the bucket with its published offset. A later linked unit
+  can therefore register any spelling between parses.
 - **Strings** without escapes become one allocation of their units, one-byte
   when every unit is below 0x100, with the ASCII flag from the OR of the
   units seen while scanning; slices of at least 32 units and a quarter of

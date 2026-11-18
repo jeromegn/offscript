@@ -1452,6 +1452,9 @@ pub struct WatModule {
     /// Declare function tables without a maximum, so that separately
     /// compiled units can append to them.
     pub growable_tables: bool,
+    /// Private definitions called only by direct calls. Omitting their
+    /// declarative elements avoids allocating unused per-instance funcrefs.
+    pub direct_only: &'static [&'static str],
     /// Bounded collector-visible scratch tables, owned by the runtime instance.
     pub reference_tables: std::collections::BTreeMap<Name, (u32, u32)>,
     /// Where an earlier version of this unit placed each string
@@ -1527,6 +1530,10 @@ pub fn data_hint_key(bytes: &[u8]) -> (u64, u32) {
 }
 
 impl WatModule {
+    pub fn declares_funcref(&self, function: &WatFunction) -> bool {
+        !self.direct_only.contains(&function.name.as_str())
+    }
+
     pub fn new() -> Self {
         WatModule {
             tags: Default::default(),
@@ -1551,6 +1558,7 @@ impl WatModule {
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             growable_tables: false,
+            direct_only: &[],
             reference_tables: Default::default(),
             data_hints: None,
             raw_hints: None,
@@ -2238,7 +2246,9 @@ impl fmt::Display for WatModule {
 
         // Function declarations
         for function in &self.functions() {
-            writeln!(f, "  (elem declare func ${})", function.name)?;
+            if self.declares_funcref(function) {
+                writeln!(f, "  (elem declare func ${})", function.name)?;
+            }
         }
 
         // Functions

@@ -542,7 +542,7 @@ from the table, since both change while guest code runs:
 | `fs_unit_index_offset`, `fs_unit_index_size` | the hash index (8-byte slots), as before |
 | `fs_unit_index_count` | names the index holds; 0 while it is a unit's own index, which must be rebuilt before an insertion. Rebuild at `count * 4` slots once `count * 2` would exceed the size |
 | `fs_unit_data_start` | the lowest unit or run-time name offset |
-| `fs_runtime_name_count`, `fs_runtime_name_units` | the runtime's budget (16,384 names, 262,144 units); hosts only read them |
+| `fs_runtime_name_count`, `fs_runtime_name_units` | Store-wide admission counters, limited to 32,768 names and 524,288 UTF-16 units. Hosts only read them |
 
 A unit's data and its names must come from the arena at or past
 `fs_arena_start` at the time it is linked, so offsets stay increasing.

@@ -972,6 +972,10 @@ fn finish_partition(
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
     time("shared call adapters", || crate::call_adapters::run(&mut module, matches!(partition, Partition::Runtime(_)), 0));
     finish(&mut module)?;
+    #[cfg(test)]
+    if matches!(partition, Partition::Runtime(_)) && std::env::var_os("FS_ADMISSION_STUDY").is_some() {
+        crate::dynamic::admission_probe::install(&mut module);
+    }
     drop(late);
     let regexp_engine = link_engine(
         "RegExp engine",

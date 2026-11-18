@@ -581,7 +581,7 @@ fn entry_outcome<T: Host>(
 }
 
 /// A Rust string as a runtime string.
-fn guest_string<T: Host>(
+pub(crate) fn guest_string<T: Host>(
     store: &mut wasmtime::StoreContextMut<'_, T>, runtime: wasmtime::Instance, text: &str,
 ) -> anyhow::Result<wasmtime::Rooted<wasmtime::AnyRef>> {
     use anyhow::Context as _;

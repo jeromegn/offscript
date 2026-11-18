@@ -2,6 +2,8 @@
 
 A split runtime can publish a name after an object has already acquired a property with that spelling. Compiled code uses the permanent positive address of the name's UTF-16 text. A dictionary can already hold that spelling under a negative local key. The first successful lookup through the newly published address promotes the existing property in place. No embedder API or cache-key change is required.
 
+Computed keys now draw on a Store-wide budget of 32,768 names and 524,288 UTF-16 units. Admission considers the receiving object's layout and the spelling. The measurements and current bounds are under [Spending the admission budget](#spending-the-admission-budget).
+
 ## The failure on e7cb8abd
 
 The Wasm runtime admitted computed property names of 1–64 UTF-16 code units to the Store's canonical table until it reached 16,384 names or 262,144 units. A property map allocated its own interned string for ineligible names. A wrapper recorded the two 16-bit halves of each newly interned string's FNV-1a hash in an 8,192-byte Bloom filter. All realms shared both the budget and the filter.
@@ -32,12 +34,12 @@ To reproduce the original eight errors, run `timeout 1200 scripts/agent-cargo.sh
 2. A map with a negative key is already a dictionary. In split runtimes inserting a negative key marks its ordinary key-presence bits inconclusive. Compact shapes only hold positive keys. Existing site hints, descriptor slots and integer indexes still get the first chance to answer.
 3. On an integer miss the dictionary checks for a linked address and live local strings. It obtains the UTF-16 length from the ordered canonical table. Interners with fewer than eight entries scan. Larger interners probe their existing text hash index. A length and exact UTF-16 comparison identifies the interner row. The owning dictionary looks up that row's physical key.
 4. On a match the dictionary writes the canonical offset into the existing descriptor. Its value, flags, identity and position in the insertion-ordered entries array stay intact. The open-addressed integer index closes the old probe chain in one pass. It moves a bucket back only when its probe from home crosses the hole, then inserts the same descriptor slot at its new home. Compact, linear-scan and global maps have no such index. Promotion invalidates a current global's separate index. If a foreign global was promoted while its realm was suspended, its first stale index miss sees the canonical interner row, clears the saved index and scans the global entries. Normal global indexing resumes on the next access.
-5. Site hints and the shared slot cache validate the physical key in the stored slot. No slot moves, and a successful positive-key probe can now fill those hints normally. A store of an already-keyed descriptor into another map copies its record. Cloned dictionaries also have separate descriptor records and separate interner arrays. Promotion replaces one immutable interner row in the owning array, preserving its string, hash and position. A computed read already in progress can still resolve the same spelling through that interner. Deletion removes the row and clears its positional text index. A descriptor getter can link another unit during `Object.defineProperties`. For a snapshotted local key the staging pass rechecks the original spelling after each such callback.
-6. All realms admit run-time spellings under the original Store budget. A name outside the budget starts in its map. The new lookup works for both young and old Stores, including dictionaries that outlive the realm that created them. Retirement clears the string-lookup scratch root between turns. Ordinary collection reclaims unreachable maps, their strings and their indexes.
+5. Site hints and the shared slot cache validate the physical key in the stored slot. No slot moves, and a successful positive-key probe can now fill those hints normally. A store of an already-keyed descriptor into another map copies its record. Cloned dictionaries also have separate descriptor records and separate interner arrays. Promotion replaces one immutable interner row in the owning array, preserving its string, hash and position. A computed read already in progress can still resolve the same spelling through that interner. Deletion removes the row, updates the moved row’s bucket and repairs the text index probe chain. Sparse indexes can be dropped and rebuilt on demand. A descriptor getter can link another unit during `Object.defineProperties`. For a snapshotted local key the staging pass rechecks the original spelling after each such callback.
+6. All realms draw on one Store admission budget. A name outside the budget starts in its map. The new lookup works for both young and old Stores, including dictionaries that outlive the realm that created them. Retirement clears the string-lookup scratch root between turns. Ordinary collection reclaims unreachable maps, their strings and their indexes.
 
 Linking never needs to search for maps, interrogate a probabilistic filter or reject a name due to another map's contents. The original one-pair hint saved the UTF-16 comparison for a single repeating name, but alternating two names overwrote it on every read. A fixed-size per-interner translation cache would retain that failure mode for larger working sets and would still require a second property probe on a hit. Promotion pays the exact lookup once per live property and uses the ordinary positive-key path thereafter.
 
-## Admission and memory bounds
+## Admission and memory bounds at 47918e79
 
 A young Browser Store can receive thousands of records with the same keys before linking a consumer. Admitting their field names once lets the records share compact shapes. The alternative that stopped admission on creating a second realm turned every such record into an independent dictionary. A hot dictionary read can be made cheap, but promotion cannot recover compact storage for all those records. The child-realm measurements below distinguish the two costs.
 
@@ -49,7 +51,7 @@ An empty Browser instance on the measurement host used 21,008 live GC bytes and 
 
 Reclaiming admitted addresses would require tracking references from linear-memory name tables, live shapes and dictionaries, linked machine code, suspended/eval units and compiler snapshots. Escaped objects can cross realm boundaries. A full guest GC alone cannot trace the integer immediates in compiled code or snapshots held by the host. Reusing an offset while any such reference survives could make an old field read a distinct new property. A reclaiming policy would need a traceable indirection or coordinated liveness accounting, index maintenance and synchronization with snapshot linking. That is a change to the runtime and compiler representation beyond dictionary promotion. See [realm and unit retirement](realm-retention.md).
 
-## Child Browser workloads
+## Child Browser workloads at 47918e79
 
 Each case starts a Browser Store, creates and enters a child realm through the embedding fixture, installs the page builtins, and links and executes each source part as a script unit in document order. The Zoo inputs use the repository's Octane adapter. The application cases include all 14 `app-*` manifests, the cost study's Acorn parse of jQuery, and the shared Handlebars fixture. The harness executes one real setup/run/check iteration or, for Handlebars, the original three render sweeps. The async driver drains the guest jobs. All page result digests matched main, including Handlebars' 7,564,000 checksum and Acorn's 32,677-node AST.
 
@@ -187,7 +189,7 @@ A separate instrumented run counts successful translations (including old hint h
 
 Run the ignored Linux library test `child_name_workloads --ignored --nocapture --test-threads=1` through `scripts/agent-cargo.sh test --lib --`. It needs user-mode perf instruction counting. Use `FS_NAME_COUNTERS=1` for the diagnostic pass, `FS_OLD_STORE=1` for a full admission budget, and `FS_NAME_CASE` for a comma-separated subset. The fetched-JSON variant uses the specified Node 24.16.0 executable to generate the wire bytes outside the measured Store. The shared inputs are `/data/ferro-agents/shared-bench/handlebars/all.js` and `/data/ferro-agents/shared-bench/wl/tooling-acorn-i1.n.js`. The harness reads them in place. To instrument main, apply the benchmark-only commits `5cf408df`, `d8e9b504`, `99968645`, `3e104414` and `f2ee4278`, then the materialization counter changes `50297e9b`, `d942a54a`, `510616d4` and `c68bddf5`. Include `67045460` and `a5014fdb` for the fetched input and first-sweep timing, and `08a632069` for the thread clock. For the old policy use `f2ee4278` with those materialization counter changes. Give diagnostic runs on those older builds a separate absolute `FERROSCRIPT_CACHE_DIR`.
 
-## Retirement and linking
+## Retirement and linking at 47918e79
 
 In 1,000 retired Browser documents, each inserting 512 fresh widget fields, the GC heap remained at **378,576 live bytes**. The Store held 513 admitted names and 516 total linked names after one frame, and 5,121 / 5,124 after ten. At every retirement from frame 32 through frame 1,000 it held 16,384 / 16,387. This bounded retained table is the cost of preserving the young Store's shape sharing. A dropped document releases its local maps and strings through ordinary GC. An escaped map retains its own live rows. The filter consumes zero bytes, makes zero writes and has no false positives. A separate module-link run on the fixed engine imported all 700 samples that previously began failing at frame 33.
 
@@ -195,7 +197,7 @@ The embedding regressions exercise classic and module linking, eval, Function, g
 
 The independent-link probe measures 101 fresh Browser Stores per process with a precompiled native script containing 100 new names. Median of three process medians on CPU 12 was 103.82 µs on main, 60.57 µs with the pair implementation and 64.38 µs on final. An equal-sized dictionary control uses the same native named-read loop on an 84-code-unit key, which always exceeds admission. Eleven batches of 100,000 reads per arm gave 7.02 ns/read canonical and **7.10 ns/read after promotion**. The pair implementation measured 7.01 and 53.80 ns/read in the same comparison. The earlier, separate host run reported 13.15 and 91.08 ns/read with the pair hint.
 
-## Landing checks
+## Landing checks for 47918e79
 
 The whole-program gate used the rebuilt CLI and the supplied `target/main-0c8afd0f-ferroscript` reference with five score runs, three compiles and the 5% score, 15% compile and 2% output budgets. All 54 metrics passed. Zoo scores ranged from −2.1% to +3.3%, with Splay at −0.4%. The largest instruction increase was Raytrace at 0.16%. Each of the seven Wasm outputs grew by 194 bytes. The largest elapsed compile increase was 0.7%.
 
@@ -204,3 +206,303 @@ The warm empty-script CLI test alternated 31 measured runs per version on one CP
 The Rust library passed 696 active tests, the JavaScript suite passed 904 regressions and the CLI suite passed 29 tests. Both interpreter corpus runs passed all 1,808 cases with encoding checks enabled. Threshold 2 recorded 132,338 interpreter entries and 9,646 compilations. Threshold infinity recorded 26,807,511 entries and zero compilations.
 
 A second empty-script series on CPU 3 recorded per-process peak RSS and faults using `wait4` across 31 measured runs per version. Main and final had median peak RSS of 25,884 and 35,456 KiB, 1,595 and 1,546 minor faults, and zero major faults. Wall medians were 8.50 and 8.21 ms. To locate the RSS difference, a sampling run read only its own child's `smaps` during startup. At the highest sampled RSS, resident cache-file pages on the original paths accounted for 4,504 and 11,268 KiB, executable-file pages for 15,700 and 17,044 KiB, and total anonymous memory for 4,518 and 4,452 KiB. A control copied both executables to the same directory and warmed their resulting cache entries. Their median peak RSS was then 35,642 and 34,700 KiB, with 4,456 and 4,408 KiB anonymous at the highest sample. These process peaks include file residency. The prepared Browser heap, linear memory and per-instance allocation measurements above isolate what an embedder retains per instance.
+
+## Spending the admission budget
+
+At `47918e79`, the fourteen data-first application workloads admitted 3,407 names across fourteen fresh Browser Stores. Only 58 names appeared in a layout used by two distinct objects. Of the 3,349 names that never bought sharing (98.3%), many were keys of a counting dictionary. App-mapset alone admitted 1,450 names. Conversely, all twenty fields of the 100,000-record data set bought sharing, as did all 29 names first admitted by the fetched-JSON parser.
+
+The opt-in library-test instrumentation captures the guest call stack at successful registration. Both probes count live own string and symbol properties. Deleted dictionary entries contribute zero. On main the JSON scanner registered a member before its object existed, so the observation records the pending member's zero-based ordinal. For sharing, the instrumented runtime records a numeric owner identity when it installs a shape. A second distinct owner of the same shape credits every admitted field in its key prefix once. Repeated writes on the same object earn no credit. The probe observes object and map allocation with an existing shape, subsequent shape writes, and class constructors that install a cached field layout inside a later script unit. A control created the same class once and twice. Only the two-instance case received sharing credit. The instrumentation holds at most one integer per possible shape ID. The host keeps only admitted offsets, copied text and diagnostic metadata until the case ends. Timing runs use the ordinary runtime.
+
+Each row below is one data-first run, except for the last two fixtures, which cover two retired frames. Receiver counts are compact / dictionary / pending JSON. Width counts are 0 / 1–7 / 8–19 / 20–63 / 64 or more. The text categories are disjoint. Index is an exact decimal array index through 4294967294. Other all-digit strings form their own category. The diagnostic calls a spelling longer than 32 units long, and uses three trailing digits or a hex-heavy hyphenated spelling as a generated-name proxy. Short identifiers include ordinary alphabetic words used as dictionary keys. No operation or text category omitted from a row contributed an admission.
+
+| Data-first workload | Admitted | Shared | Never shared | By operation | Text | Receiver | Own properties at admission |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| alt16 | 95 | 0 | 100.0% | store 95 | identifier 95 | 0/95/0 | 1/6/12/44/32 |
+| alt2 | 81 | 0 | 100.0% | store 81 | identifier 81 | 0/81/0 | 1/6/12/44/18 |
+| app-async | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-classes | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-eventloop | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-functional | 418 | 48 | 88.5% | store 370, class/literal 48 | index 368, identifier 50 | 48/370/0 | 3/18/25/61/311 |
+| app-generators | 52 | 0 | 100.0% | fromEntries 50, store 2 | identifier 52 | 50/2/0 | 2/8/12/30/0 |
+| app-json | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-json-fetched | 32 | 29 | 9.4% | JSON 29, store 3 | identifier 32 | 0/3/29 | 6/18/7/0/1 |
+| app-mapset | 1450 | 0 | 100.0% | store 1450 | identifier 1450 | 0/1450/0 | 2/8/12/44/1384 |
+| app-number | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-objects | 1248 | 10 | 99.2% | store 1248 | generated 897, index 239, identifier 112 | 0/1248/0 | 8/12/12/44/1172 |
+| app-proxy | 148 | 0 | 100.0% | defineProperty 118, store 30 | index 108, identifier 40 | 43/105/0 | 5/19/13/35/76 |
+| app-templating | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-text | 63 | 0 | 100.0% | store 63 | identifier 48, index 15 | 0/63/0 | 2/11/17/24/9 |
+| app-typedarray | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| app-vdom | 14 | 0 | 100.0% | store 14 | other 12, identifier 2 | 0/14/0 | 2/8/4/0/0 |
+| handlebars | 44 | 3 | 93.2% | store 44 | identifier 43, other 1 | 0/44/0 | 3/7/3/31/0 |
+| records | 20 | 20 | 0.0% | store 20 | identifier 20 | 0/20/0 | 1/7/12/0/0 |
+| tooling-acorn | 130 | 15 | 88.5% | store 130 | identifier 130 | 0/130/0 | 49/81/0/0/0 |
+| Each of six Zoo cases | 2 | 0 | 100.0% | store 2 | identifier 2 | 0/2/0 | 1/1/0/0/0 |
+| Widget churn | 1025 | 0 | 100.0% | store 1025 | generated 924, identifier 101 | 0/1025/0 | 2/14/24/88/897 |
+| Record-heavy churn | 257 | 256 | 0.4% | store 257 | generated 156, identifier 101 | 0/257/0 | 32/224/0/0/1 |
+
+Across these fourteen applications the operations at admission were 3,191 computed stores, 118 descriptor definitions (including Proxy `[[DefineOwnProperty]]` from `Reflect.set`), 50 to `fromEntries`, and 48 computed keys in class or literal evaluation. Assign, spread and other operations admitted zero new spellings. Of the 3,407 names, 3,266 arrived in a dictionary. The other 141 arrived on a compact object, including one already 64 keys wide. There were 1,768 short identifiers, 897 generated names, 730 array indices and twelve other strings. A later record can reuse a spelling first seen in a dictionary. App-objects did that with ten names. In contrast, the numbered-field record fixture shared 256 names in two frames, including 156 with a three-digit suffix.
+
+The inert classic-page inputs also ran in a child Browser realm, with one native script unit per script in page order. These are network-library and player startup runs. All three produced the same capability digest on both engines. On the starting engine the network page admitted only the two result fields. The 2.6 MB player admitted 106 names and the full watch page 114. No admitted name in any of those runs appeared in a shared layout.
+
+| Starting engine, data first | By operation | Text | Compact / dictionary / explicit publication | Receiver width 0–7 / 8–19 / 20–63 / 64+ |
+| --- | --- | --- | ---: | ---: |
+| Network | store 2 | identifier 2 | 0 / 2 / 0 | 2 / 0 / 0 / 0 |
+| Player | store 101, class/literal 2, JSPI 3 | index 67, identifier 33, long 3, generated 2, other 1 | 2 / 101 / 3 | 39 / 7 / 23 / 34 |
+| Full watch page | store 109, class/literal 2, JSPI 3 | index 67, identifier 41, long 3, generated 2, other 1 | 2 / 109 / 3 | 45 / 9 / 23 / 34 |
+
+| Current engine, data first | Admitted / shared | By operation | Text | Compact / sampled dictionary / explicit publication | Receiver width 0–7 / 8–19 / 20–63 / 64+ |
+| --- | ---: | --- | --- | ---: | ---: |
+| Network | 2 / 0 | store 2 | identifier 2 | 1 / 1 / 0 | 2 / 0 / 0 / 0 |
+| Player | 29 / 0 | store 26, JSPI 3 | identifier 25, long 3, other 1 | 17 / 9 / 3 | 26 / 0 / 0 / 0 |
+| Full watch page | 37 / 0 | store 34, JSPI 3 | identifier 33, long 3, other 1 | 19 / 15 / 3 | 32 / 2 / 0 / 0 |
+
+The three JSPI names in the player and watch pages are a separate operation. Lazy installation explicitly publishes the fixed WebAssembly namespace spellings before constructing its properties. They spend the quota, have no receiving object at publication, and are excluded from receiver widths. Compiling code that contains these spellings can also publish them independently.
+
+### Receiver-aware admission
+
+An existing canonical address always wins. New fields need available name and text quota, an enabled compact-layout implementation, fewer than 64 occupied descriptor positions and remaining transition and word budgets. An ordinary computed assignment that introduces a record field starts on a compact receiver. The first such object takes the same canonical-key dictionary representation as on the starting engine. Subsequent objects know the field offset from their first store and can share its layout. This avoids creating permanent shapes for one-off records. Building shapes immediately on the first object retained an extra 37,256 GC bytes in Handlebars, 15,088 in app-mapset and 10,224 in Acorn. Deferring that first layout removed those increases while preserving the 20 shared fields of the 100,000 records.
+
+One private 64-bit Store token lets that first object finish publishing its small schema after materialization. It packs its existing object identity and the admission count at which its remaining record width is spent. Another qualifying receiver replaces it. The token holds no object reference. A dictionary qualifies only when its identity matches, its cold state is empty, the identity space is still unique, and both its physical width and its token allowance have room. A local key, symbol storage or weak-table attachment ends its eligibility. Deleting entries cannot replenish the allowance. At identity exhaustion the ordinary local path works. The token occupies one VM global until Store destruction. A retired receiver costs no retained GC bytes through this token.
+
+JSON takes the dictionary builder immediately for wide objects. Narrow objects decide at member insertion once nested parsing has produced the actual receiver. The short-key cache picks one of 128 buckets from the first, middle and last UTF-16 units and the length. These four inputs are available after validating the member. It keeps a permanent offset and an immediate length after publication. A subsequent hit compares the source directly with the canonical UTF-16 spelling. Only unresolved buckets retain strings, at most 128 per Store, each at most 32 units long. The next spelling in a bucket displaces its previous occupant. Materialization rechecks an unresolved entry, so the parser no longer needs a registration epoch array. A standalone whole-program module continues to use its ordinary map-local path.
+
+All-ASCII-digit names stay local, including decimal indices and noncanonical forms such as `"01"`. For a name ending in at least three ASCII digits, a small receiver records a 32-bit text hash in one of 256 slots. A repeated hash can admit the spelling on an eligible receiver. A small dictionary can supply the first observation, so subsequent records with the same numbered field can share. A map already 64 slots wide cannot supply evidence. This admits repeated record fields while dropping most one-off IDs in the frame workload. The fixed slots are a heuristic for how to spend the budget. An eviction can defer a useful admission and a collision can admit an unhelpful spelling. String equality, property identity and linking still use exact comparisons. A hash-only rule for every identifier would miss ordinary record fields on the first object. Declining every numbered field would lose the measured sharing in the record-heavy fixture.
+
+A denied spelling is interned by its owning dictionary. A later script can publish the spelling and promote the descriptor in place on first matching lookup. A plain computed access to a live local row first validates its candidate descriptor slot and uses the integer index if it moved. Deletion moves the last interner row into the vacated row and repairs both hash buckets. Enumeration follows the original descriptor order. Large local dictionaries resolve the local names in one pass, reusing the requested output array when all own slots qualify. Otherwise the temporary reference array has at most one slot per descriptor position and dies at the end of enumeration. Escaped maps still own their live local rows. Neither realm retirement nor GC reclaims a published address.
+
+### What admission now buys
+
+The fourteen applications admitted **281 names**, 91.8% fewer than their starting 3,407. A second object used a resulting layout for 58 admissions on both engines. Unshared admissions fell from 3,349 to 223 (79.4% of the smaller set). Of the 281 admissions, 173 came from computed stores, ten from property definitions, 50 from `fromEntries` and 48 from computed literal fields. The remaining 223 unshared names include a single 50-key `fromEntries` result and the first 64 fields of a counting dictionary. Their first few insertions look like a record at the time of the write. The 100,000-record control retained all 20 shared spellings, and the fetched JSON retained all 29. Acorn retained its 15 shared admissions.
+
+The data-first page driver itself writes two computed fields, `pageValue` and `pageCount`, into one result record. They account for the two unshared admissions common to many rows. Compiled literal keys registered when linking a unit are outside the run-time budget. This also explains the separately assembled classic-script control. Concatenating each application's script sources produced the same operation, text, receiver-width and sharing counts as separate links, except for fetched JSON. When its entire consumer was already linked at parse time, the starting engine admitted four names (one shared) and the current engine three (one shared). No default runtime build contains the diagnostics.
+
+<details>
+<summary>Current admissions by operation, text, owner and width</summary>
+
+| Current data-first workload | Admitted | Shared | Never shared | By operation | Text | Receiver | Own keys at admission |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| alt16 | 63 | 0 | 100.0% | store 63 | identifier 63 | 1/62/0 | 1/6/12/44/0 |
+| alt2 | 63 | 0 | 100.0% | store 63 | identifier 63 | 1/62/0 | 1/6/12/44/0 |
+| app-async | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-classes | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-eventloop | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-functional | 50 | 48 | 4.0% | class/literal 48, store 2 | identifier 50 | 49/1/0 | 2/12/15/21/0 |
+| app-generators | 52 | 0 | 100.0% | fromEntries 50, store 2 | identifier 52 | 51/1/0 | 2/8/12/30/0 |
+| app-json | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-json-fetched | 31 | 29 | 6.5% | JSON 29, store 2 | identifier 31 | 30/1/0 | 7/17/7/0/0 |
+| app-mapset | 66 | 0 | 100.0% | store 66 | identifier 66 | 2/64/0 | 2/8/12/44/0 |
+| app-number | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-objects | 27 | 10 | 63.0% | store 27 | identifier 27 | 11/16/0 | 10/10/7/0/0 |
+| app-proxy | 19 | 0 | 100.0% | defineProperty 10, store 9 | identifier 19 | 13/6/0 | 5/13/1/0/0 |
+| app-templating | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-text | 39 | 0 | 100.0% | store 39 | identifier 39 | 2/37/0 | 1/4/10/24/0 |
+| app-typedarray | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| app-vdom | 14 | 0 | 100.0% | store 14 | other 12, identifier 2 | 2/12/0 | 2/8/4/0/0 |
+| handlebars | 44 | 3 | 93.2% | store 44 | identifier 43, other 1 | 4/40/0 | 3/7/3/31/0 |
+| records | 20 | 20 | 0.0% | store 20 | identifier 20 | 1/19/0 | 1/7/12/0/0 |
+| tooling-acorn | 130 | 15 | 88.5% | store 130 | identifier 130 | 102/28/0 | 49/81/0/0/0 |
+| Each of six Zoo cases | 2 | 0 | 100.0% | store 2 | identifier 2 | 1/1/0 | 1/1/0/0/0 |
+| Widget churn | 64 | 0 | 100.0% | store 64 | identifier 64 | 1/63/0 | 1/7/12/44/0 |
+| Record-heavy churn | 256 | 256 | 0.0% | store 256 | generated 156, identifier 100 | 33/223/0 | 32/224/0/0/0 |
+
+</details>
+
+### Space paid as names arrive
+
+Admission stops at **32,768 names or 524,288 UTF-16 units**. Both are twice the starting limits. The higher count lets the eight-field records use the remaining shape capacity. A four- or eightfold count increase would buy them no additional layouts. The spelling and table allocations remain incremental. The optional numbered-name history extends a live realm's existing 1,024-entry offset cache by 256 four-byte words, **1,024 additional bytes**. It retains no strings or maps. If this observation is the first lookup to need the ordinary cache, the usual 1,024 string references and offset prefix are allocated then as well. The old array can be collected after growth. Dropping the realm releases the history with its lookup caches.
+
+| Computed-name storage | Current block at the count limit | Cumulative arena allocation, including superseded blocks |
+| --- | ---: | ---: |
+| UTF-16 text | Up to 1,048,576 B | 1,048,576 B |
+| Ordered offset/length table | 33,790 slots, 270,324 B | 540,024 B |
+| Open-addressed text index | 131,068 buckets, 1,048,544 B | 2,096,608 B |
+| Text alignment, eager / lazy-owned | Up to 2 / 62 B per name | 65,536 / 2,031,616 B |
+
+The cumulative upper bounds are **3,750,744 B eager and 5,716,824 B lazy-owned** (3.58 and 5.45 MiB). Text and padding maxima are summed conservatively. Text is two bytes per UTF-16 unit, rounded to four bytes in the eager arena or a 64-byte allocation quantum in lazy-owned memory. The ordered table uses a four-byte count followed by eight bytes per slot. The hash index uses eight bytes per bucket. The table doubles with headroom and the index rebuilds at four times the triggering entry count. The cumulative columns charge the abandoned arena blocks. These bounds isolate admission starting with empty unit-name metadata. Linked-unit names use the same table and can grow it independently. With interleaved linking the capacities depend on the combined count. Arena page rounding, tail fragmentation and separately materialized compiler snapshots are outside these numbers.
+
+For the same isolated arena, a conservative bound including 64 KiB page rounding and unused tails is 83 pages eager or 113 lazy-owned (5.19 or 7.06 MiB). There are ten table and fifteen index allocations. A growth for any of those allocations, and the final span, each leave less than one page of slack. A growth for a text allocation leaves less than 128 bytes of slack in the previous span. Thus for P allocated pages, P × (65,536 − 128) ≤ allocated bytes above + 26 × 65,535. If a large linked unit has already published L names, even a single run-time registration can trigger a shared-table rebuild proportional to L. There is no unconditional 5.45 MiB bound on the Store's combined linked-and-run-time name metadata.
+
+An empty Browser runtime occupied **20,992 live GC bytes**, down from 21,008. Linear memory remained 720,896 bytes. The Wasmtime per-instance allocation declined from 218,956 to 217,948 bytes. Internal direct-call property and parser helpers require no per-instance function references. Both engines mapped 6,975,488 bytes of shared native runtime text. The two quotas reserve zero storage at startup. The direct-call exclusions are one static slice referenced by the compiler’s module and its portable view. No embedder setting or API change is required.
+
+In the independent 100-name link probe, the starting and current medians were 61.35 and 63.33 µs. The equal-sized dictionary loop took 6.99 and 7.02 ns per canonical read. A previously local name cost 6.98 and 6.82 ns per read following promotion. Each read timing includes the loop. With Wasmtime inlining enabled, both mapped 10,129,408 bytes of native text. The empty heap, linear memory and instance sizes matched their respective non-inlined measurements. The inlined 100-name link took 55.67 and 54.13 µs, the canonical read 5.33 and 5.29 ns, and the promoted read 5.47 and 5.36 ns. These are single-process medians.
+
+### Document lifetime and the layout ceiling
+
+Each frame runs the same independent script in a fresh Browser realm, restores the parent, closes the child rooting scope and retires unused units. The widget script inserts 512 consecutive fresh `widgetFieldN` keys on one object. The record script writes 16 new eight-field schemas per frame, with four distinct objects per schema. Each Store starts with its normal built-in shapes.
+
+| Fixture and Store age | Starting names / UTF-16 units | Current names / UTF-16 units | Starting transitions / key words | Current transitions / key words |
+| --- | ---: | ---: | ---: | ---: |
+| Widgets, frame 1 | 513 / 7,071 | 64 / 822 | 911 / 17,324 | 911 / 17,324 |
+| Widgets, frame 32 | 16,384 / 251,031 | 64 / 822 | 911 / 17,324 | 911 / 17,324 |
+| Widgets, frame 1,024 | 16,384 / 251,031 | 64 / 822 | 911 / 17,324 | 911 / 17,324 |
+| Records, frame 1 | 129 / 927 | 128 / 914 | 1,039 / 17,756 | 1,039 / 17,756 |
+| Records, frame 128 | 16,384 / 152,733 | 16,224 / 151,234 | 17,294 / 63,244 | 17,135 / 62,852 |
+| Records, frame 251 | 16,384 / 152,733 | 31,816 / 307,154 | 17,294 / 63,244 | 32,727 / 105,762 |
+| Records, frames 252–1,024 | 16,384 / 152,733 | 31,864 / 307,634 | 17,294 / 63,244 | 32,768 / 105,874 |
+
+The Store owns up to 32,768 layout transitions and 262,144 key or attribute words. Existing transitions remain reusable after either limit. A new branch requiring unavailable metadata falls back to a per-object dictionary. Retiring all objects of a layout leaves its transition in the table. Widget inserts consumed no additional transitions or key words on either engine. The eight-field records used about 127 new transitions and 352 words per frame while space lasted. At frame 252 they filled the transition table with 904 name slots left and 156,270 key words unused. More name budget alone cannot extend this fixture. For the widget sequence, the first key in each subsequent frame goes local and its receiver becomes a dictionary. No further run-time names were admitted in 1,024 frames. In the independent retirement/GC regression the live heap was **378,560 bytes** and the name table held **68 entries** (64 admitted) at every checkpoint from frame 1 through 1,000. The starting engine used 378,576 live bytes once warm.
+
+A second record run padded each of the same 128 new fields per frame to exactly 32 UTF-16 units. The starting engine could admit no further such field at frame **64** (8,192 names, 262,125 units, 9,102 transitions and 39,852 words). The new engine filled its text quota at frame **130** (16,384 names, 524,288 units, 17,295 transitions and 62,396 words). Both stayed flat through frame 200. Thus the narrow-field fixture measures exhaustion of useful layout capacity and the wide-field fixture independently measures exhaustion of name-text capacity.
+
+To repeat the study, use `FS_ADMISSION_STUDY=1 scripts/agent-cargo.sh test --lib -- child_name_workloads --ignored --nocapture --test-threads=1`. Its output includes per-operation admitted/shared counts, text and receiver-width histograms, and the attributing frames. Set `FS_CLASSIC_SOURCE=1` to assemble each workload as one script. Select the inert pages with `FS_NAME_CASE=page-network,page-youtube-base,page-youtube-all`. Use `FS_STUDY_FRAMES=1024` with the ignored `admission_frame_study` test for both retirement fixtures, and `FS_RECORD_WIDE=1` for the 32-unit schema. For ordinary performance runs leave the study disabled. `FS_PAGE_HEAP=1` collects the live heap after each case. The initial reference instrument is at `79a366c1` on this branch. The fixture additions from `21f63d28` also run against that instrument. The final reference audit at `63f48533` includes the constructor control, symbol counts, classic pages and wide-record fixtures on the unchanged starting engine. The expanded owner check returned the same admission and sharing counts in both loading orders and in the classic pages.
+
+
+### Paired child-realm checks on the admission change
+
+Each timing is the median of five fresh processes per version and load order on CPU 3, after one warm-up, with the native caches private to the two executables. Starting is `47918e79` with the library-test harness. Current is the selected policy, with all diagnostic hooks disabled. Cells give millions of retired user instructions / guest-thread CPU milliseconds / elapsed milliseconds. The timing boundary is the guest entry call, including guest-initiated compilation on that thread. Host compilation between source units is outside it. The results and checksums matched in all 52 cases. The elapsed time includes descheduling on this shared host.
+
+<details>
+<summary>Instructions, CPU and elapsed time in both load orders</summary>
+
+| Child workload | Starting early | Current early | Starting data first | Current data first |
+| --- | ---: | ---: | ---: | ---: |
+| alt16 | 1195.2 / 47.9 / 55.7 | 1195.1 / 51.6 / 52.0 | 1195.3 / 46.5 / 46.7 | 1195.1 / 49.3 / 49.5 |
+| alt2 | 316.0 / 12.5 / 12.6 | 315.8 / 13.1 / 13.2 | 316.0 / 13.0 / 13.0 | 315.8 / 12.6 / 12.7 |
+| app-async | 191.8 / 13.7 / 14.1 | 191.6 / 14.1 / 14.3 | 191.5 / 13.9 / 14.0 | 191.4 / 13.9 / 14.0 |
+| app-classes | 318.2 / 21.4 / 21.5 | 318.0 / 21.8 / 21.9 | 318.0 / 22.9 / 23.0 | 317.8 / 21.1 / 21.2 |
+| app-eventloop | 387.0 / 28.2 / 30.1 | 386.7 / 28.3 / 29.7 | 389.2 / 26.4 / 26.5 | 388.9 / 32.1 / 32.3 |
+| app-functional | 478.8 / 31.6 / 31.8 | 476.7 / 33.8 / 34.0 | 478.7 / 31.2 / 31.4 | 476.4 / 35.1 / 35.4 |
+| app-generators | 1446.1 / 98.5 / 99.2 | 1446.0 / 99.4 / 100.4 | 1446.0 / 98.1 / 98.7 | 1446.0 / 97.4 / 98.0 |
+| app-json | 1171.6 / 82.0 / 91.4 | 1163.0 / 86.5 / 87.1 | 1172.0 / 80.3 / 80.8 | 1163.5 / 83.2 / 83.8 |
+| app-json-fetched | 1220.0 / 83.9 / 84.5 | 1055.1 / 76.3 / 77.0 | 1220.8 / 82.8 / 83.4 | 1057.6 / 77.0 / 77.7 |
+| app-mapset | 690.3 / 42.7 / 43.0 | 682.5 / 46.7 / 52.5 | 690.5 / 41.9 / 42.1 | 682.4 / 44.9 / 45.2 |
+| app-number | 781.1 / 46.1 / 49.1 | 781.1 / 48.0 / 48.4 | 781.1 / 45.2 / 45.4 | 781.1 / 47.7 / 48.0 |
+| app-objects | 416.8 / 25.8 / 25.9 | 414.2 / 26.9 / 27.1 | 417.0 / 25.6 / 25.8 | 414.2 / 26.9 / 27.1 |
+| app-proxy | 716.5 / 46.9 / 47.2 | 691.1 / 48.4 / 48.7 | 726.4 / 48.8 / 49.1 | 692.1 / 49.6 / 49.9 |
+| app-templating | 1193.0 / 68.6 / 69.0 | 1191.0 / 72.6 / 73.1 | 1192.9 / 68.3 / 68.8 | 1190.9 / 69.4 / 69.9 |
+| app-text | 911.1 / 54.1 / 55.1 | 911.9 / 55.4 / 55.8 | 909.2 / 54.3 / 54.6 | 910.4 / 56.1 / 56.5 |
+| app-typedarray | 1904.0 / 95.2 / 100.4 | 1904.0 / 98.5 / 99.1 | 1904.0 / 93.3 / 93.8 | 1904.0 / 114.0 / 114.9 |
+| app-vdom | 721.2 / 44.3 / 44.5 | 720.1 / 52.8 / 53.3 | 721.3 / 45.1 / 45.4 | 720.1 / 47.5 / 47.8 |
+| handlebars | 5004.6 / 364.5 / 392.3 | 4913.1 / 369.8 / 409.3 | 5003.8 / 358.9 / 385.4 | 4912.5 / 379.3 / 408.4 |
+| records | 8045.6 / 378.9 / 380.5 | 7969.6 / 403.1 / 410.5 | 8398.4 / 402.3 / 411.2 | 8324.8 / 431.4 / 433.9 |
+| tooling-acorn | 5309.1 / 369.6 / 371.4 | 5307.8 / 390.5 / 392.9 | 5310.9 / 367.2 / 369.2 | 5293.4 / 394.7 / 397.3 |
+| zoo-crypto | 946.8 / 42.5 / 42.6 | 946.9 / 49.4 / 49.7 | 946.8 / 42.9 / 43.1 | 946.9 / 48.7 / 49.0 |
+| zoo-deltablue | 65.4 / 3.8 / 3.8 | 65.4 / 3.9 / 3.9 | 65.4 / 3.8 / 3.8 | 65.4 / 3.9 / 3.9 |
+| zoo-navier-stokes | 704.4 / 32.2 / 32.3 | 704.4 / 33.6 / 33.7 | 704.3 / 31.9 / 32.1 | 704.4 / 33.3 / 33.5 |
+| zoo-raytrace | 358.8 / 23.1 / 23.2 | 358.8 / 24.0 / 24.2 | 357.8 / 22.5 / 22.6 | 357.8 / 24.6 / 24.8 |
+| zoo-richards | 34.5 / 1.9 / 1.8 | 34.5 / 1.9 / 1.8 | 34.4 / 2.0 / 2.0 | 34.4 / 2.0 / 1.9 |
+| zoo-splay | 3101.1 / 233.2 / 234.4 | 3101.1 / 231.8 / 233.1 | 3101.0 / 225.2 / 226.2 | 3096.9 / 233.9 / 235.3 |
+
+</details>
+
+The fourteen data-first applications together retired 11,337.8M instructions on the starting engine and 11,279.1M with receiver-aware admission (−0.52%). The largest increase in an application was app-text at 0.14%. The fetched page completed the same 950-record transformation in 1,057.6M instructions and 77.7 ms, down from 1,220.8M and 83.4 ms. A cache indexed only by the first two member-name units increased instructions for ordinary app-json by 13%. The selected cache samples the validated span and reduces that workload from 1,172.0M to 1,163.5M instructions.
+
+For 100,000 records with twenty fields each, the starting and current first consumer scans retired 251.414M instructions and the warm scans retired 251.403M (9.78 and 10.27 ms warm). Young data-first heaps were 16,996,656 and 16,996,640 bytes. Filling the current Store’s text quota before creating the records still forced individual dictionaries. That run held 332,171,352 live GC bytes including the warmed Store. Its first scan retired 3,660.115M instructions in 262.86 ms and its second 345.404M in 49.24 ms. Admission extends the time before this cost occurs. It cannot recover layouts after real exhaustion.
+
+The following separate run collects the Store after the data-first workload, while the child page and its results are still live. Linear bytes are committed 64 KiB pages. GC bytes count live objects. The fixed runtime image and per-instance allocation are accounted for above.
+
+<details>
+<summary>Retained data-first child heaps and linear memory</summary>
+
+| Data-first workload | Starting live GC bytes | Current live GC bytes | Starting linear bytes | Current linear bytes |
+| --- | ---: | ---: | ---: | ---: |
+| alt16 | 592,144 | 595,472 | 1,376,256 | 1,376,256 |
+| alt2 | 591,808 | 593,904 | 1,376,256 | 1,376,256 |
+| app-async | 599,272 | 599,256 | 1,572,864 | 1,572,864 |
+| app-classes | 1,744,648 | 1,744,632 | 1,572,864 | 1,572,864 |
+| app-eventloop | 617,824 | 617,808 | 1,572,864 | 1,572,864 |
+| app-functional | 3,179,320 | 3,150,712 | 1,572,864 | 1,572,864 |
+| app-generators | 1,272,808 | 1,272,792 | 1,572,864 | 1,572,864 |
+| app-json | 4,826,400 | 4,824,008 | 1,572,864 | 1,572,864 |
+| app-json-fetched | 5,802,064 | 5,801,440 | 2,555,904 | 2,555,904 |
+| app-mapset | 2,514,360 | 2,513,848 | 1,769,472 | 1,572,864 |
+| app-number | 598,888 | 598,872 | 1,572,864 | 1,572,864 |
+| app-objects | 737,816 | 709,152 | 1,638,400 | 1,572,864 |
+| app-proxy | 660,608 | 636,224 | 1,572,864 | 1,572,864 |
+| app-templating | 2,360,392 | 2,360,376 | 1,572,864 | 1,572,864 |
+| app-text | 926,912 | 924,992 | 1,572,864 | 1,572,864 |
+| app-typedarray | 851,008 | 850,992 | 3,932,160 | 3,932,160 |
+| app-vdom | 664,184 | 664,168 | 1,638,400 | 1,638,400 |
+| handlebars | 903,104 | 902,576 | 2,949,120 | 2,949,120 |
+| records | 16,996,656 | 16,996,640 | 1,376,256 | 1,376,256 |
+| tooling-acorn | 28,067,056 | 28,067,040 | 2,424,832 | 2,424,832 |
+| zoo-crypto | 665,784 | 665,768 | 1,703,936 | 1,703,936 |
+| zoo-deltablue | 628,176 | 628,160 | 1,638,400 | 1,638,400 |
+| zoo-navier-stokes | 601,944 | 601,928 | 1,638,400 | 1,638,400 |
+| zoo-raytrace | 644,592 | 644,576 | 1,638,400 | 1,638,400 |
+| zoo-richards | 608,256 | 608,240 | 1,638,400 | 1,638,400 |
+| zoo-splay | 603,848 | 603,832 | 1,638,400 | 1,638,400 |
+
+</details>
+
+
+Every ordinary data-first case retained the same or fewer GC and linear bytes. App-mapset saved three linear pages, app-objects one page and 28,664 live GC bytes. The synthetic one-object alternating reads intentionally create an 80-key dictionary before adding the late fields. Those maps retained an additional 2,096 bytes with two late fields and 3,328 bytes with sixteen because their denied spellings belong to the map.
+
+### Checking the timing spread
+
+The five-process table on CPU 3 showed higher median wall times for several workloads despite similar or lower instruction counts. A second series ran the versions closer together on CPU 2. It divided the 26 workloads into four groups, rotated which group ran first, alternated the order of the two executables, and discarded the first pair per group. The table reports nine measured pairs per group for data-first execution. For a suite, each observation sums its workload CPU times in one process. The last column takes the median of the changes within pairs. Taking the ratio of the two separate medians gives a slightly different number.
+
+| Data-first workload | Starting guest CPU, ms | Current guest CPU, ms | Median paired change |
+| --- | ---: | ---: | ---: |
+| Fourteen applications | 685.9 | 651.8 | −1.1% |
+| All six Zoo cases | 306.7 | 319.0 | +3.0% |
+| 100,000 records | 372.8 | 364.7 | −2.5% |
+| Fetched JSON | 76.7 | 68.6 | −12.4% |
+| Handlebars | 339.1 | 327.0 | −3.0% |
+| Acorn | 350.3 | 347.9 | −0.3% |
+| Zoo Crypto | 42.3 | 45.1 | +7.2% |
+
+The young records' warm read pass took 9.60 and 9.74 ms elapsed. The 7.2% Crypto difference reproduced with just 0.01% additional retired instructions and two new names in the result record. The default Rust library-test engine disables Wasmtime module-wide inlining and starts with an 8 MiB GC heap. Both tables above use that engine on both sides.
+
+Seven more pairs enabled Wasmtime module-wide inlining with the repository’s 1 MiB initial-heap probe on CPU 2. The public Browser profile selects its own engine configuration. The starting and current data-first CPU medians were 353.0 and 345.3 ms for the records, 75.6 and 71.8 ms for fetched JSON, and 420.0 and 415.4 ms for Handlebars. For the fourteen applications they were 712.1 and 696.9 ms, and for the six Zoo cases 338.4 and 335.9 ms. Those suite medians were sensitive to scheduling. The median *within-pair* ratios were +2.8% for applications and +1.6% for Zoo. Median sibling-core utilization during a pair of application groups was 36%.
+
+**Crypto remains a timing exception.** With inlining its data-first CPU median rose from 42.7 to 47.4 ms (median paired change +10.5%). Its two admissions happen after the benchmark completes, when the driver constructs the result record. Comparing data-first against code-first within each process, then comparing those ratios across versions, gave a median 0.37% additional change with inlining and 0.83% without. Most of the measured slowdown was present in both loading orders. Cycle samples landed in the JavaScript `am3` multiprecision multiplication loop and its array-element and numeric helpers. In the two runtime native images, the six sampled helpers had the same instruction sequences after resolving relative branch targets. Two helpers loaded the same VM-context field from a displacement 16 bytes lower, and the helpers’ code addresses moved. This identifies where Crypto spends its time. It does not establish which layout change caused the timing difference. The separate whole-program Crypto gate passed on both runs.
+
+### Public Browser engine profile
+
+A separate executable linked the library as an embedder, selected `engine_profile(Profile::Browser)` and used the inert page imports from `examples/link_globals_probe.rs`. That preset enables epoch checks, disables Wasmtime module-wide inlining, selects the quick compiler and starts the GC heap at 1 MiB. Each Store entered a child realm before running the same sources, including the records and fetched data built before linking their consumers. The executable used the public compile and link functions. The runtime and its script units had no library-test instrumentation.
+
+The two executables ran in alternating order on CPU 2 with one warm-up and seven measured pairs per group. All 364 comparisons matched across both load orders, including the checks inside the two alternating-read cases and the records fixture. The table gives starting / current medians for data-first execution. CPU change is the median within pairs. Elapsed time includes descheduling on the shared host.
+
+| Child workload | Million instructions | Guest CPU, ms | Paired CPU change | Elapsed, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Fourteen applications | 14,576.3 / 14,501.6 | 802.4 / 799.7 | −0.3% | 883.8 / 916.8 |
+| Six Zoo cases | 6,484.2 / 6,484.2 | 373.1 / 375.1 | −0.1% | 381.6 / 380.0 |
+| 100,000 records | 11,073.5 / 10,971.7 | 470.3 / 457.3 | −2.7% | 495.6 / 464.4 |
+| Fetched JSON | 1,449.0 / 1,450.9 | 80.0 / 81.9 | +1.0% | 84.4 / 82.8 |
+| Handlebars | 6,589.6 / 6,499.1 | 391.2 / 395.3 | +0.2% | 446.3 / 428.0 |
+| Acorn | 5,729.3 / 5,729.8 | 370.5 / 368.4 | −1.8% | 381.3 / 371.6 |
+| Zoo Crypto | 1,143.2 / 1,143.2 | 52.7 / 53.0 | −0.2% | 54.2 / 54.1 |
+
+<details>
+<summary>Individual applications, Zoo and alternating reads under the Browser preset</summary>
+
+| Child workload | Million instructions | Guest CPU, ms | Paired CPU change | Elapsed, ms |
+| --- | ---: | ---: | ---: | ---: |
+| app-async | 247.9 / 247.8 | 15.4 / 15.7 | +1.2% | 15.5 / 15.8 |
+| app-classes | 461.9 / 461.8 | 26.3 / 26.1 | −0.8% | 26.4 / 26.2 |
+| app-eventloop | 514.3 / 514.3 | 30.0 / 30.9 | +2.8% | 30.1 / 31.1 |
+| app-functional | 750.0 / 744.3 | 45.0 / 45.4 | −0.7% | 45.9 / 46.0 |
+| app-generators | 1,768.6 / 1,768.7 | 103.9 / 103.7 | −0.3% | 105.6 / 105.9 |
+| app-json | 1,692.1 / 1,679.6 | 98.3 / 96.6 | +0.6% | 100.6 / 97.3 |
+| app-mapset | 937.0 / 926.4 | 50.1 / 50.8 | +0.9% | 50.4 / 51.1 |
+| app-number | 963.5 / 963.5 | 52.2 / 51.6 | −0.9% | 53.6 / 52.4 |
+| app-objects | 525.6 / 524.9 | 28.5 / 28.4 | −0.0% | 29.5 / 28.5 |
+| app-proxy | 929.9 / 886.5 | 53.0 / 51.3 | −3.0% | 63.5 / 51.6 |
+| app-templating | 1,476.0 / 1,473.8 | 81.4 / 80.7 | −2.7% | 107.3 / 82.4 |
+| app-text | 1,128.5 / 1,129.5 | 60.4 / 60.6 | +1.3% | 60.7 / 61.4 |
+| app-typedarray | 2,228.0 / 2,227.5 | 106.0 / 106.3 | +1.3% | 107.2 / 109.5 |
+| app-vdom | 952.9 / 953.1 | 49.5 / 51.3 | +5.2% | 49.7 / 53.1 |
+| alt16 | 1,484.3 / 1,484.1 | 55.7 / 55.6 | +0.3% | 56.2 / 59.3 |
+| alt2 | 397.8 / 397.6 | 14.8 / 15.1 | +2.2% | 14.8 / 15.2 |
+| zoo-crypto | 1,143.2 / 1,143.2 | 52.7 / 53.0 | −0.2% | 54.2 / 54.1 |
+| zoo-deltablue | 88.4 / 88.4 | 4.6 / 4.7 | +2.1% | 4.7 / 4.8 |
+| zoo-navier-stokes | 848.2 / 848.2 | 38.3 / 38.8 | +0.4% | 38.7 / 39.1 |
+| zoo-raytrace | 441.3 / 441.3 | 24.2 / 25.0 | +3.8% | 24.3 / 25.7 |
+| zoo-richards | 40.4 / 40.4 | 2.0 / 2.0 | +1.8% | 2.0 / 2.0 |
+| zoo-splay | 3,922.8 / 3,922.8 | 251.2 / 249.1 | −0.7% | 253.4 / 254.1 |
+
+</details>
+
+The separate collected-heap run under this preset confirmed the young data-first records used 16,996,656 and 16,996,640 live bytes, fetched JSON 5,802,064 and 5,801,440, and Crypto 665,784 and 665,768. Each retained the same number of linear pages on the two engines.
+
+The public Browser profile gave a median paired CPU change of −0.3% across the fourteen applications, −0.1% across Zoo, and −2.7% for the records. Crypto was −0.2% under this preset. The largest increase among individual applications in the seven-pair series was virtual DOM at +5.2%. A focused series on CPU 3 discarded one warm-up and took fifteen more pairs. The data-first virtual DOM medians were 49.13 and 49.15 ms (paired +0.6%), and fetched JSON was 80.09 and 79.83 ms (−0.3%). RayTrace retained a smaller timing difference at 23.81 and 24.47 ms (+2.7%), with the same retired instruction count to four significant figures. Its code-first paired change was +2.6%. The profile and the load order both matter when interpreting individual timing differences.
+
+### Acceptance checks for receiver-aware admission
+
+All 706 active Rust library tests, 906 JavaScript regressions and 29 CLI tests passed. The first library run exposed three native-placement fixtures that depended on one-off numeric IDs or on publishing from a dictionary with 128 entries. The updated fixtures force the same alignment changes, index growth, cache hits and dependency misses with newly admitted record fields. In the configuration with shared layouts disabled, they exercise the explicit run-time publisher. The nine native-cache tests also passed as a focused group.
+
+The interpreter passed all 1,812 cases in each mode with encoder checks enabled. At threshold 2 it recorded 132,360 interpreter entries and 9,654 compilations. At infinity it recorded 26,807,617 entries and zero compilations.
+
+The gate compared the rebuilt CLI to the supplied `target/main-47918e79-ferroscript`. The initial five-score run passed 53 of 54 metrics. Splay’s best score fell from 5,772 to 5,346 (−7.4%), while its median rose from 4,481 to 5,158. Each emitted Wasm file grew by 1,732 bytes, so the byte-identical exception did not apply. A full confirmation using eleven scores per workload passed **all 54 metrics** at the same thresholds. Splay scored 5,892 and 5,867 (−0.4%), and its fixed-iteration counts were 664,628,669 and 664,629,160. The largest instruction increase across the six workloads was 0.019%.

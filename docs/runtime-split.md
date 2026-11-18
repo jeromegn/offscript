@@ -270,7 +270,7 @@ are byte-identical to before.
   region) and failed at about the 62nd; it now grows by the 31 KB its units
   keep, 7.5 MB after its 200 iterations.
 - **Canonical names.** A property key is a name's data offset, or a key local
-  to one map for strings that were not names. A string first used as a key
+  to one map for strings that were not names. An eligible string first stored on a compact receiver
   at run time (`JSON.parse` keys, `o[k]`, `globalThis[name] = v`,
   `defineProperty`) becomes a *run-time name* (docs/object-model.md,
   "Run-time names"): the runtime copies its text into the arena and appends
@@ -280,9 +280,8 @@ are byte-identical to before.
   compiled later that names it gets that offset from the table like any
   linked name. Offsets stay increasing, so the table stays ordered: a unit's
   data and a run-time name's text are both allocated from the arena's
-  start. At most 16,384 run-time names of at most 64 units each, 512 KiB of
-  text in all, are registered; past that, and for longer strings, keys stay
-  map-local. In a whole module the stub stays, and every such key is
+  start. At most 32,768 run-time names of at most 64 UTF-16 units each can use
+  1 MiB of text in all. New names outside this budget stay map-local. In a whole module the stub stays, and every such key is
   map-local.
 
   All realms draw on the same bounded admission budget. A later unit can
