@@ -413,7 +413,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         format!("{} local.get $acc table.set $fs_tier0_registers", rd(1)),
         "local.get $this local.set $acc".into(),
         "local.get $scope local.get $pc i32.load offset=1 call $get_variable local.set $acc".into(),
-        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference", get(5)),
+        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_tier0_put_reference", get(5)),
         "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
         String::new(),
     ];
@@ -1200,6 +1200,29 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $target ref.as_non_null local.get $name call $variablemap_get local.tee $slot
          i32.const 0 i32.lt_s local.get $slot i32.const 65535 i32.gt_s i32.or if i32.const 0 return end
          local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or");
+    // A negative cache word encodes a way in the shared property table.
+    // -1 is a global without a confirmed data record. Nonnegative words
+    // retain the existing scope hop/slot encoding.
+    crate::ecmascript::raw(module, "fs_tier0_global_way", &[("$name", T::I32)], Some(T::I32),
+        &[("$way", T::I32), ("$row", T::I32)],
+        "global.get $fs_lookup_cache_enabled i32.eqz if i32.const -1 return end
+         local.get $name local.get $name i32.const 9 i32.shr_s i32.xor i32.const 255 i32.and
+         i32.const 1 i32.shl local.tee $way i32.const 4 i32.shl global.get $fs_global_reads_offset i32.add local.set $row
+         local.get $row i32.load local.get $name i32.ne
+         if local.get $way i32.const 1 i32.add local.set $way local.get $row i32.const 16 i32.add local.set $row end
+         local.get $row i32.load local.get $name i32.ne if i32.const -1 return end
+         local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne if i32.const -1 return end
+         global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray ref.is_null if i32.const -1 return end
+         i32.const -2 local.get $way i32.sub");
+    crate::ecmascript::raw(module, "fs_tier0_site_record", &[("$cache", T::I32), ("$name", T::I32)], Some(T::ref_null("$Property")),
+        &[("$way", T::I32), ("$row", T::I32)],
+        "i32.const -2 local.get $cache i32.sub local.tee $way i32.const 4 i32.shl global.get $fs_global_reads_offset i32.add local.tee $row
+         i32.load local.get $name i32.eq if
+           local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.eq if
+             global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray return
+           end end ref.null $Property");
+    crate::ecmascript::raw(module, "fs_tier0_read_global", &[("$pc", T::I32), ("$name", T::I32)], Some(T::Anyref), &[],
+        "local.get $name call $fs_global_get local.get $pc local.get $name call $fs_tier0_global_way i32.store offset=5");
     crate::ecmascript::raw(module, "fs_tier0_read_fill",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref),
         &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32), ("$name", T::I32)],
@@ -1208,8 +1231,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          block $done loop $up
            local.get $current global.get $global_scope ref.eq
            if
-             local.get $pc i32.const -1 i32.store offset=5
-             local.get $current ref.as_non_null local.get $name call $get_variable return
+             local.get $pc local.get $name return_call $fs_tier0_read_global
            end
            local.get $current ref.as_non_null local.get $name call $variablemap_get local.tee $slot
            i32.const 0 i32.ge_s br_if $done
@@ -1221,23 +1243,41 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if local.get $pc local.get $hops i32.const 1 i32.add i32.const 16 i32.shl local.get $slot i32.or i32.store offset=5 end
          local.get $current ref.as_non_null local.get $slot call $fs_scope_read");
     crate::ecmascript::raw(module, "fs_tier0_read_cached",
-        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref), &cache_locals,
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref),
+        &[("$cache", T::I32), ("$way", T::I32), ("$row", T::I32), ("$name", T::I32), ("$value", T::Anyref)],
+        "local.get $pc i32.load offset=5 local.tee $cache i32.const 0 i32.ge_s
+         if local.get $scope local.get $pc local.get $cache return_call $fs_tier0_read_cached_scope end
+         local.get $pc i32.load offset=1 local.set $name
+         local.get $cache i32.const -1 i32.eq if local.get $name return_call $fs_global_get end
+         block $refill
+           i32.const -2 local.get $cache i32.sub local.tee $way i32.const 4 i32.shl
+           global.get $fs_global_reads_offset i32.add local.tee $row i32.load local.get $name i32.ne br_if $refill
+           local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $refill
+           global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $refill
+           struct.get $Property $value local.tee $value ref.test (ref $AccessorMethod) br_if $refill
+           local.get $value return
+         end local.get $pc local.get $name return_call $fs_tier0_read_global");
+    crate::ecmascript::raw(module, "fs_tier0_read_cached_scope",
+        &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$site", T::I32)], Some(T::Anyref), &cache_locals,
         &format!("local.get $pc i32.load offset=1 local.set $name
          block $slow
-           local.get $pc i32.load offset=5 local.tee $cache i32.eqz br_if $slow
-           local.get $cache i32.const -1 i32.eq
-           if global.get $global_scope ref.as_non_null local.get $name call $get_variable return end
+           local.get $site local.tee $cache i32.eqz br_if $slow
            {}
            local.get $uninitialized br_if $slow
            local.get $value return
          end
-         local.get $scope local.get $pc call $fs_tier0_read_fill", walk("$cache")));
+         local.get $scope local.get $pc return_call $fs_tier0_read_fill", walk("$cache")));
     crate::ecmascript::raw(module, "fs_tier0_write_cached",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &cache_locals,
         &format!("local.get $pc i32.load offset=1 local.set $name
          block $slow
            local.get $pc i32.load offset=5 local.tee $cache i32.eqz br_if $slow
-           local.get $cache i32.const -1 i32.eq br_if $slow
+           local.get $cache i32.const 0 i32.lt_s if
+             local.get $cache i32.const -1 i32.eq br_if $slow
+             local.get $cache local.get $name call $fs_tier0_site_record br_on_null $slow local.set $meta
+             local.get $meta ref.cast (ref $Property) struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $slow
+             local.get $meta ref.cast (ref $Property) struct.get $Property $value ref.test (ref $AccessorMethod) br_if $slow
+             local.get $meta ref.cast (ref $Property) local.get $store struct.set $Property $value return end
            {}
            local.get $uninitialized br_if $slow
            local.get $flags i32.const 1 i32.and br_if $slow
@@ -1245,7 +1285,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            return
          end
          local.get $scope local.get $name call $fs_resolve_binding local.tee $current
-         local.get $name local.get $store call $fs_put_binding_reference
+         local.get $name local.get $store call $fs_tier0_put_reference
+         local.get $current global.get $global_scope ref.eq if
+            local.get $pc local.get $name call $fs_tier0_global_way i32.store offset=5 return end
          local.get $pc local.get $scope local.get $current local.get $name call $fs_tier0_binding_site i32.store offset=5", walk("$cache")));
     crate::ecmascript::raw(module, "fs_tier0_init_cached",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &cache_locals,

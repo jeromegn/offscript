@@ -699,7 +699,7 @@ impl<'a> Emitter<'a, '_> {
     /// The register of a local read directly (`Load`), if `expr` is one.
     fn register_operand(&self, expr: &Expression<'a>) -> Option<u16> {
         match expr.get_inner_expression() {
-            Expression::Identifier(id) if !self.body.own_scope => self.local(id),
+            Expression::Identifier(id) if !self.body.own_scope && self.frame_binding(id).is_none() => self.local(id),
             _ => None,
         }
     }
@@ -2063,19 +2063,20 @@ impl<'a> Emitter<'a, '_> {
                 let Some(op) = binary_op(b.operator.as_str()) else {
                     return self.unsupported("binary operator");
                 };
-                self.expr(&b.left)?;
                 // Only a literal zero can be omitted: a computed RHS may
                 // mutate the left operand before ToNumeric runs.
                 if matches!(op, Op::BitOr | Op::Ushr)
                     && matches!(b.right.get_inner_expression(), Expression::NumericLiteral(n) if n.value == 0.)
                 {
+                    self.expr(&b.left)?;
                     self.op(if matches!(op, Op::Ushr) { Op::Uint32 } else { Op::Int32 });
                 } else if let Some(left) = self.register_operand(&b.left).filter(|_| self.pure_operand(&b.right)) {
-                    // A register local on the left needs no copy when the
-                    // right operand cannot change it (docs/tier0-fast-paths.md).
+                    // The operator reads this register directly. Loading it into
+                    // the accumulator here would immediately be undone by the RHS.
                     self.expr(&b.right)?;
                     self.reg_op(op, left);
                 } else {
+                    self.expr(&b.left)?;
                     let left = self.temp()?;
                     self.reg_op(Op::Store, left);
                     self.expr(&b.right)?;
@@ -2186,6 +2187,21 @@ impl<'a> Emitter<'a, '_> {
                     }
                     self.write_reference(&reference);
                     self.patch(done, self.body.code.len());
+                    self.next = mark;
+                    return Some(());
+                }
+                // Loading an ordinary register cannot run user code or throw.
+                // The two operations can therefore share one cached PutValue
+                // site. Keep resolving before the RHS for every other form.
+                if a.operator.as_str() == "=" && self.cached && !self.body.own_scope
+                    && !self.field_captures.dynamic_enclosing && !self.with_bindings
+                    && let Some(SimpleAssignmentTarget::AssignmentTargetIdentifier(dst)) = a.left.as_simple_assignment_target()
+                    && self.site_of(dst) == Site::Capture && self.frame_binding(dst).is_none()
+                    && dst.name != "arguments" && Some(dst.name.as_str()) != self.private_name
+                    && let Some(reg) = self.register_operand(&a.right)
+                {
+                    self.reg_op(Op::Load, reg);
+                    self.write_name(dst.name.as_str(), Site::Capture);
                     self.next = mark;
                     return Some(());
                 }

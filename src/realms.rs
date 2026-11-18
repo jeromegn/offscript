@@ -4550,6 +4550,72 @@ mod tests {
     }
 
     #[test]
+    fn linked_global_records_follow_the_active_realm_and_later_lexicals() {
+        use crate::embedding;
+        use wasmtime::Val;
+
+        let mut f = PolicyFixture::new();
+        // Both instances execute exactly the same portable code. Each realm
+        // also gets a closure that can be called while the other is current.
+        let source = r#"
+            function readShared() { return pageBinding; }
+            function writeShared(v) { pageBinding = v; }
+            function readStandard() { return parseFloat; }
+            function writeStandard(v) { parseFloat = v; }
+        "#;
+        let snapshot = embedding::snapshot_independent_script_unit(&mut f.store, source).unwrap();
+        let unit = embedding::compile_script_snapshot(&snapshot).unwrap();
+        // Cover a linker-supplied name and a canonical runtime builtin.
+        assert_eq!(crate::global_records::reader_wasm_stats(&unit.wasm).unwrap().0, 1);
+        assert_eq!(crate::dynamic::unit_gc_caches(&unit.wasm).unwrap().iter().filter(|(_, reset)| reset.is_none()).count(), 2);
+        let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+        let link = |f: &mut PolicyFixture| {
+            let entry = embedding::link_script_unit(&mut f.store, &unit, &module).unwrap();
+            entry.call(&mut f.store, &[], &mut [Val::null_any_ref()]).unwrap();
+        };
+        f.script("globalThis.pageBinding = 11; globalThis.parseFloat = 101;");
+        link(&mut f);
+        f.script(r#"
+            if (readShared() !== 11 || readStandard() !== 101) throw Error('parent read');
+            writeShared(12);
+            writeStandard(102);
+        "#);
+        let parent = f.global();
+        let parent_read = f.get(parent, "readShared");
+        f.store.gc(None).unwrap();
+        f.script("if (readShared() !== globalThis.pageBinding || readStandard() !== globalThis.parseFloat) throw Error('refill after GC');");
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("globalThis.pageBinding = 21; globalThis.parseFloat = 201;");
+        link(&mut f);
+        f.expose("parentRead", parent_read);
+        f.script(r#"
+            if (readShared() !== 21 || readStandard() !== 201 || parentRead() !== 12) throw Error('child read');
+            writeShared(22);
+            writeStandard(202);
+        "#);
+        f.script(r#"
+            var tdz = 0;
+            try { readShared(); } catch (e) { if (e instanceof ReferenceError) tdz++; }
+            try { writeShared(90); } catch (e) { if (e instanceof ReferenceError) tdz++; }
+            try { readStandard(); } catch (e) { if (e instanceof ReferenceError) tdz++; }
+            try { writeStandard(999); } catch (e) { if (e instanceof ReferenceError) tdz++; }
+            let pageBinding = 31, parseFloat = 301;
+            if (tdz !== 4 || readShared() !== 31 || readStandard() !== 301 || parentRead() !== 12) throw Error('later lexical');
+            writeShared(32);
+            writeStandard(302);
+            if (pageBinding !== 32 || globalThis.pageBinding !== 22) throw Error('page binding');
+            if (parseFloat !== 302 || globalThis.parseFloat !== 202) throw Error('standard binding');
+        "#);
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script(r#"
+            if (readShared() !== 12 || globalThis.pageBinding !== 12 || readStandard() !== 102)
+                throw Error('restored parent');
+        "#);
+    }
+
+    #[test]
     fn realm_template_browser_reused_unit_data() {
         let mut f=PolicyFixture::new();
         let marker=f.call("page_alloc",&[wasmtime::Val::I32(8)])[0];

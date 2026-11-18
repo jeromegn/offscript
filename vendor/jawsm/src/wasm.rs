@@ -1053,9 +1053,9 @@ pub fn generate_module() -> WatModule {
         // The global read cache's records, by way (set * 2, + 1 for the second
         // way): for an object-backed entry the global object's own property,
         // read and written without a lookup; null for a lexical one. An entry
-        // whose name and epoch match is current: propertymap_set keeps a
-        // replaced global property's record current, deleting one changes the
-        // epoch, and so does a realm switch (this array is per realm).
+        // whose name and epoch match is current. Replacement, deletion and realm
+        // switches change the epoch. Ferroscript shares this array
+        // across realms and clears its disposable entries at GC.
         static mut fs_global_read_properties: Nullable<PropertyEntriesArray> = null;
         // Names of a separately compiled script unit (docs/runtime-split.md):
         // its sorted offset/length table, its hash index and its first data
@@ -33145,6 +33145,89 @@ pub fn generate_module() -> WatModule {
             if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return null; }
             let record: Nullable<Property> = fs_global_read_properties[at];
             return record;
+        }
+
+        struct GlobalBindingRecord {
+            epoch: mut i32,
+            property: mut Property
+        }
+
+        fn fs_binding_remember(name: i32, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
+            let property: Nullable<Property> = fs_global_record(name);
+            if ref_test!(property, null) { return null; }
+            let data: Property = property as Property;
+            if ref_test!(data.value, AccessorMethod) { return null; }
+            if ref_test!(cell, null) {
+                return GlobalBindingRecord { epoch: fs_global_read_epoch, property: data };
+            }
+            cell.epoch = fs_global_read_epoch;
+            cell.property = data;
+            return cell;
+        }
+
+        // Invoked after an ordinary store through an already-resolved global
+        // reference. A write-only implicit name may have no scope slot and
+        // no positive read-cache entry. Never execute a getter to fill it.
+        fn fs_binding_after_write(name: i32) {
+            if !fs_lookup_cache_enabled || ref_test!(global_this, null) { return; }
+            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+            if memory::<i32>[way] != name { way = way + 16; }
+            if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch { return; }
+            let scope: Scope = global_scope as Scope;
+            let own: i32 = variablemap_get(scope, name);
+            if own >= 0 {
+                if !fs_binding_present(scope, own, name) { return; }
+                fs_global_write_fill(scope, own, name);
+            } else {
+                let map: PropertyMap = (global_this as GlobalThis).properties;
+                if !ref_test!(map.shape, null) { return; }
+                let index: i32 = fs_global_own_property_index(map, name);
+                if index < 0 { return; }
+                let entries: PropertyEntriesArray = map.entries;
+                let property: Property = entries[index] as Property;
+                if ref_test!(property.value, AccessorMethod) { return; }
+                fs_global_read_fill(name, index, property);
+            }
+        }
+
+        fn fs_binding_write_hit(value: anyref, cell: Nullable<GlobalBindingRecord>) -> i32 {
+            if ref_test!(cell, null) { return 0; }
+            if cell.epoch != fs_global_read_epoch { return 0; }
+            let property: Property = cell.property;
+            if (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
+            property.value = value;
+            return 1;
+        }
+
+        fn fs_binding_write_miss(scope: Nullable<Scope>, name: i32, value: anyref, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
+            fs_put_binding_reference(scope, name, value);
+            if !ref_test!(scope, null) && scope == global_scope {
+                fs_binding_after_write(name);
+                return fs_binding_remember(name, cell);
+            }
+            return cell;
+        }
+
+        fn fs_binding_put(scope: Nullable<Scope>, name: i32, value: anyref, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
+            if scope == global_scope { if fs_binding_write_hit(value, cell) { return cell; } }
+            return fs_binding_write_miss(scope, name, value, cell);
+        }
+
+        // The compiler has proved that the RHS is a bare Wasm register.
+        fn fs_binding_store(name: i32, value: anyref, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
+            if fs_binding_write_hit(value, cell) { return cell; }
+            let scope: Nullable<Scope> = fs_global_resolve_binding(name);
+            return fs_binding_write_miss(scope, name, value, cell);
+        }
+
+        fn fs_tier0_put_reference(scope: Nullable<Scope>, name: i32, value: anyref) {
+            if fs_lookup_cache_enabled && !ref_test!(scope, null) && scope == global_scope {
+                if fs_global_cached_write(scope as Scope, name, value) { return; }
+                fs_put_binding_reference(scope, name, value);
+                fs_binding_after_write(name);
+                return;
+            }
+            fs_put_binding_reference(scope, name, value);
         }
 
         fn fs_global_read(scope: Scope, name: i32) -> anyref {

@@ -331,10 +331,11 @@ mod tests {
         let wasm=wat::parse_str(r#"(module
           (global $fs_global_record_42 (mut anyref) (ref.null any))
           (global $fs_global_record_42_epoch (mut i32) (i32.const 0))
-          (global $fs_global_record_42_hit (mut i32) (i32.const 0)))"#).unwrap();
+          (global $fs_global_record_42_hit (mut i32) (i32.const 0))
+          (global $gB0 (mut anyref) (ref.null any)))"#).unwrap();
         let unit=super::DynamicUnit{sources:Vec::new(),wasm,data:Vec::new(),names:Vec::new()};
         let record=super::decode(super::encode(&unit,&[],100,[0;32],&[]).unwrap(),100).unwrap();
-        assert_eq!(record.gc_caches().collect::<Vec<_>>(),[(0,None),(1,Some(0)),(2,Some(0))]);
+        assert_eq!(record.gc_caches().collect::<Vec<_>>(),[(0,None),(1,Some(0)),(2,Some(0)),(3,None)]);
         assert_eq!(record.code_count,0);
         for (at,value) in [(record.gc_caches.start-4,u32::MAX),(record.gc_caches.start+4,2)] {
             let mut invalid=record.bytes.clone();

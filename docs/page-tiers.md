@@ -2,6 +2,8 @@
 
 Under manual background promotion, a Browser page spends the entire first benchmark turn in tier 0. Lowering the heat threshold from 10,000 to 1,000 makes the request earlier. The first opportunity to dispatch it is still the checkpoint after the seven samples. Both the empty-loop function and the identity function are demonstrably interpreted. With the changes here, the empty row falls from 316 to 287 retired user instructions per iteration and the call row from 1,593 to 1,054. Existing embedders get both changes on upgrade.
 
+The follow-up measured global bindings across 33 classic-script workloads and repeated these controls after optimizing linked page reads and writes. See [Global bindings in classic page scripts](global-bindings.md).
+
 ## Reproduction
 
 The reference engine is fcc418b8. The Bowser page on e7cb8abd has a timer turn per **row**. Adaptive warm-up and seven timed calls to the same row function all occur before that timer returns. There is no checkpoint between samples. Its `sink` and `trivial` are script globals, while the row function has a register-local loop index and parameter. The measured call row includes resolving the assignment target, finding `trivial`, passing `i` and writing the result. The 17.17 and 91.56 ns minima differ by 74.39 ns. The reported 77 ns is the median difference, 95.90 − 19.33 = 76.57 ns. The page's instruction CSV uses batches of at most 256. Its default-tier 438 / 2,103 and forced-interpreter 416 / 2,018 instructions per iteration include different amounts of fixed probe work from the long wall-time batches.

@@ -1,21 +1,27 @@
-//! Global reads through per-name records in the compiled code
-//! (docs/global-reads.md, "Records in the program").
+//! Compiled global reads and writes share the global object's own data
+//! property record per name in a unit. See docs/global-bindings.md.
 //!
-//! A reference that can only resolve in the global environment compiles to
-//! `i32.const name; call $fs_global_get`, a call into the runtime whose hit
-//! in the global read cache still costs about 90 instructions (stack check,
-//! hash, two ways, the record array's element access, the accessor test).
-//! After every pass that reads that shape (typeof, direct calls, typed
-//! calls), each such read of the program calls `$fs_global_read_<name>`
-//! instead: a function of the program, one per name, whose globals hold the
-//! name's global property record and the read epoch it was taken in. While
-//! the epoch is current the record is the global object's own data property
-//! for the name (`fs_global_read_properties` in vendor/jawsm/src/wasm.rs:
-//! records are replaced or removed only with an epoch change), so a hit is
-//! the property's value unless it became an accessor. A miss is
-//! `fs_global_get` itself, and then takes the runtime cache's record for the
-//! name (`fs_global_record`), if any. Wasmtime inlines the reader at hot
-//! sites; each name costs one small function and two globals.
+//! The pass runs after other consumers of `i32.const name; call $fs_global_get`
+//! (including direct calls). A reader checks the active realm's epoch and
+//! loads the record's live value. Its miss delegates to the runtime, then
+//! takes the runtime cache's current data record, if any. Writers retain
+//! the original assignment reference across RHS evaluation and check live
+//! writability. The whole-program pass below uses three mutable globals hold the record and its epochs. A
+//! name with a reader also has an immutable reference to its miss function.
+mod linked;
+
+// A multi-result runtime import leaves the JS value and the refreshed slot
+// on the Wasm stack. Slots remain disposable roots in their own instance.
+pub(crate) fn install_runtime(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_binding_miss", &[("$name", T::I32), ("$cell", T::ref_null("$GlobalBindingRecord"))], Some(T::Anyref), &[],
+        "local.get $name call $fs_global_get local.get $name local.get $cell call $fs_binding_remember");
+    module.get_function_mut("fs_binding_miss").unwrap().add_result(T::ref_null("$GlobalBindingRecord"));
+}
+
+pub(crate) fn linked_script(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
+    linked::run(module, lexical, None)
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use tarnik_ast::{Global, InstructionsList, WasmType as T, WatFunction, WatInstruction as W, WatModule};
@@ -46,7 +52,9 @@ pub(crate) struct Stats {
 #[derive(Debug, Default, Clone, Copy)]
 struct Uses {
     read: bool,
-    assign: bool,
+    resolve: bool,
+    reference_read: bool,
+    write: bool,
 }
 
 fn record(name: i32) -> String {
@@ -119,6 +127,7 @@ fn const_reader(name: i32) -> String {
 /// The reader of a global `const` (see `run`): its global holds the value
 /// once a read returned it.
 fn const_function(module: &mut WatModule, name: i32) {
+    let key = module.data_address(name);
     let global = format!("${}", const_reader(name));
     module.globals.insert(
         global.as_str().into(),
@@ -129,7 +138,7 @@ fn const_function(module: &mut WatModule, name: i32) {
     function.set_body(vec![
         W::global_get(&global),
         W::ref_test(T::NullRef),
-        W::r#if(vec![W::i32_const(name), W::call(READ), W::global_set(&global)], None),
+        W::r#if(vec![key, W::call(READ), W::global_set(&global)], None),
         W::global_get(&global),
     ]);
     module.add_function(function);
@@ -144,48 +153,70 @@ pub(crate) fn loop_reads(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Sta
     repeated_reads(module, lexical, false)
 }
 
-/// Promotion selects code for repeated execution, including straight-line
-/// reads: cache each read name once per batch, without assignment helpers.
-/// Records and epochs belong to the installed unit and die with its instance.
+/// Promoted code shares records for reads across calls. A name also gets a
+/// writer if its reference is resolved inside a loop in the promoted batch.
 pub(crate) fn hot_reads(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
     repeated_reads(module, lexical, true)
 }
 
-fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) -> Stats {
-    let mut names = BTreeSet::new();
-    for function in module.functions() {
-        collect_loop_reads(&function.body.borrow(), hot, lexical, &mut names);
-    }
-    if names.is_empty() { return Stats::default(); }
-    rewrite(module, None, lexical, &BTreeSet::new(), Some(&names))
+#[derive(Default)]
+struct Selection {
+    reads: BTreeSet<i32>,
+    writes: BTreeSet<i32>,
 }
 
-fn collect_loop_reads(list: &[W], in_loop: bool, lexical: &BTreeSet<i32>, names: &mut BTreeSet<i32>) -> usize {
-    let mut sites = 0;
-    if in_loop {
+fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) -> Stats {
+    let mut selected = Selection::default();
+    for function in module.functions() {
+        collect_sites(&function.body.borrow(), false, hot, lexical, &mut selected);
+    }
+    if selected.reads.is_empty() && selected.writes.is_empty() { return Stats::default(); }
+    linked::run(module, lexical, Some(&selected))
+}
+
+// A relocatable unit uses the linker's immutable data-address import.
+// The numeric identity groups uses within this unit. Runtime lookup must
+// receive the canonical linked operand, reconstructed with data_address.
+fn binding_name(key: &W) -> Option<i32> {
+    match key {
+        W::I32Const(name) => Some(*name),
+        W::GlobalGet(global) => global.strip_prefix("$fs_unit_data_")?.parse().ok(),
+        _ => None,
+    }
+}
+
+fn collect_sites(list: &[W], in_loop: bool, hot: bool, lexical: &BTreeSet<i32>, selected: &mut Selection) -> usize {
+    let mut reads = 0;
+    if hot || in_loop {
         for pair in list.windows(2) {
-            if let [W::I32Const(name), W::Call(callee)] = pair
-                && callee == READ && *name > 0 && !lexical.contains(name)
+            if let [key, W::Call(callee)] = pair
+                && (callee == READ || (hot && in_loop && callee == RESOLVE))
+                && let Some(name) = binding_name(key)
+                && name > 0 && !lexical.contains(&name)
             {
-                names.insert(*name);
-                sites += 1;
+                if callee == READ {
+                    selected.reads.insert(name);
+                    reads += 1;
+                } else {
+                    selected.writes.insert(name);
+                }
             }
         }
     }
     for instruction in list {
         let nested_loop = in_loop || matches!(instruction, W::Loop { .. });
-        crate::late_cleanup::for_each_list(instruction, |nested| sites += collect_loop_reads(nested, nested_loop, lexical, names));
+        crate::late_cleanup::for_each_list(instruction, |nested| reads += collect_sites(nested, nested_loop, hot, lexical, selected));
     }
-    sites
+    reads
 }
 
 /// Compile-time diagnostics only: potential generic reads before selection.
 pub(crate) fn read_census(module: &WatModule, lexical: &BTreeSet<i32>) -> (usize, usize) {
-    let mut names = BTreeSet::new();
+    let mut selected = Selection::default();
     let sites = module.functions().into_iter().map(|function| {
-        collect_loop_reads(&function.body.borrow(), true, lexical, &mut names)
+        collect_sites(&function.body.borrow(), false, true, lexical, &mut selected)
     }).sum();
-    (names.len(), sites)
+    (selected.reads.len(), sites)
 }
 
 /// Compile-time diagnostics only. Encoded locals/instructions of generated
@@ -212,7 +243,7 @@ pub(crate) fn reader_wasm_stats(wasm: &[u8]) -> anyhow::Result<(usize, usize)> {
                         if let Name::Function(names) = name? {
                             for name in names {
                                 let name = name?;
-                                if name.name.strip_prefix("fs_global_read_").is_some_and(|suffix| suffix.parse::<i32>().is_ok_and(|key| key > 0)) {
+                                if name.name == "fs_unit_binding_read" || name.name.strip_prefix("fs_global_read_").is_some_and(|suffix| suffix.parse::<i32>().is_ok_and(|key| key > 0)) {
                                     readers.insert(name.index);
                                 }
                             }
@@ -227,7 +258,7 @@ pub(crate) fn reader_wasm_stats(wasm: &[u8]) -> anyhow::Result<(usize, usize)> {
         .fold((0, 0), |(count, bytes), size| (count + 1, bytes + size)))
 }
 
-fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, consts: &BTreeSet<i32>, reads: Option<&BTreeSet<i32>>) -> Stats {
+fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: &BTreeSet<i32>, consts: &BTreeSet<i32>, selected: Option<&Selection>) -> Stats {
     let mut stats = Stats::default();
     let mut names = BTreeMap::<i32, Uses>::new();
     let mut const_names = BTreeSet::new();
@@ -238,7 +269,7 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
             continue;
         }
         let mut references = BTreeSet::new();
-        if reads.is_none() { global_references(&function.body.borrow(), &mut references); }
+        if selected.is_none_or(|s| !s.writes.is_empty()) { global_references(&function.body.borrow(), &mut references); }
         // Units only: a whole module's size is part of the output budget.
         // Wasmtime inlines the reader itself into a caller below its size
         // threshold (`inlining_sum_size_threshold`): only larger callers.
@@ -247,7 +278,7 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
         } else {
             inline_policy()
         };
-        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, consts, const_names: &mut const_names, reads, stats: &mut stats, inline, in_loop: false, inlined: false };
+        let mut rewrite = Rewrite { names: &mut names, references: &references, lexical, consts, const_names: &mut const_names, selected, stats: &mut stats, inline, in_loop: false, inlined: false };
         rewrite.list(&mut function.body.borrow_mut());
         if rewrite.inlined { function.add_local_exact(INLINE_VALUE, T::Anyref); }
     }
@@ -270,16 +301,15 @@ fn rewrite(module: &mut WatModule, program: Option<&BTreeSet<String>>, lexical: 
             hit_epoch(name).into(),
             Global { name: hit_epoch(name).into(), ty: T::I32, init: vec![W::i32_const(0)], mutable: true },
         );
+        let key = module.data_address(name);
         // A reference read is the reader's read.
-        if uses.read || uses.assign {
+        if uses.read || uses.reference_read {
             module.add_function(read_function(name));
-            add_miss(module, name);
+            add_miss(module, name, &key);
         }
-        if uses.assign {
-            module.add_function(resolve_function(name));
-            module.add_function(reference_read_function(name));
-            module.add_function(write_function(name));
-        }
+        if uses.resolve { module.add_function(resolve_function(name, &key)); }
+        if uses.reference_read { module.add_function(reference_read_function(name, &key)); }
+        if uses.write { module.add_function(write_function(name, &key)); }
     }
     for name in const_names {
         const_function(module, name);
@@ -312,9 +342,8 @@ struct Rewrite<'a> {
     // Those of `lexical` declared `const` (`run`), and those read.
     consts: &'a BTreeSet<i32>,
     const_names: &'a mut BTreeSet<i32>,
-    // None is the existing eager policy (all reads and assignments). Some
-    // selects read names only; assignment-reference operations stay generic.
-    reads: Option<&'a BTreeSet<i32>>,
+    // An eager unit can use every name. Deferred batches select repeated sites.
+    selected: Option<&'a Selection>,
     stats: &'a mut Stats,
     // Which read sites get the reader's hit inline (`inline_read`), whether
     // the current list is inside a loop, and whether any site was inlined.
@@ -392,7 +421,8 @@ impl Rewrite<'_> {
         for instruction in std::mem::take(list) {
             match &instruction {
                 W::Call(callee) if callee == READ => {
-                    if let Some(&W::I32Const(name)) = out.last()
+                    let key = out.last().and_then(binding_name);
+                    if let Some(name) = key
                         && self.consts.contains(&name)
                     {
                         out.pop();
@@ -401,10 +431,10 @@ impl Rewrite<'_> {
                         self.stats.const_sites += 1;
                         continue;
                     }
-                    if let Some(&W::I32Const(name)) = out.last()
+                    if let Some(name) = key
                         && name > 0
                         && !self.lexical.contains(&name)
-                        && self.reads.is_none_or(|names| names.contains(&name))
+                        && self.selected.is_none_or(|s| s.reads.contains(&name))
                     {
                         out.pop();
                         if self.inline == Inline::All || (self.inline == Inline::Loops && self.in_loop) {
@@ -419,29 +449,30 @@ impl Rewrite<'_> {
                         continue;
                     }
                 }
-                W::Call(callee) if callee == RESOLVE && self.reads.is_none() => {
-                    if let Some(&W::I32Const(name)) = out.last()
+                W::Call(callee) if callee == RESOLVE => {
+                    if let Some(name) = out.last().and_then(binding_name)
                         && name > 0
-                        && !self.lexical.contains(&name)
+                        && !self.lexical.contains(&name) && self.selected.is_none_or(|s| s.writes.contains(&name))
                     {
                         out.pop();
                         out.push(W::call(format!("${}", resolver(name))));
-                        self.names.entry(name).or_default().assign = true;
+                        self.names.entry(name).or_default().resolve = true;
                         self.stats.assignments += 1;
                         continue;
                     }
                 }
                 // `local.get $reference; i32.const name; call $fs_get_binding_reference`
-                W::Call(callee) if callee == REFERENCE_GET && self.reads.is_none() => {
-                    if let [.., W::LocalGet(reference), W::I32Const(name)] = out.as_slice()
-                        && *name > 0
-                        && !self.lexical.contains(name)
+                W::Call(callee) if callee == REFERENCE_GET => {
+                    if let [.., W::LocalGet(reference), key] = out.as_slice()
+                        && let Some(name) = binding_name(key)
+                        && name > 0
+                        && !self.lexical.contains(&name)
                         && self.references.contains(reference.as_str())
+                        && self.selected.is_none_or(|s| s.writes.contains(&name))
                     {
-                        let name = *name;
                         out.pop();
                         out.push(W::call(format!("${}", reference_reader(name))));
-                        self.names.entry(name).or_default().assign = true;
+                        self.names.entry(name).or_default().reference_read = true;
                         self.stats.assignments += 1;
                         continue;
                     }
@@ -449,18 +480,19 @@ impl Rewrite<'_> {
                 // `local.get $reference; i32.const name; <value>; call
                 // $fs_put_binding_reference`, the value a local read (that
                 // numeric_locals may box, `local.get $n; call $fs_box_number`).
-                W::Call(callee) if callee == REFERENCE_PUT && self.reads.is_none() => {
-                    let at = (out.len().saturating_sub(4)..out.len().saturating_sub(1)).rev().find(|&at| {
-                        at > 0
-                            && matches!(&out[at], W::I32Const(name) if *name > 0 && !self.lexical.contains(name))
+                W::Call(callee) if callee == REFERENCE_PUT && !self.references.is_empty() => {
+                    let key = (out.len().saturating_sub(4)..out.len().saturating_sub(1)).rev().find_map(|at| {
+                        let name = binding_name(&out[at])?;
+                        (at > 0 && name > 0 && !self.lexical.contains(&name)
+                            && self.selected.is_none_or(|s| s.writes.contains(&name))
                             && matches!(&out[at - 1], W::LocalGet(reference) if self.references.contains(reference.as_str()))
-                            && out[at + 1..].iter().all(|w| matches!(w, W::LocalGet(_) | W::Call(_)))
+                            && out[at + 1..].iter().all(|w| matches!(w, W::LocalGet(_) | W::Call(_))))
+                            .then_some((at, name))
                     });
-                    if let Some(at) = at
-                        && let W::I32Const(name) = out.remove(at)
-                    {
+                    if let Some((at, name)) = key {
+                        out.remove(at);
                         out.push(W::call(format!("${}", writer(name))));
-                        self.names.entry(name).or_default().assign = true;
+                        self.names.entry(name).or_default().write = true;
                         self.stats.assignments += 1;
                         continue;
                     }
@@ -511,7 +543,7 @@ fn miss_ref(name: i32) -> String {
 }
 
 /// The miss function and the reference the reader calls it through.
-fn add_miss(module: &mut WatModule, name: i32) {
+fn add_miss(module: &mut WatModule, name: i32, key: &W) {
     if module.get_type_by_name(MISS_TYPE).is_none() {
         module.add_type(
             MISS_TYPE,
@@ -530,12 +562,12 @@ fn add_miss(module: &mut WatModule, name: i32) {
             mutable: false,
         },
     );
-    module.add_function(miss_function(name));
+    module.add_function(miss_function(name, key));
 }
 
 /// Everything but the reader's hit: the runtime's read, and the refill of the
 /// name's record after it.
-fn miss_function(name: i32) -> WatFunction {
+fn miss_function(name: i32, key: &W) -> WatFunction {
     let mut function = WatFunction::new(miss(name));
     function.add_result(T::Anyref);
     function.add_local_exact("$value", T::Anyref);
@@ -551,7 +583,7 @@ fn miss_function(name: i32) -> WatFunction {
                 W::global_get(record(name)),
                 W::local_tee("$record"),
                 W::ref_test(T::NullRef),
-                W::r#if(vec![W::i32_const(name), W::return_call(READ)], None),
+                W::r#if(vec![key.clone(), W::return_call(READ)], None),
                 W::local_get("$record"),
                 W::struct_get("$Property", "$value"),
                 W::local_tee("$value"),
@@ -561,12 +593,12 @@ fn miss_function(name: i32) -> WatFunction {
             ],
             None,
         ),
-        W::i32_const(name),
+        key.clone(),
         W::call(READ),
         // After the read, which fills the runtime's cache.
         W::local_set("$value"),
     ]);
-    function.add_instructions(take_record(name));
+    function.add_instructions(take_record(name, key));
     function.add_instruction(W::local_get("$value"));
     function
 }
@@ -577,9 +609,9 @@ fn miss_function(name: i32) -> WatFunction {
 /// an epoch change (`create_get_property` and siblings in
 /// vendor/jawsm/src/wasm.rs bump it; other conversions replace the record).
 /// Uses the function's `$record` local.
-fn take_record(name: i32) -> Vec<W> {
+fn take_record(name: i32, key: &W) -> Vec<W> {
     vec![
-        W::i32_const(name),
+        key.clone(),
         W::call("$fs_global_record"),
         W::local_tee("$record"),
         W::ref_test(T::NullRef),
@@ -609,23 +641,15 @@ fn take_record(name: i32) -> Vec<W> {
 /// `() -> (ref null $Scope)`: the reference of an assignment to the name.
 /// A current object-backed record means the name resolves in the global
 /// environment.
-fn resolve_function(name: i32) -> WatFunction {
+fn resolve_function(name: i32, key: &W) -> WatFunction {
     let mut function = WatFunction::new(resolver(name));
     function.add_result(T::ref_null("$Scope"));
     function.set_body(vec![
-        W::global_get(epoch(name)),
+        W::global_get(hit_epoch(name)),
         W::global_get(EPOCH),
         W::I32Eq,
-        W::r#if(
-            vec![
-                W::global_get(record(name)),
-                W::ref_test(T::NullRef),
-                W::I32Eqz,
-                W::r#if(vec![W::global_get(GLOBAL_SCOPE), W::Return], None),
-            ],
-            None,
-        ),
-        W::i32_const(name),
+        W::r#if(vec![W::global_get(GLOBAL_SCOPE), W::Return], None),
+        key.clone(),
         W::return_call(RESOLVE),
     ]);
     function
@@ -633,7 +657,7 @@ fn resolve_function(name: i32) -> WatFunction {
 
 /// `(ref null $Scope) -> anyref`: a compound assignment's read of the name
 /// through its reference: the reader's, for the global environment.
-fn reference_read_function(name: i32) -> WatFunction {
+fn reference_read_function(name: i32, key: &W) -> WatFunction {
     let mut function = WatFunction::new(reference_reader(name));
     function.add_param("$reference", &T::ref_null("$Scope"));
     function.add_result(T::Anyref);
@@ -643,7 +667,7 @@ fn reference_read_function(name: i32) -> WatFunction {
         W::RefEq,
         W::r#if(vec![W::return_call(format!("${}", reader(name)))], None),
         W::local_get("$reference"),
-        W::i32_const(name),
+        key.clone(),
         W::return_call(REFERENCE_GET),
     ]);
     function
@@ -654,73 +678,49 @@ fn reference_read_function(name: i32) -> WatFunction {
 /// value itself; anything else (accessors, read-only properties, lexical
 /// bindings and TDZ, unresolvable references, strict-mode errors) is the
 /// runtime's, after which the record is taken again.
-fn write_function(name: i32) -> WatFunction {
+fn write_function(name: i32, key: &W) -> WatFunction {
     let mut function = WatFunction::new(writer(name));
     function.add_param("$reference", &T::ref_null("$Scope"));
     function.add_param("$value", &T::Anyref);
     function.add_local_exact("$record", T::ref_null("$Property"));
-    // PROPERTY_WRITABLE (1) without PROPERTY_IS_GETTER (8) or _IS_SETTER (16).
-    let writable_data = vec![
-        W::local_get("$record"),
+    // A hit epoch proves this is still the same data property, as for the
+    // reader. Read writability live and use the ordinary Wasm GC write barrier.
+    let store_if_writable = vec![
+        W::global_get(record(name)),
+        W::local_tee("$record"),
         W::struct_get("$Property", "$flags"),
-        W::i32_const(25),
+        W::i32_const(25), // WRITABLE without IS_GETTER or IS_SETTER
         W::I32And,
         W::i32_const(1),
         W::I32Eq,
-        W::r#if(
-            vec![
-                W::local_get("$record"),
-                W::struct_get("$Property", "$value"),
-                W::ref_test(T::r#ref("$AccessorMethod")),
-                W::I32Eqz,
-                W::r#if(
-                    vec![
-                        W::local_get("$record"),
-                        W::local_get("$value"),
-                        W::struct_set("$Property", "$value"),
-                        W::Return,
-                    ],
-                    None,
-                ),
-            ],
-            None,
-        ),
+        W::r#if(vec![
+            W::local_get("$record"), W::local_get("$value"),
+            W::struct_set("$Property", "$value"), W::Return,
+        ], None),
     ];
     function.set_body(vec![
-        W::global_get(epoch(name)),
-        W::global_get(EPOCH),
-        W::I32Eq,
-        W::r#if(
-            vec![
-                W::local_get("$reference"),
-                W::global_get(GLOBAL_SCOPE),
-                W::RefEq,
-                W::r#if(
-                    vec![
-                        W::global_get(record(name)),
-                        W::local_tee("$record"),
-                        W::ref_test(T::NullRef),
-                        W::I32Eqz,
-                        W::r#if(writable_data, None),
-                    ],
-                    None,
-                ),
-                // The record is known for this epoch (null for a lexical
-                // binding): the runtime's write, nothing to take again.
-                W::local_get("$reference"),
-                W::i32_const(name),
-                W::local_get("$value"),
-                W::return_call(REFERENCE_PUT),
-            ],
-            None,
-        ),
+        W::global_get(hit_epoch(name)), W::global_get(EPOCH), W::I32Eq,
+        W::r#if(vec![
+            W::local_get("$reference"), W::global_get(GLOBAL_SCOPE), W::RefEq,
+            W::r#if(store_if_writable, None),
+        ], None),
+        W::global_get(epoch(name)), W::global_get(EPOCH), W::I32Eq,
+        W::r#if(vec![
+            W::local_get("$reference"), key.clone(), W::local_get("$value"),
+            W::return_call(REFERENCE_PUT),
+        ], None),
         W::local_get("$reference"),
-        W::i32_const(name),
+        key.clone(),
         W::local_get("$value"),
         W::call(REFERENCE_PUT),
+        // An originally missing reference may just have created a property.
+        // Let the first resolved access fill its record. Memoizing the empty
+        // read cache now would send every later read to the runtime.
+        W::local_get("$reference"), W::ref_test(T::NullRef),
+        W::r#if(vec![W::Return], None),
         // A write the runtime cached (fs_global_write_fill) has a record now.
     ]);
-    function.add_instructions(take_record(name));
+    function.add_instructions(take_record(name, key));
     function
 }
 
@@ -755,11 +755,9 @@ mod tests {
         let mut deferred = fixture(true);
         let stats = loop_reads(&mut deferred, &lexical);
         assert_eq!((stats.names, stats.sites, stats.assignments), (1, 2, 0));
-        assert_eq!(deferred.globals.len(), 4, "record, epoch, hit epoch and miss reference");
-        assert_eq!(deferred.functions().len(), 3, "one original function, one reader and its miss");
-        assert!(deferred.get_function(&reader(37)).is_some());
-        assert!(deferred.get_function(&reader(41)).is_none());
-        assert!(deferred.get_function(&reader(43)).is_none());
+        assert_eq!(deferred.globals.len(), 1, "one disposable slot for the selected name");
+        assert_eq!(deferred.functions().len(), 2, "one original function and one fast read");
+        assert!(deferred.get_function("fs_unit_binding_read").is_some());
         let body = deferred.get_function("fixture").unwrap().body.borrow();
         for name in [RESOLVE, REFERENCE_GET, REFERENCE_PUT] {
             assert!(body.iter().any(|w| matches!(w, W::Call(callee) if callee == name)));
@@ -789,12 +787,27 @@ mod tests {
         let mut module = fixture(false);
         let stats = hot_reads(&mut module, &BTreeSet::from([43]));
         assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
-        assert_eq!(module.globals.len(), 8, "four globals per distinct read name");
-        assert_eq!(module.functions().len(), 5, "one reader and miss shared across repeated sites");
-        assert!(module.get_function(&reader(37)).is_some());
-        assert!(module.get_function(&reader(41)).is_some());
-        assert!(module.get_function(&reader(43)).is_none(), "lexical reads stay generic");
-        assert!(module.get_function(&writer(37)).is_none(), "no assignment helpers");
+        assert_eq!(module.globals.len(), 2);
+        assert_eq!(module.functions().len(), 2);
+        assert!(module.get_function("fs_unit_binding_read").is_some());
+        assert!(module.get_function("fs_unit_binding_put").is_none());
+
+    }
+
+    #[test]
+    fn promoted_loop_writer_uses_no_reader_or_miss_reference() {
+        let mut module = WatModule::new();
+        let mut function = WatFunction::new("write_only");
+        function.add_instruction(W::r#loop("$again", vec![
+            W::i32_const(37), W::call(RESOLVE), W::local_set("$reference"),
+            W::local_get("$reference"), W::i32_const(37), W::local_get("$value"), W::call(REFERENCE_PUT),
+        ]));
+        module.add_function(function);
+        let stats = hot_reads(&mut module, &BTreeSet::new());
+        assert_eq!((stats.names, stats.sites, stats.assignments), (1, 0, 2));
+        assert_eq!(module.globals.len(), 1);
+        assert_eq!(module.functions().len(), 2);
+        assert!(module.get_function("fs_unit_binding_resolve").is_some());
     }
 
     #[test]

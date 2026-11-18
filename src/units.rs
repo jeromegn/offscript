@@ -599,6 +599,7 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
+    crate::global_records::install_runtime(&mut translator.module);
     crate::tier0::install(&mut translator.module, call_options(variant, options).1, options.optimize_function_tables)?;
     crate::lazy::install(&mut translator.module, options.optimize_function_tables)?;
     crate::tier0::install_recipes(&mut translator.module, options.optimize_function_tables)?;
@@ -2158,7 +2159,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-block-frame-slots-v1\0");
         digest.update([u8::from(crate::tier0::block_slots::enabled())]);
         digest.update([u8::from(crate::tier0::scope_stats::enabled())]);
-        digest.update(b" tier0-cached-names-v1\0");
+        digest.update(b" tier0-cached-names-v2-linked-binding-slots\0");
         digest.update(b" tier0-flat-plan-capture-slots-v1\0");
         digest.update(b" tierup-held-free-names-v1\0");
         digest.update(b" tier0-dynamic-enclosing-captures-v1\0");
@@ -4598,14 +4599,22 @@ fn compile_dynamic_unit(
     module.data_offset = sites_end;
     lower_tables(&mut module, runtime, request.table_length, false)?;
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
-    // A module is a page's or program's code, run like a classic script's
-    // unit (finish_unit): its global reads through per-name records, and
-    // its read sites' hits inline or through a unit-local entry. Eval and
-    // dynamic function units are often run once and keep the runtime's.
+    // Classic scripts linked through the embedding API run their own functions
+    // repeatedly, just like eager CLI units. Share the global object's live
+    // property record and validate its epoch at the use. Lexicals keep the
+    // realm's declarative binding (including TDZ) in a reusable script.
+    let records = (request.kind == DynamicKind::Module || (request.kind == DynamicKind::Script && options.optimize_lookups && manifest.functions.get("$fs_binding_miss").is_some()))
+        && crate::global_records::offered(|name| manifest.functions.get(name).is_some(), |name| manifest.globals.get(name).is_some());
+    if records {
+        time("global records", || {
+            if request.kind == DynamicKind::Script {
+                crate::global_records::linked_script(&mut module, &translator.global_lexical_names)
+            } else {
+                crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
+            }
+        });
+    }
     if request.kind == DynamicKind::Module {
-        if crate::global_records::offered(|name| manifest.functions.get(name).is_some(), |name| manifest.globals.get(name).is_some()) {
-            time("global records", || crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names));
-        }
         time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true, true));
     }
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
@@ -5096,7 +5105,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // Promoted code optimizes straight-line reads across calls too. Other
     // Full batches use the static loop heuristic; Quick batches stay generic.
     let mut record_census = None;
-    if program.batch_full_tier(request.batch) && crate::global_records::offered(
+    if runtime.options.optimize_lookups && program.batch_full_tier(request.batch) && manifest.functions.get("$fs_binding_miss").is_some() && crate::global_records::offered(
         |name| manifest.functions.get(name).is_some(),
         |name| manifest.globals.get(name).is_some(),
     ) {
@@ -7656,19 +7665,39 @@ mod tests {
                 let compiled = runtime.compile_lazy_for_cache(&request, true).map_err(|e| anyhow::anyhow!("{e:?}"))?;
                 assert!(compiled.dependencies.contains(&(name, bytes)), "rewritten canonical key remains guarded");
                 let mut imports = BTreeSet::new();
-                let mut functions = BTreeSet::new();
+                let mut reader = None;
+                let mut calls = Vec::new();
                 let mut globals = BTreeSet::new();
                 for payload in wasmparser::Parser::new(0).parse_all(&compiled.unit.wasm) {
                     match payload? {
                         wasmparser::Payload::ImportSection(section) => {
                             for import in section.into_imports() { imports.insert(import?.name.to_owned()); }
                         }
+                        wasmparser::Payload::CodeSectionEntry(body) => {
+                            use wasmparser::Operator;
+                            let (mut previous, mut last) = (None, None);
+                            for operator in body.get_operators_reader()? {
+                                let operand = match operator? {
+                                    Operator::I32Const { value } => Some(value as u32),
+                                    Operator::GlobalGet { .. } => Some(u32::MAX),
+                                    Operator::Call { function_index } => {
+                                        if let (Some(key), Some(_slot)) = (previous, last) {
+                                            calls.push((function_index, key));
+                                        }
+                                        None
+                                    }
+                                    _ => None,
+                                };
+                                previous = last;
+                                last = operand;
+                            }
+                        }
                         wasmparser::Payload::CustomSection(section) => {
                             if let wasmparser::KnownCustom::Name(names) = section.as_known() {
                                 for entry in names {
                                     match entry? {
                                         wasmparser::Name::Function(names) => {
-                                            for name in names { functions.insert(name?.name.to_owned()); }
+                                            for name in names { let name = name?; if name.name == "fs_unit_binding_read" { reader = Some(name.index); } }
                                         }
                                         wasmparser::Name::Global(names) => {
                                             for name in names { globals.insert(name?.name.to_owned()); }
@@ -7681,12 +7710,13 @@ mod tests {
                         _ => {}
                     }
                 }
-                assert_eq!(imports.contains("func/fs_global_record"), full);
+                assert_eq!(imports.contains("func/fs_binding_miss"), full);
                 assert_eq!(imports.contains("global/fs_global_read_epoch"), full);
-                assert_eq!(functions.contains(&format!("fs_global_read_{name}")), full, "only Full bodies get local readers");
-                assert_eq!(globals.contains(&format!("fs_global_record_{name}")), full);
-                assert_eq!(globals.contains(&format!("fs_global_record_{name}_epoch")), full);
-                assert!(!imports.contains(&format!("global/fs_global_record_{name}")), "record belongs to this instance");
+                assert_eq!(reader.is_some(), full);
+                assert_eq!(globals.iter().any(|name| name.starts_with("gB")), full);
+
+                let reads: BTreeSet<_> = calls.iter().filter(|(callee, _)| Some(*callee) == reader).map(|(_, key)| *key).collect();
+                assert_eq!(reads.contains(&name), full, "the inherited name participates in full-tier caching");
                 let key = |text: &str| {
                     let bytes: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
                     compiled.unit.names.iter().find(|(_, value)| value == &bytes).map(|(offset, _)| *offset)
@@ -7694,17 +7724,13 @@ mod tests {
                         .expect("actual fixture's canonical key")
                 };
                 for text in ["Math", "lazyRecordProperty", "lazyRecordShadow"] {
-                    assert_eq!(functions.contains(&format!("fs_global_read_{}", key(text))), full, "actual {text} reader follows tier");
+                    assert_eq!(reads.contains(&key(text)), full, "actual {text} reader follows tier");
                 }
-                assert!(!functions.contains(&format!("fs_global_read_{}", key("lazyRecordColdExternal"))), "one-shot reads must not add a helper");
-                assert!(!globals.contains(&format!("fs_global_record_{}", key("lazyRecordColdExternal"))), "one-shot reads must not retain a record");
-                assert!(!functions.iter().any(|name| ["fs_global_put_", "fs_global_resolve_", "fs_global_reference_get_"].iter().any(|prefix|
-                    name.strip_prefix(prefix).is_some_and(|suffix| suffix.parse::<i32>().is_ok()))), "deferred assignments stay generic");
+                assert!(!reads.contains(&key("lazyRecordColdExternal")), "one-shot reads stay generic");
                 let (helpers, bytes) = crate::global_records::reader_wasm_stats(&compiled.unit.wasm)?;
-                assert_eq!(helpers, if full { 4 } else { 0 }, "Full: three fixture loop names plus inherited name; Quick: none");
-                assert_eq!(bytes > 0, full, "Quick emits no reader bodies");
-                let records = globals.iter().filter(|name| name.starts_with("fs_global_record_")).count();
-                assert_eq!(records, if full { 12 } else { 0 }, "Full: a record, epoch and hit epoch per name; Quick retains none");
+                assert_eq!(helpers, usize::from(full));
+                assert_eq!(bytes > 0, full);
+                assert!(!globals.iter().any(|name| name.starts_with("fs_global_record_")));
                 Ok(())
             }).unwrap();
         }
