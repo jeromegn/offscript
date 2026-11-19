@@ -3201,9 +3201,13 @@ const LOCAL_PREFIX: &str = "fs_local_";
 /// A unit's own copy of the runtime's numeric helper `name`, under its local
 /// name, when the helper is one `optimize` generates (so the copy has the
 /// runtime's body exactly).
-fn local_copy(module: &WatModule, name: &str) -> Option<WatFunction> {
+fn local_copy(module: &WatModule, name: &str, optimized_strings: bool) -> Option<WatFunction> {
     let bare = name.strip_prefix('$')?;
-    let mut function = if let Some(rest) = bare.strip_prefix("fs_unboxed_") {
+    let mut function = if bare == "fs_equal_literal" && optimized_strings {
+        crate::string_lengths::equal_literal()
+    } else if let Some(predicate) = crate::equality::unit_predicate(bare) {
+        predicate
+    } else if let Some(rest) = bare.strip_prefix("fs_unboxed_") {
         let (operation_name, mask) = rest.rsplit_once('_')?;
         let mask: u8 = mask.parse().ok()?;
         let operation_name = format!("${operation_name}");
@@ -3354,7 +3358,7 @@ fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut NameSet
 /// calls per bitwise-heavy expression) becomes inline code with the helper
 /// as its slow path, since large callers exhaust Wasmtime's inlining budget.
 /// Returns the number of helpers copied.
-pub(crate) fn localize(module: &mut WatModule) -> usize {
+pub(crate) fn localize(module: &mut WatModule, optimized_strings: bool) -> usize {
     let own: Vec<Name> = module.functions().iter().map(|f| f.name.clone()).collect();
     let mut calls = Default::default();
     for name in &own {
@@ -3370,7 +3374,7 @@ pub(crate) fn localize(module: &mut WatModule) -> usize {
         if names.contains_key(&name) || name.starts_with(&format!("${LOCAL_PREFIX}")) {
             continue;
         }
-        let Some(copy) = local_copy(module, &name) else { continue };
+        let Some(copy) = local_copy(module, &name, optimized_strings) else { continue };
         names.insert(name, format!("${}", copy.name));
         // A bitwise helper converts through fs_number_to_int32.
         let mut inner = Default::default();

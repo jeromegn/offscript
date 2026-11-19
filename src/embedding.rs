@@ -764,6 +764,40 @@ console.log([
         assert_eq!(run_target(&artifact, &[]), "x3y41\ncheckpoint\n");
     }
 
+    #[test]
+    fn custom_target_equality_honors_host_falsy_callable() {
+        use crate::target::{self, Scripts};
+        let artifact = target::on_compiler_thread("custom-target-equality", |compiler| {
+            let [js, es, iterators, collections] = target::RUNTIME_PRELUDES;
+            let sources = [js, es, iterators, collections, r#"
+                var exotic = function () {};
+                function checkExotic() {
+                    const x = exotic;
+                    console.log(typeof x === 'undefined', typeof x === 'function',
+                        !x, x == null, null == x, x === undefined, x === x);
+                }
+            "#];
+            let mut translation = compiler.translate(Scripts::new(&sources))?;
+            translation.install_runtime()?;
+            translation.install_host_boundary("embedding_test_console")?;
+            let exotic = translation.insert_string("exotic").0;
+            let check = translation.insert_string("checkExotic").0;
+            let m = translation.module();
+            // The host changes three JS operations for one callable. The
+            // optimized literal tests and branches must also see these hooks.
+            const MARK: i32 = (1 << 23) | 11;
+            crate::units::testing::install_falsy_callable(m, MARK);
+            target::add_wat_function(m, "run", &[], None, &[], &format!("call $install_globals call $init
+                global.get $global_scope ref.as_non_null i32.const {exotic} call $get_variable
+                call $mark_document_all
+                global.get $global_scope ref.as_non_null i32.const {check} call $get_variable ref.null any
+                i32.const 0 array.new_default $JSArgs ref.null any call $call_function drop"));
+            m.add_export("run", "func", "$run");
+            translation.finish()
+        }).unwrap();
+        assert_eq!(run_target(&artifact, &[]), "true false true true true false true\n");
+    }
+
     fn run_target(artifact: &crate::Artifact, expected_imports: &[&str]) -> String {
         use wasmtime::{Caller, Linker, Module, Store};
         const CONSOLE: &str = "embedding_test_console";

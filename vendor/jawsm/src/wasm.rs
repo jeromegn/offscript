@@ -3726,16 +3726,13 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let result: i31ref;
             let value: anyref = first_argument_or_null(arguments);
-            let proxy_value: anyref = value;
-            while !ref_test!(fs_proxy_record(proxy_value), null) {
-                let record: ProxyRecord = fs_proxy_record(proxy_value) as ProxyRecord;
+            while 1 {
+                if ref_test!(value, Array) { return new_boolean(1); }
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(value);
+                if ref_test!(proxy, null) { break; }
+                let record: ProxyRecord = proxy as ProxyRecord;
                 fs_proxy_require_active(record);
-                proxy_value = record.target;
-            }
-            value = proxy_value;
-            if ref_test!(value, Array) {
-                result = 1 as i31ref;
-                return result;
+                value = record.target;
             }
             // The intrinsic Array.prototype currently uses Object storage, but
             // its observable IsArray result is true.
@@ -44514,7 +44511,9 @@ pub fn generate_module() -> WatModule {
         fn fs_loose_nullish(value: anyref) -> i32 {
             if ref_test!(value, null) { return 1; }
             if ref_test!(value, i31ref) { return (value as i31ref) as i32 == 2; }
-            if ref_test!(value, Function) { return loose_equal(value, null) as i32; }
+            if ref_test!(value, Function) {
+                if !fs_ordinary_callable(value as Function) { return loose_equal(value, null) as i32; }
+            }
             return 0;
         }
 
@@ -44690,10 +44689,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn compare_string_and_static_string(str: String, static_str: StaticString) -> i32 {
-            if str.length != static_str.length {
-                return 0;
-            }
-            return fs_string_equals_memory(str, static_str.offset);
+            let length: i32 = static_str.length;
+            if str.length != length { return 0; }
+            return fs_string_units_equal_memory(str, static_str.offset, length);
         }
 
         fn is_a_string(arg: anyref) -> i32 {
@@ -44976,7 +44974,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // `instance instanceof function` for the common case, or -1: a plain
-        // (not bound) function in a program without other realms that
+        // (not bound) function in the current realm that
         // inherits the intrinsic @@hasInstance (so GetMethod is unobservable
         // and OrdinaryHasInstance runs), whose own `prototype` is a data
         // property holding an Object (an unobservable Get), and an Object
@@ -44984,7 +44982,7 @@ pub fn generate_module() -> WatModule {
         // prototype or null. Anything else takes the general path, which
         // performs the same steps observably where they are.
         fn fs_instance_of_object(instance: Object, function: Function) -> i32 {
-            if fs_realm_count != 0 || (function.builtin & 16) != 0 { return -1; }
+            if ((function.strict ^ fs_realm_tag) & -256) != 0 || (function.builtin & 16) != 0 { return -1; }
             let own: anyref = function.properties;
             if !ref_test!(own, PropertyMap) { return -1; }
             let map: PropertyMap = own as PropertyMap;
@@ -45251,16 +45249,29 @@ pub fn generate_module() -> WatModule {
             let member: anyref = fs_read_named_property_at(target, name, site);
             if !ref_test!(member, Function) { return 0; }
             // Host-defined callable objects can override typeof (IsHTMLDDA).
-            return type_of(member).length == 8;
+            return fs_ordinary_callable(member as Function);
+        }
+
+        // IsHTMLDDA in a stock runtime always has bit 29. Some ordinary
+        // functions also carry it; their typeof hook decides. Custom targets
+        // replace this helper because they can choose their own marker.
+        fn fs_ordinary_callable(fun: Function) -> i32 {
+            if (fun.builtin & (1 << 29)) == 0 { return 1; }
+            return type_of(fun).length == 8;
         }
 
         fn fs_typeof_is(arg: anyref, kind: i32) -> i32 {
             if kind == 4 { return ref_test!(arg, String) || ref_test!(arg, StaticString); }
-            let actual: i32 = fs_typeof_kind(arg);
-            if actual == 5 {
-                if type_of(arg).length != 8 { actual = 0; }
+            if kind == 5 {
+                if ref_test!(arg, Function) { return fs_ordinary_callable(arg as Function); }
+                return 0;
             }
-            return actual == kind;
+            if kind == 3 { return ref_test!(arg, Number); }
+            if kind == 6 { return ref_test!(arg, Symbol); }
+            if kind == 7 { return ref_test!(arg, BigInt); }
+            if kind == 2 { return is_boolean(arg); }
+            if kind == 0 && ref_test!(arg, Function) { return !fs_ordinary_callable(arg as Function); }
+            return fs_typeof_kind(arg) == kind;
         }
 
         fn IsStringPrefix(prefix: String, str: String) -> i32 {
@@ -47537,13 +47548,18 @@ pub fn generate_module() -> WatModule {
         // Whether the units of `text` equal the `text.length` UTF-16 units in
         // linear memory at `offset`.
         fn fs_string_equals_memory(text: String, offset: i32) -> i32 {
-            let length: i32 = text.length;
+            return fs_string_units_equal_memory(text, offset, text.length);
+        }
+
+        // The caller already established that this many immutable UTF-16
+        // units are present on both sides. Ropes retain their original length.
+        fn fs_string_units_equal_memory(text: String, offset: i32, length: i32) -> i32 {
             let data: anyref = text.data;
-            if ref_test!(data, StringRope) { data = fs_string_flat(text); }
             let from: i32 = text.info & FS_STRING_START;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
+                if length == 1 { return memory::<u16>[offset] == bytes[from]; }
                 // Two units per step: one 32-bit load of memory against
                 // two bytes.
                 let pairs: i32 = length & -2;
@@ -47556,7 +47572,12 @@ pub fn generate_module() -> WatModule {
                 }
                 return 1;
             }
+            if ref_test!(data, StringRope) {
+                fs_string_flatten(text);
+                return fs_string_units_equal_memory(text, offset, length);
+            }
             let chars: StringChars = data as StringChars;
+            if length == 1 { return memory::<u16>[offset] == chars[from]; }
             while i < length {
                 if memory::<u16>[offset + i * 2] != chars[from + i] { return 0; }
                 i += 1;

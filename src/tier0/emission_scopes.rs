@@ -92,6 +92,7 @@ impl<'s> EmissionScopes<'s> {
             }
         }
     }
+    pub fn parameter(&self, id: SymbolId) -> bool { self.catalog.bindings[id.index()].parameter }
     pub fn captured(&self, id: SymbolId) -> bool { self.catalog.bindings[id.index()].captured }
     pub fn capacity_bytes(&self) -> usize {
         match self.metadata {

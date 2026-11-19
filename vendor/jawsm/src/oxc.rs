@@ -5801,7 +5801,13 @@ impl WasmTranslator {
                             Expression::Identifier(id) => self.oxc_read(id.name.as_str(), true),
                             _ => self.oxc_expression(argument),
                         };
-                        code.extend([W::i32_const(kind), W::call("$fs_typeof_is")]);
+                        match kind {
+                            4 => code.push(W::call("$is_string")),
+                            3 => code.push(W::ref_test(WasmType::r#ref("$Number"))),
+                            6 => code.push(W::ref_test(WasmType::r#ref("$Symbol"))),
+                            7 => code.push(W::ref_test(WasmType::r#ref("$BigInt"))),
+                            _ => code.extend([W::i32_const(kind), W::call("$fs_typeof_is")]),
+                        }
                         if matches!(e.operator, B::Inequality | B::StrictInequality) { code.push(W::I32Eqz); }
                         code.push(W::ref_i31());
                         return code;

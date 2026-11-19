@@ -39,7 +39,7 @@ struct Linker {
 impl Linker {
     fn new(count: usize) -> Self {
         Self { catalog: PlacementCatalog { functions: Vec::new(), captures: Vec::new(), classes: Vec::new(),
-            private_names: Vec::new(), names: Vec::new(), global_declarations: Vec::new(), global_names: true },
+            private_names: Vec::new(), names: Vec::new(), global_declarations: Vec::new(), global_names: true, undefined_unbound: true },
             capture_lists: Vec::new(), local_names: Vec::new(), scope_ids: Vec::new(), function_ids: Vec::new(),
             names: hashbrown::HashTable::new(), name_hasher: Default::default(),
             contexts: (0..count).map(|_| HashSet::default()).collect(), scopes: count as u32 }
@@ -64,6 +64,7 @@ impl Linker {
             if result.capacity() * 4 > 2 << 20 { result = Vec::new(); }
             result
         }
+        self.catalog.undefined_unbound &= undefined_unbound(local);
         if self.catalog.functions.is_empty() {
             self.catalog.functions.resize(summary.lists.len(), local.functions[0].clone());
             for (id, f) in self.catalog.functions.iter_mut().enumerate() {
@@ -450,6 +451,7 @@ mod tests {
             let whole = super::super::prepare_with_regions(&source, false, false, false).unwrap().unwrap();
             assert_eq!(streamed.catalog.functions.len(), whole.catalog.functions.len());
             assert_eq!(streamed.catalog.global_names, whole.catalog.global_names);
+            assert_eq!(streamed.catalog.undefined_unbound, whole.catalog.undefined_unbound);
             for f in &whole.catalog.functions {
                 let actual = streamed.catalog.functions.iter().find(|g| g.start.byte == f.start.byte && g.end.byte == f.end.byte).unwrap();
                 assert_eq!((actual.kind, actual.strict, actual.parameters, actual.length, actual.simple_parameters),

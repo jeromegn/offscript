@@ -308,7 +308,9 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
         "strict_equal" | "loose_equal" | "less_than" | "less_than_or_equal" | "greater_than"
         | "greater_than_or_equal" => None,
         // Not inverted helpers: their generated bodies compare directly.
-        "strict_not_equal" if !name.starts_with("$fs_unboxed_") => Some("$strict_equal"),
+        "strict_not_equal" if !name.starts_with("$fs_unboxed_") => Some(if local.is_some() {
+            "$fs_local_strict_equal"
+        } else { "$strict_equal" }),
         "loose_not_equal" if !name.starts_with("$fs_unboxed_") => Some("$loose_equal"),
         "strict_not_equal" | "loose_not_equal" => None,
         _ => return None,
@@ -324,7 +326,10 @@ fn boolean_i32(w: &W) -> bool {
         W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge => true,
         W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU => true,
         W::I64Eqz | W::I64Eq | W::I64Ne => true,
-        W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_equal_literal" | "$fs_is_immediate" | "$fs_loose_nullish"),
+        W::Call(name) => matches!(name.as_str().trim_start_matches('$').strip_prefix("fs_local_")
+            .unwrap_or_else(|| name.trim_start_matches('$')),
+            "fs_typeof_is" | "fs_equal_literal" | "fs_is_immediate" | "fs_loose_nullish"
+            | "is_string" | "cast_ref_to_i32_bool"),
         _ => false,
     }
 }
@@ -389,7 +394,31 @@ fn boolean_tests_assigned(
         if matches!(&instruction, W::Br(_) | W::Return | W::Throw(_) | W::ReturnCall(_)) {
             assigned.clear();
         }
-        if matches!(&instruction, W::Call(name) if name == TRUTHINESS) {
+        if matches!(&instruction, W::Call(name) if matches!(name.as_str(), "$logical_not" | "$fs_local_logical_not")) {
+            match output.last() {
+                Some(W::Call(name)) if matches!(name.as_str(), "$logical_not" | "$fs_local_logical_not") => {
+                    output.pop();
+                    let helper = if matches!(&instruction, W::Call(name) if name == "$fs_local_logical_not") {
+                        "$fs_local_cast_ref_to_i32_bool"
+                    } else { "$cast_ref_to_i32_bool" };
+                    output.extend([W::call(helper), W::ref_i31()]);
+                    count += 1;
+                    continue;
+                }
+                Some(W::Call(name)) if matches!(name.as_str(), "$ToBoolean" | "$fs_local_ToBoolean") => {
+                    *output.last_mut().unwrap() = instruction;
+                    count += 1;
+                    continue;
+                }
+                Some(W::Call(name)) if comparison(name).is_some() => {
+                    output.extend([W::I31GetU, W::I32Eqz, W::ref_i31()]);
+                    count += 1;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        if matches!(&instruction, W::Call(name) if name == TRUTHINESS || name == "$fs_local_cast_ref_to_i32_bool") {
             // ToBoolean and logical_not already return canonical booleans.
             // Branches can consume the original value's truthiness directly,
             // with the parity of any number of ! wrappers. No coercion runs
@@ -397,8 +426,8 @@ fn boolean_tests_assigned(
             let mut negate = false;
             while let Some(W::Call(name)) = output.last() {
                 match name.as_str() {
-                    "$logical_not" => negate = !negate,
-                    "$ToBoolean" => {}
+                    "$logical_not" | "$fs_local_logical_not" => negate = !negate,
+                    "$ToBoolean" | "$fs_local_ToBoolean" => {}
                     _ => break,
                 }
                 output.pop();

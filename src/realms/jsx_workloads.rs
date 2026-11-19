@@ -444,6 +444,199 @@ fn jsx_operand_costs() {
     measure(&mut fixture, &source, &rows, promoted);
 }
 
+// Keep operands outside the measured entry. The branch arm returns an integer
+// so a value comparison and the condition of an actual JS branch are distinct.
+#[test]
+#[ignore = "linked Browser equality, type and truth tests in both execution tiers"]
+fn equality_operand_costs() {
+    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let mut rows = Vec::new();
+    let mut add = |name: String, expr: &str, inputs: &str| {
+        // Both arms use the same callback ABI. A shared side exit rules out
+        // projection of a trivial control callback by the interpreter.
+        for (form, branch) in [("value",false), ("branch",true)] {
+            for (suffix, condition) in [("test",expr), ("control","answer")] {
+                let body = if branch {
+                    format!("if ({condition}) return 7; return 8;")
+                } else { format!("return {condition};") };
+                rows.push((format!("{name}/{form}/{suffix}"),
+                    format!("[(a,b,answer)=>{{if(b===guard)throw b;{body}}},{inputs},(a,b)=>({expr})]")));
+            }
+        }
+    };
+    for (label, inputs) in [
+        ("object-same","one,one"), ("object-other","one,two"), ("function","C,C"),
+        ("string-same","text,text"), ("string-copy","text,copy"), ("rope","rope,flat"),
+        ("integer","7,7"), ("integer-other","7,8"), ("double","3.5,3.5"),
+        ("double-other","3.5,4.5"), ("nan","nan,nan"), ("zero","zero,-zero"),
+        ("bigint","large,another"), ("symbol","sym,sym")
+    ] {
+        for (op, expr) in [("eq","a===b"),("ne","a!==b")] {
+            add(format!("{op}/{label}"),expr,inputs);
+        }
+    }
+    for (kind,input) in [("canonical","key"), ("copy","text"), ("different","'greed'"),
+                         ("short","'no'"), ("object","one")] {
+        for (op,expr) in [("eq","a==='green'"),("ne","a!=='green'")] {
+            add(format!("{op}/literal-{kind}"),expr,&format!("{input},two"));
+        }
+    }
+    for (label,inputs) in [("hit-1","child,C"),("hit-3","deep,C"),
+                          ("miss-1","one,C"),("miss-3","deep,D")] {
+        add(format!("instanceof/{label}"),"a instanceof b",inputs);
+    }
+    for (kind,input) in [
+        ("object","one"),("array","arr"),("function","C"),("proxy","callable"),
+        ("string","text"),("empty","''"),("integer","7"),("zero","0"),("double","3.5"),
+        ("nan","nan"),("true","true"),("false","false"),("null","null"),
+        ("undefined","void 0"),("symbol","sym"),("bigint","large"),("zero-bigint","0n"),
+    ] {
+        let inputs=format!("{input},two");
+        for (op,expr) in [
+            ("eq-undefined","a===undefined"),("ne-undefined","a!==undefined"),
+            ("eq-null","a===null"),("ne-null","a!==null"),
+            ("eq-true","a===true"),("ne-false","a!==false"),
+            ("loose-null","a==null"),("loose-not-null","a!=null"),("array","Array.isArray(a)"),
+            ("not","!a"),("truth","!!a"),("and","a&&b"),("or","a||b"),("coalesce","a??b"),
+            ("operand","a"),
+        ] { add(format!("{op}/{kind}"),expr,&inputs); }
+        for tag in ["string","function","object","number","undefined"] {
+            add(format!("typeof-{tag}/{kind}"), &format!("typeof a==='{tag}'"), &inputs);
+        }
+    }
+    // Use separate units for modest batches so measured callbacks have the
+    // same warm-up opportunity even with a small background compiler queue.
+    if let Ok(filter) = std::env::var("FERROSCRIPT_EQUALITY_ROW") {
+        rows.retain(|(name,_)| name.starts_with(&filter));
+        assert!(!rows.is_empty(), "no matching equality rows");
+    }
+    for batch in rows.chunks(64) {
+        let mut fixture = wrapper_page();
+        if promoted {
+            crate::dynamic::enable_background_tier_up_workers(
+                &mut fixture.store, 64, 1, true, crate::units::script_module,
+            ).unwrap();
+        }
+        let ops = batch.iter().map(|r| r.1.as_str()).collect::<Vec<_>>().join(",");
+        let source = r#"var bench=(()=>{
+            function C() {} function D() {}
+            const one={},two={},arr=[],child=new C(),deep=Object.create(Object.create(child)),
+                text='xgreen'.slice(1),copy='green!'.slice(0,5),long='a'.repeat(100),
+                rope=text+long,flat=(rope+'!').slice(0,-1),sym=Symbol(),zero=0,nan=NaN,
+                large=12345678901234567890n,another=large+0n,callable=new Proxy(C,{});
+            let key;for(key in {green:1}){}
+            const guard={},ops=[OPS],out=new Array(128);let fn,left,right,answer;
+            return {prep(i){const row=ops[i];fn=row[0];left=row[1];right=row[2];answer=row[3](left,right)},run(){
+                for(let i=0;i < 8192;++i)out[i&127]=fn(left,right,answer);
+                return out[0];}};
+        })();"#.replace("OPS",&ops);
+        measure(&mut fixture, &source, batch, promoted);
+    }
+}
+
+/// Compare already emitted application units in one compiler, with the same
+/// settings and allocator. Each group contains the same unit from each branch.
+#[test]
+#[ignore = "cold native compilation costs for groups of emitted Wasm files"]
+fn equality_unit_compilation_costs() {
+    let manifest = std::env::var("FERROSCRIPT_EQUALITY_COMPILE_UNITS").unwrap();
+    let groups: Vec<Vec<std::path::PathBuf>> =
+        serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    let mut config = crate::runtime_config();
+    config.parallel_compilation(false);
+    let inlining = if std::env::var_os("FERROSCRIPT_EQUALITY_NOINLINE").is_some() {
+        wasmtime::Inlining::No
+    } else { wasmtime::Inlining::Yes };
+    config.compiler_inlining(inlining);
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let mut instructions = counter();
+    for files in groups {
+        let units: Vec<_> = files.iter().map(|p| fs::read(p).unwrap()).collect();
+        for round in 0..=2 * files.len() {
+            for j in 0..files.len() {
+                // Rotate starting positions and reverse the second block.
+                let i = (j + round) % files.len();
+                let i = if round > files.len() { files.len() - i - 1 } else { i };
+                let cpu_start = thread_ns();
+                let before = count(&mut instructions);
+                let module = wasmtime::Module::new(&engine, &units[i]).unwrap();
+                let elapsed = count(&mut instructions) - before;
+                let cpu_ns = thread_ns() - cpu_start;
+                if round != 0 {
+                    eprintln!("compile-unit {} {elapsed} {cpu_ns}ns", files[i].display());
+                }
+                drop(module);
+            }
+        }
+    }
+}
+
+// Preparing a fresh right operand for every operation keeps a prior successful
+// comparison from sharing its backing array with the next operand. Escaped JSON
+// strings with units above ASCII allocate even for the one-unit case.
+#[test]
+#[ignore = "linked Browser comparison of independent one- and two-byte strings"]
+fn equality_text_costs() {
+    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    let mut fixture = wrapper_page();
+    if promoted {
+        crate::dynamic::enable_background_tier_up_workers(
+            &mut fixture.store, 64, 1, true, crate::units::script_module,
+        ).unwrap();
+    }
+    let loaded = std::env::var_os("FERROSCRIPT_EQUALITY_LOADED_LITERAL").is_some();
+    let mut rows = Vec::new();
+    for (width, common, other) in [("latin1", 'é', 'ñ'), ("utf16", 'λ', 'δ')] {
+        for len in [1, 8, 64] {
+            let left: String = std::iter::repeat_n(common, len).collect();
+            let literal = serde_json::to_string(&left).unwrap();
+            for relation in ["equal", "first", "last"] {
+                let right: Vec<_> = (0..len).map(|i| {
+                    if (relation == "first" && i == 0) || (relation == "last" && i + 1 == len) {
+                        other
+                    } else { common }
+                }).collect();
+                let encoded = |first: char, rest: String| {
+                    serde_json::to_string(&format!(r#""\u{:04x}{}""#, first as u32, rest)).unwrap()
+                };
+                let a = encoded(common, left.chars().skip(1).collect());
+                let b = encoded(right[0], right[1..].iter().collect());
+                // A literal that was loaded as a value has lost the syntactic
+                // literal specialization. Exercise both operand orders.
+                let cases = if loaded {
+                    [("loaded-left", "a===b".to_owned()), ("loaded-right", "b===a".to_owned())]
+                } else {
+                    [("pair", "a===b".to_owned()), ("literal", format!("b==={literal}"))]
+                };
+                let a = if loaded { literal.as_str() } else { a.as_str() };
+                for (kind, expression) in cases {
+                    for (form, body) in [("test", expression.as_str()), ("control", "answer")] {
+                        rows.push((format!("text/{width}/{len}/{relation}/{kind}/{form}"), format!(
+                            "[(a,b,answer)=>{{if(b===guard)throw b;return {body}}},{a},{b},{}]",
+                            relation == "equal"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    let operations = rows.iter().map(|row| row.1.as_str()).collect::<Vec<_>>().join(",");
+    let source = r#"var bench=(()=>{
+        const guard={}, ops=[OPS], out=new Array(128), right=new Array(8192);
+        let fn,left,answer;
+        return {prep(index) {
+            const row=ops[index]; fn=row[0]; left=JSON.parse(row[1]); answer=row[3];
+            if (fn(left,JSON.parse(row[2]),answer)!==answer) throw Error('text comparison');
+            for(let i=0;i<right.length;++i) right[i]=JSON.parse(row[2]);
+        },run() {
+            for(let i=0;i < 8192;++i) out[i&127]=fn(left,right[i],answer);
+            return out[0];
+        }};
+    })();"#.replace("OPS", &operations);
+    let source = if loaded { source.replace("left=JSON.parse(row[1])", "left=row[1]") } else { source };
+    measure(&mut fixture, &source, &rows, promoted);
+}
+
 #[test]
 #[ignore = "linked Browser object construction phases"]
 fn jsx_build_phases() {

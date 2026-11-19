@@ -695,7 +695,9 @@ impl<'a> Emitter<'a, '_> {
             Op::Jump | Op::JumpFalse | Op::JumpTrue | Op::JumpDefined | Op::NotEqual | Op::LooseEqual |
             Op::LooseNotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual |
             Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::Ushr | Op::Neg |
-            Op::Plus | Op::Not | Op::BitNot | Op::Typeof | Op::Increment | Op::Decrement |
+            Op::Plus | Op::Not | Op::BitNot | Op::Typeof | Op::TypeofName | Op::TypeofLiteral |
+            Op::TestNamedFunction | Op::ApplyStringLiteral | Op::JumpNullish | Op::JumpNotNullish |
+            Op::Increment | Op::Decrement |
             Op::Numeric | Op::Int32 | Op::Uint32 | Op::Clear | Op::WriteLocal | Op::ReadCached | Op::ReadSlot |
             Op::IncrementLocal | Op::DecrementLocal | Op::LoadForLess | Op::LoadForGet | Op::LoadForGetKey |
             Op::Object | Op::Array | Op::DefineNamed | Op::DefineKey | Op::Element | Op::Prototype |
@@ -1009,6 +1011,18 @@ impl<'a> Emitter<'a, '_> {
         let at = self.body.code.len();
         self.body.code.extend((cell as u32).to_le_bytes());
         self.body.jumps.push(at as u32);
+    }
+
+    /// A branch consumes ToBoolean directly. Removing a leading logical
+    /// negation reverses the sense of the branch and evaluates its operand once.
+    fn condition_jump(&mut self, mut test: &'a Expression<'a>, mut when_true: bool) -> Option<usize> {
+        while let Expression::UnaryExpression(unary) = test.get_inner_expression() {
+            if unary.operator.as_str() != "!" { break; }
+            when_true = !when_true;
+            test = &unary.argument;
+        }
+        self.expr(test)?;
+        Some(self.jump(if when_true { Op::JumpTrue } else { Op::JumpFalse }))
     }
 
     fn jump(&mut self, op: Op) -> usize {
@@ -2472,7 +2486,12 @@ impl<'a> Emitter<'a, '_> {
             // resolution still associates with this function.
             // Scope-backed typeof must tolerate its absence;
             // register locals retain their direct-load fast path.
-            if self.frame_binding(id).is_some() {
+            // A simple parameter exists even when the caller omitted the argument.
+            // Its ordinary read already knows the register or Scope slot.
+            let parameter = self.static_own && id.reference_id.get()
+                .and_then(|r| self.scopes.get_reference(r).symbol_id())
+                .is_some_and(|s| self.bindings.contains_key(&s) && self.scopes.parameter(s));
+            if self.frame_binding(id).is_some() || parameter {
                 self.expr(argument)?;
             } else if self.body.own_scope || self.local(id).is_none() {
                 if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
@@ -2794,8 +2813,7 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(last)?;
             }
             Expression::ConditionalExpression(c) => {
-                self.expr(&c.test)?;
-                let no = self.jump(Op::JumpFalse);
+                let no = self.condition_jump(&c.test, false)?;
                 self.expr(&c.consequent)?;
                 let done = self.jump(Op::Jump);
                 self.patch(no, self.body.code.len());
@@ -3200,8 +3218,7 @@ impl<'a> Emitter<'a, '_> {
         match expression {
             Expression::ParenthesizedExpression(p) => self.returned(&p.expression)?,
             Expression::ConditionalExpression(c) => {
-                self.expr(&c.test)?;
-                let no = self.jump(Op::JumpFalse);
+                let no = self.condition_jump(&c.test, false)?;
                 self.returned(&c.consequent)?;
                 self.patch(no, self.body.code.len());
                 self.returned(&c.alternate)?;
@@ -3305,23 +3322,23 @@ impl<'a> Emitter<'a, '_> {
             Statement::VariableDeclaration(v) => self.variables(v)?,
             Statement::BlockStatement(b) => self.block(b)?,
             Statement::IfStatement(s) => {
-                self.expr(&s.test)?;
-                let no = self.jump(Op::JumpFalse);
+                let no = self.condition_jump(&s.test, false)?;
                 self.statement(&s.consequent)?;
-                let done = self.jump(Op::Jump);
-                self.patch(no, self.body.code.len());
                 if let Some(alternate) = &s.alternate {
+                    let done = self.jump(Op::Jump);
+                    self.patch(no, self.body.code.len());
                     self.statement(alternate)?;
+                    self.patch(done, self.body.code.len());
+                } else {
+                    self.patch(no, self.body.code.len());
                 }
-                self.patch(done, self.body.code.len());
             }
             Statement::TryStatement(s) => self.try_statement(s)?,
             Statement::ForOfStatement(s) => self.for_of(s, labels)?,
             Statement::ForInStatement(s) => self.for_in(s, labels)?,
             Statement::WhileStatement(s) => {
                 let start = self.body.code.len();
-                self.expr(&s.test)?;
-                let done = self.jump(Op::JumpFalse);
+                let done = self.condition_jump(&s.test, false)?;
                 self.branches.push(Branch {
                     breaks: vec![done],
                     continues: vec![],
@@ -3346,8 +3363,7 @@ impl<'a> Emitter<'a, '_> {
                 });
                 self.statement(&s.body)?;
                 let test = self.body.code.len();
-                self.expr(&s.test)?;
-                let branch = self.jump(Op::JumpTrue);
+                let branch = self.condition_jump(&s.test, true)?;
                 self.patch(branch, start);
                 self.end_branch(test);
             }
@@ -3367,8 +3383,7 @@ impl<'a> Emitter<'a, '_> {
                 let start = self.body.code.len();
                 let mut breaks = vec![];
                 if let Some(test) = &s.test {
-                    self.expr(test)?;
-                    breaks.push(self.jump(Op::JumpFalse));
+                    breaks.push(self.condition_jump(test, false)?);
                 }
                 self.branches.push(Branch {
                     breaks,
@@ -5276,6 +5291,36 @@ mod tests {
         lazy::LazyOptions,
         units::{self, Variant, testing},
     };
+
+    #[test]
+    fn equality_dispatch_resumes_at_the_extended_prefix() {
+        // Prototype's secondary byte equals primary Return. WithEnter's equals
+        // primary JumpFalse. Both consumers must see the comparison result.
+        let source = r#"function probe(a, b) {
+            let object = { __proto__: a === b };
+            with (a === b) { object.value = a === b; }
+            return [Object.getPrototypeOf(object) === Object.prototype, object.value].join("/");
+        }"#;
+        let body = deferred::emit(source, jawsm::lazy::LazyKind::Declaration, false).unwrap();
+        for consumer in [Op::Prototype, Op::WithEnter] {
+            let mut wire = Vec::new();
+            consumer.emit(&mut wire);
+            assert_eq!(wire[0], Op::ESCAPE);
+            // Equal has one u16 register operand.
+            assert!(body.code.windows(3 + wire.len()).any(|w|
+                w[0] == Op::Equal.primary() && w[3..] == wire
+            ), "expected Equal immediately before {consumer:?}");
+        }
+        let program = format!("{source} console.log(probe(1,1), probe(1,2));");
+        let policy = LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+        let artifact = units::on_compiler_thread(||
+            units::runtime(Variant::Script, Default::default())?
+                .compile_lazy_program(&[&program], &policy)
+        ).unwrap();
+        let (store, _, result) = testing::start(Default::default(), &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(store.data().stdout, b"true/true true/false\n");
+    }
 
     #[test]
     fn returned_closures_release_uncaptured_scope_values() {

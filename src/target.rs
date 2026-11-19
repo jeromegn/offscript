@@ -239,7 +239,13 @@ pub struct Translation {
 }
 
 impl Translation {
-    fn new(translator: jawsm::WasmTranslator, options: JavascriptOptions) -> Self {
+    fn new(mut translator: jawsm::WasmTranslator, options: JavascriptOptions) -> Self {
+        // A custom target can replace type_of and choose its own way to
+        // identify an IsHTMLDDA callable. Only the stock runtimes know the
+        // built-in flag used by their host.
+        crate::ecmascript::raw(&mut translator.module, "fs_ordinary_callable",
+            &[("$fun", WasmType::r#ref("$Function"))], Some(WasmType::I32), &[],
+            "local.get $fun call $type_of struct.get $StaticString $length i32.const 8 i32.eq");
         Self { translator, options, _thread: PhantomData }
     }
 

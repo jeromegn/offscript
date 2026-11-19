@@ -806,21 +806,6 @@ pub(crate) fn place(
             Ok(at)
         })
         .collect::<Result<Vec<_>>>()?;
-    let literals = body
-        .strings
-        .iter()
-        .map(|units| {
-            if units.is_empty() {
-                return Ok(u32::MAX);
-            }
-            code.resize(code.len().next_multiple_of(4), 0);
-            let at = start
-                .checked_add(u32::try_from(code.len())?)
-                .context("deferred literal overflow")?;
-            code.extend(units.iter().flat_map(|u| u.to_le_bytes()));
-            Ok(at)
-        })
-        .collect::<Result<Vec<_>>>()?;
     for &offset in &body.fixups {
         let (at, index) = Body::operand(&body.code, offset);
         code[at..at + 4].copy_from_slice(&keys[index as usize].to_le_bytes());
@@ -846,9 +831,40 @@ pub(crate) fn place(
         code[at + 5..at + 7].copy_from_slice(&hops.to_le_bytes());
         code[at + 7..at + 9].copy_from_slice(&slot.to_le_bytes());
     }
+    // The same stored body can run against different Store name tables.
+    // Bind short comparison literals to an existing name on first placement.
+    // A miss stays private to the body and never registers a new name.
+    const UNPLACED: u32 = u32::MAX - 1;
+    let mut literals = vec![UNPLACED; body.strings.len()];
     for &offset in &body.string_fixups {
         let (at, index) = Body::operand(&body.code, offset);
-        code[at..at + 4].copy_from_slice(&literals[index].to_le_bytes());
+        let address = &mut literals[index];
+        if *address == UNPLACED {
+            let units = &body.strings[index];
+            if units.is_empty() {
+                *address = u32::MAX;
+            } else {
+                let before = code.len();
+                let aligned = before.next_multiple_of(4);
+                code.resize(aligned, 0);
+                code.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+                let comparison = body.code[at - 1] == Op::ApplyStringLiteral.primary()
+                    && body.code[at + 7] & 128 != 0;
+                let known = if comparison && units.len() <= 64 {
+                    find(&code[aligned..])?
+                } else {
+                    None
+                };
+                *address = if let Some(known) = known {
+                    code.truncate(before);
+                    known
+                } else {
+                    start.checked_add(u32::try_from(aligned)?)
+                        .context("deferred literal overflow")?
+                };
+            }
+        }
+        code[at..at + 4].copy_from_slice(&address.to_le_bytes());
     }
     let binding = |code: &mut [u8], at: usize, index: u32, flags: u32, release: bool| {
         code[at..at + 4]
@@ -1166,6 +1182,26 @@ mod tests {
         drop(files);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn comparison_literals_use_each_stores_name_address() {
+        let body = emit("x => x === 'green'", LazyKind::Arrow, false).unwrap();
+        let at = body.string_fixups[0] as usize;
+        let name = "green".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        for known in [None, Some(24), Some(200)] {
+            let unit = place(&body, 4096, &[0; 36], &[],
+                |text| Ok(if text == name { known } else { None }), |_| None).unwrap();
+            let address = u32::from_le_bytes(unit.data[at..at + 4].try_into().unwrap());
+            if let Some(known) = known {
+                assert_eq!(address, known);
+            } else {
+                let local = (address - 4096) as usize;
+                assert_eq!(&unit.data[local..local + name.len()], name);
+            }
+            assert!(unit.names.iter().all(|(_, bytes)| bytes != &name));
+        }
+    }
+
     #[test]
     fn emission_catalog_preserves_relocated_bytecode() {
         fn placed(body: &Body) -> (Vec<u8>, Vec<(u32, Vec<u8>)>) {

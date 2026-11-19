@@ -435,23 +435,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         flat_string_equality(module);
         crate::ecmascript::raw(module, "fs_equal_literal",
             &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
-            &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
-            "block $other (result anyref)
-                local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
-                struct.get $String $length local.get $length i32.ne if i32.const 0 return end
-                block $fallback (result anyref)
-                    local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
-                    i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
-                    ref.null any
-                end drop local.get $text local.get $offset return_call $fs_string_equals_memory
-            end drop
-            block $not_string (result anyref)
-                local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
-                struct.get $StaticString $length local.get $length i32.ne if i32.const 0 return end
-                local.get $literal struct.get $StaticString $offset local.get $offset i32.eq
-                local.get $length i32.eqz i32.or if i32.const 1 return end
-                local.get $literal struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
-            end drop i32.const 0");
+            &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))], EQUAL_LITERAL);
     }
     if !module.is_frozen("fs_string_hash") {
         let function = module.get_function_mut("fs_string_hash").unwrap();
@@ -468,6 +452,57 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+const EQUAL_LITERAL: &str = "block $other (result anyref)
+                local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
+                struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+                block $fallback (result anyref)
+                    local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
+                    i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
+                    ref.null any
+                end drop local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+            end drop
+            block $not_string (result anyref)
+                local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
+                struct.get $StaticString $length local.get $length i32.ne if i32.const 0 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset i32.eq
+                local.get $length i32.eqz i32.or if i32.const 1 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
+            end drop i32.const 0";
+
+/// The optimized String layout carries a canonical name hint for enumeration
+/// keys. A positive match is sufficient; equal text can occur at two offsets.
+pub(crate) fn equal_literal() -> tarnik_ast::WatFunction {
+    let mut f = tarnik_ast::WatFunction::new("fs_equal_literal");
+    for (name, ty) in [("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)] {
+        f.add_param(name, &ty);
+    }
+    f.add_result(T::I32);
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "block $other (result anyref)
+           local.get $value br_on_cast_fail $other anyref (ref $String)
+           struct.get $String $length_box
+           br_on_cast_fail $other anyref (ref i31)
+           i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq
+           if i32.const 1 return end ref.null any
+         end drop
+         local.get $value local.get $offset local.get $length return_call $fs_literal_rest",
+    )));
+    f
+}
+
+/// Continuation for a linked unit that has already tested its name hint.
+/// All sites and units share the content comparison in the runtime.
+pub(crate) fn install_literal_rest(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_literal_rest",
+        &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
+        &[("$text", T::r#ref("$String"))],
+        "block $other (result anyref)
+           local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
+           struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+           local.get $text local.get $offset local.get $length return_call $fs_string_units_equal_memory
+         end drop local.get $value local.get $offset local.get $length return_call $fs_equal_literal");
 }
 
 #[cfg(test)]

@@ -455,6 +455,24 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if (param anyref i32 i32) (result anyref) call $fs_read_prototype_site else call $fs_read_named_property_at end local.set $acc".into(),
         String::new(),
     ];
+    // The common null comparisons need no general equality dispatch. Entry
+    // to the comparison itself (including any jump to it) stays unchanged.
+    handlers[super::Op::Null as usize] = format!(
+        "block $null_done
+           local.get $pc i32.load8_u offset=1 local.tee $index i32.const {eq} i32.eq
+           local.get $index i32.const {ne} i32.eq i32.or
+           if (result i32) {lhs} i32.const 2 call $fs_is_immediate
+           else
+             local.get $index i32.const {loose} i32.sub i32.const 1 i32.gt_u
+             if i32.const 2 ref.i31 local.set $acc br $null_done end
+             {lhs} call $fs_loose_nullish
+           end
+           local.get $index i32.const {ne} i32.eq local.get $index i32.const {loose_ne} i32.eq i32.or i32.xor
+           ref.i31 local.set $acc local.get $pc i32.const 3 i32.add local.set $pc
+         end",
+        lhs = get(2), eq = super::Op::Equal.primary(), ne = super::Op::NotEqual.primary(),
+        loose = super::Op::LooseEqual.primary(), loose_ne = super::Op::LooseNotEqual.primary(),
+    );
     handlers[11] = crate::lookups::interpreter_read(&handlers[11]);
     let call_receiver = "local.get $pc i32.load16_u offset=3 local.tee $index i32.const 65535 i32.eq
         if (result anyref) ref.null any else local.get $base local.get $index i32.add table.get $fs_tier0_registers end";
@@ -864,19 +882,45 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            end
            local.get $lhs local.get $acc call ${slow} local.set $acc
          end");
+    // Two Numbers must compare by value even when both references name
+    // the same boxed NaN. Only after excluding that case can identity
+    // settle an arbitrary pair. Never cast an internalized host reference.
+    let equal = |negate: bool| {
+        let invert = if negate { "i32.eqz" } else { "" };
+        format!("block $equal_done
+          {left} local.tee $lhs call $fs_is_small_integer
+          if local.get $acc call $fs_is_small_integer
+             if local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value
+                i32.eq {invert} ref.i31 local.set $acc br $equal_done end
+          end
+          block $other (result anyref)
+            local.get $lhs br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value
+            local.get $acc br_on_cast_fail $other anyref (ref $Number) struct.get $Number $value
+            f64.eq {invert} ref.i31 local.set $acc br $equal_done
+          end drop
+          block $general (result anyref)
+            local.get $lhs br_on_cast_fail $general anyref (ref null eq)
+            local.get $acc br_on_cast_fail $general anyref (ref null eq)
+            ref.eq if i32.const {same} ref.i31 local.set $acc br $equal_done end
+            local.get $lhs ref.test (ref $Object)
+            if i32.const {different} ref.i31 local.set $acc br $equal_done end ref.null any
+          end drop local.get $lhs local.get $acc call $fs_equal_remaining {invert_result} local.set $acc
+        end", left=get(1), same=u8::from(!negate), different=u8::from(negate),
+        invert_result=if negate { "i31.get_u i32.eqz ref.i31" } else { "" })
+    };
     for (helper, fast) in [
         ("add", Some("f64.add call $new_number")),
         ("sub", Some("f64.sub call $new_number")),
         ("mul", Some("f64.mul call $new_number")),
         ("div", None),
         ("mod_op", None),
-        ("strict_equal", Some("f64.eq ref.i31")),
     ] {
         handlers.push(match fast {
             Some(fast) => numbers(&format!("fp_{helper}"), get(1), fast, helper),
             None => format!("{} local.get $acc call ${helper} local.set $acc", get(1)),
         });
     }
+    handlers.push(equal(false));
     handlers.push("local.get $acc throw $JSException".into());
     handlers.push(
         "local.get $scope local.get $pc i32.load offset=1 call $fs_resolve_binding local.set $acc"
@@ -897,18 +941,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                     end
                   end
                   br $dispatch", window=heat_window("$index", "local.get $count"));
-    // false and true are the immediates 0 and 1; anything else, ToBoolean.
-    let truthy = "local.get $acc ref.test (ref i31)
-                  if (result i32)
-                    local.get $acc ref.cast (ref i31) i31.get_u local.tee $count i32.const 1 i32.le_u
-                    if (result i32)
-                      local.get $count
-                    else
-                      local.get $acc call $ToBoolean i31.get_s
-                    end
-                  else
-                    local.get $acc call $ToBoolean i31.get_s
-                  end";
+    // A successful cast supplies the non-null immediate. Only false (0)
+    // and null (2) have no bit set after clearing bit one.
+    let truthy = "(block $truth (result i32)
+        (block $heap (result anyref)
+            local.get $acc br_on_cast_fail $heap anyref (ref i31)
+            i31.get_u i32.const -3 i32.and br $truth)
+        call $cast_ref_to_i32_bool)";
     handlers.extend([
         branch.clone(),
         format!("{truthy} i32.eqz if {branch} end"),
@@ -916,7 +955,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     ]);
     let mut compare = std::collections::HashMap::new();
     for (helper, fast) in [
-        ("strict_not_equal", "f64.ne ref.i31"),
         ("less_than", "f64.lt ref.i31"),
         ("less_than_or_equal", "f64.le ref.i31"),
         ("greater_than", "f64.gt ref.i31"),
@@ -924,6 +962,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     ] {
         compare.insert(helper, numbers(&format!("fp_{helper}"), get(1), fast, helper));
     }
+    compare.insert("strict_not_equal", equal(true));
     for helper in [
         "strict_not_equal",
         "loose_equal",
@@ -953,6 +992,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     ] {
         handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
     }
+    // !!x consumes one ToBoolean. Preserve the existing bytecode format
+    // and leave a jump to the second Not independently executable.
+    handlers[super::Op::Not as usize] = format!("local.get $acc call $cast_ref_to_i32_bool
+        local.get $pc i32.load8_u offset=1 i32.const {not} i32.eq
+        if (param i32) (result i32) local.get $pc i32.const 1 i32.add local.set $pc
+        else i32.eqz end ref.i31 local.set $acc", not=super::Op::Not.primary());
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $get_variable_for_typeof local.set $acc".into());
     for (helper, fast) in [
         ("increment_number", "f64.const 1 f64.add call $new_number local.set $acc"),
@@ -1149,7 +1194,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("ref.null any local.get $pc i32.load offset=1 array.new $AnyrefArray local.set $acc".into());
     handlers.push(format!("{} ref.cast (ref $AnyrefArray) local.get $pc i32.load offset=3 local.get $acc array.set $AnyrefArray", get(1)));
     handlers.push(format!("{} {} ref.cast (ref $AnyrefArray) call $fs_copy_object_rest local.set $acc", get(1), get(3)));
-    handlers.push(format!("{} call $ToBoolean i31.get_s
+    handlers.push(format!("{} call $cast_ref_to_i32_bool
         if ref.null any local.set $acc
         else
           {} i32.const 1 ref.i31 table.set $fs_tier0_registers
@@ -1160,7 +1205,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         end", get(5), rd(5), get(1), get(3), rd(5)));
     handlers.push("local.get $pc i32.load offset=1 local.tee $index local.get $original_arguments array.len i32.lt_u if (result anyref) local.get $original_arguments local.get $index array.get $JSArgs else ref.null any end local.set $acc".into());
     handlers.push("local.get $original_arguments local.get $pc i32.load offset=1 call $get_arguments_rest local.set $acc".into());
-    handlers.push(format!("{} call $ToBoolean i31.get_s
+    handlers.push(format!("{} call $cast_ref_to_i32_bool
         if ref.null any local.set $acc
         else
           {} i32.const 1 ref.i31 table.set $fs_tier0_registers
@@ -2238,10 +2283,24 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             local.get $pc i32.const 3 i32.add local.set $pc end br $dispatch",
         probe_label=super::Op::ProbeCallee as usize, ordinary=super::Op::ReadCached.primary(), probe=super::Op::ProbeCallee.primary(), store=super::Op::Store.primary(), slot=rd(1));
     lengths[index] = 9;
-    // The RHS is already a register. Fall through into the same comparison
-    // that would have followed Load, at its original pc (including on throw).
+    // LoadForLess is immediately followed by Less. Two immediate Numbers
+    // need only their signed comparison to decide a following JumpFalse.
+    // All mixed pairs and taken backedges enter the original comparison
+    // with the RHS in the accumulator, including at its original throw PC.
     let index = super::Op::LoadForLess as usize;
-    handlers[index] = format!("{} local.set $acc local.get $pc i32.const 3 i32.add local.set $pc", get(1));
+    handlers[index] = format!(
+        "{right} local.set $acc
+         block $ordinary_less
+           local.get $pc i32.load8_u offset=6 i32.const {jump_false} i32.ne br_if $ordinary_less
+           local.get $acc call $fs_is_small_integer i32.eqz br_if $ordinary_less
+           {left} local.tee $lhs call $fs_is_small_integer i32.eqz br_if $ordinary_less
+           local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value i32.lt_s
+           if i32.const 1 ref.i31 local.set $acc local.get $pc i32.const 11 i32.add local.set $pc br $dispatch end
+           local.get $pc i32.load offset=7 local.tee $index local.get $pc i32.const 6 i32.add i32.lt_u
+           br_if $ordinary_less
+           i32.const 0 ref.i31 local.set $acc local.get $index local.set $pc br $dispatch
+         end local.get $pc i32.const 3 i32.add local.set $pc",
+         right=get(1), left=get(4), jump_false=super::Op::JumpFalse.primary());
     lengths[index] = 3;
     let write = super::Op::WriteSaved as usize;
     crate::ecmascript::raw(module, "fs_tier0_put_saved",
@@ -2358,11 +2417,33 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 }
                 dispatch.push_str(&handlers[i]);
                 if ![tail, global, Op::Jump as usize, Op::SkipToReadSlot as usize, Op::LoadForLess as usize].contains(&i) {
-                    write!(dispatch, " local.get $pc i32.const {} i32.add local.set $pc br $dispatch", lengths[i]).unwrap();
+                    let next = match Op::ALL[i] {
+                        Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual |
+                        Op::Not | Op::TypeofLiteral | Op::TestNamedFunction => "$after_predicate",
+                        _ => "$dispatch",
+                    };
+                    write!(dispatch, " local.get $pc i32.const {} i32.add local.set $pc br {next}", lengths[i]).unwrap();
                 }
             }
         }
-        dispatch
+        // Share one continuation, including between value and branch forms.
+        // Preserve the accumulator for short-circuit expressions. A taken
+        // backedge goes through its ordinary heat and interruption checks.
+        const {
+            assert!(Op::Return.primary() == 0);
+            assert!(Op::JumpTrue.primary() == Op::JumpFalse.primary() + 1);
+            assert!(Op::LooseNotEqual.primary() == Op::LooseEqual.primary() + 1);
+            // The adjacent LoadForLess and Less handlers share a fall-through.
+            let _ = (Op::LoadForLess.primary(), Op::Less.primary());
+        }
+        format!("block $after_predicate {dispatch} end
+          local.get $pc i32.load8_u local.tee $index i32.eqz if local.get $acc return end
+          local.get $index i32.const {jump_false} i32.sub i32.const 1 i32.gt_u br_if $dispatch
+          local.get $acc ref.cast (ref i31) i31.get_u local.get $index i32.const {jump_true} i32.eq i32.eq
+          if local.get $pc i32.load offset=1 local.tee $index local.get $pc i32.lt_u br_if $dispatch
+             local.get $index local.set $pc
+          else local.get $pc i32.const 5 i32.add local.set $pc end br $dispatch",
+          jump_false=super::Op::JumpFalse.primary(), jump_true=super::Op::JumpTrue.primary())
     } else { String::new() };
     crate::ecmascript::raw(
         module,

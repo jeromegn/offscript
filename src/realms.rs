@@ -3530,6 +3530,212 @@ mod tests {
     }
 
     #[test]
+    fn realm_equality_sites_across_retirement() {
+        use crate::embedding as js;
+        use wasmtime::{AsContextMut, Val};
+
+        // Give each document its own host-defined falsy callable. The stock
+        // Browser fixture has no DOM installer. Use the runtime's designated
+        // host marker and keep the JavaScript values distinct across realms.
+        let bytes = crate::units::on_compiler_thread(crate::units::testing::browser_with_falsy_callable).unwrap();
+        let runtime_module =
+            crate::units::quick_module(crate::units::testing::engine(), &bytes).unwrap();
+        const SETUP: &str = r#"
+            globalThis.allValue=function all(){};
+            let ownKey; for (ownKey in (globalThis.alternate ? {eqAmberLeaf:1} : {eqGreenLeaf:1})) {}
+            globalThis.ownBundle={key:ownKey, text:JSON.parse('"gr\\u0065en"'),
+                box:new String('green'), object:{}, all:allValue, missing:({}).absent};
+        "#;
+        const SITES: &str = r#"
+            (() => {
+                function compare(a,b) {
+                    return [a.key==='eqGreenLeaf',a.key===b.key,a.text===b.text,a.text==='green',
+                        a.box===b.box,a.object===b.object,a.all===b.all,a.all===undefined,
+                        a.all==null,typeof a.all==='undefined',!a.all,typeof b.all==='function',
+                        a.missing===undefined,b.missing==null,a.object===a.object,
+                        typeof a.box==='object'].map(x=>+x).join('');
+                }
+                globalThis.localProbe=compare;
+                const probe=globalThis.rootProbe||compare, a=ownBundle,b=globalThis.donor||a;
+                for(let i=0;i<4;i++) {
+                    const local=compare(a,b), shared=probe(a,b);
+                    if(local!==shared) throw Error('foreign comparison '+local+' '+shared);
+                    if(i===3) console.log(local);
+                }
+            })();
+        "#;
+        for threshold in [u32::MAX, 2] {
+            let run = |warm: bool, generations: &[bool]| {
+                let mut f = PolicyFixture::with_module(Default::default(), &runtime_module, |_| {});
+                let runtime = f.runtime;
+                if threshold == 2 {
+                    js::enable_background_tier_up_workers(
+                        &mut f.store,
+                        64,
+                        1,
+                        true,
+                        crate::units::script_module,
+                    )
+                    .unwrap();
+                }
+                let obj_key = f.text("Object");
+                let all_key = f.text("allValue");
+                let donor_key = f.text("donor");
+                let probe_key = f.text("rootProbe");
+                if warm {
+                    // Move the next unit's name placement. The same deferred
+                    // body must be patched against this Store's actual names.
+                    f.script("globalThis.padding={aPreviouslyUnregisteredComparisonFixtureName:1};");
+                }
+                f.script(SETUP);
+                let root = f.global();
+                let all = f.get(root, "allValue");
+                f.call("mark_document_all", &[all]);
+                let donor = f.get(root, "ownBundle");
+                let key = f.get(donor, "key");
+                let offset = f.call("func/fs_string_key_offset", &[key])[0].unwrap_i32();
+                assert!(offset > 0);
+                let options = crate::lazy::LazyOptions {
+                    tier_threshold: Some(threshold),
+                    batch_bytes: 1,
+                    ..Default::default()
+                };
+                let snapshot = js::snapshot_independent_lazy_script_unit(&mut f.store, SITES, 0, &options).unwrap();
+                let unit = js::compile_lazy_script_snapshot(&snapshot).unwrap();
+                let module = crate::units::quick_module(f.store.engine(), &unit.unit.wasm).unwrap();
+                let mut answers = Vec::new();
+                for &alternate in generations {
+                    // A raw linked entry belongs to this maintenance interval.
+                    let entry = js::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+                    let root_probe = if warm {
+                        for _ in 0..2 {
+                            f.store.data_mut().stdout.clear();
+                            entry
+                                .call(&mut f.store, &[], &mut [Val::null_any_ref()])
+                                .unwrap_or_else(|e| f.script_error(e, SITES));
+                            assert_eq!(
+                                f.store.data().stdout,
+                                b"1111111011101111\n",
+                                "root at {threshold}"
+                            );
+                            js::finish_tier_up(&mut f.store).unwrap();
+                        }
+                        Some(f.get(root, "localProbe"))
+                    } else {
+                        None
+                    };
+                    retention_child(&mut f, obj_key, 17, |scope| {
+                        let child = runtime
+                            .get_global(&mut *scope, "global/global_this")
+                            .unwrap()
+                            .get(&mut *scope);
+                        let set = runtime
+                            .get_func(&mut *scope, "func/set_property_value_str")
+                            .unwrap();
+                        set.call(&mut *scope, &[child, donor_key, donor], &mut [])
+                            .unwrap();
+                        if let Some(probe) = root_probe {
+                            set.call(&mut *scope, &[child, probe_key, probe], &mut [])
+                                .unwrap();
+                        }
+                        retention_script(
+                            scope,
+                            if alternate {
+                                "globalThis.alternate=true"
+                            } else {
+                                "globalThis.alternate=false"
+                            },
+                            None,
+                        );
+                        retention_script(scope, SETUP, None);
+                        let mut all = [Val::null_any_ref()];
+                        runtime
+                            .get_func(&mut *scope, "func/get_property_value_str")
+                            .unwrap()
+                            .call(&mut *scope, &[child, all_key], &mut all)
+                            .unwrap();
+                        runtime
+                            .get_func(&mut *scope, "mark_document_all")
+                            .unwrap()
+                            .call(&mut *scope, &all, &mut [])
+                            .unwrap();
+                        for _ in 0..2 {
+                            scope.as_context_mut().data_mut().stdout.clear();
+                            entry
+                                .call(&mut *scope, &[], &mut [Val::null_any_ref()])
+                                .unwrap();
+                            answers.push(scope.as_context_mut().data().stdout.clone());
+                            js::finish_tier_up(&mut *scope).unwrap();
+                        }
+                    });
+                    assert_eq!(retire_module_frame(&mut f).0, 1);
+                }
+                if threshold == 2 {
+                    assert!(js::take_tier_up_totals(&mut f.store).installations > 0);
+                }
+                (answers, offset)
+            };
+            let mut oracle = Vec::new();
+            let mut fresh_offsets = Vec::new();
+            for alternate in [false, true] {
+                let (fresh, offset) = run(false, &[alternate]);
+                fresh_offsets.push(offset);
+                let expected = if alternate {
+                    "0011000011101111\n"
+                } else {
+                    "1111000011101111\n"
+                };
+                assert!(fresh.iter().all(|s| s == expected.as_bytes()), "{fresh:?}");
+                oracle.extend(fresh);
+            }
+            let (warmed, offset) = run(true, &[false, true]);
+            assert!(fresh_offsets.iter().all(|&fresh| fresh != offset));
+            assert_eq!(warmed, oracle, "threshold {threshold}");
+        }
+    }
+
+    #[test]
+    fn realm_equality_preserves_eval_undefined() {
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            function make(undefined) { return eval("(function(value) { return value === undefined; })"); }
+            const fromEval = make(9);
+            function globalCheck(value) { return value === undefined; }
+            for (let i = 0; i < 8; ++i) {
+                if (!fromEval(9) || fromEval(void 0) || !globalCheck() || globalCheck(9))
+                    throw new Error('lost the environment for undefined');
+            }
+        "#);
+    }
+
+    #[test]
+    fn realm_equality_foreign_has_instance() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(r#"
+            globalThis.C = class C {};
+            globalThis.sample = new C();
+            globalThis.bound = C.bind(null);
+        "#);
+        f.call("func/fs_realm_restore", &[previous]);
+        f.expose("other", child);
+        f.script(r#"
+            const {C, sample, bound} = other;
+            if (!(sample instanceof C) || !(sample instanceof bound) || ({} instanceof C))
+                throw Error("foreign ordinary constructor");
+            let calls = 0;
+            Object.defineProperty(C, Symbol.hasInstance, {get() {
+                ++calls;
+                return x => x !== sample;
+            }});
+            if (sample instanceof C || !({} instanceof C) || calls !== 2)
+                throw Error("foreign hasInstance getter");
+        "#);
+    }
+
+    #[test]
     fn realm_tierup_sequential_captures() {
         fn lazy(f: &mut PolicyFixture, text: &str) {
             let policy = crate::lazy::LazyOptions { tier_threshold: Some(32), batch_bytes: 1, ..Default::default() };

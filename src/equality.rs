@@ -1,13 +1,13 @@
 //! `===` and `!==` (docs/builtin-calls.md).
 //!
-//! The `wasm!` runtime's `strict_equal` tested the operands' types pairwise
+//! The portable runtime's `strict_equal` tested the operands' types pairwise
 //! in a fixed order (Numbers, Objects, strings, null, Symbols, BigInts,
 //! immediates, Functions, Arrays, ...), so comparing an object with `null`
 //! or two Arrays took every test: about 280 instructions. Strict equality is
 //! identity for everything but Numbers (by value: NaN differs from itself,
 //! -0 equals +0), strings (by their units, in either representation) and
-//! BigInts (by digits). This WAT replaces the runtime's stub: one reference
-//! comparison, then the operand kinds whose values compare.
+//! BigInts (by digits). The shared runtime handles each representation.
+//! Linked units also get a smaller local predicate for common cases.
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 pub(crate) fn install(module: &mut WatModule) {
@@ -18,13 +18,12 @@ pub(crate) fn install(module: &mut WatModule) {
     equal.add_param("$arg1", &T::Anyref);
     equal.add_param("$arg2", &T::Anyref);
     equal.add_result(T::I31Ref);
-    equal.add_local_exact("$left", T::Ref("eq".into(), tarnik_ast::Nullable::True));
     equal.add_local_exact("$text", T::r#ref("$String"));
     equal.add_local_exact("$other_text", T::r#ref("$String"));
     // Not flattened: the text keeps its comments and block types.
     equal.add_instruction(W::Identifier(
         r#"
-      ;; Two small integers (docs/small-integers.md): the engine compiles
+      ;; Two small integers (docs/small-integers-immediate.md): the engine compiles
       ;; these calls to a mask and compare, and a shift.
       local.get $arg1 call $fs_is_small_integer
       if
@@ -37,39 +36,20 @@ pub(crate) fn install(module: &mut WatModule) {
           return
         end
       end
-      ;; Objects, the most common operands, by identity.
-      local.get $arg1
-      ref.test (ref $Object)
-      if
-        local.get $arg2
-        ref.test (ref $Object)
-        if
-          local.get $arg1 ref.cast (ref $Object)
-          local.get $arg2 ref.cast (ref $Object)
-          ref.eq
-          ref.i31
-          return
+      block $mismatch (result anyref)
+        block $not_object (result anyref)
+          local.get $arg1 br_on_cast_fail $not_object anyref (ref $Object)
+          local.get $arg2 br_on_cast_fail $mismatch anyref (ref $Object)
+          ref.eq ref.i31 return
         end
-        i32.const 0
-        ref.i31
-        return
-      end
-      local.get $arg1
-      ref.test (ref $Number)
-      if
-        local.get $arg2
-        ref.test (ref $Number)
-        if
-          local.get $arg1 ref.cast (ref $Number) struct.get $Number $value
-          local.get $arg2 ref.cast (ref $Number) struct.get $Number $value
-          f64.eq
-          ref.i31
-          return
+        drop
+        block $not_number (result anyref)
+          local.get $arg1 br_on_cast_fail $not_number anyref (ref $Number)
+          struct.get $Number $value
+          local.get $arg2 br_on_cast_fail $mismatch anyref (ref $Number)
+          struct.get $Number $value f64.eq ref.i31 return
         end
-        i32.const 0
-        ref.i31
-        return
-      end
+        drop
       block $not_text (result anyref)
         local.get $arg1 br_on_cast_fail $not_text anyref (ref $String)
         local.set $text
@@ -140,19 +120,9 @@ pub(crate) fn install(module: &mut WatModule) {
         local.get $arg2
         return_call $fs_strict_equal_general
       end
-      ;; Every other kind by identity: undefined, null and the booleans are
-      ;; immediates, so equal values are one reference. A host reference
-      ;; outside the eq hierarchy equals nothing, as before.
-      block $other (result anyref)
-        local.get $arg1
-        br_on_cast_fail $other anyref (ref null eq)
-        local.set $left
-        local.get $arg2
-        br_on_cast_fail $other anyref (ref null eq)
-        local.get $left
-        ref.eq
-        ref.i31
-        return
+        local.get $arg1 br_on_cast_fail $mismatch anyref (ref null eq)
+        local.get $arg2 br_on_cast_fail $mismatch anyref (ref null eq)
+        ref.eq ref.i31 return
       end
       drop
       i32.const 0
@@ -169,6 +139,154 @@ pub(crate) fn install(module: &mut WatModule) {
         "local.get $arg1 local.get $arg2 call $strict_equal i31.get_u i32.eqz ref.i31",
     )));
     replace(module, not_equal);
+}
+
+/// The unit and interpreter have already settled nonnumeric identity and
+/// distinct ordinary Objects. A second general classification on a string
+/// miss would repeat all those tests before comparing any code units.
+pub(crate) fn install_linked(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_equal_remaining",
+        &[("$a", T::Anyref), ("$b", T::Anyref)], Some(T::I31Ref),
+        &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
+        "block $mismatch (result anyref)
+         block $general (result anyref)
+           block $not_dynamic (result anyref)
+             local.get $a br_on_cast_fail $not_dynamic anyref (ref $String) local.set $text
+             block $not_pair (result anyref)
+               local.get $text local.get $b br_on_cast_fail $not_pair anyref (ref $String)
+               call $fs_string_equals ref.i31 return
+             end
+             br_on_cast_fail $mismatch anyref (ref $StaticString) local.set $literal
+             local.get $text local.get $literal call $compare_string_and_static_string ref.i31 return
+           end
+           br_on_cast_fail $general anyref (ref $StaticString) local.set $literal
+           local.get $b local.get $literal struct.get $StaticString $offset
+           local.get $literal struct.get $StaticString $length call $fs_equal_literal ref.i31 return
+         end drop local.get $a local.get $b return_call $strict_equal
+         end drop i32.const 0 ref.i31");
+    let arg = &[("$arg", T::Anyref)];
+    crate::ecmascript::raw(module, "cast_ref_to_i32_bool", arg, Some(T::I32), &[],
+        "local.get $arg ref.is_null if i32.const 0 return end
+         block $heap (result anyref)
+             local.get $arg br_on_cast_fail $heap anyref (ref i31)
+             i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
+         end drop
+         local.get $arg call $fs_is_small_integer
+         if local.get $arg call $fs_small_integer_value i32.const 0 i32.ne return end
+         local.get $arg ref.test (ref $Object) if i32.const 1 return end
+         block $not_number (result anyref)
+             local.get $arg br_on_cast_fail $not_number anyref (ref $Number)
+             struct.get $Number $value f64.abs f64.const 0 f64.gt return
+         end drop
+         block $not_text (result anyref)
+             local.get $arg br_on_cast_fail $not_text anyref (ref $String)
+             struct.get $String $length i32.const 0 i32.ne return
+         end drop
+         block $not_literal (result anyref)
+             local.get $arg br_on_cast_fail $not_literal anyref (ref $StaticString)
+             struct.get $StaticString $length i32.const 0 i32.ne return
+         end drop
+         block $other (result anyref)
+             local.get $arg br_on_cast_fail $other anyref (ref $BigInt)
+             struct.get $BigInt $digits array.len i32.const 0 i32.ne return
+         end drop i32.const 1");
+    crate::ecmascript::raw(module, "logical_not", arg, Some(T::I31Ref), &[],
+        "local.get $arg call $cast_ref_to_i32_bool i32.eqz ref.i31");
+}
+
+/// The runtime's general predicates are imported calls in a linked script.
+/// Keep the common cases local to units that call them. The cold arms still
+/// use the runtime's complete operations, including host-specific typeof.
+pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
+    let binary = &[("$a", T::Anyref), ("$b", T::Anyref)][..];
+    let unary = &[("$value", T::Anyref)][..];
+    let (params, result, body) = match name {
+        "strict_not_equal" => {
+            let mut f = WatFunction::new(name);
+            for (param, ty) in binary { f.add_param(*param, ty); }
+            f.add_result(T::I31Ref);
+            // A structured call lets localize select the same local equality body.
+            f.add_instructions(vec![
+                W::local_get("$a"), W::local_get("$b"), W::call("$strict_equal"),
+                W::I31GetU, W::I32Eqz, W::ref_i31(),
+            ]);
+            return Some(f);
+        }
+        "strict_equal" => (binary, T::I31Ref,
+            "local.get $a call $fs_is_small_integer
+             if local.get $b call $fs_is_small_integer
+                if local.get $a call $fs_small_integer_value local.get $b call $fs_small_integer_value
+                   i32.eq ref.i31 return end
+             end
+             block $general (result anyref)
+               local.get $a br_on_cast_fail $general anyref (ref null eq)
+               local.get $b br_on_cast_fail $general anyref (ref null eq)
+               ref.eq
+               if
+                 local.get $a ref.test (ref $Number) i32.eqz
+                 if i32.const 1 ref.i31 return end
+               else
+                 local.get $a ref.test (ref $Object) if i32.const 0 ref.i31 return end
+               end ref.null any
+             end drop local.get $a local.get $b return_call $fs_equal_remaining"),
+        "ToBoolean" | "logical_not" => {
+            let mut f = WatFunction::new(name);
+            f.add_param("$value", &T::Anyref);
+            f.add_result(T::I31Ref);
+            f.add_instructions(vec![W::local_get("$value"), W::call("$cast_ref_to_i32_bool")]);
+            if name == "logical_not" { f.add_instruction(W::I32Eqz); }
+            f.add_instruction(W::ref_i31());
+            return Some(f);
+        }
+        "cast_ref_to_i32_bool" => (unary, T::I32,
+            "local.get $value ref.is_null if i32.const 0 return end
+             block $heap (result anyref)
+               local.get $value br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
+             end drop
+             local.get $value call $fs_is_small_integer
+             if local.get $value call $fs_small_integer_value i32.const 0 i32.ne return end
+             local.get $value ref.test (ref $Object) if i32.const 1 return end
+             local.get $value return_call $cast_ref_to_i32_bool"),
+        "fs_is_immediate" => (&[("$value", T::Anyref), ("$immediate", T::I32)][..], T::I32,
+            "block $other (result anyref)
+               local.get $value br_on_cast_fail $other anyref (ref i31)
+               i31.get_u local.get $immediate i32.eq return
+             end drop i32.const 0"),
+        "fs_loose_nullish" => (unary, T::I32,
+            "local.get $value ref.is_null if i32.const 1 return end
+             block $heap (result anyref)
+               local.get $value br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const 2 i32.eq return
+             end ref.test (ref $Function)
+             if local.get $value return_call $fs_loose_nullish end i32.const 0"),
+        "is_null_or_undefined" => (unary, T::I32,
+            "local.get $value ref.is_null if i32.const 1 return end
+             block $heap (result anyref)
+               local.get $value br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const 2 i32.eq return
+             end drop i32.const 0"),
+        "fs_typeof_is" => (&[("$value", T::Anyref), ("$kind", T::I32)][..], T::I32,
+            "local.get $kind i32.const 5 i32.eq if
+               block $other (result anyref)
+                 local.get $value br_on_cast_fail $other anyref (ref $Function)
+                 struct.get $Function $builtin i32.const 536870912 i32.and i32.eqz if i32.const 1 return end
+                 local.get $value local.get $kind return_call $fs_typeof_is
+               end drop i32.const 0 return
+             end
+             local.get $value ref.test (ref $Object) if local.get $kind i32.const 1 i32.eq return end
+             local.get $value ref.is_null if local.get $kind i32.eqz return end
+             local.get $value local.get $kind return_call $fs_typeof_is"),
+        "is_string" => (unary, T::I32,
+            "local.get $value ref.test (ref $String) if i32.const 1 return end
+             local.get $value ref.test (ref $StaticString)"),
+        _ => return None,
+    };
+    let mut f = WatFunction::new(name);
+    for (param, ty) in params { f.add_param(*param, ty); }
+    f.add_result(result);
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
+    Some(f)
 }
 
 fn replace(module: &mut WatModule, function: WatFunction) {

@@ -73,7 +73,12 @@ pub(crate) struct PlacementCatalog {
     names: Vec<compact_str::CompactString>,
     global_declarations: Vec<u32>,
     global_names: bool,
+    undefined_unbound: bool,
 }
+fn undefined_unbound(catalog: &FunctionCatalog) -> bool {
+    !catalog.bindings.iter().any(|b| catalog.name(b.name) == "undefined")
+}
+
 impl PlacementCatalog {
     fn new(catalog: FunctionCatalog, root: &FunctionBody<'_>, deferred_root: bool) -> Self {
         // Preserve only real top-level declarations before retiring scopes.
@@ -90,6 +95,7 @@ impl PlacementCatalog {
         global_declarations.dedup();
         Self {
             global_names: !catalog.scopes.iter().any(|s| s.dynamic || s.in_with),
+            undefined_unbound: undefined_unbound(&catalog),
             functions: catalog.functions,
             captures: catalog.captures,
             classes: catalog.classes,
@@ -1012,6 +1018,7 @@ pub(crate) struct Emitted {
     pub free: Vec<(i32, crate::lazy::Placed)>,
     pub contexts: Vec<(u32, std::sync::Arc<jawsm::lazy::BodyContext>)>,
     pub global_names: bool,
+    pub undefined_constant: bool,
 }
 
 /// Emit descriptors and recipes directly into the unit's data segment. Captures
@@ -1153,6 +1160,7 @@ pub(crate) fn emit_showing(
     // Dynamic environments retain the complete by-name fallback. Store only
     // non-global captures, not one NONE placement for every identifier.
     let global_names = prepared.catalog.global_names;
+    let undefined_constant = eval_code == EvalCode::No && global_names && prepared.catalog.undefined_unbound;
     let root_scope = prepared.catalog.functions[0].scope;
     let mut free = Vec::new();
     let dynamic = dynamic_enclosing(&prepared.catalog);
@@ -1868,6 +1876,7 @@ pub(crate) fn emit_showing(
         free,
         contexts,
         global_names,
+        undefined_constant,
     }))
 }
 

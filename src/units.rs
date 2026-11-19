@@ -598,6 +598,8 @@ fn install(translator: &mut WasmTranslator, variant: Variant, options: crate::Ja
     crate::web_streams::configure(&mut translator.module, options.web_streams && variant != Variant::Test262, options.text_codecs);
     crate::web_compression::configure(&mut translator.module, crate::web_compression::enabled(options, Some(variant)));
     crate::javascript::install(translator)?;
+    crate::equality::install_linked(&mut translator.module);
+    if options.optimize_strings { crate::string_lengths::install_literal_rest(&mut translator.module); }
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
     crate::global_records::install_runtime(&mut translator.module);
@@ -876,7 +878,10 @@ impl Runtime {
     /// Build the runtime unit with every pass. Like `compile`, this needs a
     /// compiler thread's large stack.
     pub fn build(variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
-        let translator = baseline(variant, options)?;
+        Self::from_baseline(baseline(variant, options)?, variant, options)
+    }
+
+    fn from_baseline(translator: WasmTranslator, variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
         // Prelude closures are reached through Function references/code tables.
         // Script units never import their generated Wasm bodies by name.
         let private: HashSet<String> = translator.translated_functions.iter()
@@ -1475,7 +1480,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
         functions.extend(emitted.functions); free.extend(emitted.free);
         crate::script_sources::register_identified(identity, source);
         scripts.push(crate::lazy::ProgramScript { text: crate::script_sources::retain(identity).context("direct source")?,
-            identity, undefined_constant: false, nested: emitted.global_names });
+            identity, undefined_constant: emitted.undefined_constant, nested: emitted.global_names });
         roots.push(emitted.root);
     }
     for (index, root) in roots.into_iter().enumerate() {
@@ -1652,7 +1657,7 @@ fn unit_passes(
         }
         // Typed functions (docs/typescript-hints.md) are translated code too.
         site_functions.extend(typed.into_iter().map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
-        time("local numeric helpers", || crate::numeric_locals::localize(&mut module));
+        time("local numeric helpers", || crate::numeric_locals::localize(&mut module, options.optimize_strings));
     }
 
     time("function local pipeline", || crate::function_pipeline::run(
@@ -4301,7 +4306,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
         scripts: vec![crate::lazy::ProgramScript { text: script, identity: source_identity,
-            undefined_constant: false, nested: emitted.global_names }],
+            undefined_constant: emitted.undefined_constant, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
         input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default(),
@@ -7014,6 +7019,50 @@ fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
 pub(crate) mod testing {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
+
+    pub(crate) fn browser_with_falsy_callable() -> Result<Vec<u8>> {
+        let options = Default::default();
+        let mut translator = baseline(Variant::Browser, options)?;
+        install_falsy_callable(&mut translator.module, (1 << 29) | 11);
+        Ok(Runtime::from_baseline(translator, Variant::Browser, options)?.wasm)
+    }
+
+    pub(crate) fn install_falsy_callable(m: &mut WatModule, marker: i32) {
+        use crate::target;
+        target::add_wat_function(
+            m,
+            "mark_document_all",
+            &[("$f", T::Anyref)],
+            None,
+            &[],
+            &format!(
+                "local.get $f ref.cast (ref $Function) i32.const {marker} struct.set $Function $builtin"
+            ),
+        );
+        m.add_export("mark_document_all", "func", "$mark_document_all");
+        target::add_wat_function(
+            m,
+            "is_document_all",
+            &[("$v", T::Anyref)],
+            Some(T::I32),
+            &[],
+            &format!(
+                "block $other (result anyref)
+                    local.get $v br_on_cast_fail $other anyref (ref $Function)
+                    struct.get $Function $builtin i32.const {marker} i32.eq return
+                    end drop i32.const 0"
+            ),
+        );
+        for (name, prefix) in [
+                ("type_of", "local.get $arg call $is_document_all if ref.null any local.set $arg end"),
+                ("cast_ref_to_i32_bool", "local.get $arg call $is_document_all if i32.const 0 return end"),
+                ("loose_equal", "local.get $arg1 call $is_document_all local.get $arg2 call $is_null_or_undefined i32.and
+                    local.get $arg2 call $is_document_all local.get $arg1 call $is_null_or_undefined i32.and i32.or
+                    if i32.const 1 ref.i31 return end"),
+            ] {
+                m.get_function_mut(name).unwrap().prepend_instructions(vec![target::wat_body(prefix)]);
+            }
+    }
 
     /// Private web entrypoints remain in the callable tables even though the
     /// host import manifest deliberately omits them.
