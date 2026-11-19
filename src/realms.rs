@@ -1087,7 +1087,11 @@ mod tests {
         fn with_imports(options: crate::JavascriptOptions, imports: impl FnOnce(&mut wasmtime::Linker<crate::host::Host>)) -> Self {
             use crate::units::{Variant, testing};
             let linked = testing::linked(Variant::Browser, options);
-            let mut linker = crate::host::linker(testing::engine()).unwrap();
+            Self::with_module(options, &linked.module, imports)
+        }
+        fn with_module(options: crate::JavascriptOptions, module: &wasmtime::Module, imports: impl FnOnce(&mut wasmtime::Linker<crate::host::Host>)) -> Self {
+            use crate::units::Variant;
+            let mut linker = crate::host::linker(module.engine()).unwrap();
             // Browser bridges are deliberately inert: the probes use only JS.
             linker.alias("wasi_snapshot_preview1", "fd_write", "bowser_console_v1", "fd_write").unwrap();
             for ns in ["bowser_document_v1", "bowser_page_io_v1"] {
@@ -1102,7 +1106,8 @@ mod tests {
             linker.func_wrap("bowser_document_v1", "trusted_script_next", |_: i64, _: i32, _: i32| -> i32 { -1 }).unwrap();
             linker.func_wrap("bowser_document_v1", "trusted_script_finish", |_: i64, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
             imports(&mut linker);
-            let mut store = wasmtime::Store::new(testing::engine(), crate::host::Host::default());
+            let mut store = wasmtime::Store::new(module.engine(), crate::host::Host::default());
+            store.set_epoch_deadline(1);
             #[cfg(target_os = "linux")]
             let probe = std::env::var_os("FERRO_PAGE_START_PROBE").map(|_| {
                 let mut counter = instruction_counter();
@@ -1110,7 +1115,7 @@ mod tests {
                 let before = instructions(&mut counter);
                 (counter, before, rss)
             });
-            let runtime = linker.instantiate(&mut store, &linked.module).unwrap();
+            let runtime = linker.instantiate(&mut store, module).unwrap();
             crate::dynamic::enable(&mut store, runtime, Variant::Browser, options).unwrap();
             store.data_mut().embedded.enable_lazy_profiling(true);
             runtime.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start").unwrap().call(&mut store, ()).unwrap();
@@ -1136,12 +1141,12 @@ mod tests {
                 let threshold = if threshold == "inf" { u32::MAX } else { threshold.parse().unwrap() };
                 let policy = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
                 let unit = crate::dynamic::compile_lazy_script_unit(&mut self.store, text, 0, &policy).unwrap();
-                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+                let module = crate::units::quick_module(self.store.engine(), &unit.unit.wasm).unwrap();
                 let entry = crate::dynamic::link_lazy_script_unit(&mut self.store, &unit, &module).unwrap();
                 entry.call(&mut self.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| self.script_error(e, text));
             } else {
                 let unit = crate::dynamic::compile_script_unit(&mut self.store, text).unwrap();
-                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+                let module = crate::units::quick_module(self.store.engine(), &unit.wasm).unwrap();
                 let entry = crate::dynamic::link_script_unit(&mut self.store, &unit, &module).unwrap();
                 entry.call(&mut self.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap_or_else(|e| self.script_error(e, text));
             }
@@ -5128,6 +5133,366 @@ mod tests {
             let error = entry.drain_jobs(&mut store).unwrap_err();
             let trap = if epoch { wasmtime::Trap::Interrupt } else { wasmtime::Trap::OutOfFuel };
             assert_eq!(error.downcast_ref::<wasmtime::Trap>(), Some(&trap));
+        }
+    }
+
+    // Expire the deadline *after* the Wasm entry check and immediately before
+    // call_ref. Inspect the host leaf's result before running any Wasm copy.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn page_epoch_expires_at_bank_transfer() {
+        use wasmtime::{Collector, Trap, UpdateDeadline};
+        let wat = r#"(module
+          (type $bank (struct (field (mut i64)) (field (mut i32)) (field (mut i32))))
+          (type $hook (func (param (ref $bank) (ref $bank)) (result i32)))
+          (import "host" "tick" (func $tick))
+          (global $hook (export "page_bank_transfer") (mut (ref null $hook)) ref.null $hook)
+          (global $g (export "bank/0w") (mut i64) i64.const 77)
+          (global $left (ref $bank) struct.new_default $bank)
+          (global $right (ref $bank) i64.const 42 i32.const 0 i32.const 0 struct.new $bank)
+          (global $hit (export "hit") (mut i32) i32.const -1)
+          (global $spin (export "spin") (mut i32) i32.const 0)
+          (func $copy
+            loop $poll global.get $spin br_if $poll end
+            global.get $left global.get $g struct.set $bank 0
+            global.get $right struct.get $bank 0 global.set $g)
+          (func (export "run") (param i32)
+            local.get 0 if call $tick end
+            global.get $left global.get $right global.get $hook call_ref $hook global.set $hit
+            global.get $hit i32.eqz if call $copy end))"#;
+        for collector in [
+            Collector::Copying,
+            Collector::MarkCompact,
+            Collector::Generational,
+        ] {
+            let mut config = crate::runtime_config();
+            config
+                .collector(collector)
+                .epoch_interruption(true)
+                .compiler_inlining(wasmtime::Inlining::No);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let module = wasmtime::Module::new(&engine, wat).unwrap();
+            for reject in [true, false] {
+                let mut store = wasmtime::Store::new(&engine, 0usize);
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_callback(move |mut ctx| {
+                    *ctx.data_mut() += 1;
+                    if reject {
+                        return Err(Trap::Interrupt.into());
+                    }
+                    Ok(UpdateDeadline::Continue(1))
+                });
+                let clock = engine.clone();
+                let tick = wasmtime::Func::wrap(&mut store, move || clock.increment_epoch());
+                let instance =
+                    wasmtime::Instance::new(&mut store, &module, &[tick.into()]).unwrap();
+                wasmtime::ferroscript::prepare_realm_transfers(&mut store, instance).unwrap();
+                let hit = instance.get_global(&mut store, "hit").unwrap();
+                let g = instance.get_global(&mut store, "bank/0w").unwrap();
+                let run = instance
+                    .get_typed_func::<i32, ()>(&mut store, "run")
+                    .unwrap();
+                let result = run.call(&mut store, 1);
+                assert_eq!(hit.get(&mut store).unwrap_i32(), 0);
+                assert_eq!(*store.data(), 1);
+                if reject {
+                    assert_eq!(
+                        result.unwrap_err().downcast_ref::<Trap>(),
+                        Some(&Trap::Interrupt)
+                    );
+                    assert_eq!(g.get(&mut store).unwrap_i64(), 77);
+                } else {
+                    result.unwrap();
+                    assert_eq!(g.get(&mut store).unwrap_i64(), 42);
+                }
+                store.gc(None).unwrap();
+                store.set_epoch_deadline(1);
+                run.call(&mut store, 0).unwrap();
+                assert_eq!(hit.get(&mut store).unwrap_i32(), 1);
+                assert_eq!(g.get(&mut store).unwrap_i64(), 42);
+            }
+        }
+    }
+
+    // Compare the complete live bank against an exchange through the portable
+    // save/load functions, including reference identity after a moving GC.
+    fn check_page_bank(
+        f: &mut PolicyFixture,
+        entry: &crate::embedding::PageEntry,
+        other: wasmtime::Rooted<wasmtime::AnyRef>,
+        hook: wasmtime::Global,
+        installed: wasmtime::Val,
+        lanes: &[wasmtime::Global],
+    ) {
+        use wasmtime::{AsContextMut, RootScope, Rooted, Store, Val};
+        let mut scope = RootScope::new(&mut f.store);
+        let snapshot = |s: &mut RootScope<&mut Store<crate::host::Host>>| {
+            lanes.iter().map(|g| g.get(&mut *s)).collect::<Vec<_>>()
+        };
+        let equal = |s: &RootScope<&mut Store<crate::host::Host>>, a: &[Val], b: &[Val]| {
+            for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                let matches = match (a, b) {
+                    (Val::I32(a), Val::I32(b)) => a == b,
+                    (Val::I64(a), Val::I64(b)) => a == b,
+                    (Val::AnyRef(None), Val::AnyRef(None)) => true,
+                    (Val::AnyRef(Some(a)), Val::AnyRef(Some(b))) => {
+                        Rooted::ref_eq(s, a, b).unwrap()
+                    }
+                    _ => false,
+                };
+                assert!(matches, "bank lane {i}");
+            }
+        };
+        let active = snapshot(&mut scope);
+        hook.set(&mut scope, installed).unwrap();
+        let token = entry.enter_realm(&mut scope, other).unwrap();
+        let switched = snapshot(&mut scope);
+        scope.as_context_mut().gc(None).unwrap();
+        entry.restore_realm(&mut scope, token).unwrap();
+        let restored = snapshot(&mut scope);
+        equal(&scope, &restored, &active);
+        hook.set(&mut scope, Val::FuncRef(None)).unwrap();
+        let token = entry.enter_realm(&mut scope, other).unwrap();
+        let portable = snapshot(&mut scope);
+        equal(&scope, &switched, &portable);
+        entry.restore_realm(&mut scope, token).unwrap();
+        let restored = snapshot(&mut scope);
+        equal(&scope, &restored, &active);
+    }
+
+    #[test]
+    fn page_epoch_deadlines_and_banks() {
+        use crate::embedding::PageEntry;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        };
+        use wasmtime::{Collector, Func, Trap, UpdateDeadline, Val};
+
+        let wasm = crate::units::on_compiler_thread(|| {
+            Ok(
+                crate::units::runtime(crate::units::Variant::Browser, Default::default())?
+                    .wasm
+                    .clone(),
+            )
+        })
+        .unwrap();
+        for collector in [
+            Collector::Copying,
+            Collector::MarkCompact,
+            Collector::Generational,
+        ] {
+            let mut config = crate::runtime_config();
+            config.collector(collector).epoch_interruption(true);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let module = wasmtime::Module::new(&engine, &wasm).unwrap();
+            let tick = Arc::new(AtomicBool::new(false));
+            let clock = engine.clone();
+            let armed = tick.clone();
+            let mut f = PolicyFixture::with_module(Default::default(), &module, |linker| {
+                linker.allow_shadowing(true);
+                linker
+                    .func_wrap(
+                        "bowser_page_io_v1",
+                        "call",
+                        move |_: i32, _: i32, _: i32, _: i32| {
+                            if armed.swap(false, SeqCst) {
+                                clock.increment_epoch();
+                            }
+                            0i32
+                        },
+                    )
+                    .unwrap();
+            });
+            let calls = Arc::new(AtomicUsize::new(0));
+            let trap = Arc::new(AtomicBool::new(false));
+            let (seen, reject) = (calls.clone(), trap.clone());
+            f.store.epoch_deadline_callback(move |_| {
+                seen.fetch_add(1, SeqCst);
+                if reject.load(SeqCst) {
+                    return Err(Trap::Interrupt.into());
+                }
+                Ok(UpdateDeadline::Continue(1))
+            });
+            // Preparation contains no guest execution, even if already due.
+            f.store.set_epoch_deadline(0);
+            let entry = PageEntry::new(&mut f.store, f.runtime).unwrap();
+            assert_eq!(calls.load(SeqCst), 0);
+            entry.drain_jobs(&mut f.store).unwrap();
+            assert_eq!(calls.load(SeqCst), 1);
+            // A second PageEntry for this instance is pure host preparation
+            // too. Race its resolution with a tick, then consume the deadline
+            // at the first guest checkpoint. Neither operation owns the clock.
+            for reject in [false, true] {
+                f.store.set_epoch_deadline(1);
+                trap.store(reject, SeqCst);
+                calls.store(0, SeqCst);
+                let (started, waiting) = std::sync::mpsc::sync_channel(0);
+                let prepared = std::thread::scope(|scope| {
+                    let clock = &engine;
+                    scope.spawn(move || {
+                        waiting.recv().unwrap();
+                        clock.increment_epoch();
+                    });
+                    started.send(()).unwrap();
+                    PageEntry::new(&mut f.store, f.runtime).unwrap()
+                });
+                assert_eq!(calls.load(SeqCst), 0);
+                let result = prepared.drain_jobs(&mut f.store);
+                if reject {
+                    assert_eq!(result.unwrap_err().downcast_ref::<Trap>(), Some(&Trap::Interrupt));
+                } else {
+                    result.unwrap();
+                }
+                assert_eq!(calls.load(SeqCst), 1);
+            }
+            f.store.set_epoch_deadline(1);
+            // Race an external engine clock against consecutive bounded idle
+            // decisions. The tick can land on either side of a decision. The
+            // first crossing that sees the due deadline must deliver the trap.
+            trap.store(true, SeqCst);
+            calls.store(0, SeqCst);
+            let ticked = AtomicBool::new(false);
+            let (entered, start) = std::sync::mpsc::sync_channel(0);
+            std::thread::scope(|scope| {
+                let (clock, ticked) = (&engine, &ticked);
+                scope.spawn(move || {
+                    start.recv().unwrap();
+                    clock.increment_epoch();
+                    ticked.store(true, SeqCst);
+                });
+                entered.send(()).unwrap();
+                loop {
+                    let already_due = ticked.load(SeqCst);
+                    if let Err(e) = entry.drain_jobs(&mut f.store) {
+                        assert_eq!(e.downcast_ref::<Trap>(), Some(&Trap::Interrupt));
+                        break;
+                    }
+                    assert!(!already_due, "idle entry skipped an expired deadline");
+                    std::thread::yield_now();
+                }
+            });
+            assert_eq!(calls.load(SeqCst), 1);
+            f.store.set_epoch_deadline(1);
+            trap.store(false, SeqCst);
+            let hook = f
+                .runtime
+                .get_global(&mut f.store, "page_bank_transfer")
+                .unwrap();
+            let installed = hook.get(&mut f.store);
+            assert_eq!(
+                installed.unwrap_funcref().is_some(),
+                cfg!(target_arch = "x86_64")
+            );
+            let lanes: Vec<_> = f
+                .runtime
+                .exports(&mut f.store)
+                .filter(|e| e.name().starts_with("bank/"))
+                .map(|e| e.into_global().unwrap())
+                .collect();
+            assert!(!lanes.is_empty());
+            let source =
+                "function epochListener(){__ferroIo('tick');for(let i=0;i<3;i++){}return 7}";
+            f.script(source);
+            let parent = f.global();
+            let local = *f.get(parent, "epochListener").unwrap_anyref().unwrap();
+            let child =
+                Val::AnyRef(crate::embedding::create_realm(&mut f.store, f.runtime, 73).unwrap());
+            let object = *f.get(child, "Object").unwrap_anyref().unwrap();
+            let parent_token = entry.enter_realm(&mut f.store, object).unwrap();
+            f.call("func/bp_install", &[]);
+            f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+            f.script(source);
+            let foreign = *f.get(child, "epochListener").unwrap_anyref().unwrap();
+            entry.restore_realm(&mut f.store, parent_token).unwrap();
+            let list = entry.listeners(&mut f.store, &[foreign; 100]).unwrap();
+            let drain: Func = f.runtime.get_func(&mut f.store, "page_drain_jobs").unwrap();
+            let mut expected = Vec::new();
+            for fast in [false, true] {
+                let mut outcomes = Vec::new();
+                for row in ["local", "child", "dispatch", "idle", "job"] {
+                    for when in ["before", "inside", "after"] {
+                        // An idle leaf has no callback, loop or interruptible midpoint.
+                        if row == "idle" && when == "inside" {
+                            continue;
+                        }
+                        for reject in [false, true] {
+                            hook.set(
+                                &mut f.store,
+                                if fast { installed } else { Val::FuncRef(None) },
+                            )
+                            .unwrap();
+                            f.store.set_epoch_deadline(1);
+                            if row == "job" {
+                                f.script("queueMicrotask(epochListener);");
+                            }
+                            tick.store(when == "inside", SeqCst);
+                            trap.store(reject, SeqCst);
+                            calls.store(0, SeqCst);
+                            if when == "before" {
+                                engine.increment_epoch();
+                            }
+                            let result = match row {
+                                "local" | "child" => entry
+                                    .call_i32(
+                                        &mut f.store,
+                                        if row == "local" { local } else { foreign },
+                                    )
+                                    .map(|i| assert_eq!(i, 7)),
+                                "dispatch" => list.dispatch(&mut f.store, None, None),
+                                _ if fast => entry.drain_jobs(&mut f.store),
+                                _ => drain.call(&mut f.store, &[], &mut []),
+                            };
+                            let result = if when == "after" {
+                                result.unwrap();
+                                assert_eq!(calls.load(SeqCst), 0);
+                                engine.increment_epoch();
+                                if fast {
+                                    entry.drain_jobs(&mut f.store)
+                                } else {
+                                    drain.call(&mut f.store, &[], &mut [])
+                                }
+                            } else {
+                                result
+                            };
+                            assert_eq!(calls.load(SeqCst), 1, "{collector:?} {fast} {row} {when}");
+                            if reject {
+                                assert_eq!(
+                                    result.unwrap_err().downcast_ref::<Trap>(),
+                                    Some(&Trap::Interrupt)
+                                );
+                            } else {
+                                result.unwrap();
+                            }
+                            tick.store(false, SeqCst);
+                            trap.store(false, SeqCst);
+                            let active =
+                                crate::embedding::current_realm_id(&mut f.store, f.runtime)
+                                    .unwrap();
+                            outcomes.push(active);
+                            // A Wasmtime trap aborts the guest activation, including
+                            // its guest cleanup. Rearm before explicit host recovery.
+                            f.store.set_epoch_deadline(1);
+                            check_page_bank(
+                                &mut f,
+                                &entry,
+                                if active == 0 { foreign } else { local },
+                                hook,
+                                installed,
+                                &lanes,
+                            );
+                            entry.restore_realm(&mut f.store, parent_token).unwrap();
+                            // An entry trap leaves the queued job pending.
+                            entry.drain_jobs(&mut f.store).unwrap();
+                        }
+                    }
+                }
+                if fast {
+                    assert_eq!(outcomes, expected);
+                } else {
+                    expected = outcomes;
+                }
+            }
         }
     }
 

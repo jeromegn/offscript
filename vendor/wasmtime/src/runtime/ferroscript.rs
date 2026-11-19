@@ -470,7 +470,25 @@ mod page_idle;
 pub use page_idle::PageIdle;
 
 #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
-mod realm_bank;
+pub(crate) mod realm_bank;
+/// A leaf must never execute an embedder deadline callback. Declining before
+/// touching the bank or committing to an idle result lets the original Wasm
+/// checkpoints deliver traps, extensions and async yields on the guest stack.
+#[cfg(feature = "gc-copying")]
+#[inline]
+fn deadline_due(store: &mut crate::store::StoreOpaque) -> bool {
+    #[cfg(target_has_atomic = "64")]
+    {
+        store.engine().tunables().epoch_interruption
+            && store.engine().current_epoch() >= store.get_epoch_deadline()
+    }
+    #[cfg(not(target_has_atomic = "64"))]
+    {
+        let _ = store;
+        false
+    }
+}
+
 /// Install the optional bulk realm transfer when this Store and CPU support it.
 /// Other configurations retain the compiler's portable, typed Wasm transfers.
 pub fn prepare_realm_transfers(mut store: impl AsContextMut, instance: Instance) -> Result<()> {

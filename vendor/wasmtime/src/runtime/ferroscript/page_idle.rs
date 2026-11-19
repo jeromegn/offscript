@@ -18,8 +18,7 @@ impl PageIdle {
         use wasmtime_environ::{EntityIndex, GcLayout, WasmValType as T};
         let mut store = store.as_context_mut();
         let config = store.engine();
-        if config.get_epoch_interruption()
-            || config.get_consume_fuel()
+        if config.get_consume_fuel()
             || config.get_guest_debug()
             || !matches!(
                 store.engine().get_collector(),
@@ -111,7 +110,7 @@ impl PageIdle {
         let instance = &store.0[self.instance.id];
         // SAFETY: exclusive Store access, checked instance ownership, and the
         // VMGlobalDefinition array indices and widths validated at resolution.
-        unsafe {
+        let empty = unsafe {
             if !matches!(
                 &*store.0.vm_store_context().stack_chain.get(),
                 crate::vm::VMStackChain::Absent
@@ -122,8 +121,10 @@ impl PageIdle {
             let slot = |offset| &*base.add(offset).cast::<crate::vm::VMGlobalDefinition>();
             let word = |offset| base.add(offset).cast::<u32>().read();
             let [a, b, c, d, e, f, g, h] = self.words;
-            let pending =
-                word(a) | word(b) | word(c) | word(d) | word(e) | word(f) | word(g) | word(h);
+            if word(a) != 0 {
+                return false;
+            }
+            let pending = word(b) | word(c) | word(d) | word(e) | word(f) | word(g) | word(h);
             if pending != 0 || *slot(self.mask).as_i32() >= 256 {
                 return false;
             }
@@ -158,6 +159,9 @@ impl PageIdle {
                 && object
                     .get(self.elements..self.elements + 20)
                     .is_some_and(|v| v == [0u8; 20])
-        }
+        };
+        // Commit to skipping the crossing only after checking all producers.
+        // A tick during the scan therefore takes the original Wasm entry.
+        empty && !super::deadline_due(store.0)
     }
 }

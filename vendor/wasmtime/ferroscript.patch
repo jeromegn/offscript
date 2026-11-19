@@ -2218,7 +2218,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,499 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2691,7 +2691,25 @@
 +pub use page_idle::PageIdle;
 +
 +#[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
-+mod realm_bank;
++pub(crate) mod realm_bank;
++/// A leaf must never execute an embedder deadline callback. Declining before
++/// touching the bank or committing to an idle result lets the original Wasm
++/// checkpoints deliver traps, extensions and async yields on the guest stack.
++#[cfg(feature = "gc-copying")]
++#[inline]
++fn deadline_due(store: &mut crate::store::StoreOpaque) -> bool {
++    #[cfg(target_has_atomic = "64")]
++    {
++        store.engine().tunables().epoch_interruption
++            && store.engine().current_epoch() >= store.get_epoch_deadline()
++    }
++    #[cfg(not(target_has_atomic = "64"))]
++    {
++        let _ = store;
++        false
++    }
++}
++
 +/// Install the optional bulk realm transfer when this Store and CPU support it.
 +/// Other configurations retain the compiler's portable, typed Wasm transfers.
 +pub fn prepare_realm_transfers(mut store: impl AsContextMut, instance: Instance) -> Result<()> {
@@ -4288,7 +4306,7 @@
      /// Returns an object if this `pc` is known to some previously registered
 --- a/src/runtime/module.rs
 +++ b/src/runtime/module.rs
-@@ -164,6 +164,11 @@
+@@ -164,6 +164,14 @@
      /// instantiated.
      memory_images: OnceLock<Option<ModuleMemoryImages>>,
  
@@ -4297,10 +4315,13 @@
 +    #[cfg(feature = "gc")]
 +    reference_globals: OnceLock<Option<Box<[wasmtime_environ::DefinedGlobalIndex]>>>,
 +
++    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
++    realm_bank_layout: OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>>,
++
      /// Flag indicating whether this module can be serialized or not.
      #[cfg(any(feature = "cranelift", feature = "winch"))]
      serializable: bool,
-@@ -192,6 +197,14 @@
+@@ -192,6 +200,14 @@
  }
  
  impl Module {
@@ -4315,7 +4336,7 @@
      /// Creates a new WebAssembly `Module` from the given in-memory `bytes`.
      ///
      /// The `bytes` provided must be in one of the following formats:
-@@ -520,11 +533,21 @@
+@@ -520,11 +536,21 @@
          // Acquire this module's metadata and type information, deserializing
          // it from the provided artifact if it wasn't otherwise provided
          // already.
@@ -4338,16 +4359,18 @@
          // Register function type signatures into the engine for the lifetime
          // of the `Module` that will be returned. This notably also builds up
          // maps for trampolines to be used for this module when inserted into
-@@ -566,6 +589,8 @@
+@@ -566,6 +592,10 @@
                  engine: engine.clone(),
                  code,
                  memory_images: OnceLock::new(),
++                #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
++                realm_bank_layout: OnceLock::new(),
 +                #[cfg(feature = "gc")]
 +                reference_globals: OnceLock::new(),
                  module,
                  #[cfg(any(feature = "cranelift", feature = "winch"))]
                  serializable,
-@@ -575,6 +600,22 @@
+@@ -575,6 +605,22 @@
          })
      }
  
@@ -4370,7 +4393,7 @@
      /// Validates `binary` input data as a WebAssembly binary given the
      /// configuration in `engine`.
      ///
-@@ -649,6 +690,10 @@
+@@ -649,6 +695,10 @@
          // situation. If you're reading this and feel that the situation should
          // be different please feel free to open an issue.
          if !self.inner.serializable {
@@ -4381,7 +4404,19 @@
              bail!("cannot serialize a module exported from a component");
          }
          Ok(self.engine_code().image().to_vec())
-@@ -666,6 +711,33 @@
+@@ -658,6 +708,11 @@
+         &self.inner.module
+     }
+ 
++    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
++    pub(crate) fn realm_bank_layout(&self) -> &OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>> {
++        &self.inner.realm_bank_layout
++    }
++
+     pub(crate) fn engine_code(&self) -> &Arc<EngineCode> {
+         &self.inner.code
+     }
+@@ -666,6 +721,33 @@
          self.compiled_module().module()
      }
  
@@ -4415,7 +4450,7 @@
      pub(crate) fn types(&self) -> &ModuleTypes {
          self.inner.code.module_types()
      }
-@@ -1098,6 +1170,15 @@
+@@ -1098,6 +1180,15 @@
  
      /// Get this module's code object's `.text` section, containing its compiled
      /// executable code.
@@ -20134,7 +20169,7 @@
      pub fn func_wrap_async<F, Params: crate::WasmTyList, Args: crate::WasmRet>(
 --- /dev/null
 +++ b/src/runtime/ferroscript/page_idle.rs
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,167 @@
 +use crate::{AsContextMut, Instance};
 +
 +/// A read-only checkpoint predicate for a Ferroscript Browser instance. It
@@ -20155,8 +20190,7 @@
 +        use wasmtime_environ::{EntityIndex, GcLayout, WasmValType as T};
 +        let mut store = store.as_context_mut();
 +        let config = store.engine();
-+        if config.get_epoch_interruption()
-+            || config.get_consume_fuel()
++        if config.get_consume_fuel()
 +            || config.get_guest_debug()
 +            || !matches!(
 +                store.engine().get_collector(),
@@ -20248,7 +20282,7 @@
 +        let instance = &store.0[self.instance.id];
 +        // SAFETY: exclusive Store access, checked instance ownership, and the
 +        // VMGlobalDefinition array indices and widths validated at resolution.
-+        unsafe {
++        let empty = unsafe {
 +            if !matches!(
 +                &*store.0.vm_store_context().stack_chain.get(),
 +                crate::vm::VMStackChain::Absent
@@ -20259,8 +20293,10 @@
 +            let slot = |offset| &*base.add(offset).cast::<crate::vm::VMGlobalDefinition>();
 +            let word = |offset| base.add(offset).cast::<u32>().read();
 +            let [a, b, c, d, e, f, g, h] = self.words;
-+            let pending =
-+                word(a) | word(b) | word(c) | word(d) | word(e) | word(f) | word(g) | word(h);
++            if word(a) != 0 {
++                return false;
++            }
++            let pending = word(b) | word(c) | word(d) | word(e) | word(f) | word(g) | word(h);
 +            if pending != 0 || *slot(self.mask).as_i32() >= 256 {
 +                return false;
 +            }
@@ -20295,22 +20331,27 @@
 +                && object
 +                    .get(self.elements..self.elements + 20)
 +                    .is_some_and(|v| v == [0u8; 20])
-+        }
++        };
++        // Commit to skipping the crossing only after checking all producers.
++        // A tick during the scan therefore takes the original Wasm entry.
++        empty && !super::deadline_due(store.0)
 +    }
 +}
 --- /dev/null
 +++ b/src/runtime/ferroscript/realm_bank.rs
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,294 @@
 +//! Copy the two typed realm banks while the guest is suspended. The public
-+//! signature, global types and object layout are validated once per instance.
++//! signature, global types and object layout are validated once per Module.
++//! The hook slot and callable are bound independently in every instance.
 +//! All addresses into the VMContext and moving heap are borrowed at the call.
 +use crate::prelude::*;
 +use crate::{
-+    Global, HeapType, Instance, Result, StorageType, StoreContextMut, Val, ValRaw, ValType,
++    Global, HeapType, Instance, Result, StoreContextMut, Val, ValRaw, ValType,
 +};
-+use wasmtime_environ::{EntityIndex, GcLayout};
++use core::fmt::Write as _;
++use wasmtime_environ::{EntityIndex, GcLayout, WasmStorageType, WasmValType};
 +
-+struct Plan {
++pub(crate) struct Plan {
 +    global: usize,
 +    saved: usize,
 +    count: usize,
@@ -20323,8 +20364,7 @@
 +    mut store: StoreContextMut<'_, T>,
 +    instance: Instance,
 +) -> Result<()> {
-+    if store.engine().get_epoch_interruption()
-+        || store.engine().get_consume_fuel()
++    if store.engine().get_consume_fuel()
 +        || store.engine().get_guest_debug()
 +        || store.0.has_call_hooks()
 +        || !matches!(
@@ -20341,7 +20381,15 @@
 +    let Some(slot) = instance.get_global(&mut store, "page_bank_transfer") else {
 +        return Ok(());
 +    };
-+    let Some((plan, ty)) = Plan::resolve(&mut store, instance, slot) else {
++    // The mutable hook value belongs to this instance. Only the immutable
++    // signature, defined-global VMContext offsets and GC layout are shared.
++    if !matches!(slot.get(&mut store), Val::FuncRef(None)) {
++        return Ok(());
++    }
++    let owner = instance.module(&store).clone();
++    let Some(layout) = owner.realm_bank_layout().get_or_init(|| {
++        Plan::resolve(&mut store, instance, slot).map(alloc::sync::Arc::new)
++    }).clone() else {
 +        return Ok(());
 +    };
 +    let module = store.0[instance.id].env_module().clone();
@@ -20351,7 +20399,7 @@
 +    let func = unsafe {
 +        let host = crate::func::HostFunc::scalar_import::<T, _, _>(
 +            store.engine(),
-+            ty,
++            layout.1.clone(),
 +            move |caller, args| {
 +                // With hooks the protected trampoline calls us with None. A hook
 +                // could have moved the heap; leave both reference slots unread.
@@ -20359,7 +20407,8 @@
 +                    crate::vm::Instance::borrow_leaf_store(caller, |store, id| {
 +                        id == instance.id.instance()
 +                            && alloc::sync::Arc::ptr_eq(store[instance.id].env_module(), &module)
-+                            && plan.transfer(
++                            && !super::deadline_due(store)
++                            && layout.0.transfer(
 +                                store,
 +                                caller.as_ptr().cast(),
 +                                (*args).get_anyref(),
@@ -20388,7 +20437,6 @@
 +            return None;
 +        };
 +        if !ty.mutability().is_var()
-+            || !matches!(slot.get(&mut *store), Val::FuncRef(None))
 +            || sig.params().len() != 2
 +            || sig.results().len() != 1
 +            || !sig.result(0)?.is_i32()
@@ -20410,9 +20458,10 @@
 +        else {
 +            return None;
 +        };
++        let fields = &bank.as_wasm_struct_type().fields;
 +        if layout.ferroscript_wrapper
 +            || layout.is_exception
-+            || bank.fields().len() != layout.fields.len()
++            || fields.len() != layout.fields.len()
 +        {
 +            return None;
 +        }
@@ -20421,11 +20470,12 @@
 +        let mut lanes = Vec::new();
 +        let mut padding = 0;
 +        let mut nonnull = Vec::new();
-+        for (index, field) in bank.fields().enumerate() {
++        let mut name = String::new();
++        for (index, field) in fields.iter().enumerate() {
 +            let at = layout.fields[index].offset as usize;
 +            if padding > 0 {
-+                if !field.mutability().is_var()
-+                    || !matches!(field.element_type(), StorageType::ValType(ValType::I32))
++                if !field.mutable
++                    || !matches!(field.element_type, WasmStorageType::Val(WasmValType::I32))
 +                {
 +                    return None;
 +                }
@@ -20437,42 +20487,43 @@
 +                continue;
 +            }
 +            let i = lanes.len();
-+            let (name, save) = ['w', 'r'].into_iter().find_map(|kind| {
-+                let name = format!("bank/{i}{kind}");
-+                module
-+                    .strings
-+                    .get_atom(&name)
-+                    .filter(|atom| module.exports.get(atom).is_some())
-+                    .map(|_| (name, kind == 'w'))
-+            })?;
-+            let EntityIndex::Global(index) =
-+                *module.exports.get(&module.strings.get_atom(&name)?)?
-+            else {
++            name.clear();
++            write!(name, "bank/{i}w").ok()?;
++            let lookup = |name: &str| module.exports.get(&module.strings.get_atom(name)?);
++            let (global_index, save) = match lookup(&name) {
++                Some(index) => (index, true),
++                None => {
++                    name.pop();
++                    name.push('r');
++                    (lookup(&name)?, false)
++                }
++            };
++            let EntityIndex::Global(global_index) = *global_index else {
 +                return None;
 +            };
-+            let index = module.defined_global_index(index)?;
-+            let global = instance.get_global(&mut *store, &name)?.ty(&*store);
-+            if !field.mutability().is_var() || !global.mutability().is_var() {
++            let index = module.defined_global_index(global_index)?;
++            let global = &module.globals[global_index];
++            if !field.mutable || !global.mutability {
 +                return None;
 +            }
-+            let StorageType::ValType(field) = field.element_type() else {
++            // Both descriptors use this Engine's canonical heap type indices.
++            // Compare the declarations directly, without materializing a rooted
++            // GlobalType and FieldType for each four-byte lane.
++            let WasmStorageType::Val(field) = field.element_type else {
 +                return None;
 +            };
-+            let (width, check) = match (global.content(), field) {
-+                (ValType::I32, ValType::I32) => (4, false),
-+                (ValType::I64, ValType::I64) => (8, false),
-+                (ValType::Ref(g), ValType::Ref(f))
-+                    if f.heap_type().is_vmgcref_type()
-+                        && HeapType::eq(g.heap_type(), f.heap_type())
-+                        && (f.is_nullable() || !g.is_nullable()) =>
++            let (width, check) = match (global.wasm_ty, field) {
++                (WasmValType::I32, WasmValType::I32) => (4, false),
++                (WasmValType::I64, WasmValType::I64) => (8, false),
++                (WasmValType::Ref(g), WasmValType::Ref(f))
++                    if f.heap_type.is_vmgcref_type()
++                        && g.heap_type == f.heap_type
++                        && (f.nullable || !g.nullable) =>
 +                {
-+                    (4, !g.is_nullable() && f.is_nullable())
++                    (4, !g.nullable && f.nullable)
 +                }
 +                _ => return None,
 +            };
-+            if at != first + i * 16 {
-+                return None;
-+            }
 +            let offset = store.0[instance.id].global_ptr(index).addr().get()
 +                - store.0[instance.id].vmctx().addr().get();
 +            if width != (if i == 0 { 8 } else { 4 }) {

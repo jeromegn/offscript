@@ -169,6 +169,9 @@ struct ModuleInner {
     #[cfg(feature = "gc")]
     reference_globals: OnceLock<Option<Box<[wasmtime_environ::DefinedGlobalIndex]>>>,
 
+    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
+    realm_bank_layout: OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>>,
+
     /// Flag indicating whether this module can be serialized or not.
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     serializable: bool,
@@ -589,6 +592,8 @@ impl Module {
                 engine: engine.clone(),
                 code,
                 memory_images: OnceLock::new(),
+                #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
+                realm_bank_layout: OnceLock::new(),
                 #[cfg(feature = "gc")]
                 reference_globals: OnceLock::new(),
                 module,
@@ -701,6 +706,11 @@ impl Module {
 
     pub(crate) fn compiled_module(&self) -> &CompiledModule {
         &self.inner.module
+    }
+
+    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
+    pub(crate) fn realm_bank_layout(&self) -> &OnceLock<Option<Arc<(crate::ferroscript::realm_bank::Plan, crate::FuncType)>>> {
+        &self.inner.realm_bank_layout
     }
 
     pub(crate) fn engine_code(&self) -> &Arc<EngineCode> {

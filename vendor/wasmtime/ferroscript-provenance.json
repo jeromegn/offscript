@@ -325,7 +325,8 @@
     "Provide an opt-in scalar i64-to-i32 host entry with callerless success, stock unwind and hook handling, and a rooted re-entry fallback.",
     "Specialize numeric host slot adapters across scalar signatures, read a checked Browser realm-key offset, and borrow packed text ranges from their physical array layout.",
     "Resolve fixed runtime export handles once per instance through const export keys, keep at most 256 per instance and release them with it. See docs/realms.md.",
-    "Reuse checked host-entry signatures, specialize tracing root transfers, and validate Browser checkpoint globals and optional bulk realm banks. See docs/host-entry.md."
+    "Reuse checked host-entry signatures, specialize tracing root transfers, and validate Browser checkpoint globals and optional bulk realm banks. See docs/host-entry.md.",
+    "Retain Wasm deadline handling on expired Browser entry leaves and reuse validated realm bank layouts across instances of a Module. See docs/host-entry.md."
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -393,7 +394,7 @@
     "src/sync_nostd.rs",
     "src/sync_std.rs"
   ],
-  "patch_sha256": "52db2436d4815ff1e10e661a38ba84e0e15d975f58113f1b0a9b0fc133ec93f2",
+  "patch_sha256": "e4490ff9ba34765966f34d9aeb865f41a70efc13acda991ac9aed5d761d3213c",
   "patched_sha256": {
     "Cargo.toml": "e8b8398637c2c4ed10858be970931782902eb1d9bb9175d15b33b4d1ed1e8e37",
     "src/compile/code_builder.rs": "c82ecd3c27f922097496039283a1ed5006a9697b0bad9a06cc8876d98e223e30",
@@ -408,7 +409,7 @@
     "src/runtime/externals/global.rs": "6f61b62919d03bed90b154b0069082470408bb0e24580db665ba2e54a23b9b61",
     "src/runtime/externals/table.rs": "5f18a98ac2915a1492425a0e533d192620909aa71f1ac9b288c79ee67f8906cb",
     "src/runtime/externals/tag.rs": "b5559d10bbddcc4ee25e34158f5b867e5475eca3481d2b3612ed2bdc481f6f12",
-    "src/runtime/ferroscript.rs": "424dce37dd5d50e0a34e5325672ae6ce7a7f8475497e497c83167e5afc4a796e",
+    "src/runtime/ferroscript.rs": "f018655977d2688413dabe3f765a910aa136426fd12c99fc82d2dd22e1c0f289",
     "src/runtime/ferroscript_quota.rs": "4c355cb7e3b7d0d987661319b969079f1472c90ab2c05a04feb00de0d7e2c543",
     "src/runtime/func.rs": "ae38ffd65b7b93c8d35dd154546e22052813e205ab0a133baa6e338348009da7",
     "src/runtime/gc/enabled/arrayref.rs": "d779b219a942b3d0063cfd9a34411b1accd80ca661169e7ab59897c0815aa3e5",
@@ -417,7 +418,7 @@
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
     "src/runtime/memory.rs": "3e6a0cb4ae2d10fa9b213d744a05b90a092370a045e2e793a5c6c36e5b57d6ac",
     "src/runtime/module/registry.rs": "7a25ce87f975166d91765f3264f20dea047d28e0bae86d759c0545491858219a",
-    "src/runtime/module.rs": "235ed397701e017a07b9a9829b427ec0892b58a84ed58f10a44ef0b915fef084",
+    "src/runtime/module.rs": "62332e3b5acaf483ac46c2012a9921b9deac660c75da9fe9814a51e06a5b4ff6",
     "src/runtime/store/async_.rs": "9d0dfb3f30cc1157f8a6ecef50cd71b6dde0a764c182f55a8f8eda3d90deb2b9",
     "src/runtime/store/func_refs.rs": "d3fbee312bea77b6987069eb49d355ae936b54f461400459dec5d38e2c4a1a9c",
     "src/runtime/store/gc.rs": "c569972787039f9427ff07a6f97d62fc10e13f78d06e8dad3892620a9c5c45ac",
@@ -468,8 +469,8 @@
     "src/runtime/gc/enabled/rooting.rs": "206744017a30519a64790b142e333eaa23386f7f4da38d3c88292bc664139de0",
     "src/runtime/vm/gc/ephemerons.rs": "1d1602b5c41cbc3581a2faef68ef62f545ddb52db6f2bacd1f7fb5ee39c8cc44",
     "src/runtime/linker.rs": "0f571ae57db8602dc9d9bd4958d5619c0700945e45ecf38a7f42ed71e221ac11",
-    "src/runtime/ferroscript/page_idle.rs": "d4e537c6fef771375cb3ca768be4e6c3bc0ff061fe790c8173974699005cbcd8",
-    "src/runtime/ferroscript/realm_bank.rs": "25b445fd80b307e31b1e8eb330451cb2efa73a017d5b4226af47ca9223ebc6da",
+    "src/runtime/ferroscript/page_idle.rs": "09e2a9fb04063a43db89009e0f1d54515b57fe2c97c6aad77ffe07c40db1e3aa",
+    "src/runtime/ferroscript/realm_bank.rs": "181c430e00497ddd1fca704dddf4de9070f00d7414fbe547a6f4861c618a80a8",
     "src/runtime/func/typed.rs": "bc8478ee6c2c3e0c7a95f42ddf75ce0c46709cb7177168fc6ec7a0ac72027ad2"
   },
   "added_files": [

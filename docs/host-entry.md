@@ -81,7 +81,7 @@ Creation initializes the complete record. Subsequent exits save 111 fields that 
 
 **Contiguous transfer.** The linked Browser runtime groups the defined VM globals in the same order as its bank fields, with the saved subset first. Their public names and exported cell identities stay stable. Each Wasmtime global occupies 16 initialized bytes. The GC record now uses the same stride, with numeric padding and the original typed reference fields. A real switch copies 1,776 bytes out and 3,776 bytes in. On this x86-64 host, two `rep movsb` operations per leg beat individual guest barriered stores. A compact-layout prototype using AVX-512 gather/scatter reached 1,520 instructions but took 477 ns per child call. The final copy has no AVX-512 dependency.
 
-Preparation validates the exact final GC type, mutability, nullable and non-nullable fields, padding, reference heap types, contiguous VM offsets and saved prefix. The Store-bound leaf checks the calling instance/module, live heap bounds and non-null target slots. It marks the outgoing reference range for the generational collector, borrows the current moving heap base for this transfer and returns before any re-entry or collection. Source and target must differ. The guest retains its epoch invalidation, running record, current tag and host mirror updates. The portable fallback handles an absent slot, incompatible layout, non-x86-64 engine, unsupported collector, fuel, epoch, guest debug or hooks. Target realm resolution, nested entry and normal JS exception restoration still follow the guest call protocol.
+Preparation validates the exact final GC type, mutability, nullable and non-nullable fields, padding, reference heap types, contiguous VM offsets and saved prefix. The Store-bound leaf checks the calling instance/module, live heap bounds and non-null target slots. It marks the outgoing reference range for the generational collector, borrows the current moving heap base for this transfer and returns before any re-entry or collection. Source and target must differ. The guest retains its epoch invalidation, running record, current tag and host mirror updates. The portable fallback handles an absent slot, incompatible layout, non-x86-64 engine, unsupported collector, fuel, a due epoch deadline, guest debugging or hooks. The original implementation also selected the portable path for every epoch-enabled Store. Target realm resolution, nested entry and normal JS exception restoration still follow the guest call protocol.
 
 **Space.** On the default collector the bank grows from 968 to 3,792 bytes per materialized realm, an additional 2,824 bytes including alignment. It holds the same 231 references. The separately linked Browser runtime image grew from 2,128,011 to 2,141,216 Wasm bytes (+0.62%), the serialized native artifact from 14,846,288 to 14,880,344 bytes (+0.23%), and the manifest from 1,184,863 to 1,207,133 bytes. The prepared instance retains one transfer function and its validated layout. The plan occupies 56 bytes plus 96 bytes for 12 non-null field offsets on x86-64, excluding the host function/trampoline and module reference. No per-call snapshot is allocated. The Rust `PageEntry` occupies 768 bytes, including nine typed export handles and the optional idle predicate. The Rust `ListenerList` occupies 96 bytes with one owned root. Its guest array holds one four-byte reference per listener plus the array header. In the final probe, resolving the page entry and installing the bank once took 1,596,640 instructions (466 µs). Reusing it for roughly 352 current-realm i32 callbacks recovers that setup instruction cost relative to the original cached calls. Reference-returning calls add roots to the caller's scope. Integer and discarded results need no result root.
 
@@ -118,7 +118,7 @@ Construct one `PageEntry` per Browser runtime instance. Hold listener identities
 
 Prepare a list at registration or when a listener snapshot changes. Each dispatch runs its members in order inside one host entry and restores the caller's realm after each member. A thrown JS exception stops delivery and is available through `Store::take_pending_exception`. An embedder requiring per-listener removal checks, immediate-propagation flags or report-and-continue behavior should perform those checks between individual calls or in its own guest dispatcher. The list API runs a fixed ordered slice. Preparation allocates one guest reference array, uses one owned host root for the snapshot and fills it at setup, using one allocation entry and one setter entry per listener. Dropping the list releases the root. Dispatch doesn't build the list again.
 
-Use `drain_jobs` at an engine microtask/WeakRef checkpoint. Hosts with application logic in `__ferroJobs` continue to call `page_jobs`, which runs that hook and preserves its status/exception-reporting contract. The direct API propagates a JS exception. It can omit Wasm entry only at an outer boundary in a supported tracing Store with the expected queue layout and no observable work, epoch interruption, fuel metering, guest debugger or call hooks. The predicate reads the live producer globals, the thenables length and slots, and the collector's weak checkpoint state. It retains indices for that instance and no moving heap pointer. An unknown layout, non-empty queue, nested call, pending weak checkpoint or budgeted/interruptible engine enters Wasm. For example, the Web fetch watch serial is monotonic. After a fetch installs a watch, the engine polls its producer even when the Promise queue itself has emptied. The 191-instruction figure applies to a fully idle set of producers.
+Use `drain_jobs` at an engine microtask/WeakRef checkpoint. Hosts with application logic in `__ferroJobs` continue to call `page_jobs`, which runs that hook and preserves its status/exception-reporting contract. The direct API propagates a JS exception. It can omit Wasm entry only at an outer boundary in a supported tracing Store with the expected queue layout and no observable work, due epoch deadline, fuel metering, guest debugger or call hooks. The predicate reads the live producer globals, the thenables length and slots, and the collector's weak checkpoint state. It retains indices for that instance and no moving heap pointer. An unknown layout, non-empty queue, nested call, pending weak checkpoint fuel metering or an expired epoch deadline enters Wasm. For example, the Web fetch watch serial is monotonic. After a fetch installs a watch, the engine polls its producer even when the Promise queue itself has emptied. The 191-instruction figure applies to a fully idle set of producers.
 
 ## Zoo gate and checks
 
@@ -138,3 +138,110 @@ The JavaScript regressions passed 908/908 and the CLI tests passed 29/29. The fu
 The interpreter corpus passed 1,816/1,816 cases with each threshold and encode checking enabled. Threshold 2 saw 132,396 interpreter entries and 9,672 compilations. The infinite threshold saw 26,807,829 entries and zero compilations.
 
 The Wasmtime 50.0.0 archive and patch hashes matched. Reapplying the recorded patch with zero fuzz verified all 254 pristine hashes and 76 patched hashes. All 268 resulting files matched the vendored tree. The agents path check passed. After the unoptimized-runtime fix the default Browser Wasm was byte-identical to the profiled image, and the final measurement reproduced all 35 instruction rows to the nearest instruction.
+
+## PageEntry with an epoch deadline
+
+A live epoch deadline now allows the same two bounded operations as an unbudgeted Store. An expired deadline selects the original Wasm path. The embedder keeps its existing `Config::epoch_interruption(true)`, Store callback and turn deadline. It prepares one `PageEntry` per Browser instance and can use it in every realm that instance owns.
+
+| Condition | Realm-bank transfer | Idle-job decision | Observable contract |
+|---|---|---|---|
+| Epoch interruption | Compare the engine clock with this Store's deadline before touching either bank. Return zero from the private transfer hook when due. | Check the deadline after the last producer/weak-state check, immediately before returning “idle”. A due deadline selects `page_drain_jobs`. | Compiled Wasm checks at interruptible function entries and loop headers. Skipping a due checkpoint could lose an extension, trap or configured yield. The stock slow path runs the callback with the active Store and guest stack. |
+| Fuel | Portable field operations. | Wasm drain, including when idle. | Wasmtime charges executed blocks and handles exhaustion at its checkpoints. A skipped debit would leave extra fuel; charging the total up front could move a trap or yield across guest state changes. |
+| Guest debugging | Portable field operations. | Wasm drain. | The debugger can observe guest frames, instruction locations and breakpoints in the original code. A native copy or a successful host-side idle decision has no such frame. |
+| Active call hooks or protection-key transitions | Installation declines. If hooks are attached later, the installed scalar trampoline runs the protected hook protocol, declines the copy and lets Wasm transfer the fields. | Checked at use. Run the real host-to-Wasm entry and return. | Hook order, hook errors and memory protection at crossings are observable. The bulk leaf cannot hold unrooted moving references across a hook. Hooks attached after installation can also see that private host call. |
+
+A bank hit saves the mutable prefix and loads the incoming bank under an exclusive Store borrow. There is no allocation, guest call or unbounded loop between the deadline check and the end of the copy. The idle predicate reads the already-bound VMContext offsets and the five legacy thenables, and checks the collector. A tick racing the final decision is delivered at the next applicable guest checkpoint. A nonempty primary queue goes directly to the Wasm drain. Unsupported collectors/layouts retain the portable paths; the bank also requires x86-64. Idle checks still decline at nested or unsuitable synchronous entries.
+
+The leaves never implement `UpdateDeadline` themselves. A due bank returns to the exact guest save/load sequence. In a small transfer test, a compiler-proven bounded, non-collecting Wasm copy could finish without invoking the deadline callback. With a real loop checkpoint in the copy the same tick reached the callback before the first write. Calling the callback directly from Rust would change the first case. The real drain has interruptible guest code even with an empty queue. A callback that returns `Continue(delta)` updates the deadline and allows work to continue. A Wasmtime interrupt aborts its activation. Guest JS exception handlers and host re-entry keep their existing behavior. A host recovering a realm after an uncatchable trap can rearm and restore its saved realm token.
+
+### Paired instruction measurements
+
+Same harness on `9be0ce70` and the changed library, independently linked Browser runtime, mark-compact collector, CPU 9. Set `HOST_EPOCH=1` to enable interruption, set a deadline one tick ahead and register a callback returning `Continue(1)`. The engine clock stays live and below the deadline for these measurements. Use distinct runtime caches for the two configurations. `HOST_JOB_ROW=1 HOST_SETUP=1` adds the one-job and setup rows. Steady-state entries use three user-mode PMU samples. The one-job row is the median of 1,000 individually counted drains after enqueueing one zero-argument listener, with counter-read overhead subtracted. Each child listener switches there and back.
+
+| User instructions | Before, no budget | After, no budget | Before, epoch | After, epoch |
+|---|---:|---:|---:|---:|
+| Prepared i32, active realm | 489 | 489 | 531 | 531 |
+| Prepared i32, child and back | 1,376 | 1,388 | 3,135 | 1,529 |
+| List of 100, active realm | 11,369 | 11,369 | 15,181 | 15,181 |
+| List of 100, child and back per listener | 99,969 | 101,169 | 275,481 | 114,881 |
+| Empty job checkpoint | 191 | 208 | 554 | 227 |
+| Drain one queued listener | 885 | 871 | 975 | 1,008 |
+| Separate enter/restore, child | 1,890 | 1,902 | 3,654 | 2,038 |
+| First PageEntry, first Store of Module | 1,631,540 | 914,993 | 38,803 | 915,507 |
+| First PageEntry, another Store of same Module | 1,627,948 | 54,159 | 29,961 | 48,396 |
+| Additional PageEntry preparation per child realm | 0 | 0 | 0 | 0 |
+| Create the child JS realm itself, before PageEntry | 3,638,140 | 3,639,245 | 4,213,114 | 4,212,324 |
+
+The extra 33 instructions on a budgeted **nonempty** drain buy an opportunity to skip the boundary when empty. Before this change the budgeted Store entered Wasm unconditionally. The after/before differences at idle and on a foreign call include the native deadline check, including its disabled-config branch in the unbudgeted executable. The separate enter/restore probe holds a scoped host root across two entries; `call_i32` uses one entry.
+
+### Dynamic breakdown
+
+These counts come from single-stepping one warmed operation bracketed by `HOST_TRACE=<row>`, matching native addresses against the ELF symbols and Wasmtime perf map. Each column accounts for every executed instruction between the markers. A repeated string copy counts as one architectural instruction; the round-seven byte counts below give its memory work. Markers and loop boundaries differ from the PMU by one to three instructions. Values are **budgeted before → budgeted after**. “Rust entry” includes inlined typed lowering, protected entry and the idle predicate in the enclosing PageEntry/list method. “Other host” includes separately compiled deadline accesses, measurement markers and remaining Rust helpers.
+
+| Instruction owner | i32 current | i32 child | 100 current | 100 child | Empty | One job |
+|---|---:|---:|---:|---:|---:|---:|
+| Rust entry method | 229 → 229 | 229 → 229 | 286 → 286 | 286 → 286 | 180 → 134 | 180 → 207 |
+| Separate protected-entry and GC/root functions | 86 → 86 | 86 → 86 | 167 → 167 | 167 → 167 | 51 → 28 | 51 → 53 |
+| Guest ABI trampolines | 33 → 33 | 33 → 87 | 33 → 33 | 33 → 5,433 | 26 → 0 | 26 → 26 |
+| Guest caller, dispatch and argument adapters | 127 → 127 | 266 → 266 | 11,274 → 11,274 | 25,074 → 25,074 | 0 → 0 | 59 → 59 |
+| Guest realm selection and call protocol | 0 → 0 | 213 → 265 | 0 → 0 | 21,300 → 26,500 | 0 → 0 | 0 → 0 |
+| Guest save/load fields | 0 → 0 | 2,252 → 0 | 0 → 0 | 225,200 → 0 | 0 → 0 | 0 → 0 |
+| Native bank adapter, validation, barrier and copy | 0 → 0 | 0 → 484 | 0 → 0 | 0 → 48,400 | 0 → 0 | 0 → 0 |
+| Guest job queues and producer polls | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 283 → 0 | 613 → 613 |
+| Linked listener body | 34 → 34 | 34 → 34 | 3,400 → 3,400 | 3,400 → 3,400 | 0 → 0 | 34 → 34 |
+| Other host | 25 → 25 | 25 → 81 | 23 → 23 | 23 → 5,623 | 15 → 66 | 15 → 19 |
+| **Total** | **534 → 534** | **3,138 → 1,532** | **15,183 → 15,183** | **275,483 → 114,883** | **555 → 228** | **978 → 1,011** |
+
+**Cost of keeping the deadline.** The next table compares the changed binary with interruption off and on. Dynamic guest polls count executed unsigned clock/deadline comparisons and their conditional branches, following the cold edge through either a deadline reload or a call to `wasmtime_builtin_new_epoch`. The load column counts their local input loads from VMContext, clock or Store context. Cached loop deadlines can be register-resident or spilled. “Guest delta” includes the entire measured change to generated code, including additional stack frames, moves and register spills. The explicit polls and loads are subsets. “Host delta” is the separately measured increase outside guest code and trampolines when the native deadline test is active.
+
+| Changed binary | Guest polls | Compare + branch instructions | Input loads | Guest delta | Host delta | Total budget cost |
+|---|---:|---:|---:|---:|---:|---:|
+| i32 current | 4 | 8 | 14 | 42 | 0 | 42 |
+| i32 child | 12 | 24 | 34 | 115 | 26 | 141 |
+| 100 current | 401 | 802 | 1,104 | 3,812 | 0 | 3,812 |
+| 100 child | 1,201 | 2,402 | 3,104 | 11,112 | 2,600 | 13,712 |
+| Empty | 0 | 0 | 0 | 0 | 19 | 19 |
+| One job | 25 | 50 | 54 | 137 | 0 | 137 |
+
+For one local call the linked listener goes from 15 to 34 guest instructions and its caller from 104 to 127. The Rust entry, GC work and ABI trampoline are identical. In the 100-local dispatch, 3,812 additional instructions execute entirely in those two guest functions (1,900 in listeners, 1,912 in dispatch). Charging only the comparisons, branches and input loads would leave **1,906** extra instructions, 16.8% of the no-budget dispatch. With the full measured cost of generating interruptible code included, the host-entry rows all land within 10% of their original unbudgeted figures plus budget overhead. The tighter target that counts only explicit polls is still missed for the large local list. For the child call, 13 instructions per bank crossing are the enabled native epoch test. For the idle case, the extra 19 comprise three instructions in `Engine::current_epoch`, two in `get_epoch_deadline` and fourteen in the enclosing deadline helper. No callback or fuel refill runs on any of these success paths.
+
+### Preparation, memory and fuel
+
+The round-seven Browser artifact exports **242 lanes, 117 writable on exit**. A real switch copies 1,872 bytes out and 3,872 bytes in. The earlier 236-lane inventory describes the host-entry round's runtime image. This change adds no guest fields, producer globals or per-realm allocation. The source/destination heap base is reacquired on each transfer. Collector barriers precede mutation. No raw heap address survives a call, tick, collection or Store boundary.
+
+The first use validates the final concrete bank type, the two operands, global/field type and nullability, padding, source prefix and contiguity of all defined-global offsets. It compares the engine's canonical type descriptors and reuses the name buffer. The compiled `Module` now owns the immutable result in a once-initialized cell, including an unsupported-layout result. On x86-64 the cell is a pointer-sized optional Arc plus initialization state/alignment. A successful proof retains one shared plan (56 bytes plus a machine word per checked non-null lane), its registered signature and Arc header. A Store still checks the mutable hook slot and binds its own host function to its own instance. Module sharing reuses offsets; it never shares a Store, root, global handle or heap pointer. Dropping the Module and its last user releases the shared data. The public PageEntry and ListenerList are still 768 and 96 bytes here.
+
+| Single-stepped Store preparation, epoch enabled | Before, shared Module | After, shared Module | After, first proof |
+|---|---:|---:|---:|
+| Export resolution, including packed name pool | 8,550 | 26,992 | 604,360 |
+| Concrete signatures and type registry | 10,983 | 12,536 | 14,439 |
+| Bank validation/adapter functions | 0 | 13 | 75,645 |
+| GC/root functions | 848 | 860 | 860 |
+| PageEntry constructor | 373 | 373 | 373 |
+| Remaining Rust, allocation, library text and markers | 9,833 | 15,116 | 211,214 |
+| **Total** | **30,587** | **55,890** | **906,891** |
+
+Store setup **exceeds 10,000**. Even the previous nine typed exports alone required repeated name resolution and signature checks. Now the Store also resolves the job producers and the thenables layout and installs a Store-bound transfer function. These eliminate repeated work on every child entry and empty checkpoint. First-proof lookup includes 300,614 instructions in packed-string access and 205,835 in name search alone. In separate PMU brackets on another budgeted Store with the same compiled Module, bank installation took 4,500 instructions and the remaining PageEntry resolution took 44,862 (including checking the already-installed slot). Setup counts vary more than steady-state counts with the Store, name table and allocator state. The first-Store PMU bracket also includes a compatibility probe for the public listener export. Relative to the previous budgeted API, the extra shared-Module setup pays back after about **12 child calls** or **57 empty drains**. A host recompiling the whole Browser Module for every Store pays the first proof each time. Sharing the compiled Module matters. Further setup reductions would require reusing verified export indices, producer offsets and typed signature metadata across instances while continuing to construct Store-owned handles.
+
+Fuel remains on Wasm. With `HOST_FUEL=1`, subtracting `Store::get_fuel` around the individual portable operations gave 114/24 fuel for current-realm enter/restore and 1,231/1,141 for child enter/restore; empty drain cost 150 and one queued listener cost 490. These are fuel units for this particular generated module and path. For a fixed module a true-idle result can be recognized, but the charge still depends on the emitted checkpoint and its metering blocks. Bank shapes and generated paths vary with the runtime. Exhaustion can trap or yield before later writes. Exact support would require a validated, compiler-derived charge and a preflight that selects Wasm whenever any intervening depletion checkpoint could fire, including async refills. The clock guard reads a deadline; it never consumes fuel on behalf of the guest.
+
+### Deadline and collector checks
+
+Two tests in the existing realms module exercise copying, mark-compact and generational collection. The Browser test runs a local i32 listener, a foreign listener, 100 foreign listeners, an idle drain and a pending microtask against a forced portable transfer/drain. It expires deadlines before entry, inside real script using a host import, and immediately after return. The idle predicate has no guest midpoint; an external ticker races bounded decisions and the first crossing starting after expiry must trap. Store preparation also races a tick and leaves delivery to the next actual crossing. Both callback extension and `Trap::Interrupt` are checked, including the active realm after unwind. At each boundary the test compares every exported bank value on fast and portable switches, by value or rooted object identity, with a moving collection between legs. A separate small module ticks after caller entry and immediately before the private transfer hook, verifies the portable path on expiry, and takes the native path again after rearming. These tests reuse the same compiled Module in independent Stores. No embedder API or serialized guest-module change is required. An independently vendored Wasmtime needs the updated cumulative patch and its new provenance entry.
+
+### Round-seven landing checks
+
+The JavaScript suite passed all 911 regressions, the library passed 717 tests (42 ignored) and the CLI passed all 29. Each encode-checked interpreter corpus run passed 1,822 cases. Threshold 2 counted 132,540 interpreter entries and 9,748 compilations. The infinite threshold counted 26,809,759 entries and zero compilations. The agents path check passed. Vendor replay checked the archive and patch hashes, verified 254 pristine and 76 patched hashes, and matched all 268 resulting files to the tree.
+
+The single Zoo gate against `cand-9be0ce70-ferroscript` passed 51 of 54 checks. Three wall-clock scores failed the 5% threshold. All six Wasm hashes matched; all six fixed-work instruction changes were below 0.01% in magnitude. The gate uses the best of five score samples.
+
+| Workload | Gate best, reference → candidate | Score change | Fixed-work instructions | Compile time |
+|---|---:|---:|---:|---:|
+| RayTrace | 3,887 → 4,189 | +7.77% | -0.0025% | +3.72% |
+| Richards | 2,053 → 2,566 | +24.99% | +0.0026% | -0.63% |
+| NavierStokes | 4,720 → 3,809 | -19.30% | -0.0030% | +1.71% |
+| DeltaBlue | 2,127 → 2,015 | -5.27% | -0.0044% | +2.72% |
+| Splay | 3,473 → 3,152 | -9.24% | +0.0030% | -0.51% |
+| Crypto | 1,927 → 2,312 | +19.98% | +0.0090% | -4.33% |
+
+A targeted replay used the same three scored Wasm files, one process at a time on CPU 9, distinct warmed caches and six alternating-order pairs. Median reference → candidate scores were 6,612 → 6,641.5 for NavierStokes (+0.45%), 3,074.5 → 3,070 for DeltaBlue (−0.15%), and 5,309 → 5,331 for Splay (+0.41%). The independently produced serialized native images also matched byte-for-byte for each of the three. These standalone programs never construct a Browser PageEntry. The paired results support host timing variation as the explanation. The official gate result remains three misses.

@@ -76,10 +76,7 @@ fn trace_end() {
     }
 }
 
-fn measure(pmu: &Instructions, name: &str, iterations: usize, mut op: impl FnMut()) {
-    for _ in 0..10 {
-        op();
-    }
+fn trace(name: &str, mut op: impl FnMut()) {
     if std::env::var("HOST_TRACE").as_deref() == Ok(name) {
         eprintln!(
             "TRACE {} {:x} {:x}",
@@ -93,6 +90,16 @@ fn measure(pmu: &Instructions, name: &str, iterations: usize, mut op: impl FnMut
         op();
         trace_end();
     }
+}
+
+fn measure(pmu: &Instructions, name: &str, iterations: usize, mut op: impl FnMut()) {
+    if std::env::var("HOST_ROWS").is_ok_and(|rows| !rows.split(',').any(|r| r == name)) {
+        return;
+    }
+    for _ in 0..10 {
+        op();
+    }
+    trace(name, &mut op);
     if std::env::var_os("HOST_TIME").is_some() {
         for _ in 0..5 {
             let start = std::time::Instant::now();
@@ -119,10 +126,20 @@ fn measure(pmu: &Instructions, name: &str, iterations: usize, mut op: impl FnMut
 
 fn run() -> Result<()> {
     use anyhow::Context;
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
+    let epoch = std::env::var_os("HOST_EPOCH").is_some();
+    let mut config = ferroscript::runtime_config();
+    let fuel = std::env::var_os("HOST_FUEL").is_some();
+    config.epoch_interruption(epoch).consume_fuel(fuel);
+    let engine = Engine::new(&config).map_err(error)?;
     let (module, mut linker) = runtime(&engine, Variant::Browser)?;
     let mut s = Store::new(&engine, Host::default());
+    if fuel {
+        s.set_fuel(u64::MAX / 4).map_err(error)?;
+    }
     s.set_epoch_deadline(1);
+    if epoch {
+        s.epoch_deadline_callback(|_| Ok(wasmtime::UpdateDeadline::Continue(1)));
+    }
     ferroscript::configure_gc_heap(&mut s);
     let rt = linker.instantiate(&mut s, &module).map_err(error)?;
     embedding::enable_dynamic(&mut s, rt, Variant::Browser, Default::default())?;
@@ -165,7 +182,13 @@ fn run() -> Result<()> {
         Ok(out[0])
     }
     let local = listener(&mut s, rt)?;
+    let realm_counter = Instructions::open()?;
+    let realm_before = realm_counter.read();
     let child = embedding::create_realm(&mut s, rt, 7)?;
+    eprintln!(
+        "create-realm: {} instructions (runtime creation)",
+        realm_counter.read() - realm_before
+    );
     let ptr = rt
         .get_typed_func::<i32, i32>(&mut s, "page_alloc")
         .map_err(error)?
@@ -201,6 +224,10 @@ fn run() -> Result<()> {
     const RESTORE: ExportKey = ExportKey::new("func/fs_realm_restore");
     const G: ExportKey = ExportKey::new("global/fs_first_realm_host_id");
     let pmu = Instructions::open()?;
+    trace("prepare-store", || {
+        // Trace the first installation. A separate invocation supplies the PMU total.
+        black_box(embedding::PageEntry::new(&mut s, rt).unwrap());
+    });
     let setup_start = std::time::Instant::now();
     let setup_before = pmu.read();
     let page_entry = rt
@@ -216,6 +243,52 @@ fn run() -> Result<()> {
             std::mem::size_of::<embedding::PageEntry>(),
             std::mem::size_of::<embedding::ListenerList>()
         );
+    }
+    if std::env::var_os("HOST_SETUP").is_some() {
+        // A second initialized instance of the very same compiled Module.
+        // Keep instantiation outside each setup counter.
+        for split in [false, true] {
+            let mut other = Store::new(&engine, Host::default());
+            if fuel {
+                other.set_fuel(u64::MAX / 4).map_err(error)?;
+            }
+            other.set_epoch_deadline(1);
+            if epoch {
+                other.epoch_deadline_callback(|_| Ok(wasmtime::UpdateDeadline::Continue(1)));
+            }
+            ferroscript::configure_gc_heap(&mut other);
+            let instance = linker.instantiate(&mut other, &module).map_err(error)?;
+            embedding::enable_dynamic(&mut other, instance, Variant::Browser, Default::default())?;
+            instance
+                .get_typed_func::<(), ()>(&mut other, "func/fs_runtime_start")
+                .map_err(error)?
+                .call(&mut other, ())
+                .map_err(error)?;
+            instance
+                .get_typed_func::<(), i32>(&mut other, "page_init")
+                .map_err(error)?
+                .call(&mut other, ())
+                .map_err(error)?;
+            if split {
+                let before = pmu.read();
+                wasmtime::ferroscript::prepare_realm_transfers(&mut other, instance)
+                    .map_err(error)?;
+                eprintln!("prepare-bank: {} instructions", pmu.read() - before);
+            }
+            if !split {
+                trace("prepare-shared", || {
+                    black_box(embedding::PageEntry::new(&mut other, instance).unwrap());
+                });
+            }
+            let before = pmu.read();
+            let prepared = embedding::PageEntry::new(&mut other, instance).map_err(error)?;
+            black_box(&prepared);
+            eprintln!(
+                "prepare-{}: {} instructions",
+                if split { "remaining" } else { "shared" },
+                pmu.read() - before
+            );
+        }
     }
     if let Some(slot) = rt.get_global(&mut s, "page_bank_transfer") {
         if std::env::var_os("HOST_PORTABLE_BANK").is_some() {
@@ -321,9 +394,56 @@ fn run() -> Result<()> {
         }
     }
     if let Some(entry) = &page_entry {
+        if fuel {
+            let enqueue = command(&mut s, "queueMicrotask(listener);")?;
+            for work in [false, true] {
+                if work {
+                    enqueue.call(&mut s, &[], &mut out).map_err(error)?;
+                }
+                let before = s.get_fuel().map_err(error)?;
+                entry.drain_jobs(&mut s).map_err(error)?;
+                eprintln!(
+                    "drain fuel (queued={work}): {}",
+                    before - s.get_fuel().map_err(error)?
+                );
+            }
+            for (label, function) in [("same", local), ("child", foreign)] {
+                let before = s.get_fuel().map_err(error)?;
+                let previous = entry
+                    .enter_realm(&mut s, *function.unwrap_anyref().unwrap())
+                    .map_err(error)?;
+                let selected = s.get_fuel().map_err(error)?;
+                entry.restore_realm(&mut s, previous).map_err(error)?;
+                eprintln!(
+                    "realm fuel ({label}): enter={} restore={}",
+                    before - selected,
+                    selected - s.get_fuel().map_err(error)?
+                );
+            }
+        }
         measure(&pmu, "direct-drain", n, || {
             entry.drain_jobs(&mut s).unwrap()
         });
+        if std::env::var_os("HOST_JOB_ROW").is_some() {
+            let enqueue = command(&mut s, "queueMicrotask(listener);")?;
+            let mut queue = || enqueue.call(&mut s, &[], &mut out).unwrap();
+            queue();
+            trace("nonempty-drain", || entry.drain_jobs(&mut s).unwrap());
+            entry.drain_jobs(&mut s).unwrap();
+            let mut costs = Vec::new();
+            let mut clocks = Vec::new();
+            for _ in 0..1000 {
+                enqueue.call(&mut s, &[], &mut out).unwrap();
+                let before = pmu.read();
+                entry.drain_jobs(&mut s).unwrap();
+                costs.push(pmu.read() - before);
+                let before = pmu.read();
+                clocks.push(pmu.read() - before);
+            }
+            costs.sort_unstable();
+            clocks.sort_unstable();
+            println!("nonempty-drain,{}", costs[500] - clocks[500]);
+        }
         for (name, target) in [("same", local), ("child", foreign)] {
             let target = *target.unwrap_anyref().unwrap();
             measure(&pmu, &format!("page-switch-{name}"), n, || {
@@ -351,11 +471,17 @@ fn run() -> Result<()> {
                 if std::env::var_os("HOST_EVENT_ARGS").is_some() {
                     // Distinct object identities exercise both reference lanes;
                     // the trivial listener deliberately reads neither object.
-                    let parent = rt.get_global(&mut s, "global/global_this").unwrap().get(&mut s);
+                    let parent = rt
+                        .get_global(&mut s, "global/global_this")
+                        .unwrap()
+                        .get(&mut s);
                     let receiver = parent.unwrap_anyref().copied();
-                    measure(&pmu, &format!("list-refs-{name}-{count}"), n / count, || {
-                        listeners.dispatch(&mut s, receiver, Some(child)).unwrap()
-                    });
+                    measure(
+                        &pmu,
+                        &format!("list-refs-{name}-{count}"),
+                        n / count,
+                        || listeners.dispatch(&mut s, receiver, Some(child)).unwrap(),
+                    );
                 }
             }
         }

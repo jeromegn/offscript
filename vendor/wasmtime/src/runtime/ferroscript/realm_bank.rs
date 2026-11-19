@@ -1,13 +1,15 @@
 //! Copy the two typed realm banks while the guest is suspended. The public
-//! signature, global types and object layout are validated once per instance.
+//! signature, global types and object layout are validated once per Module.
+//! The hook slot and callable are bound independently in every instance.
 //! All addresses into the VMContext and moving heap are borrowed at the call.
 use crate::prelude::*;
 use crate::{
-    Global, HeapType, Instance, Result, StorageType, StoreContextMut, Val, ValRaw, ValType,
+    Global, HeapType, Instance, Result, StoreContextMut, Val, ValRaw, ValType,
 };
-use wasmtime_environ::{EntityIndex, GcLayout};
+use core::fmt::Write as _;
+use wasmtime_environ::{EntityIndex, GcLayout, WasmStorageType, WasmValType};
 
-struct Plan {
+pub(crate) struct Plan {
     global: usize,
     saved: usize,
     count: usize,
@@ -20,8 +22,7 @@ pub(super) fn install<T: 'static>(
     mut store: StoreContextMut<'_, T>,
     instance: Instance,
 ) -> Result<()> {
-    if store.engine().get_epoch_interruption()
-        || store.engine().get_consume_fuel()
+    if store.engine().get_consume_fuel()
         || store.engine().get_guest_debug()
         || store.0.has_call_hooks()
         || !matches!(
@@ -38,7 +39,15 @@ pub(super) fn install<T: 'static>(
     let Some(slot) = instance.get_global(&mut store, "page_bank_transfer") else {
         return Ok(());
     };
-    let Some((plan, ty)) = Plan::resolve(&mut store, instance, slot) else {
+    // The mutable hook value belongs to this instance. Only the immutable
+    // signature, defined-global VMContext offsets and GC layout are shared.
+    if !matches!(slot.get(&mut store), Val::FuncRef(None)) {
+        return Ok(());
+    }
+    let owner = instance.module(&store).clone();
+    let Some(layout) = owner.realm_bank_layout().get_or_init(|| {
+        Plan::resolve(&mut store, instance, slot).map(alloc::sync::Arc::new)
+    }).clone() else {
         return Ok(());
     };
     let module = store.0[instance.id].env_module().clone();
@@ -48,7 +57,7 @@ pub(super) fn install<T: 'static>(
     let func = unsafe {
         let host = crate::func::HostFunc::scalar_import::<T, _, _>(
             store.engine(),
-            ty,
+            layout.1.clone(),
             move |caller, args| {
                 // With hooks the protected trampoline calls us with None. A hook
                 // could have moved the heap; leave both reference slots unread.
@@ -56,7 +65,8 @@ pub(super) fn install<T: 'static>(
                     crate::vm::Instance::borrow_leaf_store(caller, |store, id| {
                         id == instance.id.instance()
                             && alloc::sync::Arc::ptr_eq(store[instance.id].env_module(), &module)
-                            && plan.transfer(
+                            && !super::deadline_due(store)
+                            && layout.0.transfer(
                                 store,
                                 caller.as_ptr().cast(),
                                 (*args).get_anyref(),
@@ -85,7 +95,6 @@ impl Plan {
             return None;
         };
         if !ty.mutability().is_var()
-            || !matches!(slot.get(&mut *store), Val::FuncRef(None))
             || sig.params().len() != 2
             || sig.results().len() != 1
             || !sig.result(0)?.is_i32()
@@ -107,9 +116,10 @@ impl Plan {
         else {
             return None;
         };
+        let fields = &bank.as_wasm_struct_type().fields;
         if layout.ferroscript_wrapper
             || layout.is_exception
-            || bank.fields().len() != layout.fields.len()
+            || fields.len() != layout.fields.len()
         {
             return None;
         }
@@ -118,11 +128,12 @@ impl Plan {
         let mut lanes = Vec::new();
         let mut padding = 0;
         let mut nonnull = Vec::new();
-        for (index, field) in bank.fields().enumerate() {
+        let mut name = String::new();
+        for (index, field) in fields.iter().enumerate() {
             let at = layout.fields[index].offset as usize;
             if padding > 0 {
-                if !field.mutability().is_var()
-                    || !matches!(field.element_type(), StorageType::ValType(ValType::I32))
+                if !field.mutable
+                    || !matches!(field.element_type, WasmStorageType::Val(WasmValType::I32))
                 {
                     return None;
                 }
@@ -134,42 +145,43 @@ impl Plan {
                 continue;
             }
             let i = lanes.len();
-            let (name, save) = ['w', 'r'].into_iter().find_map(|kind| {
-                let name = format!("bank/{i}{kind}");
-                module
-                    .strings
-                    .get_atom(&name)
-                    .filter(|atom| module.exports.get(atom).is_some())
-                    .map(|_| (name, kind == 'w'))
-            })?;
-            let EntityIndex::Global(index) =
-                *module.exports.get(&module.strings.get_atom(&name)?)?
-            else {
+            name.clear();
+            write!(name, "bank/{i}w").ok()?;
+            let lookup = |name: &str| module.exports.get(&module.strings.get_atom(name)?);
+            let (global_index, save) = match lookup(&name) {
+                Some(index) => (index, true),
+                None => {
+                    name.pop();
+                    name.push('r');
+                    (lookup(&name)?, false)
+                }
+            };
+            let EntityIndex::Global(global_index) = *global_index else {
                 return None;
             };
-            let index = module.defined_global_index(index)?;
-            let global = instance.get_global(&mut *store, &name)?.ty(&*store);
-            if !field.mutability().is_var() || !global.mutability().is_var() {
+            let index = module.defined_global_index(global_index)?;
+            let global = &module.globals[global_index];
+            if !field.mutable || !global.mutability {
                 return None;
             }
-            let StorageType::ValType(field) = field.element_type() else {
+            // Both descriptors use this Engine's canonical heap type indices.
+            // Compare the declarations directly, without materializing a rooted
+            // GlobalType and FieldType for each four-byte lane.
+            let WasmStorageType::Val(field) = field.element_type else {
                 return None;
             };
-            let (width, check) = match (global.content(), field) {
-                (ValType::I32, ValType::I32) => (4, false),
-                (ValType::I64, ValType::I64) => (8, false),
-                (ValType::Ref(g), ValType::Ref(f))
-                    if f.heap_type().is_vmgcref_type()
-                        && HeapType::eq(g.heap_type(), f.heap_type())
-                        && (f.is_nullable() || !g.is_nullable()) =>
+            let (width, check) = match (global.wasm_ty, field) {
+                (WasmValType::I32, WasmValType::I32) => (4, false),
+                (WasmValType::I64, WasmValType::I64) => (8, false),
+                (WasmValType::Ref(g), WasmValType::Ref(f))
+                    if f.heap_type.is_vmgcref_type()
+                        && g.heap_type == f.heap_type
+                        && (f.nullable || !g.nullable) =>
                 {
-                    (4, !g.is_nullable() && f.is_nullable())
+                    (4, !g.nullable && f.nullable)
                 }
                 _ => return None,
             };
-            if at != first + i * 16 {
-                return None;
-            }
             let offset = store.0[instance.id].global_ptr(index).addr().get()
                 - store.0[instance.id].vmctx().addr().get();
             if width != (if i == 0 { 8 } else { 4 }) {
