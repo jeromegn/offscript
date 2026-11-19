@@ -33646,10 +33646,11 @@ pub fn generate_module() -> WatModule {
         }
 
         // A unit's disposable read/write hint. Object bindings hold the live
-        // Property; declarative bindings hold only the tagged scope index.
+        // Property; a null property selects the cached declarative slot.
         struct GlobalBindingRecord {
             epoch: mut i32,
-            location: mut anyref
+            property: mut Nullable<Property>,
+            slot: mut i32
         }
 
         fn fs_binding_remember(name: i32, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
@@ -33659,19 +33660,21 @@ pub fn generate_module() -> WatModule {
             let at: i32 = set * 2;
             if memory::<i32>[way] != name { way += 16; at += 1; }
             if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return null; }
-            let location: anyref = fs_global_read_properties[at];
-            if ref_test!(location, null) {
+            let property: Nullable<Property> = fs_global_read_properties[at];
+            let slot: i32 = 0;
+            if ref_test!(property, null) {
                 let index: i32 = memory::<i32>[way + 4];
                 if index < GLOBAL_LEXICAL_READ { return null; }
-                location = (index - GLOBAL_LEXICAL_READ) as i31ref;
+                slot = index - GLOBAL_LEXICAL_READ;
             } else {
-                if ref_test!((location as Property).value, AccessorMethod) { return null; }
+                if ref_test!(property.value, AccessorMethod) { return null; }
             }
             if ref_test!(cell, null) {
-                return GlobalBindingRecord { epoch: fs_global_read_epoch, location: location };
+                return GlobalBindingRecord { epoch: fs_global_read_epoch, property: property, slot: slot };
             }
             cell.epoch = fs_global_read_epoch;
-            cell.location = location;
+            cell.property = property;
+            cell.slot = slot;
             return cell;
         }
 
@@ -33703,8 +33706,8 @@ pub fn generate_module() -> WatModule {
         fn fs_binding_write_hit(value: anyref, cell: Nullable<GlobalBindingRecord>) -> i32 {
             if ref_test!(cell, null) { return 0; }
             if cell.epoch != fs_global_read_epoch { return 0; }
-            if !ref_test!(cell.location, Property) { return 0; }
-            let property: Property = cell.location as Property;
+            let property: Nullable<Property> = cell.property;
+            if ref_test!(property, null) { return 0; }
             if (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
             property.value = value;
             return 1;
@@ -39049,21 +39052,6 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
-            // A loop index and a present reference cell need no floating-point
-            // conversion. Sparse/descriptor-backed indices have a hole here.
-            if ref_test!(target, Array) && fs_is_small_integer(prop_name) {
-                let array: Array = target as Array;
-                let index: i32 = fs_small_integer_value(prop_name);
-                if index >= 0 && index < array.length && ref_test!(array.numbers, null) {
-                    let cells: AnyrefArray = array.array;
-                    let value: anyref = cells[index];
-                    if !is_empty(value) { return value; }
-                }
-            }
-            return fs_get_other_computed_value(target, prop_name);
-        }
-
-        fn fs_get_other_computed_value(target: anyref, prop_name: anyref) -> anyref {
             // A Number key on an Array or typed array, the common computed
             // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
             // undefined, and a Number's property key is its canonical numeric
@@ -39077,6 +39065,17 @@ pub fn generate_module() -> WatModule {
                 // the generic runtime's behavior and compatibility limits.
                 if ref_test!(target, Array) {
                     let fast_array: Array = target as Array;
+                    // The linked caller and the interpreter also have dense
+                    // guards. Generic numeric callers can use this one after
+                    // dispatching on the key; Symbols go directly to lookup.
+                    if fs_is_small_integer(prop_name) && ref_test!(fast_array.numbers, null) {
+                        let index: i32 = fs_small_integer_value(prop_name);
+                        if index >= 0 && index < fast_array.length {
+                            let cells: AnyrefArray = fast_array.array;
+                            let value: anyref = cells[index];
+                            if !is_empty(value) { return value; }
+                        }
+                    }
                     let fast_index: f64 = (prop_name as Number).value;
                     if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
                         let fast_numbers: Nullable<F64Array> = fast_array.numbers;

@@ -282,9 +282,16 @@ enum Op {
     LeafCreate,
     TryCreateProperties,
     TryDefineProperties,
-    GetRegisterPair,
     DefinePropertiesMethod,
     ObjectCallee,
+    PutNamedSite,
+    WriteSaved,
+    SkipResolution,
+    IncrementFrame,
+    DecrementFrame,
+    LoadForGet,
+    LoadForGetKey,
+    SkipToReadSlot,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -739,6 +746,10 @@ impl<'a> Emitter<'a, '_> {
             let increment = u.operator.as_str() == "++";
             if let Reference::Local(register) = reference {
                 self.reg_op(if increment { Op::IncrementLocal } else { Op::DecrementLocal }, register);
+                return Some(());
+            }
+            if let Reference::Frame(binding) = reference && !binding.constant {
+                self.frame_op(if increment { Op::IncrementFrame } else { Op::DecrementFrame }, binding);
                 return Some(());
             }
             self.read_reference(&reference);
@@ -1644,6 +1655,11 @@ impl<'a> Emitter<'a, '_> {
             }
         }
     }
+    fn put_named(&mut self, name: &'a str, receiver: u16) {
+        self.name(Op::PutNamedSite, name);
+        self.word(receiver);
+        self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
+    }
     fn write_reference(&mut self, reference: &Reference<'a>) {
         match *reference {
             Reference::Local(register) => self.reg_op(Op::Store, register),
@@ -1654,8 +1670,7 @@ impl<'a> Emitter<'a, '_> {
                 self.word(scope);
             }
             Reference::Named(name, receiver) => {
-                self.name(Op::PutNamed, name);
-                self.word(receiver);
+                self.put_named(name, receiver);
             }
             Reference::SuperNamed(name, base) => {
                 self.name(Op::SuperPutNamed, name); self.word(base);
@@ -1744,7 +1759,11 @@ impl<'a> Emitter<'a, '_> {
             self.op(Op::SuperBase); self.reg_op(Op::Store, base);
             self.name(Op::SuperGetNamed, m.property.name.as_str()); self.word(base);
         } else {
-            self.chain_value(&m.object, None, shorts)?;
+            if !self.with_bindings && receiver.is_none() && !m.optional && let Some(register) = self.register_operand(&m.object) {
+                self.reg_op(Op::LoadForGet, register);
+            } else {
+                self.chain_value(&m.object, None, shorts)?;
+            }
             if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
             if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
             if receiver.is_some() && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
@@ -1771,12 +1790,18 @@ impl<'a> Emitter<'a, '_> {
             self.reg_op(Op::SuperGetKey, base);
             return Some(());
         }
-        if receiver.is_none() && let Some(index) = self.register_operand(&m.expression) {
-            if !m.optional && let Some(array) = self.register_operand(&m.object) {
-                self.reg_op(Op::GetRegisterPair, array);
-                self.word(index);
-                return Some(());
+        if !self.with_bindings && receiver.is_none() && !m.optional && self.pure_operand(&m.expression)
+            && let Some(register) = self.register_operand(&m.object)
+        {
+            if let Some(key) = self.register_operand(&m.expression) {
+                self.reg_op(Op::LoadForGetKey, key);
+            } else {
+                self.expr(&m.expression)?;
             }
+            self.reg_op(Op::GetKey, register);
+            return Some(());
+        }
+        if !self.with_bindings && receiver.is_none() && let Some(index) = self.register_operand(&m.expression) {
             self.chain_value(&m.object, None, shorts)?;
             if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
             self.reg_op(Op::GetRegisterKey, index);
@@ -1915,7 +1940,11 @@ impl<'a> Emitter<'a, '_> {
             callee => oxc_span::GetSpan::span(callee).start,
         };
         let callee = self.temp()?;
-        let receiver = self.temp()?;
+        let wide = c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)));
+        // A bare identifier supplies undefined as its receiver. A with
+        // environment, direct eval and spread retain their reference protocols.
+        let implicit = !self.with_bindings && !direct && !wide && matches!(name, Expression::Identifier(_));
+        let receiver = if implicit { None } else { Some(self.temp()?) };
         let object_method = match name {
             Expression::StaticMemberExpression(m) if !c.optional && !m.optional
                 && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object") => {
@@ -1930,15 +1959,16 @@ impl<'a> Emitter<'a, '_> {
         };
         if let Some((object, method)) = object_method {
             self.expr(object)?;
-            self.reg_op(Op::ObjectCallee, receiver);
+            self.reg_op(Op::ObjectCallee, receiver?);
             self.word(callee);
             self.body.code.push(method);
         } else {
-            self.chain_value(&c.callee, Some(receiver), shorts)?;
+            self.chain_value(&c.callee, receiver, shorts)?;
             if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
             self.reg_op(Op::Store, callee);
         }
-        if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
+        let receiver = receiver.unwrap_or(u16::MAX);
+        if wide {
             let arguments = self.call_arguments(&c.arguments)?;
             if !direct { self.call_site(site); }
             self.op(if direct { Op::DirectEvalSpread } else { Op::CallSpread }); self.word(callee); self.word(receiver); self.word(arguments);
@@ -2322,6 +2352,17 @@ impl<'a> Emitter<'a, '_> {
                     self.next = mark;
                     return Some(());
                 }
+                // Register reads and literals cannot replace the receiver before
+                // the store. Other RHS expressions still save it before evaluation.
+                if !self.with_bindings && a.operator.as_str() == "=" && self.pure_operand(&a.right)
+                    && let Some(SimpleAssignmentTarget::StaticMemberExpression(member)) = a.left.as_simple_assignment_target()
+                    && !member.optional && let Some(receiver) = self.register_operand(&member.object)
+                {
+                    self.expr(&a.right)?;
+                    self.put_named(member.property.name.as_str(), receiver);
+                    self.next = mark;
+                    return Some(());
+                }
                 let compound = a.operator.as_str() != "=";
                 let op = if compound {
                     let Some(op) = a.operator.as_str().strip_suffix('=').and_then(binary_op) else {
@@ -2331,6 +2372,7 @@ impl<'a> Emitter<'a, '_> {
                 } else {
                     None
                 };
+                let resolve = self.body.code.len();
                 let reference = self.reference(a.left.as_simple_assignment_target()?, compound)?;
                 if let Some(op) = op {
                     self.read_reference(&reference);
@@ -2347,7 +2389,25 @@ impl<'a> Emitter<'a, '_> {
                         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = a.left.as_simple_assignment_target()? { self.function_name(id.name.as_str()); }
                     }
                 }
-                self.write_reference(&reference);
+                // A separately parsed function can have a proven outer slot
+                // only once it is placed. Keep the pre-RHS resolve until then.
+                if !compound && self.cached && !self.field_captures.dynamic_enclosing
+                    && let Reference::Binding(name, register) = reference
+                    && self.body.code.get(resolve) == Some(&(Op::Resolve as u8))
+                    && let Some(SimpleAssignmentTarget::AssignmentTargetIdentifier(id)) = a.left.as_simple_assignment_target()
+                    && self.site_of(id) == Site::Capture
+                    && let Ok(hops) = u16::try_from(self.heap_depth() + usize::from(self.body.own_scope))
+                {
+                    let at = self.body.code.len();
+                    self.name(Op::WriteSaved, name);
+                    self.word(register);
+                    self.word(0);
+                    let index = self.name_index(name);
+                    self.body.capture_sites.push((resolve as u32, index, hops, true));
+                    self.body.capture_sites.push((at as u32, index, hops, true));
+                } else {
+                    self.write_reference(&reference);
+                }
             }
             Expression::ObjectExpression(o) => {
                 self.op(Op::Object);
@@ -4486,6 +4546,35 @@ pub(crate) fn eval_root(module: &mut WatModule) -> Result<Option<u32>> {
 
 pub(crate) fn install_recipes(module: &mut WatModule, function_tables: bool) -> Result<()> {
     recipes::install(module, function_tables)
+}
+
+/// The scalar call pass clones the generic call protocol. Rewrite its final
+/// forwarding call only after cloning and installing exceptional cleanup.
+pub(crate) fn tail_forward_property_calls(module: &mut WatModule) {
+    use tarnik_ast::WatInstruction as W;
+    // A computed access can re-enter this interpreter through a Proxy trap.
+    // These last calls forward their result unchanged. Drop their adapter
+    // frames before the re-entry, including on a throwing trap.
+    for (caller, target) in [
+        ("get_property_or_array_value", "$fs_get_property_or_array_value_general"),
+        ("get_property_value_str", "$get_property_value"),
+        ("call_function", "$fs_call_explicit"),
+        ("set_property_value_str", "$set_property_value"),
+        ("fs_proxy_set", "$fs_proxy_set_with_record"),
+        ("fs_proxy_get", "$fs_proxy_get_with_record"),
+        ("fs_proxy_get_with_record", "$fs_proxy_get_trapped"),
+    ] {
+        if let Some(function) = module.get_function_mut(caller) {
+            let mut body = function.body.borrow_mut();
+            if let Some(index) = body.windows(2).position(|pair| {
+                matches!(pair, [W::Call(name), W::Return] if name == target)
+            }) {
+                body.splice(index..index + 2, [W::ReturnCall(target.into())]);
+            } else if matches!(body.last(), Some(W::Call(name)) if name == target) {
+                *body.last_mut().unwrap() = W::ReturnCall(target.into());
+            }
+        }
+    }
 }
 
 pub(crate) fn install(module: &mut WatModule, scalar: bool, function_tables: bool) -> Result<()> {

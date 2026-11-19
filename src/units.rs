@@ -2178,6 +2178,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v130\0");
         digest.update(b" tier0-interpreted-capture-slots-v1\0");
         digest.update(b" tier0-scope-stats-layout-v1\0");
+        digest.update(b" tier0-property-sites-v1\0");
         digest.update(b" tier0-block-frame-slots-v1\0");
         digest.update([u8::from(crate::tier0::block_slots::enabled())]);
         digest.update([u8::from(crate::tier0::scope_stats::enabled())]);

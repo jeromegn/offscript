@@ -9,11 +9,11 @@ use tarnik_ast::Name;
 const HIT: &str =
     "local.get $cell ref.is_null br_if $miss local.get $cell struct.get $GlobalBindingRecord $epoch
     global.get $fs_global_read_epoch i32.ne br_if $miss";
-const RECORD: &str = "local.get $cell struct.get $GlobalBindingRecord $location";
+const RECORD: &str = "local.get $cell struct.get $GlobalBindingRecord $property";
 
 // A positive record identifies this scope and binding until the epoch
 // changes. Recheck the slot, packed name and initialization at the use.
-const LEXICAL: &str = "ref.cast (ref i31) i31.get_u local.tee $slot
+const LEXICAL: &str = "local.get $cell struct.get $GlobalBindingRecord $slot local.tee $slot
     global.get $global_scope struct.get $Scope $size i32.ge_u br_if $miss
     global.get $global_scope struct.get $Scope $entries local.tee $entries
     local.get $slot i32.const 1 i32.shl local.tee $slot array.get $EntriesArray
@@ -74,7 +74,7 @@ pub(super) fn run(
             &format!(
                 "block $miss {HIT}
                    block $object (result (ref $Property))
-                     {RECORD} br_on_cast $object anyref (ref $Property)
+                     {RECORD} br_on_non_null $object
                      {LEXICAL} local.get $held local.get $cell return
                    end struct.get $Property $value local.get $cell return end
                 local.get $name local.get $cell return_call $fs_binding_miss"
@@ -110,7 +110,7 @@ pub(super) fn run(
         let mut locals = lexical_locals.to_vec();
         locals.push(("$record", T::ref_null("$Property")));
         crate::ecmascript::raw(module, "fs_unit_binding_store", &[("$name", T::I32), ("$value", T::Anyref), ("$cell", cell.clone())], Some(cell), &locals,
-            &format!("block $miss {HIT} (block $object (result (ref $Property)) {RECORD} br_on_cast $object anyref (ref $Property)
+            &format!("block $miss {HIT} (block $object (result (ref $Property)) {RECORD} br_on_non_null $object
                   {LEXICAL} local.get $meta i32.const 21 i32.and br_if $miss
                   local.get $entries local.get $slot local.get $value array.set $EntriesArray local.get $cell return) local.tee $record struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
                 local.get $record local.get $value struct.set $Property $value local.get $cell return end

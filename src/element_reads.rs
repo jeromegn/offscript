@@ -15,7 +15,7 @@ pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, numeric: bool) {
         ("fs_unit_dense_number", T::F64, "$fs_get_numeric_index",
          "local.get $key i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $key f64.ne br_if $miss")
     } else {
-        ("fs_unit_dense_key", T::Anyref, "$fs_get_other_computed_value",
+        ("fs_unit_dense_key", T::Anyref, "$get_property_or_array_value",
          "local.get $key call $fs_is_small_integer i32.eqz br_if $miss
           local.get $key call $fs_small_integer_value local.set $i")
     };

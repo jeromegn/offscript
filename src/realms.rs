@@ -3053,6 +3053,43 @@ mod tests {
     }
 
     #[test]
+    fn interpreted_property_sites_follow_foreign_receivers() {
+        use wasmtime::Val;
+
+        let mut f = PolicyFixture::new();
+        let source = "function readSite(o){return o.field}
+            function writeSite(o,v){return o.field=v}
+            var parentReceiver={field:7};
+            for(var i=0;i<20;i++)readSite(parentReceiver);";
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+        let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, source, 0, &policy).unwrap();
+        let module = crate::units::quick_module(crate::units::testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+        entry.call(&mut f.store, &[], &mut [Val::null_any_ref()]).unwrap_or_else(|e| f.script_error(e, source));
+
+        let parent = f.global();
+        let child = f.child();
+        for name in ["readSite", "writeSite", "parentReceiver"] {
+            let value = f.get(parent, name);
+            let key = f.text(name);
+            f.call("func/set_property_value_str", &[child, key, value]);
+        }
+        let probe = f.get(child, "Object");
+        let previous = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("var proto={field:11}, middle=Object.create(proto), childReceiver=Object.create(middle);
+            for(var i=0;i<20;i++){
+                if(readSite(childReceiver)!==11 || readSite(parentReceiver)!==7)throw Error('foreign holder');
+            }
+            writeSite(childReceiver,13);
+            if(readSite(childReceiver)!==13 || proto.field!==11)throw Error('foreign own');
+            delete childReceiver.field;
+            Object.defineProperty(middle,'field',{get(){return readSite(parentReceiver)+1}});
+            if(readSite(childReceiver)!==8)throw Error('foreign reentrant getter');");
+        f.call("func/fs_realm_restore", &[previous]);
+        f.script("if(readSite(parentReceiver)!==7)throw Error('restored receiver');");
+    }
+
+    #[test]
     fn realm_retention_foreign_holder_cache() {
         use wasmtime::{RootScope,Val};
         let mut f=PolicyFixture::new();f.script("function retentionRead(o){if(o.deepField!==42)throw Error('cache refill');return o.deepField}");

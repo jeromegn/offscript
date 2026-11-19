@@ -971,6 +971,9 @@ fn finish_partition(
     // After every pass that adds or moves code (docs/call-protocol.md).
     let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
     time("shared call adapters", || crate::call_adapters::run(&mut module, matches!(partition, Partition::Runtime(_)), 0));
+    if matches!(partition, Partition::Runtime(_)) {
+        crate::tier0::tail_forward_property_calls(&mut module);
+    }
     finish(&mut module)?;
     #[cfg(test)]
     if matches!(partition, Partition::Runtime(_)) && std::env::var_os("FS_ADMISSION_STUDY").is_some() {

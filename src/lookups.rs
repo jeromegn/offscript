@@ -1402,6 +1402,24 @@ pub(crate) fn install_whole_site_paths(module: &mut WatModule) -> Result<()> {
     site_paths(module, true)
 }
 
+/// Load the compact holder's current value after the caller has matched
+/// the receiver shape. Both tiers use the native tag, epoch and first
+/// prototype identity. A table collision takes the caller's miss branch.
+pub(crate) fn compact_holder_load(site: &str, object: &str, entry: &str, key: &str) -> String {
+    format!("{site} i32.const -1640531535 i32.mul i32.const 22 i32.shr_u local.tee {entry}
+        i32.const 4 i32.shl global.get $fs_holder_cache_offset i32.add local.set {key}
+        local.get {key} i32.load {site} i32.ne br_if $miss
+        local.get {key} i32.load offset=4 global.get $fs_watch_epoch i32.ne br_if $miss
+        (block $first_case (result (ref $Object))
+          local.get {object} struct.get $Object $own_prototype br_on_cast $first_case anyref (ref $Object)
+          drop br $miss)
+        struct.get $PropertyMap $identity i32.const 536870911 i32.and
+        local.get {key} i32.load offset=8 i32.ne br_if $miss
+        global.get $fs_holder_refs local.get {entry} array.get $FSObjectArray
+        br_on_null $miss struct.get $PropertyMap $values
+        local.get {key} i32.load offset=12 array.get $PropertyValuesArray")
+}
+
 fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     use tarnik_ast::{Nullable, WatFunction};
     let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
@@ -1447,22 +1465,9 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
            local.get $property struct.get $Property $value return)
          local.set $shape";
-    let inherited = "local.get $site i32.load offset=8
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-         i32.ne br_if $miss
-         local.get $site i32.const -1640531535 i32.mul i32.const 22 i32.shr_u local.tee $entry
-         i32.const 4 i32.shl global.get $fs_holder_cache_offset i32.add local.set $key
-         local.get $key i32.load local.get $site i32.ne br_if $miss
-         local.get $key i32.load offset=4 global.get $fs_watch_epoch i32.ne br_if $miss
-         (block $first_case (result (ref $Object))
-           local.get $object struct.get $Object $own_prototype
-           br_on_cast $first_case anyref (ref $Object)
-           drop br $miss)
-         struct.get $PropertyMap $identity i32.const 536870911 i32.and
-         local.get $key i32.load offset=8 i32.ne br_if $miss
-         global.get $fs_holder_refs local.get $entry array.get $FSObjectArray
-         br_on_null $miss struct.get $PropertyMap $values
-         local.get $key i32.load offset=12 array.get $PropertyValuesArray return";
+    let inherited = format!("local.get $site i32.load offset=8
+        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $miss
+        {} return", compact_holder_load("local.get $site", "$object", "$entry", "$key"));
     // A store that adds `name` as the site recorded for this shape
     // (set_property_value_miss): an extensible receiver whose watched chain
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it

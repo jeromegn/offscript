@@ -407,15 +407,20 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // writability. The common global let stores directly in its live slot.
     crate::ecmascript::raw(module, "fs_tier0_write_reference",
         &[("$scope", T::ref_null("$Scope")), ("$name", T::I32), ("$value", T::Anyref)], None,
-        &[("$row", T::I32), ("$i", T::I32), ("$held", T::Anyref), ("$entries", T::r#ref("$EntriesArray"))],
+        &[("$way", T::I32), ("$property", T::r#ref("$Property")), ("$row", T::I32), ("$i", T::I32), ("$held", T::Anyref), ("$entries", T::r#ref("$EntriesArray"))],
         "block $miss
            global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
            local.get $scope ref.is_null br_if $miss
            local.get $scope global.get $global_scope ref.eq i32.eqz br_if $miss
            local.get $name local.get $name i32.const 9 i32.shr_s i32.xor i32.const 255 i32.and
-           i32.const 5 i32.shl global.get $fs_global_reads_offset i32.add local.tee $row i32.load local.get $name i32.ne
-           if local.get $row i32.const 16 i32.add local.tee $row i32.load local.get $name i32.ne br_if $miss end
+           i32.const 1 i32.shl local.tee $way i32.const 4 i32.shl global.get $fs_global_reads_offset i32.add local.tee $row i32.load local.get $name i32.ne
+           if local.get $way i32.const 1 i32.add local.set $way local.get $row i32.const 16 i32.add local.tee $row i32.load local.get $name i32.ne br_if $miss end
            local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $miss
+           (block $lexical
+             global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $lexical
+             local.tee $property struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
+             local.get $property struct.get $Property $value ref.test (ref $AccessorMethod) br_if $miss
+             local.get $property local.get $value struct.set $Property $value return)
            local.get $row i32.load offset=4 i32.const 1073741824 i32.sub local.tee $i local.get $scope ref.as_non_null struct.get $Scope $size i32.ge_u br_if $miss
            local.get $scope ref.as_non_null struct.get $Scope $entries local.tee $entries local.get $i i32.const 1 i32.shl
            local.tee $i array.get $EntriesArray
@@ -440,18 +445,47 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
         String::new(),
     ];
+    // The native miss path owns the cache, including invalidation. Both
+    // tiers consume its positive shape word for an own data property.
+    let holder = crate::lookups::compact_holder_load("local.get $pc i32.const 5 i32.add", "$prop_object", "$index", "$creator");
+    handlers[11] = format!("block $property_done block $miss
+        (block $plain (result (ref $Object)) local.get $acc br_on_cast $plain anyref (ref $Object) drop br $miss)
+        local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+        local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
+        struct.get $PropertyShape $id i32.const 1 i32.add local.tee $count
+        local.get $pc i32.load offset=13 i32.ne
+        if
+          local.get $count local.get $pc i32.load offset=29 i32.ne br_if $miss
+          local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=33
+          array.get $PropertyValuesArray local.set $acc br $property_done
+        end
+        local.get $pc i32.load offset=25 i32.const 1 i32.eq
+        if
+          (block $first (result (ref $Object))
+            local.get $prop_object struct.get $Object $own_prototype br_on_cast $first anyref (ref $Object)
+            drop br $miss)
+          local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+          local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
+          struct.get $PropertyShape $id i32.const 1 i32.add local.get $pc i32.load offset=21 i32.ne br_if $miss
+          local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=9
+          array.get $PropertyValuesArray local.set $acc br $property_done
+        end
+        {holder} local.set $acc br $property_done
+        end ref.null $Object local.set $prop_object {} end ref.null $Object local.set $prop_object ", handlers[11]);
+    let call_receiver = "local.get $pc i32.load16_u offset=3 local.tee $index i32.const 65535 i32.eq
+        if (result anyref) ref.null any else local.get $base local.get $index i32.add table.get $fs_tier0_registers end";
     // Keep scalar marshalling out of the recursive dispatcher frame.
     // A tail call transfers to the usual protocol with all GC arguments live.
     if scalar {
         crate::ecmascript::raw(module, "fs_tier0_scalar_call", &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
-            &[("$first", T::I32), ("$n", T::I32)],
+            &[("$first", T::I32), ("$n", T::I32), ("$index", T::I32)],
             &format!("{} local.tee $first local.get $pc i32.load8_u offset=7 local.tee $n i32.add
                      ref.null any i32.const 4 local.get $n i32.sub table.fill $fs_tier0_registers
                      {} {} local.get $first table.get $fs_tier0_registers
                      local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 3 i32.add table.get $fs_tier0_registers
-                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), get(3)));
+                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), call_receiver));
     }
     let scalar_call = "local.get $pc local.get $base call $fs_tier0_scalar_call local.set $acc";
     // Small calls can initialize the final GC array directly. Keep the copying
@@ -474,7 +508,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let array_call = format!(
         "{copy_args} {} {} local.get $args ref.as_non_null ref.null any call $call_function local.set $acc ref.null $JSArgs local.set $args",
         get(1),
-        get(3)
+        call_receiver
     );
     // Mirror native uncached construction without materializing a JS array or
     // going through Reflect.construct's observable arguments-list conversion.
@@ -602,33 +636,71 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               ref.null any local.set $lhs ref.null any local.set $call_this ref.null $Function local.set $callee throw_ref
             end end"#, a=get(5), b=format!("{} i32.const 1 i32.add table.get $fs_tier0_registers",rd(5)))
     } else {String::new()};
-    // A scope-free body beginning "Load r; Return" can read its initial
-    // register straight from the caller's argument registers. All arguments
+    // A scope-free return of a parameter or a shallow, initialized capture
+    // needs no activation. A following named Get is eligible only on a
+    // positive own-data shape hit; every other Get runs in the callee. All arguments
     // have run. Only omit the unused window when push would fit without
     // growth (including the 65536-register limit). Heat and the depth guard
     // precede this check. Receiver conversion can allocate or throw, so keep
-    // it before the entry. The two bytecodes themselves cannot call out.
+    // it before returning. None of the admitted bytecodes can call out.
     super::leaf_reads::install(module);
     let register_return = format!("block $normal_entry block $returned
-        local.get $crecord i32.load8_u offset=36 local.tee $index i32.const {load} i32.ne
+        local.get $crecord i32.load8_u offset=36 local.tee $count i32.const {load} i32.ne
+        local.get $count i32.const {load_get} i32.ne i32.and
+        local.get $count i32.const {capture} i32.ne i32.and
         if
-          local.get $index i32.const {leaf} i32.sub i32.const {kinds} i32.ge_u br_if $normal_entry
+          local.get $count i32.const {leaf} i32.sub i32.const {kinds} i32.ge_u br_if $normal_entry
           global.get $fs_tier0_top local.get $crecord i32.load i32.add table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
           local.get $crecord {first} local.get $pc i32.load8_u offset=7 call $fs_tier0_leaf_read local.tee $acc ref.is_null br_if $normal_entry
-          br $returned end
-        local.get $crecord i32.load8_u offset=39 i32.const {ret} i32.ne br_if $normal_entry
+          br $returned
+        end
         local.get $crecord i32.load offset=20 i32.const -5 i32.and br_if $normal_entry
         global.get $fs_tier0_top local.get $crecord i32.load i32.add
         table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
-        local.get $callee ref.as_non_null {this} call $fs_tier0_receiver drop
-        local.get $crecord i32.load16_u offset=37 local.tee $index local.get $crecord i32.load offset=4 i32.lt_u
-        local.get $index local.get $pc i32.load8_u offset=7 i32.lt_u i32.and
-        if (result anyref) {first} local.get $index i32.add table.get $fs_tier0_registers
-        else ref.null any end local.set $acc end
+        local.get $count i32.const {capture} i32.ne
+        if
+          local.get $crecord i32.const 39 i32.add local.set $creator
+          local.get $crecord i32.load16_u offset=37 local.tee $index local.get $crecord i32.load offset=4 i32.lt_u
+          local.get $index local.get $pc i32.load8_u offset=7 i32.lt_u i32.and
+          if (result anyref) {first} local.get $index i32.add table.get $fs_tier0_registers
+          else ref.null any end local.set $acc
+        else
+          local.get $crecord i32.const 45 i32.add local.set $creator
+          local.get $crecord i32.load16_u offset=41 local.tee $index i32.const 1 i32.gt_u br_if $normal_entry
+          local.get $callee ref.as_non_null struct.get $Function $scope
+          local.get $index if (param (ref $Scope)) (result (ref $Scope)) struct.get $Scope $parent ref.as_non_null end
+          struct.get $Scope $entries local.get $crecord i32.load16_u offset=43 i32.const 1 i32.shl i32.const 1 i32.add
+          array.get $EntriesArray local.tee $acc ref.test (ref i31)
+          if local.get $acc ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $normal_entry end
+        end
+        local.get $creator i32.load8_u i32.const {ret} i32.ne
+        if
+          local.get $creator i32.load8_u i32.const {get} i32.ne br_if $normal_entry
+          local.get $creator i32.load8_u offset={get_len} i32.const {ret} i32.ne br_if $normal_entry
+          (block $plain_result (result (ref $Object)) local.get $acc br_on_cast $plain_result anyref (ref $Object)
+            drop br $normal_entry)
+          local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $normal_entry
+          local.get $prop_object struct.get $PropertyMap $shape br_on_null $normal_entry
+          struct.get $PropertyShape $id i32.const 1 i32.add local.get $creator i32.load offset=29 i32.ne br_if $normal_entry
+          local.get $prop_object struct.get $PropertyMap $values local.get $creator i32.load offset=33
+          array.get $PropertyValuesArray local.set $acc ref.null $Object local.set $prop_object
+        end
+        local.get $callee ref.as_non_null struct.get $Function $builtin i32.const -2147483647 i32.and i32.eqz
+        if local.get $callee ref.as_non_null struct.get $Function $strict i32.const 1 i32.and i32.eqz
+           if
+              block $converted
+                {this} local.tee $call_this ref.is_null
+                if local.get $callee ref.as_non_null struct.get $Function $this local.set $call_this end
+                local.get $call_this ref.is_null br_if $converted
+                local.get $call_this ref.test (ref $Object) br_if $converted
+                local.get $callee ref.as_non_null local.get $call_this call $fs_tier0_receiver drop
+              end ref.null any local.set $call_this
+           end end end
         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
-        kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1), leaf=super::Op::LeafParameterDescriptor as u8, load=super::Op::Load as u8, ret=super::Op::Return as u8, this=get(3), first=rd(5));
+        leaf=super::Op::LeafParameterDescriptor as u8, kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1),
+        load_get=super::Op::LoadForGet as u8, capture=super::Op::ReadSlot as u8, get=super::Op::Get as u8, get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load as u8, ret=super::Op::Return as u8, this=call_receiver, first=rd(5));
     let sample = profiling::argument("local.get $csource");
     let direct_call = if function_tables {
         format!(
@@ -651,6 +723,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $crecord i32.load offset=12 i32.const -1 i32.ne
                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
                {register_return}
+               ref.null $Object local.set $prop_object
                {copy_args}
                local.get $callee ref.as_non_null {this} call $fs_tier0_receiver local.set $call_this
                local.get $crecord i32.load local.tee $csize local.get $csource local.get $crecord call $fs_tier0_push local.set $cbase
@@ -692,7 +765,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                local.get $pc i32.const 12 i32.add local.set $pc br $dispatch
                end drop
              end",
-            callee = get(1), this = get(3))
+            callee = get(1), this = call_receiver)
     } else {
         String::new()
     };
@@ -843,24 +916,24 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         format!("{} local.get $acc call $instance_of local.set $acc", get(1)),
     ]);
     handlers.push("local.get $scope local.get $pc i32.load offset=1 local.get $acc call $fs_put_binding_reference".into());
-    let ordinary_call = handlers[12].clone();
+    // A non-self tail call branches directly to the ordinary call handler.
     handlers.push(format!(
         "global.get $global_strict_mode if
         {} ref.test (ref $Function)
         if
           {} ref.cast (ref $Function) local.get $function ref.cast (ref $Function) ref.eq
           if
-          {copy_args}
+          {{tail_site}} {copy_args}
           local.get $args global.set $fs_tier0_tail_args
           local.get $record i32.load offset=20 i32.const 4 i32.and
           if (result anyref) local.get $this else {} end global.set $fs_tier0_tail_this
           ref.null any return
           end
         end
-      end {ordinary_call}",
+      end br $op12",
         get(1),
         get(1),
-        get(3)
+        call_receiver
     ));
     handlers.push(format!("{copy_args} {} local.get $args ref.as_non_null call $fs_tier0_construct local.set $acc ref.null $JSArgs local.set $args", get(1)));
     // Lexical layouts are immutable linear-memory records. Slot zero holds
@@ -1394,8 +1467,24 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $scope local.get $pc call $fs_tier0_read_cached local.set $acc".into());
     handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_write_cached".into());
     handlers.push("local.get $scope local.get $pc local.get $acc call $fs_tier0_init_cached".into());
-    handlers.push("local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc".into());
-    handlers.push("local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot".into());
+    if super::scope_stats::enabled() {
+        handlers.push("local.get $scope local.get $function_scope local.get $pc call $fs_tier0_read_slot local.set $acc".into());
+        handlers.push("local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot".into());
+    } else {
+        let shallow_slot = "local.get $pc i32.load16_u offset=5 local.tee $index i32.const 1 i32.gt_u br_if $slow
+            local.get $index if (result (ref $Scope)) local.get $scope struct.get $Scope $parent ref.as_non_null
+            else local.get $scope end struct.get $Scope $entries
+            local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add";
+        let checked_value = "ref.test (ref i31) if local.get $lhs ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $slow end";
+        handlers.push(format!("block $done block $slow {shallow_slot} array.get $EntriesArray local.tee $lhs {checked_value}
+            local.get $lhs local.set $acc br $done end local.get $scope local.get $function_scope local.get $pc
+            call $fs_tier0_read_slot local.set $acc end ref.null any local.set $lhs"));
+        handlers.push(format!("block $done block $slow {shallow_slot} local.set $index local.tee $prop_entries
+            local.get $index array.get $EntriesArray local.tee $lhs {checked_value}
+            local.get $prop_entries local.get $index local.get $acc array.set $EntriesArray br $done
+            end local.get $scope local.get $function_scope local.get $pc local.get $acc call $fs_tier0_write_slot
+            end ref.null any local.set $lhs ref.null $EntriesArray local.set $prop_entries"));
+    }
     // The function's own Scope, inline: a closure-creating function reading
     // and writing its own variables. The marker sends both to the helper.
     let var_slot = "local.get $pc i32.load16_u offset=7 i32.const 1 i32.shl i32.const 1 i32.add local.set $index
@@ -1564,7 +1653,19 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 end
               end ref.null any local.set $lhs", callee = get(1))
         } else { String::new() };
-        let normal = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12 {handler} {clear}");
+        let set_site = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12");
+        let site = if crate::call_feedback::full_recording() {
+            format!("{feedback} {set_site}")
+        } else {
+            set_site
+        };
+        let normal = if opcode == super::Op::TailCall as usize {
+            // Only the self-tail arm returns here. The other arm joins Call
+            // before its feedback and stack-trace bookkeeping.
+            handler.replace("{tail_site}", &site)
+        } else {
+            format!("{site} {handler} {clear}")
+        };
         // Low-threshold placement can use these opcodes with unindexed
         // functions too; there recording is empty and shares the normal body.
         {
@@ -1574,7 +1675,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             handlers.push(format!("{prefix} {feedback} br $op{opcode}"));
             lengths.push(lengths[opcode]);
         }
-        handlers[opcode] = if crate::call_feedback::full_recording() { format!("{feedback} {normal}") } else { normal };
+        handlers[opcode] = normal;
     }
     debug_assert_eq!(handlers.len(), crate::tier0::FRAME_ENTER as usize);
     // Keep operand lifetimes inside one shared helper. Holding a table index
@@ -1592,7 +1693,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           write=crate::tier0::FRAME_ENTER+3));
     handlers.push(format!("{} i32.const 4 ref.i31 local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
     handlers.push(format!("{} ref.null any local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
-    handlers.push(format!("{} local.get $pc i32.load offset=3 call $fs_lexical_read local.set $acc", get(1)));
+    handlers.push(format!("{} local.set $acc local.get $acc ref.test (ref i31)
+        if local.get $acc ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+           if local.get $acc local.get $pc i32.load offset=3 call $fs_lexical_read drop end end", get(1)));
     for _ in 0..2 {
         // A checked write returns its input unchanged. Keep the existing
         // accumulator rather than introducing a new dispatch-loop phi.
@@ -1696,8 +1799,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         handlers.push("unreachable".into());
         lengths.push(1);
     }
-    handlers.push(format!("{} {} call $get_property_or_array_value local.set $acc", get(1), get(3)));
-    lengths.push(5);
     handlers.push("local.get $acc call $fs_read_define_properties_method local.set $acc".into());
     lengths.push(1);
     // Resolve the live method before evaluating any argument. Both original
@@ -1713,11 +1814,105 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.tee $callee table.set $fs_tier0_registers local.get $callee");
     handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_object_callee local.set $acc".into());
     lengths.push(6);
+    debug_assert_eq!(handlers.len(), super::Op::PutNamedSite as usize);
+    // The cached store accepts a writable own data property, or the
+    // checked add transition. Its fallback owns strict and exotic writes.
+    handlers.push(format!("block $stored block $miss
+        (block $plain (result (ref $Object)) {} br_on_cast $plain anyref (ref $Object) drop br $miss)
+        local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+        local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss local.tee $prop_shape
+        struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+        local.get $pc i32.load offset=7 local.tee $index local.get $prop_object struct.get $PropertyMap $size i32.ge_u br_if $miss
+        local.get $prop_shape struct.get $PropertyShape $keys local.get $index array.get $I32Array
+        local.get $pc i32.load offset=1 i32.ne br_if $miss
+        local.get $prop_object struct.get $PropertyMap $values local.get $index local.get $acc array.set $PropertyValuesArray br $stored
+        end ref.null $Object local.set $prop_object ref.null $PropertyShape local.set $prop_shape
+        {} local.get $pc i32.load offset=1 local.get $acc local.get $pc i32.const 7 i32.add call $set_property_value_at
+        end ref.null $Object local.set $prop_object ref.null $PropertyShape local.set $prop_shape", get(5), get(5)));
+    lengths.push(7 + crate::lookups::SITE_BYTES);
+    handlers.push(handlers[super::Op::Write as usize].clone());
+    lengths.push(9);
+    handlers.push(String::new());
+    lengths.push(8);
+    for helper in ["increment_number", "decrement_number"] {
+        handlers.push(format!("{} local.set $acc
+            local.get $acc ref.test (ref i31)
+            if local.get $acc ref.cast (ref i31) i31.get_u i32.const 4 i32.eq
+               if local.get $acc local.get $pc i32.load offset=3 call $fs_lexical_read drop end end
+            local.get $acc call ${helper} local.set $acc
+            {} local.get $acc table.set $fs_tier0_registers", get(1), rd(1)));
+        lengths.push(7);
+    }
+    let key = super::Op::GetKey as usize;
+    handlers[key] = format!("block $dense_done block $dense_miss
+        local.get $acc call $fs_is_small_integer i32.eqz br_if $dense_miss
+        (block $dense_array (result (ref $Array)) {} br_on_cast $dense_array anyref (ref $Array) drop br $dense_miss)
+        local.tee $dense struct.get $Array $length
+        local.get $acc call $fs_small_integer_value local.tee $index i32.le_u br_if $dense_miss
+        (block $refs (result (ref $F64Array)) local.get $dense struct.get $Array $numbers br_on_non_null $refs
+          local.get $dense struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $lhs
+          ref.test (ref i31) if local.get $lhs ref.cast (ref i31) i31.get_u i32.const 3 i32.eq br_if $dense_miss end
+          local.get $lhs local.set $acc br $dense_done)
+        local.get $index array.get $F64Array local.tee $f i64.reinterpret_f64 i64.const 0x7ff4000000000001 i64.eq br_if $dense_miss
+        local.get $f call $new_number local.set $acc br $dense_done
+        end ref.null $Array local.set $dense {} end ref.null $Array local.set $dense ref.null any local.set $lhs", get(1), handlers[key]);
+    // Decode a register-sourced read at its prefix PC. Keeping that PC
+    // through the read avoids spilling and reloading pc between its operands.
+    // The inner Get remains a valid entry with exactly the same site address.
+    for consumer in [super::Op::Get, super::Op::GetKey] {
+        let consumer = consumer as usize;
+        let read = handlers[consumer].replace("local.get $pc", "local.get $pc i32.const 3 i32.add");
+        handlers.push(format!("{} local.set $acc {read}", get(1)));
+        lengths.push(3 + lengths[consumer]);
+    }
+    handlers.push("local.get $pc i32.const 8 i32.add local.set $pc".into());
+    lengths.push(8);
+    debug_assert_eq!(handlers.len(), lengths.len());
+    debug_assert_eq!(handlers.len(), super::Op::SkipToReadSlot as usize + 1);
+    // The increment cannot overflow i32 for a tagged Number. Constructing
+    // a Number also handles the two results outside the immediate range.
+    if crate::constant_numbers::immediate_integers() {
+        for (op, instruction) in [
+            (super::Op::IncrementLocal, "i32.add"),
+            (super::Op::DecrementLocal, "i32.sub"),
+            (super::Op::IncrementFrame, "i32.add"),
+            (super::Op::DecrementFrame, "i32.sub"),
+        ] {
+            let op = op as usize;
+            handlers[op] = format!("block $updated {} local.tee $acc call $fs_is_small_integer
+                if local.get $acc call $fs_small_integer_value i32.const 1 {instruction}
+                   f64.convert_i32_s struct.new $Number local.set $acc
+                   {} local.get $acc table.set $fs_tier0_registers br $updated end
+                {} end", get(1), rd(1), handlers[op]);
+        }
+    }
+    for op in [super::Op::IncrementLocal, super::Op::IncrementFrame, super::Op::DecrementLocal, super::Op::DecrementFrame] {
+        let i = op as usize;
+        let len = lengths[i];
+        handlers[i].push_str(&format!(" local.get $pc i32.load8_u offset={len} i32.const {} i32.eq
+            if local.get $pc i32.const {len} i32.add local.set $pc {branch} end", super::Op::Jump as u8));
+    }
+    // A true comparison falls straight through the following JumpFalse.
+    let less = super::Op::Less as usize;
+    if crate::constant_numbers::immediate_integers() {
+        handlers[less] = format!("block $compared block $generic
+            {} local.tee $lhs call $fs_is_small_integer i32.eqz br_if $generic
+            local.get $acc call $fs_is_small_integer i32.eqz br_if $generic
+            local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value
+            i32.lt_s ref.i31 local.set $acc br $compared
+            end {} end", get(1), handlers[less]);
+    }
+    handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
+        if local.get $acc ref.cast (ref i31) i31.get_u
+           if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse as u8));
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next
     // instruction early is the same program, wherever jumps land.
-    for opcode in [1usize, 6, 8, 9, 11, 53, super::Op::Resolve as usize, super::Op::GetRegisterKey as usize, super::Op::GetRegisterPair as usize] {
+    for opcode in [1usize, 6, 8, 9, 11, 53, super::Op::ReadSlot as usize,
+        super::Op::ReadFrame as usize, super::Op::ReadVarSlot as usize, super::Op::PutNamedSite as usize,
+        super::Op::Resolve as usize, super::Op::GetRegisterKey as usize,
+        super::Op::LoadForGet as usize, super::Op::LoadForGetKey as usize] {
         let length = lengths[opcode];
         handlers[opcode].push_str(&format!(
             " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
@@ -1747,17 +1942,35 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         // Each feedback block is inside its ordinary call block: recording
         // branches to that block's exit, then executes the shared call body.
         // This avoids nine copies of the interpreter's largest handlers.
-        let order = (0..crate::tier0::FEEDBACK_CALL as usize).flat_map(|i| {
-            crate::tier0::CALL_OPS.iter().position(|op| *op as usize == i)
-                .filter(|_| handlers.len() > crate::tier0::FEEDBACK_CALL as usize)
-                .map(|index| crate::tier0::FEEDBACK_CALL as usize + index).into_iter().chain([i])
+        // TailCall's non-self arm branches out to Call, so nest it and
+        // its feedback alias before Call regardless of their opcode numbers.
+        let call = super::Op::Call as usize;
+        let tail = super::Op::TailCall as usize;
+        let order = (0..crate::tier0::FEEDBACK_CALL as usize)
+            .filter(|i| *i != tail)
+            .flat_map(|i| (i == call).then_some(tail).into_iter().chain([i]))
+            .flat_map(|i| {
+                crate::tier0::CALL_OPS.iter().position(|op| *op as usize == i)
+                    .filter(|_| handlers.len() > crate::tier0::FEEDBACK_CALL as usize)
+                    .map(|index| crate::tier0::FEEDBACK_CALL as usize + index).into_iter().chain([i])
+            });
+        let prefix = super::Op::LoadForGet as usize;
+        let order = order.chain(crate::tier0::FRAME_ENTER as usize..prefix).flat_map(|op| {
+            let load = if op == super::Op::Get as usize { Some(prefix) }
+                else if op == super::Op::GetKey as usize { Some(prefix + 1) }
+                else if op == super::Op::ReadSlot as usize { Some(super::Op::SkipToReadSlot as usize) }
+                else { None };
+            load.into_iter().chain([op])
         });
-        for i in order.chain(crate::tier0::FRAME_ENTER as usize..handlers.len()) {
+        for i in order {
             let handler = &handlers[i];
-            dispatch = format!(
-                "block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch",
-                lengths[i]
-            );
+            dispatch = if i == super::Op::SkipToReadSlot as usize || i == tail {
+                // A prefix falls through into its consumer. TailCall returns
+                // or branches. Both omit the ordinary dispatch epilogue.
+                format!("block $op{i} {dispatch} end {handler}")
+            } else {
+                format!("block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch", lengths[i])
+            };
         }
         dispatch
     } else { String::new() };
@@ -1780,6 +1993,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ],
         Some(T::Anyref),
         &[
+            ("$prop_object", T::ref_null("$Object")),
+            ("$prop_entries", T::ref_null("$EntriesArray")),
+            ("$dense", T::ref_null("$Array")),
+            ("$prop_shape", T::ref_null("$PropertyShape")),
             ("$acc", T::Anyref),
             ("$args", T::ref_null("$JSArgs")),
             ("$count", T::I32),

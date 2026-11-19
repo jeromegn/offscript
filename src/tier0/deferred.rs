@@ -825,11 +825,22 @@ pub(crate) fn place(
     }
     // Captures whose parents' layouts preparation recorded (the function's
     // free-name table, from `CaptureSlots`) become static sites.
+    // The emitter records RHS reads before the paired assignment fixups.
+    // A skipped Resolve/Store can therefore feed an already placed read.
     for &(at, index, hops, write) in &body.capture_sites {
         let Some(crate::environments::OuterBinding::Slot { depth, slot, binding, .. }) = outer(keys[index as usize]) else { continue };
         let (Ok(hops), Ok(slot)) = (u16::try_from(usize::from(hops) + depth), u16::try_from(slot)) else { continue };
         if hops == u16::MAX || write && binding.flags & 1 != 0 { continue; }
         let at = at as usize;
+        if code[at] == Op::Resolve as u8 {
+            debug_assert_eq!(code[at + 5], Op::Store as u8);
+            code[at] = if code.get(at + 8) == Some(&(Op::ReadSlot as u8)) {
+                Op::SkipToReadSlot
+            } else {
+                Op::SkipResolution
+            } as u8;
+            continue;
+        }
         code[at] = if write { Op::WriteSlot } else { Op::ReadSlot } as u8;
         code[at + 5..at + 7].copy_from_slice(&hops.to_le_bytes());
         code[at + 7..at + 9].copy_from_slice(&slot.to_le_bytes());
@@ -1020,6 +1031,7 @@ fn retained(body: &Body) -> usize {
             .iter()
             .map(|c| c.environments.capacity() * size_of::<usize>())
             .sum::<usize>()
+        + body.capture_sites.capacity() * size_of::<(u32, u32, u16, bool)>()
         + body.context_ops.capacity() * size_of::<u32>()
         + body.layouts.capacity() * size_of::<LexicalLayout>()
         + body
