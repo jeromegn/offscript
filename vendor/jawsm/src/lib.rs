@@ -802,6 +802,7 @@ pub struct WasmTranslator {
     /// Returns inside a try/catch/finally region must use normal calls so the
     /// active exception and cleanup handlers remain on the Wasm stack.
     tail_call_barrier_depth: usize,
+    enumerated_key: Option<String>,
     /// Present only while translating the body of an explicit derived
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
@@ -964,6 +965,7 @@ impl WasmTranslator {
             suspendable_function_scopes: Vec::new(),
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
+            enumerated_key: None,
             pending_derived_constructor: false,
             tier0_constructor_hooks: false,
             derived_constructor_frames: Vec::new(),

@@ -1457,3 +1457,6 @@ fn measured_components(methods: bool) {
         eprintln!("{} {name} {}", if methods { "method-component" } else { "brand-components" }, samples[1]);
     }
 }
+
+#[path = "jsx_workloads.rs"]
+mod jsx_workloads;

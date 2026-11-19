@@ -1,0 +1,27 @@
+default
+default
+17 17 0 12 null
+TypeError
+TypeError
+true false
+ReferenceError
+false true
+true 1
+false
+false
+false
+false
+true
+false
+false 1
+true 2
+TypeError
+2 2 3
+ReferenceError false
+ReferenceError
+7 undefined
+ReferenceError
+6
+3
+original:replacement
+initial

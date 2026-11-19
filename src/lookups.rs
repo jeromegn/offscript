@@ -422,7 +422,7 @@ fn count_sites(list: &[W]) -> usize {
     list.iter()
         .map(|instruction| {
             let own = usize::from(matches!(instruction, W::Call(name)
-                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value")
+                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value" | "$fs_typeof_named_function")
                     || name == crate::element_reads::PROPERTY_SPLIT));
             own + match instruction {
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => count_sites(&instructions.borrow()),
@@ -516,6 +516,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         let site = match instruction {
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
             W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
+            W::Call(name) if name == "$fs_typeof_named_function" => Some("$fs_typeof_named_function_at"),
             W::Call(name) if name == "$set_property_value" => Some("$set_property_value_at"),
             W::Call(name) if name == crate::element_reads::PROPERTY_SPLIT => Some(crate::element_reads::PROPERTY_SPLIT_AT),
             _ => None,

@@ -163,7 +163,7 @@ pub fn generate_module() -> WatModule {
             parent: mut anyref,
             proxy_root: mut anyref,
             initialized: mut i32,
-            seen: mut ForInSeen,
+            seen: mut Nullable<ForInSeen>,
         }
 
         struct StaticString {
@@ -36022,18 +36022,45 @@ pub fn generate_module() -> WatModule {
             return fs_for_in_property_names(target, seen);
         }
 
+        // A terminal ordinary prototype frequently has dozens of hidden methods.
+        // A watched identity and epoch prove that none has become enumerable.
+        // Only integers survive the enumeration, including across realm switches.
+        static mut fs_for_in_parent_id: i32 = 0;
+        static mut fs_for_in_parent_epoch: i32 = 0;
+
+        fn fs_for_in_empty_parent(parent: anyref) -> i32 {
+            if ref_test!(parent, null) { return 1; }
+            if !ref_test!(parent, Object) { return 0; }
+            let p: Object = parent as Object;
+            if fs_for_in_parent_epoch > 0 && fs_for_in_parent_epoch == fs_watch_epoch {
+                if (p.identity & FS_MAP_ID_MASK) == fs_for_in_parent_id { return 1; }
+            }
+            if !ref_test!(p.value, null) || !ref_test!(p.own_prototype, null) { return 0; }
+            if fs_has_own_enumerable_names(p) { return 0; }
+            let id: i32 = fs_watch_map(p);
+            if id != 0 {
+                fs_for_in_parent_id = id;
+                fs_for_in_parent_epoch = fs_watch_epoch;
+            }
+            return 1;
+        }
+
         // 0: only own enumerable keys; 1: lazy Proxy iteration; 2: ordinary
         // inherited keys. Fuse the Proxy scan with the existing prototype
         // enumerability scan so ordinary for-in does not walk the chain twice.
         fn fs_for_in_strategy(target: anyref) -> i32 {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) && fs_for_in_empty_parent(object.own_prototype) { return 0; }
+            }
             let current: anyref = target;
+            let first: i32 = 1;
             let inherited: i32 = 0;
             while !ref_test!(current, null) {
                 if !ref_test!(fs_proxy_record(current), null) { return 1; }
+                if first == 0 && inherited == 0 { inherited = fs_has_own_enumerable_names(current); }
+                first = 0;
                 current = get_own_prototype(current);
-                if !ref_test!(current, null) && inherited == 0 {
-                    inherited = fs_has_own_enumerable_names(current);
-                }
             }
             if inherited { return 2; }
             return 0;
@@ -36097,7 +36124,7 @@ pub fn generate_module() -> WatModule {
                                 let cached: anyref = cache[id];
                                 if !ref_test!(cached, null) { return cached as StringArray; }
                             }
-                            let names: StringArray = fs_compact_property_names(target, map, 1, PROPERTY_ENUMERABLE);
+                            let names: StringArray = fs_compact_for_in_names(object, shape);
                             fs_shape_names_remember(id, names);
                             return names;
                         }
@@ -36105,6 +36132,19 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return get_own_enumerable_property_names(target);
+        }
+
+        fn fs_compact_for_in_names(object: Object, shape: PropertyShape) -> StringArray {
+            if !ref_test!(shape.attributes, null) { return fs_compact_property_names(object, object, 1, PROPERTY_ENUMERABLE); }
+            let keys: I32Array = shape.keys;
+            let count: i32 = object.size;
+            let names: StringArray = [null; count];
+            let i: i32 = 0;
+            while i < count {
+                names[i] = fs_enumerated_name(object, keys[i], i);
+                i += 1;
+            }
+            return fs_order_ordinary_property_names(object, names, count);
         }
 
         fn fs_shape_names_remember(id: i32, names: StringArray) {
@@ -36129,7 +36169,64 @@ pub fn generate_module() -> WatModule {
             return fs_for_in_property_names(target, seen);
         }
 
+        fn fs_for_in_object(target: anyref) -> anyref {
+            if ref_test!(target, Object) || ref_test!(target, Array) { return target; }
+            if is_null_or_undefined(target) { return null; }
+            return ToObject(target);
+        }
+
+        // Return either a read-only snapshot or the observable Proxy cursor.
+        // The common snapshot needs one shared-runtime lookup for both the
+        // prototype proof and the shape's previously ordered names.
+        fn fs_for_in_native_keys(target: anyref) -> anyref {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let layout: Nullable<PropertyShape> = object.shape;
+                if ref_test!(object.value, null) && !ref_test!(layout, null) {
+                    let shape: PropertyShape = layout as PropertyShape;
+                    let id: i32 = shape.id;
+                    let names: AnyrefArray = fs_shape_names;
+                    if object.size == (shape.count & 127) && id < len!(names) {
+                        let cached: anyref = names[id];
+                        if !ref_test!(cached, null) {
+                            let parent: anyref = object.own_prototype;
+                            if ref_test!(parent, null) { return cached; }
+                            let epoch: i32 = fs_for_in_parent_epoch;
+                            if epoch > 0 && epoch == fs_watch_epoch && ref_test!(parent, Object) {
+                                if ((parent as Object).identity & FS_MAP_ID_MASK) == fs_for_in_parent_id { return cached; }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_for_in_native_keys_slow(target);
+        }
+
+        fn fs_for_in_native_keys_slow(target: anyref) -> anyref {
+            let strategy: i32 = fs_for_in_strategy(target);
+            if strategy != 0 { return fs_for_in_iterator_new(target); }
+            return fs_own_enumerable_names_shared(target);
+        }
+
         fn fs_for_in_iterator_new(target: anyref) -> anyref {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let maybe_shape: Nullable<PropertyShape> = object.shape;
+                if ref_test!(object.value, null) && !ref_test!(maybe_shape, null) {
+                    let shape: PropertyShape = maybe_shape as PropertyShape;
+                    if ref_test!(shape.attributes, null) && object.size == (shape.count & 127) {
+                        return ForInIterator {
+                            current: object,
+                            keys: fs_own_enumerable_names_shared(object),
+                            index: 0,
+                            parent: object.own_prototype,
+                            proxy_root: shape,
+                            initialized: 2,
+                            seen: null,
+                        };
+                    }
+                }
+            }
             return ForInIterator {
                 current: target,
                 keys: null,
@@ -36143,6 +36240,33 @@ pub fn generate_module() -> WatModule {
 
         fn fs_for_in_iterator_next(iterator_value: anyref) -> anyref {
             let iterator: ForInIterator = iterator_value as ForInIterator;
+            if iterator.initialized == 2 {
+                let object: Object = iterator.current as Object;
+                let keys: StringArray = iterator.keys as StringArray;
+                let index: i32 = iterator.index;
+                if object.shape == (iterator.proxy_root as Nullable<PropertyShape>) {
+                    if index < len!(keys) {
+                        iterator.index = index + 1;
+                        return keys[index];
+                    }
+                    if fs_for_in_empty_parent(iterator.parent) { return null; }
+                }
+                // Resume the ordinary walk at the original snapshot position.
+                // All earlier keys shadow inherited properties even if deleted.
+                let seen: ForInSeen = fs_for_in_seen_new();
+                let i: i32 = 0;
+                while i < index {
+                    fs_for_in_seen_add(seen, keys[i] as String);
+                    i += 1;
+                }
+                iterator.seen = seen;
+                iterator.proxy_root = null;
+                iterator.initialized = 1;
+            }
+            return fs_for_in_iterator_next_general(iterator);
+        }
+
+        fn fs_for_in_iterator_next_general(iterator: ForInIterator) -> anyref {
             while !ref_test!(iterator.current, null) {
                 if !iterator.initialized {
                     if ref_test!(fs_proxy_record(iterator.current), null) == 0 && ref_test!(iterator.proxy_root, null) {
@@ -36157,7 +36281,7 @@ pub fn generate_module() -> WatModule {
                 if iterator.index < len!(keys) {
                     let key: String = keys[iterator.index] as String;
                     iterator.index = iterator.index + 1;
-                    let already_seen: i32 = fs_for_in_seen_add(iterator.seen, key);
+                    let already_seen: i32 = fs_for_in_seen_add(iterator.seen as ForInSeen, key);
                     let enumerable: i32 = !already_seen && fs_is_own_enumerable_string(iterator.current, key);
                     if enumerable && !ref_test!(iterator.proxy_root, null) && !fs_same_value(iterator.current, iterator.proxy_root) {
                         // Proxy own keys shadow inherited names even when those
@@ -39515,6 +39639,39 @@ pub fn generate_module() -> WatModule {
             return get_data_offset_str(key as String);
         }
 
+        // A syntactic for-in binding is a hint only. Reassignment, shadowing,
+        // proxies and descriptors all keep ordinary computed-access semantics.
+        fn fs_read_enumerated(target: anyref, key: anyref) -> anyref {
+            return get_property_or_array_value(target, key);
+        }
+
+        fn fs_write_enumerated(target: anyref, key: anyref, value: anyref) {
+            set_property_or_array_value(target, key, value);
+        }
+
+        fn fs_append_enumerated(object: Object, shape: PropertyShape, name: i32, value: anyref) -> i32 {
+            if object.identity < 0 || object.size != (shape.count & 127) { return 0; }
+            let child: Nullable<PropertyShape> = shape.transition;
+            if !ref_test!(child, null) {
+                let recent: PropertyShape = child as PropertyShape;
+                if recent.key != name || (recent.count >> 7) != 7 { child = null; }
+            }
+            // A different site may have used another child of the same
+            // shape. A clear filter bit proves the receiver lacks the key.
+            if ref_test!(child, null) && (shape.filter & fs_property_key_bit(name)) != (0 as i64) { return 0; }
+            let parent: anyref = object.own_prototype;
+            if !ref_test!(parent, null) {
+                if !ref_test!(parent, Object) { return 0; }
+                let p: Object = parent as Object;
+                if !ref_test!(p.own_prototype, null) || !ref_test!(p.value, null) || fs_json_map_has(p, name) { return 0; }
+            }
+            if ref_test!(child, null) { child = fs_property_transition(shape, name); }
+            if ref_test!(child, null) { return 0; }
+            fs_invalidate_array_indexed_prototype(object, name);
+            fs_compact_append(object, child as PropertyShape, name, value);
+            return 1;
+        }
+
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
             // A Number key on an Array or typed array, the common computed
             // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
@@ -41461,6 +41618,12 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
+        // With optimized strings the decoded name also carries a compact slot
+        // hint. Negative names belong to a dictionary and never get a hint.
+        fn fs_enumerated_name(map: PropertyMap, key: i32, slot: i32) -> Nullable<String> {
+            return get_property_name(map, key);
+        }
+
         fn fs_compact_property_names(target: anyref, map: PropertyMap, own: i32, flags: i32) -> StringArray {
             let shape: PropertyShape = map.shape as PropertyShape;
             let all: i32 = flags == 0;
@@ -43383,6 +43546,14 @@ pub fn generate_module() -> WatModule {
             return fs_bigint_divmod(left, right, 1);
         }
 
+        fn fs_add_empty_string(value: anyref) -> anyref {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
+            if ref_test!(value, Number) { return ToString(value); }
+            let primitive: anyref = ToPrimitive(value, 0);
+            if ref_test!(primitive, StaticString) { return primitive; }
+            return ToString(primitive);
+        }
+
         fn add(arg1: anyref, arg2: anyref) -> anyref {
             // Two small integers; a sum or difference of two cannot overflow.
             if fs_is_small_integer(arg1) && fs_is_small_integer(arg2) {
@@ -44414,6 +44585,29 @@ pub fn generate_module() -> WatModule {
         // goes through type_of, which a host may extend (the Test262
         // [[IsHTMLDDA]] object's is "undefined"): a Function's typeof is
         // "function" (8 units) or "undefined".
+        fn fs_typeof_named_function(target: anyref, name: i32) -> i32 {
+            return fs_typeof_is(fs_read_named_property(target, name), 5);
+        }
+
+        // A negative entry proves this member cannot be callable. The site
+        // records the same receiver, chain and epoch as any other named read.
+        fn fs_typeof_named_function_at(target: anyref, name: i32, site: i32) -> i32 {
+            let mode: i32 = memory::<i32>[site + 20];
+            if mode >= 512 && mode < 1024 && ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let shape: Nullable<PropertyShape> = object.shape;
+                if ref_test!(object.value, null) && !ref_test!(shape, null) {
+                    if (shape as PropertyShape).id + 1 == memory::<i32>[site + 8] && fs_watched_chain_holds(object, site) {
+                        return 0;
+                    }
+                }
+            }
+            let member: anyref = fs_read_named_property_at(target, name, site);
+            if !ref_test!(member, Function) { return 0; }
+            // Host-defined callable objects can override typeof (IsHTMLDDA).
+            return type_of(member).length == 8;
+        }
+
         fn fs_typeof_is(arg: anyref, kind: i32) -> i32 {
             let actual: i32 = fs_typeof_kind(arg);
             if actual == 5 {

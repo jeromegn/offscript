@@ -139,6 +139,7 @@ impl ListEmitter {
         // need no island plan; a helper request must reject the transaction.
         // Do not walk the statement or allocate declaration/site maps for it.
         let mut emitter = Emitter {
+            enumerated_key: None, receiver_register: None,
             frame_bindings: FastMap::default(),
             body: self.body.take().unwrap(), bindings: FastMap::default(), scope_bindings: Vec::new(),
             scopes, field_captures: catalog, branches: Vec::new(), cleanups: Vec::new(),

@@ -2921,14 +2921,16 @@ impl WasmTranslator {
         self.end_iteration_body(token);
         self.oxc_scope_target(body, &next, locals, true)
     }
+    fn oxc_is_enumerated_key(&self, key: &Expression<'_>) -> bool {
+        matches!(key.get_inner_expression(), Expression::Identifier(id) if self.enumerated_key.as_deref() == Some(id.name.as_str()))
+    }
     pub(crate) fn oxc_for_in(&mut self, s: &ForInStatement<'_>) -> InstructionsList {
         let label = self.random_block_name();
         let outer = self.current_function().add_local("$oxc_for_in_scope", WasmType::r#ref("$Scope"));
         let target = self.current_function().add_local("$oxc_for_in_target", WasmType::Anyref);
         let current = self.current_function().add_local("$oxc_for_in_key", WasmType::Anyref);
-        let keys = self.current_function().add_local("$oxc_for_in_keys", WasmType::Anyref);
+        let keys = self.current_function().add_local("$oxc_for_in_keys", WasmType::ref_null("$StringArray"));
         let iterator = self.current_function().add_local("$oxc_for_in_iterator", WasmType::Anyref);
-        let strategy = self.current_function().add_local("$oxc_for_in_strategy", WasmType::I32);
         let index = self.current_function().add_local("$oxc_for_in_index", WasmType::I32);
         let length = self.current_function().add_local("$oxc_for_in_length", WasmType::I32);
         let epoch = self.current_function().add_local("$oxc_for_in_epoch", WasmType::I32);
@@ -2942,21 +2944,20 @@ impl WasmTranslator {
         }
         evaluation.extend(self.oxc_expression(&s.right));
         evaluation.extend([W::local_set(&target), W::local_get(&outer), W::local_set("$scope"),
-            W::local_get(&target), W::call("$is_null_or_undefined"),
-            W::r#if(vec![W::ref_null_any(), W::local_set(&target)], Some(vec![W::local_get(&target), W::call("$ToObject"), W::local_set(&target)])),
-            W::local_get(&target), W::call("$fs_for_in_strategy"), W::local_set(&strategy),
+            W::local_get(&target), W::RefTest(WasmType::r#ref("$Object")), W::I32Eqz,
+            W::r#if(vec![W::local_get(&target), W::call("$fs_for_in_object"), W::local_set(&target)], None),
+            W::local_get(&target),
+            W::call("$fs_for_in_native_keys"), W::local_tee(&iterator), W::RefTest(WasmType::r#ref("$StringArray")),
+            W::r#if(vec![W::local_get(&iterator), W::ref_cast(WasmType::r#ref("$StringArray")), W::local_tee(&keys),
+                W::ArrayLen, W::local_set(&length), W::ref_null_any(), W::local_set(&iterator)], None),
             W::i32_const(0), W::local_set(&index),
-            W::local_get(&strategy), W::i32_const(1), W::I32Eq,
-            W::r#if(vec![W::local_get(&target), W::call("$fs_for_in_iterator_new"), W::local_set(&iterator)],
-                Some(vec![W::local_get(&target), W::local_get(&strategy), W::call("$fs_get_enumerable_property_names_with_strategy"),
-                    W::local_tee(&keys), W::call("$fs_for_in_iterator_array_length"), W::local_set(&length)])),
-            W::call("$fs_property_delete_epoch_now"), W::local_set(&epoch)]);
-        let mut body = vec![W::local_get(&strategy), W::i32_const(1), W::I32Eq,
+            W::global_get("$fs_property_delete_epoch"), W::local_set(&epoch)]);
+        let mut body = vec![W::local_get(&iterator), W::RefTest(WasmType::NullRef), W::I32Eqz,
             W::r#if(vec![W::local_get(&iterator), W::call("$fs_for_in_iterator_next"), W::local_tee(&current),
                 W::RefTest(WasmType::NullRef), W::br_if(&label)], Some(vec![
                 W::local_get(&index), W::local_get(&length), W::I32GeS, W::br_if(&label),
-                W::local_get(&keys), W::local_get(&index), W::call("$fs_for_in_iterator_array_next"), W::local_set(&current),
-                W::call("$fs_property_delete_epoch_now"), W::local_get(&epoch), W::I32Ne,
+                W::local_get(&keys), W::local_get(&index), W::ArrayGet("$StringArray".into()), W::local_set(&current),
+                W::global_get("$fs_property_delete_epoch"), W::local_get(&epoch), W::I32Ne,
                 W::r#if(vec![W::local_get(&target), W::local_get(&current), W::call("$fs_for_in_snapshot_key_live"), W::I32Eqz,
                     W::r#if(vec![W::local_get(&index), W::i32_const(1), W::I32Add, W::local_set(&index), W::br(format!("{label}_loop"))], None)], None)]))];
         body.extend(head);
@@ -2972,7 +2973,17 @@ impl WasmTranslator {
         }
         let barrier = self.tail_call_barrier_depth;
         if scope { self.tail_call_barrier_depth += 1; }
+        let binding = match &s.left {
+            ForStatementLeft::VariableDeclaration(v) => match &v.declarations[0].id {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            },
+            ForStatementLeft::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
+            _ => None,
+        };
+        let previous_key = std::mem::replace(&mut self.enumerated_key, binding.map(str::to_owned));
         let (init, iteration, cleanup) = self.oxc_iteration(&s.body, &label);
+        self.enumerated_key = previous_key;
         self.tail_call_barrier_depth = barrier;
         evaluation.extend(init);
         body.extend(iteration);
@@ -2981,7 +2992,8 @@ impl WasmTranslator {
         evaluation.push(W::block(&label, Signature::default(), vec![W::r#loop(format!("{label}_loop"), body)]));
         evaluation.extend(cleanup);
         let mut release = vec![W::local_get(&outer), W::local_set("$scope")];
-        for local in [&target, &current, &keys, &iterator] { release.extend([W::ref_null_any(), W::local_set(local)]); }
+        release.extend([W::ref_null(WasmType::ref_null("$StringArray")), W::local_set(&keys)]);
+        for local in [&target, &current, &iterator] { release.extend([W::ref_null_any(), W::local_set(local)]); }
         if scope { code.extend(crate::finally::lower(self.current_function(), evaluation, release)); }
         else { code.extend(evaluation); code.extend(release); }
         if lexical { self.pop_lexical_renames(); }
@@ -4053,6 +4065,7 @@ impl WasmTranslator {
                         write,
                     );
                 }
+                let enumeration = self.oxc_is_enumerated_key(expression);
                 let mut prefix = self.oxc_expression(object);
                 prefix.push(W::local_set(&receiver));
                 prefix.extend(self.oxc_expression(expression));
@@ -4066,13 +4079,13 @@ impl WasmTranslator {
                     vec![
                         W::local_get(&receiver),
                         W::local_get(&key),
-                        W::call("$get_property_or_array_value"),
+                        W::call(if enumeration { "$fs_read_enumerated" } else { "$get_property_or_array_value" }),
                     ],
                     vec![
                         W::local_get(&receiver),
                         W::local_get(&key),
                         W::local_get(value),
-                        W::call("$set_property_or_array_value"),
+                        W::call(if enumeration { "$fs_write_enumerated" } else { "$set_property_or_array_value" }),
                     ],
                 )
             }
@@ -5604,6 +5617,11 @@ impl WasmTranslator {
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             original @ Expression::BinaryExpression(e) => {
+                if let Some(value) = empty_string_addend(e) {
+                    let mut code = self.oxc_expression(value);
+                    code.push(W::call("$fs_add_empty_string"));
+                    return code;
+                }
                 if let Some(lookup) = self.prelude_call {
                     let mut fields = Vec::new();
                     if prelude_arithmetic(original, lookup, &mut fields) == Some(true) {
@@ -5614,17 +5632,15 @@ impl WasmTranslator {
                 // `typeof x === "number"` (or ==, !=, !==; either side): the
                 // kind test without typeof's string or a string comparison.
                 if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {
-                    fn typeof_literal<'b, 'a>(typeof_side: &'b Expression<'a>, literal: &Expression<'_>) -> Option<(&'b Expression<'a>, i32)> {
-                        match (typeof_side.get_inner_expression(), literal.get_inner_expression()) {
-                            (Expression::UnaryExpression(unary), Expression::StringLiteral(name)) if unary.operator == U::Typeof => {
-                                let kind = ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
-                                    .iter().position(|kind| kind.encode_utf16().eq(name.value.encode_utf16())).map_or(-1, |kind| kind as i32);
-                                Some((&unary.argument, kind))
-                            }
-                            _ => None,
-                        }
-                    }
                     if let Some((argument, kind)) = typeof_literal(&e.left, &e.right).or_else(|| typeof_literal(&e.right, &e.left)) {
+                        if let Some(member) = typeof_function_member(argument, kind) {
+                            let mut code = self.oxc_expression(&member.object);
+                            let name = self.oxc_key(member.property.name.as_str());
+                            code.extend([self.module.data_address(name), W::call("$fs_typeof_named_function")]);
+                            if matches!(e.operator, B::Inequality | B::StrictInequality) { code.push(W::I32Eqz); }
+                            code.push(W::ref_i31());
+                            return code;
+                        }
                         let mut code = match argument.get_inner_expression() {
                             Expression::Identifier(id) => self.oxc_read(id.name.as_str(), true),
                             _ => self.oxc_expression(argument),
@@ -5779,7 +5795,7 @@ impl WasmTranslator {
             }
             Expression::ComputedMemberExpression(e) => {
                 let mut c = self.oxc_pair(&e.object, &e.expression);
-                c.push(W::call("$get_property_or_array_value"));
+                c.push(W::call(if self.oxc_is_enumerated_key(&e.expression) { "$fs_read_enumerated" } else { "$get_property_or_array_value" }));
                 c
             }
             Expression::UpdateExpression(e) => self.oxc_update(e, true),
@@ -6033,4 +6049,34 @@ pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) ->
         start += names.len().max(1);
     }
     (0, 0)
+}
+
+/// The other operand of literal empty-string addition. Its ToPrimitive hint
+/// is default even though the result of a successful addition is a string.
+pub fn empty_string_addend<'b, 'a>(expr: &'b BinaryExpression<'a>) -> Option<&'b Expression<'a>> {
+    if expr.operator != B::Addition { return None; }
+    let empty = |value: &Expression<'a>| matches!(value.get_inner_expression(), Expression::StringLiteral(s) if s.value.encode_utf16().next().is_none());
+    if empty(&expr.left) { Some(&expr.right) }
+    else if empty(&expr.right) { Some(&expr.left) } else { None }
+}
+
+pub fn typeof_literal<'b, 'a>(typeof_side: &'b Expression<'a>, literal: &Expression<'_>) -> Option<(&'b Expression<'a>, i32)> {
+    match (typeof_side.get_inner_expression(), literal.get_inner_expression()) {
+        (Expression::UnaryExpression(unary), Expression::StringLiteral(name)) if unary.operator == U::Typeof => {
+            let kind = ["undefined", "object", "boolean", "number", "string", "function", "symbol", "bigint"]
+                .iter().position(|kind| kind.encode_utf16().eq(name.value.encode_utf16())).map_or(-1, |kind| kind as i32);
+            Some((&unary.argument, kind))
+        }
+        _ => None,
+    }
+}
+
+
+/// A plain named read whose result is being tested for callability.
+pub fn typeof_function_member<'b, 'a>(argument: &'b Expression<'a>, kind: i32) -> Option<&'b StaticMemberExpression<'a>> {
+    match argument.get_inner_expression() {
+        Expression::StaticMemberExpression(member)
+            if kind == 5 && !member.optional && !matches!(member.object, Expression::Super(_)) => Some(member),
+        _ => None,
+    }
 }

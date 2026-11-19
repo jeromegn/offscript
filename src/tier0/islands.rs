@@ -218,6 +218,7 @@ pub(super) fn safe_statement<'a>(s: &'a Statement<'a>) -> bool {
 }
 
 pub(super) struct Plan {
+    pub receiver_reads: u32,
     pub direct: bool,
     pub sites: HashMap<u32, (u8, u32, u32)>,
     counts: [u32; 15],
@@ -231,6 +232,7 @@ impl Plan {
     pub fn new() -> Self {
         Self {
             direct: false,
+            receiver_reads: 0,
             sites: HashMap::new(),
             counts: [0; 15],
             closures: false, lexical: false, patterns: false,
@@ -245,6 +247,9 @@ impl Plan {
 }
 impl<'a> Visit<'a> for Plan {
     fn visit_expression(&mut self, e: &Expression<'a>) {
+        if self.facts && matches!(e, Expression::StaticMemberExpression(m) if matches!(m.object, Expression::ThisExpression(_))) {
+            self.receiver_reads += 1;
+        }
         if let Some(kind) = expression_kind(e) {
             self.site(e.span(), kind);
             if self.facts && kind != 14 { self.closures |= kind != 0; }

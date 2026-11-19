@@ -1119,7 +1119,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} local.get $acc call $fs_delete_property_value local.set $acc", get(1)));
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $fs_delete_identifier local.set $acc".into());
     handlers.push("local.get $meta ref.test (ref $FunctionMetadata) if (result anyref) local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target else ref.null any end local.set $acc".into());
-    handlers.push("local.get $acc call $is_null_or_undefined if (result anyref) ref.null any else local.get $acc call $ToObject end call $fs_for_in_iterator_new local.set $acc".into());
+    handlers.push("local.get $acc call $fs_for_in_object call $fs_for_in_iterator_new local.set $acc".into());
     handlers.push(format!("{} call $fs_for_in_iterator_next local.set $acc", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_parameter_body_scope local.tee $scope local.set $function_scope {save_scope}"));
     handlers.push(format!("{} local.get $pc i32.load offset=1 local.get $pc i32.load offset=7 call $fs_tier0_delete_named local.set $acc", get(5)));
@@ -1971,6 +1971,22 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc local.get $base local.get $record call $fs_tier0_apply_literal
         local.set $index local.set $acc local.get $pc local.get $index i32.add local.set $pc".into());
     lengths.push(9);
+    handlers.push("local.get $acc call $fs_add_empty_string local.set $acc".into());
+    lengths.push(1);
+    handlers.push("local.get $acc local.get $pc i32.load8_u offset=1 local.tee $index
+        i32.const 15 i32.and call $fs_typeof_is local.get $index i32.const 4 i32.shr_u
+        i32.xor ref.i31 local.set $acc".into());
+    lengths.push(2);
+    handlers.push(format!("{} call $fs_for_in_iterator_next local.tee $acc ref.is_null
+        if local.get $pc i32.load offset=3 local.set $pc br $dispatch end", get(1)));
+    lengths.push(7);
+    handlers.push(format!("{} local.get $acc call $fs_read_enumerated local.set $acc", get(1)));
+    lengths.push(3);
+    handlers.push(format!("{} {} local.get $acc call $fs_write_enumerated", get(1), get(3)));
+    lengths.push(5);
+    handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add
+        call $fs_typeof_named_function_at ref.i31 local.set $acc".into());
+    lengths.push(5 + crate::lookups::SITE_BYTES);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next

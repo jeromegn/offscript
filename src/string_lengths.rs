@@ -1,7 +1,8 @@
 //! Cache the boxed length and the FNV-1a hash on immutable dynamic string
 //! primitives. Both fields fit in the copying collector's existing 32-byte
 //! String layout (a 12-byte header and five 4-byte fields). There is no global
-//! cache: a length box or hash dies with its string.
+//! cache. A compact enumeration name can use the same optional field for an
+//! immediate canonical name and slot. All three caches die with the string.
 use anyhow::Context as _;
 use anyhow::{Result, ensure};
 use tarnik_ast::{
@@ -63,9 +64,63 @@ fn constructors(cursor: &mut InstructionsCursor<'_>) {
     }
 }
 
+// Both emitters call the same runtime entry at a computed site inside for-in.
+// A reassigned binding is legal. Validate its private name hint, the actual
+// receiver, and its current data slot before doing a single array access.
+fn enumerated_access(module: &mut WatModule, store: bool) {
+    let name = if store { "fs_write_enumerated" } else { "fs_read_enumerated" };
+    let function = module.get_function_mut(name).unwrap();
+    for (local, ty) in [
+        ("$object", T::r#ref("$Object")),
+        ("$shape", T::r#ref("$PropertyShape")),
+        ("$hint", T::I32),
+        ("$slot", T::I32),
+    ] { function.add_local_exact(local, ty); }
+    let (check_value, access, name_miss, slow) = if store {
+        ("local.get $value ref.test (ref $AccessorMethod) br_if $slow",
+         "local.get $value array.set $PropertyValuesArray return",
+         "local.get $object local.get $shape
+          local.get $hint i32.const 6 i32.shr_u local.get $value call $fs_append_enumerated if return end
+          local.get $object local.get $hint i32.const 6 i32.shr_u local.get $value return_call $set_property_value",
+         "local.get $value return_call $set_property_or_array_value")
+    } else {
+        ("", "array.get $PropertyValuesArray return",
+         "local.get $object local.get $hint i32.const 6 i32.shr_u return_call $fs_get_property_value_walk",
+         "return_call $get_property_or_array_value")
+    };
+    function.body.borrow_mut().clear();
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(r#"
+        block $slow
+            block $tag (result (ref i31))
+                block $text (result (ref $String))
+                    local.get $key br_on_cast $text anyref (ref $String) drop br $slow
+                end
+                struct.get $String $length_box br_on_cast $tag anyref (ref i31) drop br $slow
+            end
+            i31.get_u local.set $hint
+            block $plain (result (ref $Object))
+                local.get $target br_on_cast $plain anyref (ref $Object) drop br $slow
+            end
+            local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+            {check_value}
+            local.get $object struct.get $Object $shape br_on_null $slow local.set $shape
+            block $own_miss
+                local.get $hint i32.const 63 i32.and local.tee $slot
+                local.get $object struct.get $Object $size i32.ge_u br_if $own_miss
+                local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $own_miss
+                local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+                local.get $hint i32.const 6 i32.shr_u i32.ne br_if $own_miss
+                local.get $object struct.get $Object $values local.get $slot {access}
+            end
+            {name_miss}
+        end
+        local.get $target local.get $key {slow}
+    "#))));
+}
+
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
-    // String appears before Number in the legacy module. A typed cache adds a
-    // dependency, so move this reference-free leaf type ahead of its new user.
+    // Constructors initialize the optional cache with a typed null Number.
+    // Keep the established type ordering for both runtime and linked units.
     let number_index = module
         .types
         .iter()
@@ -108,7 +163,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             // `data` and `info` (docs/strings.md).
             fields.push(StructField {
                 name: Some("length_box".into()),
-                ty: T::ref_null("$Number"),
+                ty: T::Anyref,
                 mutable: true,
             });
             // The units' FNV-1a hash (fs_string_hash_units), or 0 when it is
@@ -154,6 +209,28 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     if module.is_frozen("fs_primitive_string_length") {
         return Ok(());
     }
+    // A Number and an i31 have distinct Wasm reference types, including with
+    // immediate Numbers enabled. Reuse the existing optional length field for
+    // decoded compact keys. Its reference is private to the immutable string.
+    if !module.is_frozen("fs_enumerated_name") {
+        let function = module.get_function_mut("fs_enumerated_name").unwrap();
+        function.add_local_exact("$text", T::ref_null("$String"));
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+            local.get $map local.get $key call $get_property_name local.set $text
+            local.get $key i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+            if
+                local.get $text ref.is_null i32.eqz
+                if
+                    local.get $text local.get $key i32.const 6 i32.shl local.get $slot i32.or
+                    ref.i31 struct.set $String $length_box
+                end
+            end
+            local.get $text
+        "#)));
+        enumerated_access(module, false);
+        enumerated_access(module, true);
+    }
     let function = module.get_function_mut("fs_primitive_string_length").unwrap();
     function.add_local_exact("$fs_string", T::ref_null("$String"));
     function.add_local_exact("$fs_length_box", T::ref_null("$Number"));
@@ -163,7 +240,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         local.get $this ref.test (ref $String)
         if
             local.get $this ref.cast (ref $String) local.tee $fs_string
-            struct.get $String $length_box local.tee $fs_length_box ref.is_null
+            struct.get $String $length_box ref.test (ref i31)
+            if local.get $fs_string struct.get $String $length f64.convert_i32_u call $new_number return end
+            local.get $fs_string struct.get $String $length_box ref.cast (ref null $Number)
+            local.tee $fs_length_box ref.is_null
             if
                 local.get $fs_string struct.get $String $length f64.convert_i32_u
                 call $new_number local.set $fs_length_box

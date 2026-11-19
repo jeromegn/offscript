@@ -301,6 +301,12 @@ enum Op {
     ActualIndex,
     ForwardSliceChain,
     ApplyLiteral,
+    EmptyStringAdd,
+    TypeofLiteral,
+    ForInNextOrDone,
+    EnumeratedGet,
+    EnumeratedPut,
+    TestNamedFunction,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -451,7 +457,7 @@ enum Reference<'a> {
     Cached(&'a str, Site),
     Binding(&'a str, u16),
     Named(&'a str, u16),
-    Key(u16, u16),
+    Key(u16, u16, bool),
     Private(&'a str, u16),
     SuperNamed(&'a str, u16),
     SuperKey(u16, u16),
@@ -514,6 +520,8 @@ struct Emitter<'a, 's> {
     bindings: FastMap<oxc_syntax::symbol::SymbolId, u16>,
     scope_bindings: Vec<oxc_syntax::symbol::SymbolId>,
     scopes: &'s EmissionScopes<'s>,
+    receiver_register: Option<u16>,
+    enumerated_key: Option<&'a str>,
     field_captures: &'s islands::Captures,
     branches: Vec<Branch<'a>>,
     cleanups: Vec<Cleanup<'a>>,
@@ -626,7 +634,7 @@ impl<'a> Emitter<'a, '_> {
         let index = self.name_index(name);
         self.body.fixups.push(self.body.code.len() as u32);
         self.body.code.extend(index.to_le_bytes());
-        if matches!(op, Op::Get) {
+        if matches!(op, Op::Get | Op::TestNamedFunction) {
             self.body.code.resize(self.body.code.len() + crate::lookups::SITE_BYTES, 0);
         }
     }
@@ -772,16 +780,45 @@ impl<'a> Emitter<'a, '_> {
     /// The register of a local read directly (`Load`), if `expr` is one.
     fn register_operand(&self, expr: &Expression<'a>) -> Option<u16> {
         match expr.get_inner_expression() {
+            Expression::ThisExpression(_) => self.receiver_register,
             Expression::Identifier(id) if !self.body.own_scope && self.frame_binding(id).is_none() => self.local(id),
             _ => None,
         }
     }
     /// Whether evaluating `expr` cannot change a register local: a literal,
-    /// or another register local's read.
+    /// or a frame/register read. A frame read still performs its TDZ check.
     fn pure_operand(&self, expr: &Expression<'a>) -> bool {
         matches!(expr.get_inner_expression(),
             Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_))
             || self.register_operand(expr).is_some()
+            || matches!(expr.get_inner_expression(), Expression::Identifier(id) if self.frame_binding(id).is_some())
+    }
+
+    /// Immutable receiver slots survive argument evaluation and user code
+    /// in a getter. Callers must still evaluate a lexical read for the TDZ.
+    fn immutable_receiver(&self, object: &Expression<'a>) -> Option<u16> {
+        match object.get_inner_expression() {
+            Expression::ThisExpression(_) => self.receiver_register,
+            Expression::Identifier(id) => self.frame_binding(id).filter(|b| b.constant).map(|b| b.register),
+            _ => None,
+        }
+    }
+
+    /// A frame binding can supply the eventual left operand directly when
+    /// the RHS cannot change its value. Emit its TDZ check in source order.
+    fn stable_left(&mut self, left: &'a Expression<'a>, right: &Expression<'a>) -> Option<u16> {
+        if let Some(register) = self.immutable_receiver(left) {
+            if let Expression::Identifier(id) = left.get_inner_expression() {
+                self.frame_op(Op::ReadFrame, self.frame_binding(id)?);
+            }
+            return Some(register);
+        }
+        if !self.pure_operand(right) { return None; }
+        if let Some(register) = self.register_operand(left) { return Some(register); }
+        let Expression::Identifier(id) = left.get_inner_expression() else { return None; };
+        let binding = self.frame_binding(id)?;
+        self.frame_op(Op::ReadFrame, binding);
+        Some(binding.register)
     }
     /// `expr` for its effects only: an update's old value is not kept, and
     /// its increment does its own ToNumeric.
@@ -1324,25 +1361,34 @@ impl<'a> Emitter<'a, '_> {
         let iterator = self.temp()?;
         self.reg_op(Op::Store, iterator);
         let start = self.body.code.len();
-        self.reg_op(Op::ForInNext, iterator);
-        let done = self.jump(Op::JumpDefined);
-        let exhausted = self.jump(Op::Jump);
-        self.patch(done, self.body.code.len());
-        let value = self.temp()?;
-        self.reg_op(Op::Store, value);
+        self.reg_op(Op::ForInNextOrDone, iterator);
+        let exhausted = self.body.code.len();
+        self.body.jumps.push(exhausted as u32);
+        self.body.code.extend(0u32.to_le_bytes());
+        // EnterScope and EnterFrame preserve the accumulator containing the
+        // next key. Captured loop bindings still get a fresh scope each time.
         let depth = self.environments.len();
         let entered = self.enter_lexicals(declaration, std::iter::empty())?;
-        self.reg_op(Op::Load, value); self.clear(value);
         if let Some(v) = declaration {
             self.target(Target::Binding(&v.declarations.first()?.id, match v.kind { VariableDeclarationKind::Var => 4, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, _ => 2 }))?;
         } else { self.target(Target::Assignment(statement.left.as_assignment_target()?))?; }
         self.branches.push(Branch { breaks: vec![exhausted], continues: vec![], loop_: true, unlabelled: true, labels: labels.to_vec(), depth, cleanups: self.cleanups.len() });
+        let binding = match &statement.left {
+            ForStatementLeft::VariableDeclaration(v) => match &v.declarations[0].id {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            },
+            ForStatementLeft::AssignmentTargetIdentifier(id) => Some(id.name.as_str()),
+            _ => None,
+        };
+        let previous_key = std::mem::replace(&mut self.enumerated_key, binding);
         self.statement(&statement.body)?;
+        self.enumerated_key = previous_key;
         self.leave_block(entered)?;
         let continue_to = self.body.code.len();
         self.jump_to(start);
         self.end_branch(continue_to);
-        self.clear(iterator); self.clear(value);
+        self.clear(iterator);
         self.next = mark;
         Some(())
     }
@@ -1663,7 +1709,7 @@ impl<'a> Emitter<'a, '_> {
                     self.reg_op(Op::ReferenceKey, receiver);
                 }
                 self.reg_op(Op::Store, key);
-                Reference::Key(receiver, key)
+                Reference::Key(receiver, key, self.is_enumerated_key(&m.expression))
             }
             SimpleAssignmentTarget::PrivateFieldExpression(m) if !m.optional => {
                 let receiver = self.temp()?;
@@ -1694,9 +1740,9 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Load, key); self.reg_op(Op::SuperGetKey, base);
             }
             Reference::Private(name, receiver) => self.private_op(Op::PrivateGet, name, Some(receiver)),
-            Reference::Key(receiver, key) => {
+            Reference::Key(receiver, key, enumeration) => {
                 self.reg_op(Op::Load, key);
-                self.reg_op(Op::GetKey, receiver);
+                self.reg_op(if enumeration { Op::EnumeratedGet } else { Op::GetKey }, receiver);
             }
         }
     }
@@ -1724,8 +1770,8 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::SuperPutKey, base); self.word(key);
             }
             Reference::Private(name, receiver) => self.private_op(Op::PrivatePut, name, Some(receiver)),
-            Reference::Key(receiver, key) => {
-                self.reg_op(Op::PutKey, receiver);
+            Reference::Key(receiver, key, enumeration) => {
+                self.reg_op(if enumeration { Op::EnumeratedPut } else { Op::PutKey }, receiver);
                 self.word(key);
             }
         }
@@ -1828,6 +1874,10 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(())
     }
+    fn is_enumerated_key(&self, key: &Expression<'_>) -> bool {
+        matches!(key.get_inner_expression(), Expression::Identifier(id) if self.enumerated_key == Some(id.name.as_str()))
+    }
+
     fn computed_member(&mut self, m: &'a ComputedMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
         if let Some(slot) = self.actual_register && receiver.is_none() && jawsm::oxc::actual_identifier(&m.object) {
             self.expr(&m.expression)?;
@@ -1843,6 +1893,15 @@ impl<'a> Emitter<'a, '_> {
             self.op(Op::SuperBase); self.reg_op(Op::Store, base);
             self.reg_op(Op::Load, key); self.op(Op::PropertyKey);
             self.reg_op(Op::SuperGetKey, base);
+            return Some(());
+        }
+        if self.is_enumerated_key(&m.expression) {
+            let receiver = receiver.or_else(|| self.temp())?;
+            self.chain_value(&m.object, None, shorts)?;
+            if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            self.reg_op(Op::Store, receiver);
+            self.expr(&m.expression)?;
+            self.reg_op(Op::EnumeratedGet, receiver);
             return Some(());
         }
         if !self.with_bindings && receiver.is_none() && !m.optional && self.pure_operand(&m.expression)
@@ -1999,7 +2058,22 @@ impl<'a> Emitter<'a, '_> {
         // A bare identifier supplies undefined as its receiver. A with
         // environment, direct eval and spread retain their reference protocols.
         let implicit = !self.with_bindings && !direct && !wide && matches!(name, Expression::Identifier(_));
-        let receiver = if implicit { None } else { Some(self.temp()?) };
+        let stable = match name {
+            Expression::StaticMemberExpression(m) if !m.optional
+                && !matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
+                => self.immutable_receiver(&m.object).or_else(|| {
+                    // An unaliased register survives the property getter.
+                    // Arguments may still assign to it, so keep a snapshot
+                    // unless every argument is a literal or register read.
+                    if self.with_bindings || self.body.own_scope || self.actual_register.is_some()
+                        || !c.arguments.iter().all(|arg| arg.as_expression().is_some_and(|e| self.pure_operand(e))) {
+                        return None;
+                    }
+                    self.register_operand(&m.object)
+                }),
+            _ => None,
+        };
+        let receiver = if implicit { None } else { Some(stable.or_else(|| self.temp())?) };
         let object_method = match name {
             Expression::StaticMemberExpression(m) if !c.optional && !m.optional
                 && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object") => {
@@ -2018,7 +2092,7 @@ impl<'a> Emitter<'a, '_> {
             self.word(callee);
             self.body.code.push(method);
         } else {
-            self.chain_value(&c.callee, receiver, shorts)?;
+            self.chain_value(&c.callee, receiver.filter(|_| stable.is_none()), shorts)?;
             if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
             self.reg_op(Op::Store, callee);
         }
@@ -2139,6 +2213,31 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(())
     }
+    fn typeof_value(&mut self, mut argument: &'a Expression<'a>) -> Option<()> {
+        while let Expression::ParenthesizedExpression(p) = argument { argument = &p.expression; }
+        if let Expression::Identifier(id) = argument {
+            // Annex B can suppress a var binding that semantic
+            // resolution still associates with this function.
+            // Scope-backed typeof must tolerate its absence;
+            // register locals retain their direct-load fast path.
+            if self.frame_binding(id).is_some() {
+                self.expr(argument)?;
+            } else if self.body.own_scope || self.local(id).is_none() {
+                if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
+                    || !self.field_captures.direct && Some(id.name.as_str()) == self.private_name
+                {
+                    return self.unsupported("special binding");
+                }
+                self.name(Op::TypeofName, id.name.as_str());
+            } else {
+                self.expr(argument)?;
+            }
+        } else {
+            self.expr(argument)?;
+        }
+        Some(())
+    }
+
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
         if self.field_captures.direct {
@@ -2299,6 +2398,29 @@ impl<'a> Emitter<'a, '_> {
                 self.private_op(Op::PrivateIn, p.left.name.as_str(), None);
             }
             Expression::BinaryExpression(b) => {
+                if let Some(value) = jawsm::oxc::empty_string_addend(b) {
+                    self.expr(value)?;
+                    self.op(Op::EmptyStringAdd);
+                    return Some(());
+                }
+                if matches!(b.operator.as_str(), "===" | "!==" | "==" | "!=") {
+                    let pair = jawsm::oxc::typeof_literal(&b.left, &b.right)
+                        .or_else(|| jawsm::oxc::typeof_literal(&b.right, &b.left));
+                    if let Some((argument, kind)) = pair {
+                        if let Some(member) = jawsm::oxc::typeof_function_member(argument, kind) {
+                            self.expr(&member.object)?;
+                            self.name(Op::TestNamedFunction, member.property.name.as_str());
+                            if matches!(b.operator.as_str(), "!=" | "!==") { self.op(Op::Not); }
+                            return Some(());
+                        }
+                        self.typeof_value(argument)?;
+                        self.op(Op::TypeofLiteral);
+                        let negate = matches!(b.operator.as_str(), "!=" | "!==");
+                        self.body.code.push((kind as u8 & 15) | (u8::from(negate) << 4));
+                        return Some(());
+                    }
+                }
+
                 let Some(op) = binary_op(b.operator.as_str()) else {
                     return self.unsupported("binary operator");
                 };
@@ -2309,7 +2431,7 @@ impl<'a> Emitter<'a, '_> {
                 {
                     self.expr(&b.left)?;
                     self.op(if matches!(op, Op::Ushr) { Op::Uint32 } else { Op::Int32 });
-                } else if let Some(left) = self.register_operand(&b.left).filter(|_| self.pure_operand(&b.right)) {
+                } else if let Some(left) = self.stable_left(&b.left, &b.right) {
                     // The operator reads this register directly. Loading it into
                     // the accumulator here would immediately be undone by the RHS.
                     self.expr(&b.right)?;
@@ -2347,28 +2469,7 @@ impl<'a> Emitter<'a, '_> {
             Expression::UnaryExpression(u) if u.operator.as_str() == "delete" => self.delete(&u.argument)?,
             Expression::UnaryExpression(u) => {
                 if u.operator.as_str() == "typeof" {
-                    let mut argument = &u.argument;
-                    while let Expression::ParenthesizedExpression(p) = argument { argument = &p.expression; }
-                    if let Expression::Identifier(id) = argument {
-                        // Annex B can suppress a var binding that semantic
-                        // resolution still associates with this function.
-                        // Scope-backed typeof must tolerate its absence;
-                        // register locals retain their direct-load fast path.
-                        if self.frame_binding(id).is_some() {
-                            self.expr(&u.argument)?;
-                        } else if self.body.own_scope || self.local(id).is_none() {
-                            if (id.name == "arguments" && !self.body.own_scope && !self.body.arrow)
-                                || !self.field_captures.direct && Some(id.name.as_str()) == self.private_name
-                            {
-                                return self.unsupported("special binding");
-                            }
-                            self.name(Op::TypeofName, id.name.as_str());
-                        } else {
-                            self.expr(&u.argument)?;
-                        }
-                    } else {
-                        self.expr(&u.argument)?;
-                    }
+                    self.typeof_value(&u.argument)?;
                 } else {
                     self.expr(&u.argument)?;
                 }
@@ -2446,9 +2547,9 @@ impl<'a> Emitter<'a, '_> {
                 }
                 // Register reads and literals cannot replace the receiver before
                 // the store. Other RHS expressions still save it before evaluation.
-                if !self.with_bindings && a.operator.as_str() == "=" && self.pure_operand(&a.right)
+                if !self.with_bindings && a.operator.as_str() == "="
                     && let Some(SimpleAssignmentTarget::StaticMemberExpression(member)) = a.left.as_simple_assignment_target()
-                    && !member.optional && let Some(receiver) = self.register_operand(&member.object)
+                    && !member.optional && let Some(receiver) = self.stable_left(&member.object, &a.right)
                 {
                     self.expr(&a.right)?;
                     self.put_named(member.property.name.as_str(), receiver);
@@ -3602,6 +3703,33 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 fields.classes.get(class as usize).map_or(function.start.byte, |class| class.start),
             _ => function.start.byte,
         });
+    let needs_scope = script || dynamic.0 || non_simple || has_islands || island_plan.closures
+        || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.binding_count(id) > 512);
+    // A lexical declaration alone need not materialize an environment.
+    // Ordinary leaf calls can use the existing TDZ-checked frame window.
+    let register_lexicals = !needs_scope && island_plan.lexical && !plan && !initializer
+        && suspension == 0 && constructor == 0 && !with_bindings && !duplicate_parameters
+        && !island_plan.patterns && block_slots::enabled()
+        && scope_id.is_some_and(|id| scopes.binding_count(id) <= 64)
+        && statements.is_some_and(|body| {
+            let mut has_lexical = false;
+            for statement in body {
+                match statement {
+                    Statement::ClassDeclaration(_) => return false,
+                    Statement::VariableDeclaration(v) if v.kind != VariableDeclarationKind::Var => {
+                        if !matches!(v.kind, VariableDeclarationKind::Let | VariableDeclarationKind::Const)
+                            || v.declarations.iter().any(|d| !matches!(d.id, BindingPattern::BindingIdentifier(_))) {
+                            return false;
+                        }
+                        has_lexical = true;
+                    }
+                    _ => {}
+                }
+            }
+            has_lexical
+        });
+    let keep_receiver = island_plan.receiver_reads >= 3 && !arrow && constructor == 0
+        && suspension == 0 && !script && !plan && !with_bindings && !non_simple;
     let mut emitter = Emitter {
         frame_bindings: FastMap::default(),
         body: Body {
@@ -3639,7 +3767,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             release: Vec::new(),
             release_arguments: false,
             dynamic_bindings: dynamic.0,
-            own_scope: script || dynamic.0 || non_simple || has_islands || island_plan.closures || island_plan.lexical || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.binding_count(id) > 512),
+            own_scope: needs_scope || (island_plan.lexical && !register_lexicals),
             arguments: !initializer && !arrow && (arguments.observed || dynamic.0),
             arrow,
             non_simple,
@@ -3655,6 +3783,8 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         bindings: FastMap::new(),
         scope_bindings: Vec::new(),
         scopes,
+        enumerated_key: None,
+        receiver_register: None,
         field_captures: fields,
         branches: Vec::new(),
         cleanups: Vec::new(),
@@ -3727,6 +3857,14 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         emitter.actual_register = Some(slot);
         emitter.op(Op::Undefined);
         emitter.reg_op(Op::Store, slot);
+    }
+    // Repeated property reads of the same method receiver use LoadForGet.
+    // Reserve the slot after the parameters, before expression temporaries.
+    if keep_receiver {
+        let receiver = emitter.temp()?;
+        emitter.op(Op::This);
+        emitter.reg_op(Op::Store, receiver);
+        emitter.receiver_register = Some(receiver);
     }
     let parameter_bindings = emitter.body.scope_keys.len();
     // Emit parameter initialization before hoisting body identifiers. Reads
@@ -3806,7 +3944,8 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     let vars = std::mem::take(&mut hoist.vars);
     drop(hoist);
     if let Some(statements) = statements {
-        // Without dynamic lookup, body lexicals can share the var environment.
+        // Reserve all body slots before any initializer can read a later one.
+        let first_lexical = emitter.next;
         for statement in statements {
             if let Statement::ClassDeclaration(c) = statement {
                 emitter.binding(c.id.as_ref()?)?;
@@ -3816,6 +3955,14 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 let flags = match v.kind { VariableDeclarationKind::Let => 2, VariableDeclarationKind::Const | VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => 1, VariableDeclarationKind::Var => continue };
                 for d in &v.declarations {
                     for id in pattern_names(&d.id) {
+                        if register_lexicals {
+                            let register = emitter.temp()?;
+                            let key = emitter.name_index(id.name.as_str());
+                            emitter.frame_bindings.insert(id.symbol_id.get()?, block_slots::FrameBinding {
+                                register, key, constant: flags == 1,
+                            });
+                            continue;
+                        }
                         let previous = emitter.body.scope_keys.len();
                         // Parameter expressions still own an implicit arguments binding;
                         // the overlapping body lexical gets its child environment below.
@@ -3826,6 +3973,9 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                     }
                 }
             }
+        }
+        if register_lexicals {
+            emitter.frame_range(Op::EnterFrame, first_lexical, emitter.next - first_lexical);
         }
         // EvalDeclarationInstantiation must walk body lexicals before reaching
         // the variable environment. Compact its root slots in place; only the
