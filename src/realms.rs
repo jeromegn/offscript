@@ -46,6 +46,9 @@ const AGENT_GLOBALS: &[&str] = &[
     "$pollables",
     "$symbols",
     "$fs_property_shape_hints",
+    // Ordered primitive names depend only on the Store's immutable layout.
+    // Charge the single enumeration budget once for each cached layout.
+    "$fs_shape_names",
     "$fs_function_strict_initial_shape",
     "$fs_function_sloppy_initial_shape",
     // Field-run cells and the allocation count are agent-wide. The cache
@@ -116,10 +119,12 @@ const AGENT_GLOBALS: &[&str] = &[
 /// and the program's global records (src/global_records.rs), which a realm
 /// switch invalidates by changing the read epoch.
 const AGENT_PREFIXES: &[&str] =
-    &["$symbol_", "$fs_template_site_", "$fs_regexp_site_", "$fs_json_", crate::global_records::RECORD_PREFIX];
+    // A typed text operation snapshots its wrapper, packed backing and exact
+    // result key together. All three describe immutable primitive text.
+    &["$bp_text_cache_", "$symbol_", "$fs_template_site_", "$fs_regexp_site_", "$fs_json_", crate::global_records::RECORD_PREFIX];
 
-/// Numeric globals that describe one realm's global environment. Every other
-/// numeric global is agent-wide.
+/// Numeric state tied to a realm's environment or pinned intrinsics.
+/// Other numeric globals default to agent-wide.
 const REALM_SCALARS: &[&str] = &[
     "$fs_global_lexical_filter",
     "$fs_global_slot_count",
@@ -127,6 +132,10 @@ const REALM_SCALARS: &[&str] = &[
     // The pinned shape and accessor are per realm; its unchecked compact
     // values-array index must belong to that same pin.
     "$fs_typedarray_length_index",
+    // A matching watch epoch is meaningful only for the checked prototype(s).
+    "$fs_array_return_epoch",
+    "$fs_json_protos",
+    "$fs_json_protos_epoch",
 ];
 
 // Optional browser state: classify only globals actually present. The core
@@ -2310,6 +2319,13 @@ mod tests {
         }
         if packed {
             f.script(r#"
+                // Equal tiny result keys and equal long-result prefixes in different realms.
+                check(labeltext(7)==='missing');
+                check(frame.labeltext(8)==='denied');
+                const tiny = labeltext(8); if(tiny!=='denied') throw Error('tiny text: '+tiny);
+                check(labeltext(256)==='a'.repeat(256));
+                check(frame.labeltext(32)==='a'.repeat(32));
+                const flat = labeltext(32); if(flat!=='a'.repeat(32)) throw Error('flat text length: '+flat.length);
                 check(gettext(17,'title')==='value' && gettext(17,flatTitle)==='value' && gettext(17,'other')===null);
                 check(labeltext(32)==='a'.repeat(32) && labeltext(256)==='a'.repeat(256));
                 check(labeltext(64).charCodeAt(31)===0xd8d8 && labeltext(513).charCodeAt(255)===0xdcdc);
@@ -2792,6 +2808,337 @@ mod tests {
         assert_eq!(count.get(&mut f.store).unwrap_i32(), 4096);
     }
 
+    // Install this same source in the Browser image, a linked lazy unit and two
+    // dynamic namespaces. The caller supplies live objects from either realm.
+    macro_rules! cache_audit_function {
+        () => { r#"function(target, source, template) {
+            const own = Object.prototype.hasOwnProperty;
+            if (auditLexical !== globalThis.auditSeed) throw Error('lexical slot');
+            if (auditText(source.sequence) !== (source.sequence & 1 ? 'larch' : 'cedar'))
+                throw Error('typed result');
+            const odd = auditLexical & 1;
+            if (JSON.stringify({items:[1]}) !== (odd ? '{"items":3}' : '{"items":[1]}'))
+                throw Error('nested JSON');
+            const start = auditCloses;
+            for (const item of [1,2].values()) break;
+            if (auditCloses !== start + odd) throw Error('iterator return');
+            function Cell(n) { this.a=n; this.b=n+1 }
+            const cell = new Cell(source.sequence);
+            if (cell.a + 1 !== cell.b) throw Error('constructor transition');
+            const dictionary = {prefix:1};
+            const long = 'field'.repeat(20);
+            dictionary[long] = source.sequence;
+            if (own.call(dictionary,'absent') || !own.call(dictionary,long)) throw Error('dictionary presence');
+            const protector = Object.create(null);
+            const inherited = Object.create(protector);
+            const stamp = {stamp:source.sequence};
+            function copyField() {
+                for (var k in stamp) inherited[k] = stamp[k];
+            }
+            copyField();
+            if (inherited.stamp !== source.sequence) throw Error('initial add');
+            delete inherited.stamp;
+            let received;
+            Object.defineProperty(protector,'stamp',{set(v){received=v}});
+            copyField();
+            if (received !== source.sequence || own.call(inherited,'stamp')) throw Error('prototype setter');
+            // The common defaults destination has Object.prototype directly.
+            const plain = {};
+            for (var field in source) if (plain[field] === void 0) plain[field] = source[field];
+            if (template(plain) !== false || !('completed' in plain) ||
+                plain.completed !== false || typeof plain.completed !== 'boolean')
+                throw Error('defaults copy: '+Object.keys(plain));
+            for (var key in source) {
+                if (target[key] === void 0) target[key] = source[key];
+            }
+            const desc = Object.getOwnPropertyDescriptor(target, 'completed');
+            const bag = {sample:{__proto__:null,value:target.sequence,configurable:true}};
+            const wrapper = Object.create(target, bag);
+            function args(a) { return Array.prototype.slice.call(arguments)[1] }
+            const m = new Map();
+            m.set(target, target.sequence);
+            const read = m.get.bind(m);
+            const s = String(42);
+            const digits = {42:target.sequence};
+            const closure = (delta) => target.sequence + delta;
+            return [Object.keys(target).join('/'), template(target), target.completed,
+                'completed' in target, typeof target.completed, own.call(target,'completed'),
+                desc && desc.value, Object.hasOwn(wrapper,'sample'), wrapper.sample,
+                wrapper.method(), typeof wrapper.missing, digits[s], args(1,target.sequence),
+                Reflect.apply(read,null,[target]), closure(1), target.guarded].join('|');
+        }"# };
+    }
+
+    #[test]
+    fn realm_audit_cache_generations() {
+        const PRELUDE: &str = concat!("globalThis.auditImage = ", cache_audit_function!(), ";");
+        // The compiler freezes page bindings process-wide. Keep both the
+        // custom image and the dynamic tier policy local to this test.
+        let executable = std::env::current_exe().unwrap();
+        if std::env::var_os("FERRO_REALM_AUDIT_CHILD").is_none() {
+            for threshold in ["inf", "2"] {
+                let ok = std::process::Command::new(&executable)
+                    .args([
+                        "--exact",
+                        "realms::tests::realm_audit_cache_generations",
+                        "--nocapture",
+                    ])
+                    .env("FERRO_REALM_AUDIT_CHILD", "1")
+                    .env("FERROSCRIPT_TIER_THRESHOLD", threshold)
+                    .status()
+                    .unwrap();
+                assert!(ok.success(), "threshold {threshold}");
+            }
+            return;
+        }
+
+        use crate::dynamic as js;
+        use wasmtime::{AsContextMut, Val};
+        crate::browser::page::configure_bindings(&[PRELUDE]).unwrap();
+        use crate::browser::typed;
+        typed::configure_text(
+            &[typed::Binding {
+                name: "text",
+                params: &[typed::Scalar::Handle],
+                results: &[typed::Scalar::String],
+            }],
+            "globalThis.auditText=function(n){return __pageHost_text(n)};",
+            &[],
+            &["text"],
+            &[],
+        )
+        .unwrap();
+        fn fixture() -> PolicyFixture {
+            fn text(n: u64) -> &'static [u8] {
+                if n & 1 == 0 { b"cedar" } else { b"larch" }
+            }
+            PolicyFixture::with_imports(Default::default(), |linker| {
+                typed::link_text(
+                    linker,
+                    "text",
+                    |_, n, call: &mut typed::TextCall<0>| call.set(typed::ShortText::Latin1(text(n))),
+                    |caller, _, n, []| {
+                        let rt = caller.ferroscript_instance();
+                        Ok(((), typed::Strings::new(caller, rt)?.latin1(caller, text(n))?))
+                    },
+                )
+                .unwrap();
+            })
+        }
+        let threshold = if std::env::var("FERROSCRIPT_TIER_THRESHOLD").unwrap() == "inf" {
+            u32::MAX
+        } else {
+            2
+        };
+        let policy = crate::lazy::LazyOptions {
+            tier_threshold: Some(threshold),
+            batch_bytes: 1,
+            ..Default::default()
+        };
+        // Same source in every generation. Only data and the actual prototype
+        // differ. A separately compiled template performs with-environment lookup.
+        let quoted = serde_json::to_string(cache_audit_function!()).unwrap();
+        let source = format!(
+            r#"
+            (function(){{
+                const linked = {};
+                const indirect = (0,eval)('('+{quoted}+')');
+                const constructed = Function('return ('+{quoted}+')')();
+                const template = Function('obj','with (obj || {{}}) {{ return completed }}');
+                const seed = globalThis.auditSeed;
+                globalThis.auditCloses=0;
+                if (seed & 1) {{
+                    Array.prototype.toJSON = () => seed;
+                    Object.getPrototypeOf([].values()).return = () => {{ ++auditCloses; return {{}} }};
+                }}
+                const parent = {{__proto__:null,method() {{return seed}}}};
+                if (seed & 1) Object.defineProperty(parent,'guarded',{{value:seed+2}});
+                const src = {{sequence:seed,completed:false,guarded:seed+1}};
+                function run() {{
+                    for (const probe of [auditImage, linked, indirect, constructed, auditBorrowed || linked]) {{
+                        const dst = Object.create(parent);
+                        console.log(probe(dst,src,template));
+                    }}
+                }}
+                globalThis.auditAgain = run;
+                globalThis.auditLinked = linked;
+                run(); run(); run();
+            }})();
+        "#,
+            cache_audit_function!()
+        );
+        fn setup(f: &mut PolicyFixture, seed: i32) {
+            f.script(&format!("globalThis.auditSeed={seed}; let auditLexical=globalThis.auditSeed; globalThis.auditBorrowed=null;"));
+        }
+        let mut reference = Vec::new();
+        for seed in [2, 3] {
+            let mut fresh = fixture();
+            setup(&mut fresh, seed);
+            fresh.store.data_mut().stdout.clear();
+            retention_script(&mut fresh.store, &source, None);
+            let bytes = fresh.store.data().stdout.clone();
+            let expected = if seed == 2 {
+                "sequence/completed/guarded|false|false|true|boolean|true|false|true|2|2|undefined|2|2|2|3|3"
+            } else {
+                "sequence/completed|false|false|true|boolean|true|false|true|3|3|undefined|3|3|3|4|5"
+            };
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(text.lines().count(), 15);
+            assert!(text.lines().all(|s| s == expected), "{text}");
+            reference.push(bytes);
+        }
+        let mut f = fixture();
+        let runtime = f.runtime;
+        if threshold == 2 {
+            js::enable_background_tier_up_workers(&mut f.store, 32, 1, true, crate::units::script_module)
+                .unwrap();
+        }
+        let object = f.text("Object");
+        let borrowed = f.text("auditBorrowed");
+        setup(&mut f, 2);
+        let snapshot = js::snapshot_independent_lazy_script_unit(&mut f.store, &source, 0, &policy).unwrap();
+        let unit = js::compile_lazy_script_snapshot(&snapshot).unwrap();
+        let module = crate::units::quick_module(f.store.engine(), &unit.unit.wasm).unwrap();
+        let root = f.global();
+        let linked_key = f.text("auditLinked");
+        for generation in 0..32 {
+            let variant = generation % 2;
+            // Warm precisely the entry to be executed in the child. Neither the
+            // raw entry nor a child function handle survives maintenance.
+            {
+                let entry = js::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+                f.store.data_mut().stdout.clear();
+                entry
+                    .call(&mut f.store, &[], &mut [Val::null_any_ref()])
+                    .unwrap_or_else(|e| f.script_error(e, &source));
+                assert_eq!(f.store.data().stdout, reference[0]);
+                js::finish_tier_up(&mut f.store).unwrap();
+                retention_child(&mut f, object, 7, |scope| {
+                    runtime
+                        .get_typed_func::<(), ()>(&mut *scope, "func/bp_install")
+                        .unwrap()
+                        .call(&mut *scope, ())
+                        .unwrap();
+                    retention_script(
+                        scope,
+                        if variant == 0 {
+                            "__ferroTTInstall(x=>x,x=>x);globalThis.auditSeed=2;let auditLexical=globalThis.auditSeed"
+                        } else {
+                            "__ferroTTInstall(x=>x,x=>x);globalThis.auditSeed=3;let auditLexical=globalThis.auditSeed"
+                        },
+                        None,
+                    );
+                    let child = runtime
+                        .get_global(&mut *scope, "global/global_this")
+                        .unwrap()
+                        .get(&mut *scope);
+                    let mut linked = [Val::null_any_ref()];
+                    runtime
+                        .get_func(&mut *scope, "func/get_property_value_str")
+                        .unwrap()
+                        .call(&mut *scope, &[root, linked_key], &mut linked)
+                        .unwrap();
+                    runtime
+                        .get_func(&mut *scope, "func/set_property_value_str")
+                        .unwrap()
+                        .call(&mut *scope, &[child, borrowed, linked[0]], &mut [])
+                        .unwrap();
+                    scope.as_context_mut().data_mut().stdout.clear();
+                    entry.call(&mut *scope, &[], &mut [Val::null_any_ref()]).unwrap();
+                    assert_eq!(
+                        scope.as_context_mut().data().stdout,
+                        reference[variant],
+                        "child {generation}, threshold {threshold}"
+                    );
+                    js::finish_tier_up(&mut *scope).unwrap();
+                    scope.as_context_mut().data_mut().stdout.clear();
+                    retention_script(scope, "auditAgain();auditAgain();auditAgain()", None);
+                    assert_eq!(
+                        scope.as_context_mut().data().stdout,
+                        reference[variant],
+                        "after checkpoint {generation}"
+                    );
+                });
+            }
+            let (realms, _) = retire_module_frame(&mut f);
+            assert_eq!(realms, 1, "generation {generation}");
+        }
+        if threshold == 2 {
+            assert!(js::take_tier_up_totals(&mut f.store).installations > 0);
+        }
+    }
+
+    #[test]
+    fn realm_audit_json_prototype_proof() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("Array.prototype.toJSON = () => 'child';");
+        f.call("func/fs_realm_restore", &[parent]);
+        let stringify = "JSON.stringify({list:[1]})";
+        f.script(&format!(
+            "if({stringify} !== '{{\"list\":[1]}}') throw Error('root JSON')"
+        ));
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script(&format!(
+            "if({stringify} !== '{{\"list\":\"child\"}}') throw Error('child JSON '+{stringify})"
+        ));
+    }
+
+    #[test]
+    fn realm_audit_json_foreign_ancestor() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script("globalThis.middle = {}");
+        let middle = f.get(child, "middle");
+        f.call("func/fs_realm_restore", &[parent]);
+        f.expose("middle", middle);
+        f.script("Object.setPrototypeOf(Array.prototype, middle); if(JSON.stringify([1]) !== '[1]') throw Error('initial JSON')");
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        f.script("middle.toJSON = function(){return 7}");
+        f.call("func/fs_realm_restore", &[parent]);
+        f.script("const got = JSON.stringify({nested:[1]}); if(got !== '{\"nested\":7}') throw Error(got)");
+    }
+
+    #[test]
+    fn realm_audit_iterator_close_proof() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let close = "for(const v of [1].values()) { break; }";
+        f.script(close);
+        f.script("globalThis.closed = 0; Object.getPrototypeOf([].values()).return = function(){++closed;return {}};");
+        let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
+        f.script(close);
+        f.call("func/fs_realm_restore", &[parent]);
+        f.script(close);
+        f.script("if(closed !== 1) throw Error('iterator close '+closed)");
+    }
+
+    #[test]
+    fn realm_audit_shared_enumeration_budget() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let probe = f.get(child, "Object");
+        let enumerate = "for(const k in {auditFirst:1,auditNext:2,auditLast:3}) {}";
+        f.script(enumerate);
+        f.call("func/fs_realm_enter_probe", &[probe]);
+        let budget = f
+            .runtime
+            .get_global(&mut f.store, "global/fs_shape_names_budget")
+            .unwrap();
+        let before = budget.get(&mut f.store).unwrap_i32();
+        f.script(enumerate);
+        assert_eq!(
+            budget.get(&mut f.store).unwrap_i32(),
+            before,
+            "identical ordered names already charged to the Store"
+        );
+    }
+
     #[test]
     fn realm_cache_regexp_subject_buffers() {
         let mut f = PolicyFixture::new();
@@ -3075,6 +3422,10 @@ mod tests {
             ("$fs_jobs", "$fs_jobs_head"), ("$fs_jobs", "$fs_jobs_count"), ("$fs_jobs", "$fs_jobs_mask"),
             ("$fs_weak_generations", "$fs_weak_slot_count"), ("$fs_weak_free", "$fs_weak_free_count"),
             ("$fs_property_shape_hints", "$fs_property_shape_count"),
+            ("$fs_shape_names", "$fs_shape_names_budget"),
+            ("$fs_array_return_checked", "$fs_array_return_epoch"),
+            ("$global_object_prototype", "$fs_json_protos"),
+            ("$global_array_prototype", "$fs_json_protos_epoch"),
             ("$fs_holder_refs", "$fs_watch_epoch"),
             ("$fs_regex_held_refs", "$fs_regex_subject_slot"), ("$fs_regex_held_ints", "$fs_regex_held_clock"),
             ("$fs_date_period_starts", "$fs_date_period_next"), ("$fs_date_period_ends", "$fs_date_period_next"), ("$fs_date_period_offsets", "$fs_date_period_next"),

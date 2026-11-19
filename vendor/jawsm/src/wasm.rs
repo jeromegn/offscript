@@ -30850,7 +30850,16 @@ pub fn generate_module() -> WatModule {
             }
             fs_json_protos = protos;
             if fs_watch_epoch > 0 && !ref_test!(global_object_prototype, null) && !ref_test!(global_array_prototype, null) && ref_test!(global_function_prototype, Function) {
-                let watched: i32 = fs_watch_map(global_object_prototype as Object);
+                // Only these three maps are watched. A replacement chain may
+                // contain another ordinary map that can acquire toJSON without
+                // advancing the epoch. Its result is valid for this walk only.
+                let base: Object = global_object_prototype as Object;
+                let array_parent: anyref = (global_array_prototype as Object).own_prototype;
+                let function_parent: anyref = (global_function_prototype as Function).own_prototype;
+                if !ref_test!(base.own_prototype, null) { return; }
+                if !ref_test!(array_parent, Object) || !((array_parent as Object) == base) { return; }
+                if !ref_test!(function_parent, Object) || !((function_parent as Object) == base) { return; }
+                let watched: i32 = fs_watch_map(base);
                 if watched != 0 { watched = fs_watch_map(global_array_prototype as Object); }
                 if watched != 0 { watched = fs_watch_map(fs_function_properties(global_function_prototype as Function)); }
                 if watched != 0 { fs_json_protos_epoch = fs_watch_epoch; }
@@ -36736,7 +36745,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_shape_names_remember(id: i32, names: StringArray) {
-            if len!(names) > fs_shape_names_budget { return; }
+            if len!(names) >= fs_shape_names_budget { return; }
             let cache: AnyrefArray = fs_shape_names;
             if id >= len!(cache) {
                 let capacity: i32 = 64;
