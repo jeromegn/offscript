@@ -342,9 +342,10 @@ impl Instance {
     }
 
     /// Borrow the Store in a private non-collecting leaf. No Rust reference
-    /// may escape the closure and it must not call guest code or the embedder.
+    /// may escape the closure. Code called during the borrow must have no way
+    /// to access this Store, enter its guest, grow its memory, or collect.
     /// The caller must satisfy the vmctx contract of enter_host_from_wasm.
-    #[cfg(all(feature="std",feature="gc-copying",target_arch="x86_64"))]
+    #[cfg(all(feature="std",feature="gc"))]
     #[inline]
     pub(crate) unsafe fn borrow_leaf_store<R>(vmctx: NonNull<VMContext>,
         f: impl FnOnce(&mut crate::store::StoreOpaque, InstanceId) -> R) -> R {

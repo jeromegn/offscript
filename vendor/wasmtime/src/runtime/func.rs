@@ -2324,6 +2324,21 @@ impl HostFunc {
         F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
         S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
     {
+        unsafe { Self::leaf_import::<T, _, _>(engine, ty, fast, move |c,p,_| slow(c,p)) }
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) unsafe fn leaf_import<T, F, S>(
+        engine: &Engine,
+        ty: FuncType,
+        fast: F,
+        slow: S,
+    ) -> Result<Self, OutOfMemory>
+    where
+        T: 'static,
+        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()> + Send + Sync + 'static,
+    {
         let index = ty.type_index();
         let state = try_new::<Box<_>>(HostFuncState {
             func: (fast, slow),
@@ -2346,7 +2361,7 @@ impl HostFunc {
     where
         T: 'static,
         F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
-        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
+        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()> + Send + Sync + 'static,
     {
         // SAFETY: scalar_import pairs this entry with the exact (F,S) state.
         // The adapters obey the slot layout of its registered FuncType.
@@ -2383,7 +2398,7 @@ impl HostFunc {
     where
         T: 'static,
         F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool,
-        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()>,
+        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()>,
     {
         // SAFETY: same Store, calling instance and value slot as the array
         // entry. No guest reference escaped the callerless path.
@@ -2408,7 +2423,7 @@ impl HostFunc {
                     caller: instance,
                     store: scope.as_context_mut(),
                 };
-                (state.func.1)(caller, args.as_ptr())
+                (state.func.1)(caller, args.as_ptr(), matches!(fallback, ScalarFallback::Hooked))
             })
         }
     }

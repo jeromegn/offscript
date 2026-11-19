@@ -34,7 +34,7 @@ Both functions use one generic registration. A sealed scalar trait and macro-gen
 | `Boolean` | Boolean | `bool` | `i32`, 0 or 1 |
 | `Null`, `Undefined` | Declared singleton | `typed::Null`, `typed::Undefined` | `i32` in parameters and tuples, void as a single result |
 | No parameters or results | An operation with no result returns undefined | `()` | Empty list |
-| `String`, `StringOrNull` | At most 256 UTF-16 code units, including isolated surrogates | Use `func_wrap` and the short string API below | Three input values or one `anyref` result |
+| `String`, `StringOrNull` | At most 256 UTF-16 code units, including isolated surrogates | Use `link_text` for packed operations or `func_wrap` for direct operations | Three input values or one `anyref` result |
 
 Nonintegral integers, invalid primitive types and out-of-range integer inputs throw TypeError. The trusted shim performs any desired Web IDL coercion first. For a realm-aware declaration, list its name in `realm_ops`. Its Rust input starts with `typed::CallingRealm` and its Wasm signature starts with `i64`. This full-width policy key is independent of the JavaScript safe-integer limit. The JS call expression takes only its declared public arguments.
 
@@ -42,7 +42,7 @@ Nonintegral integers, invalid primitive types and out-of-range integer inputs th
 
 A Rust tuple becomes a Wasm multi-value return. After the import returns successfully, the guest publishes its fields in private, unboxed Wasm globals. Slots of the same index and Wasm type are shared across operations and realms of the runtime instance. Only field/type combinations actually used by the declarations have storage. There is no linear-memory out-pointer or JS result object. Private field readers recover the original scalar types. Arithmetic on these statically known numeric and boolean fields preserves JS evaluation order and IEEE arithmetic and can keep intermediates unboxed.
 
-The installation script calls `__pageHost_NAME(args)`, which returns undefined, then reads `__pageHost_NAME$0()`, `__pageHost_NAME$1()` and so on. **Copy every field you need into a JS local before another typed call, a getter, a visitor, an await or a yield.** Nested callbacks can use the slots themselves. The outer call publishes all of its results after its last callback returns.
+For a scalar-only tuple the installation script calls `__pageHost_NAME(args)`, which returns undefined, then reads `__pageHost_NAME$0()`, `__pageHost_NAME$1()` and so on. **Copy every field you need into a JS local before another typed call, a getter, a visitor, an await or a yield.** Nested callbacks can use the slots themselves. The outer call publishes all of its results after its last callback returns.
 
 ### Short strings
 
@@ -71,6 +71,108 @@ fn attribute(
 // During link setup:
 // linker.func_wrap(typed::IMPORT_MODULE, "attribute", attribute)?;
 ```
+
+### Packed text and status results
+
+Use `configure_text(bindings, installer, realm_ops, text_ops, names)` to opt individual operations into the text ABI. Supply the same five arguments in the compiler and embedder before first use. The name dictionary holds at most 64 distinct strings, each at most 256 UTF-16 units. Indices follow declaration order. A listed operation accepts a handle followed by zero to seven strings or nullable strings. Its results can be empty, a string, a nullable string, or up to eight fields with exactly one string or nullable string anywhere. A zero-name getter must return text. Other operations retain their direct signatures. Embedders maintaining their own Wasmtime fork need the new Wasmtime patch entry for the text import, scoped memory view and collector allocation method. The supplied vendor patch and provenance cover these together.
+
+Register each listed operation with `typed::link_text`. Its fast closure receives the calling realm key (zero unless requested), the handle and a scoped `TextCall<N>` for the N string parameters. `name(i)` recognizes declared literals by integer ID. For a dynamic argument, including a dynamic string equal to a declared name, use `read(i, |s| ...)`. It borrows Latin-1 or little-endian UTF-16 bytes in the guest's existing representation. It can also read a declared literal as text. An unflattened rope uses the existing bounded input staging. Isolated surrogate code units survive in either direction.
+
+Call `set(ShortText)` for the text field and return `Some(scalars)`. With one scalar, return the scalar itself. With several, return a Rust tuple in declaration order with the text field omitted. A plain string result or a void operation uses `Some(())`. Each additional scalar adds its own typed return and private field store. All fields travel through one import. On a mixed result, the intrinsic returns the string directly and also publishes **every** field to its numbered reader. Copy the needed fields before any operation that could re-enter.
+
+The fast closure can consult captured host state. It receives no Store access, cannot grow guest memory, and cannot run guest code or collect in that Store. A byte borrow ends with the read closure. Return `None` before externally visible effects to request the rooted closure of the same import. For an operation with side effects and a text result, prepare the result with `set(...)?` first. The rooted closure can throw with `typed::throw_error`, re-enter, or collect. The engine roots all incoming arrays first. Capture the contents of a staged rope before making another typed call. Use the retained array handle and reacquire its byte range after a collection. Finish the entire result after the final callback. Host call hooks run under Wasmtime's normal entry and return protocol. A hook gets a `StoreHookState` permitting read-only access to Wasm state. It can deny entry.
+
+#### Reading an attribute
+
+This table represents a host's per-realm access decision. An absent node denies access, a node with no title reports missing, and an unhandled name or long value requests the existing text path. The example stores Latin-1 values. A UTF-16 host uses `ShortText::Utf16Le` and `Strings::utf16_le` for its value bytes.
+
+```rust
+use ferroscript::browser::typed::{self, Binding, CallingRealm, Scalar::*, ShortText};
+use std::{collections::HashMap, sync::Arc};
+use wasmtime::Linker;
+
+static OPS: &[Binding] = &[Binding {
+    name: "attr", params: &[Handle, String], results: &[I32, StringOrNull],
+}];
+
+fn configure_compiler() -> anyhow::Result<()> {
+    typed::configure_text(OPS, include_str!("attrs.js"), &["attr"], &["attr"], &["title"])
+}
+
+type Titles = HashMap<(u64, u64), Option<Vec<u8>>>;
+
+fn lookup(titles: &Titles, realm: CallingRealm, h: u64, title: bool) -> (i32, Option<&[u8]>) {
+    match titles.get(&(realm.0, h)) {
+        None => (3, None),
+        Some(_) if !title => (2, None),
+        Some(None) => (1, None),
+        Some(Some(v)) if v.len() > typed::MAX_STRING_UNITS => (2, None),
+        Some(Some(v)) => (0, Some(v)),
+    }
+}
+
+fn register<T: 'static>(linker: &mut Linker<T>, titles: Arc<Titles>) -> wasmtime::Result<()> {
+    let fast = titles.clone();
+    typed::link_text(linker, "attr",
+        move |realm, h, call: &mut typed::TextCall<1>| {
+            let title = call.name(0).map(|id| id == 0)
+                .or_else(|| call.read(0, |s| s.eq_ascii(b"title")))?;
+            let (status, value) = lookup(&fast, realm, h, title);
+            call.set(value.map_or(ShortText::Null, ShortText::Latin1))?;
+            Some(status)
+        },
+        move |c, realm, h, [arg]| {
+            let rt = c.ferroscript_instance();
+            let title = match arg {
+                typed::TextArgument::Name(id) => id == 0,
+                _ => {
+                    let mem = rt.get_memory(&mut *c, "memory").unwrap();
+                    arg.read(c, mem, |s| s.eq_ascii(b"title"))?
+                }
+            };
+            let (status, value) = lookup(&titles, realm, h, title);
+            let result = match value {
+                None => None,
+                Some(v) => typed::Strings::new(&mut *c, rt)?.latin1(&mut *c, v)?,
+            };
+            Ok((status, result))
+        },
+    )
+}
+```
+
+In this installer, `readAttributeViaText` is the embedder's existing long-value bridge. The example captures it during trusted installation. Only the public method exists in author code. The type check, realm selection and private import also apply to methods installed in child realms and worker Stores.
+
+```js
+(() => {
+    const fallback = readAttributeViaText;
+    globalThis.readAttribute = function (handle, name) {
+        name = String(name);
+        if (name.length > 256) return fallback(handle, name);
+        const value = __pageHost_attr(handle, name);
+        const status = __pageHost_attr$0();
+        switch (status) {
+            case 0: return value;
+            case 1: return null;
+            case 2: return fallback(handle, name);
+            case 3: throw new Error("Access denied");
+            default: throw new Error("Invalid host attribute status");
+        }
+    };
+})();
+```
+
+All 256 payload units remain available. Attribute values equal to `"missing"`, `"denied"` or the empty string are ordinary present values. Calling the typed operation with an oversized argument or returning an oversized text value raises RangeError. The embedder selects its existing text bridge explicitly for longer data.
+
+#### Ownership and space
+
+The last fast result is cached **per binding per Browser runtime instance**, shared by that instance's child realms. Every call still executes the embedder's lookup and policy. Cache equality includes the unit width, length and every payload byte. Only immutable string content is reused. A fresh successful fast result replaces the previous one. A null, a rooted reply or a throw leaves the previous cache entry available. A separate worker Store owns independent entries. Dropping the instance releases its roots.
+
+Each text-producing binding requests three 16-byte Wasmtime global slots on x86-64, 48 bytes in total. A setter requests zero result slots. A mixed tuple also uses a 16-byte slot per distinct field index and storage type across the entire instance. Its text field retains at most the last value published to that index. Additional child realms add zero buffer or cache bytes. There is no linear output buffer. Input staging reserves 512 bytes per string position in the widest declaration, shared by all calls in the instance. The allocator may round that combined request up.
+
+With the Browser mark-compact layout, the cached String occupies 24 bytes and its array occupies the payload plus a 16-byte header, rounded up to eight-byte alignment. The maximum cached UTF-16 result therefore retains 552 GC-heap bytes per result binding. Tiny Latin-1 backings have seven data bytes. A tuple field and a JS local referencing the same string share its backing. A rooted callback can also return a pre-existing guest string, including a slice. A mixed-result field then retains that particular string and its original backing until the next publication at that index. On this build each linked operation shares a 152-byte reference-counted metadata allocation across instances. It contains two 48-byte registered array types, two 16-byte layouts, the length offset, alignment padding and two reference counts. The callback allocation also depends on the embedder’s captures. A one-input TextCall has a 72-byte Rust layout before inlining and lives only during the call. Canonical names and the generated comparisons are compile-time metadata.
+
+Raising the limit from 256 to 1,024 would add 1,536 fixed staging bytes per string argument position and up to 1,536 live payload bytes per cached UTF-16 result. The result descriptor has room for this change. Cache size and copy or comparison time follow actual payload length. A limit change also requires a new ABI cache identity and matching embedder limits. The current contract is 256.
 
 ### Existing registrations
 
@@ -141,6 +243,132 @@ globalThis.visitNode = function (handle, visit) {
     return visit(parent, owner, kind, connected, children, revision, width);
 };
 ```
+
+## String crossing measurements against 539739ec
+
+User-mode instructions per operation on one pinned Ryzen 9 7950X core, median of three warm 8,192-call runs. Each cell gives the whole call and the excess over its own JavaScript control in parentheses. The same fixture selects the integration ABI with `FERRO_TEXT_BEFORE=1` and the packed ABI by default. `FERROSCRIPT_TIER_THRESHOLD=inf` keeps the caller interpreted and `2` promotes it. The trusted installer is compiled in both runs. Each string result is consumed for length, or tested for null. The fresh rows alternate two distinct payloads to force a miss every call. Repeated rows keep the same bytes. The old five-unit hit uses an owned root cached by the embedder. The old 256-unit repeat uses its ordinary packed-array allocator.
+
+| Operation | Interpreter before | Interpreter after | Promoted before | Promoted after |
+| --- | ---: | ---: | ---: | ---: |
+| Literal name, cached Latin-1 (5) | 2,109 (+926) | 1,389 (+206) | 1,194 (+961) | 474 (+241) |
+| Literal name, null | 2,129 (+690) | 1,701 (+262) | 1,362 (+690) | 934 (+262) |
+| Literal name, repeated UTF-16 (256) | 3,663 (+2,377) | 1,590 (+304) | 2,794 (+2,532) | 675 (+413) |
+| Fresh Latin-1, 5 units | 3,316 (+1,760) | 1,919 (+362) | 2,170 (+1,848) | 773 (+451) |
+| Fresh Latin-1, 32 units | 3,306 (+1,749) | 2,108 (+551) | 2,161 (+1,839) | 964 (+642) |
+| Fresh Latin-1, 256 units | 3,623 (+2,066) | 2,424 (+867) | 2,514 (+2,192) | 1,315 (+993) |
+| Fresh UTF-16, 5 units | 3,317 (+1,760) | 2,112 (+554) | 2,172 (+1,850) | 967 (+645) |
+| Fresh UTF-16, 32 units | 3,390 (+1,832) | 2,181 (+623) | 2,254 (+1,932) | 1,046 (+724) |
+| Fresh UTF-16, 256 units | 3,951 (+2,393) | 2,745 (+1,187) | 2,882 (+2,560) | 1,677 (+1,355) |
+| Flat dynamic name, cached Latin-1 (5) | 2,723 (+1,522) | 1,632 (+431) | 1,806 (+1,557) | 715 (+466) |
+| Setter, one literal key | 1,501 (+496) | 1,119 (+114) | 807 (+573) | 425 (+191) |
+| Setter, literal key and literal value | 1,914 (+844) | 1,342 (+272) | 1,048 (+844) | 476 (+272) |
+| Setter, literal key and flat dynamic value | 2,465 (+1,377) | 1,431 (+343) | 1,675 (+1,454) | 641 (+420) |
+| Handle only, cached string | 1,688 (+603) | 1,275 (+190) | 870 (+638) | 457 (+225) |
+| Literal name, cached, realm-aware | — | 1,400 (+139) | — | 485 (+252) |
+| Same with I32 status | — | 1,415 (+232) | — | 500 (+267) |
+| Read status and branch on present | — | 1,468 (+285) | — | 553 (+320) |
+| Handle → I32 | 906 (+76) | 906 (+76) | 306 (+76) | 306 (+76) |
+| Handle → two I32s, sum | 923 (+56) | 923 (+56) | 323 (+56) | 323 (+56) |
+| Handle → seven scalars, sum | 1,025 (-359) | 1,025 (-359) | 411 (-359) | 411 (-359) |
+| One number → void | 1,469 (+75) | 1,469 (+75) | 851 (+75) | 851 (+75) |
+| Four numeric arguments → void | 1,744 (+132) | 1,744 (+132) | 885 (+132) | 885 (+132) |
+| Eight numeric arguments → void | 2,555 (+192) | 2,555 (+192) | 1,101 (+192) | 1,101 (+192) |
+| Handle → Number | 959 (+102) | 959 (+102) | 345 (+102) | 345 (+102) |
+| Handle → Handle | 920 (+90) | 920 (+90) | 320 (+90) | 320 (+90) |
+| Handle → Boolean | 1,285 (+71) | 1,285 (+71) | 777 (+71) | 777 (+71) |
+| Handle → null | 1,406 (+65) | 1,406 (+65) | 736 (+65) | 736 (+65) |
+| Handle → undefined | 1,459 (+65) | 1,459 (+65) | 841 (+65) | 841 (+65) |
+| Calling realm → Handle | 813 (+84) | 813 (+84) | 280 (+84) | 280 (+84) |
+
+The pair and seven-field scalar rows allocate no result objects. A negative excess for the seven-field row reflects a more expensive boxed JavaScript arithmetic control. The 128-call string census found zero additional String, i8-array or i16-array objects for the cached five-unit and repeated 256-unit reads, including the cached status result. Each fresh 32- or 256-unit read added one String and one backing of the requested width.
+
+### Reference crossing and string work
+
+A separate 65,536-iteration Wasm loop excludes JavaScript, property dispatch and all string processing. The stock i32 → i32 import took 241 instructions including the driver. A live array → i32 took 415 (+174), the same array → null reference took 450 (+35), and returning the incoming live reference took 522 (+72). Together the round trip of a live Wasm reference added 281 instructions before string lookup, result allocation or wrapping. These are differential measurements of complete registrations, including the different typed adapters.
+
+The table counts one complete promoted Wasm binding activation, including its Rust callees. It excludes the outer JS loop. The ordered x86 instruction transcript for every captured case (234 KiB) is kept on branch `agent/typed-strings` as `docs/typed-strings-x86.txt`, not in this tree.
+
+| Path | Guest input | Trampoline | Host entry and inline work | Host read helpers | Root helpers | Typed conversion | Backing allocator | Guest result | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before · Literal name, cached Latin-1 (5) | 46 | 30 | 214 | 168 | 199 | 221 | 0 | 58 | 936 |
+| Before · Literal name, repeated UTF-16 (256) | 46 | 30 | 281 | 168 | 18 | 221 | 871 | 150 | 1785 |
+| Before · Literal name, null | 46 | 30 | 223 | 168 | 0 | 183 | 0 | 12 | 662 |
+| Before · Fresh Latin-1, 5 units | 46 | 30 | 519 | 168 | 18 | 221 | 617 | 150 | 1769 |
+| Before · Fresh Latin-1, 32 units | 46 | 30 | 515 | 168 | 18 | 221 | 611 | 150 | 1759 |
+| Before · Fresh Latin-1, 256 units | 46 | 30 | 517 | 168 | 18 | 221 | 621 | 150 | 1771 |
+| Before · Fresh UTF-16, 5 units | 46 | 30 | 279 | 168 | 18 | 221 | 857 | 150 | 1769 |
+| Before · Fresh UTF-16, 32 units | 46 | 30 | 279 | 168 | 18 | 221 | 853 | 150 | 1765 |
+| Before · Fresh UTF-16, 256 units | 46 | 30 | 281 | 168 | 18 | 221 | 871 | 150 | 1785 |
+| Before · Flat dynamic name, cached Latin-1 (5) | 76 | 30 | 214 | 601 | 201 | 352 | 0 | 58 | 1532 |
+| Before · Setter, one literal key | 46 | 29 | 157 | 168 | 0 | 137 | 0 | 10 | 547 |
+| Before · Setter, literal key and literal value | 76 | 39 | 180 | 336 | 0 | 173 | 0 | 11 | 815 |
+| Before · Setter, literal key and flat dynamic value | 105 | 39 | 191 | 773 | 2 | 304 | 0 | 11 | 1425 |
+| Before · Handle only, cached string | 33 | 27 | 180 | 0 | 199 | 162 | 0 | 54 | 655 |
+| After · Literal name, cached Latin-1 (5) | 69 | 33 | 97 | 0 | 0 | 0 | 0 | 17 | 216 |
+| After · Literal name, cached, realm-aware | 72 | 37 | 101 | 0 | 0 | 0 | 0 | 17 | 227 |
+| After · Read status and branch on present | 72 | 38 | 109 | 0 | 0 | 0 | 0 | 23 | 242 |
+| After · Literal name, repeated UTF-16 (256) | 69 | 33 | 304 | 0 | 0 | 0 | 0 | 17 | 423 |
+| After · Literal name, null | 69 | 33 | 113 | 0 | 0 | 0 | 0 | 19 | 234 |
+| After · Fresh Latin-1, 5 units | 69 | 33 | 165 | 0 | 0 | 0 | 0 | 105 | 372 |
+| After · Fresh Latin-1, 32 units | 69 | 33 | 266 | 0 | 0 | 0 | 117 | 76 | 561 |
+| After · Fresh Latin-1, 256 units | 69 | 33 | 265 | 0 | 0 | 0 | 127 | 76 | 570 |
+| After · Fresh UTF-16, 5 units | 69 | 33 | 264 | 0 | 0 | 0 | 121 | 76 | 563 |
+| After · Fresh UTF-16, 32 units | 69 | 33 | 261 | 0 | 0 | 0 | 117 | 76 | 556 |
+| After · Fresh UTF-16, 256 units | 69 | 33 | 263 | 0 | 0 | 0 | 135 | 76 | 576 |
+| After · Flat dynamic name, cached Latin-1 (5) | 83 | 33 | 282 | 26 | 0 | 0 | 0 | 17 | 441 |
+| After · Setter, one literal key | 63 | 28 | 64 | 0 | 0 | 0 | 0 | 10 | 165 |
+| After · Setter, literal key and literal value | 123 | 31 | 78 | 0 | 0 | 0 | 0 | 11 | 243 |
+| After · Setter, literal key and flat dynamic value | 124 | 31 | 195 | 30 | 0 | 0 | 0 | 11 | 391 |
+| After · Handle only, cached string | 22 | 30 | 134 | 0 | 0 | 0 | 0 | 16 | 202 |
+| After · Same with I32 status | 72 | 38 | 109 | 0 | 0 | 0 | 0 | 23 | 242 |
+
+The categories are exclusive. Host entry includes the inlined embedder, descriptor checks, byte comparisons and copies that stay in the adapter. The root and conversion columns count out-of-line helpers. Guest result includes the wrapper and any guest allocations on that path. The debugger follows the shortest complete activation and counts a repeated machine instruction as one step. The PMU counts the whole workload, including allocation pressure, collection and the processor’s treatment of repeated instructions. The two tables answer different questions.
+
+The baseline literal hit borrows static input, yet still enters the rooted Wasmtime adapter, obtains scoped access to the host’s owned result, exposes it to Wasm and tests its guest type. Dynamic names also translate and validate an incoming rooted array. Fresh results go through the stock allocator before the guest can wrap them. Rooting is needed whenever Rust holds a reference across a possible GC. On the new path the callback can borrow only the current memory view. A raw input cannot escape that borrow. The guest keeps the prior immutable cached String live across the import. The rooted callback converts references before giving the embedder its Caller.
+
+Latin-1 values of zero through seven units travel as an exact 64-bit key containing both length and payload. The guest can return its saved String immediately on a hit. Other results use width, length and an exact comparison with the previous packed backing. A miss in the Browser mark-compact collector copies directly into its final packed array using the same bounded allocation frontier as generated Wasm. The guest wraps that array and publishes the cache after return. A full frontier, an unsupported collector or work needing re-entry goes through the rooted callback. Independent cached reads cannot suppress the host operation or its realm policy.
+
+Returning eight ordinary numeric words for every reply cost 498 promoted instructions over control on the short cache hit in the prototype. A fixed shared linear output buffer would require a second copy into an immutable backing, or ownership and lifetime tracking for every view. Deferring materialization beyond the public getter would require a new guest string representation and corresponding handling at reflection, comparison and escape sites. The implemented fast path delivers an ordinary usable string.
+
+The original integration-head binary on this host took 1,218 promoted instructions for its historical literal getter, 1,802 for its flat-name getter and 2,089 for its fresh five-byte getter. The old registrations in the expanded fixture reproduced all three totals. The expanded rows above use a separate host fixture to exercise both encodings, a null, arbitrary lengths and an explicit status.
+
+To reproduce the PMU rows, build the library tests with `scripts/agent-cargo.sh test --lib --no-run`. Run the resulting library test executable with `--exact realms::tests::browser_typed_bindings --nocapture`, `FERRO_TYPED_CHILD=1`, `FERRO_TYPED_BENCH=1`, `RUST_MIN_STACK=8388608`, `FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1` and the chosen tier threshold. Pin the process to one core and give each configuration a separate `FERROSCRIPT_CACHE_DIR`. The optional `FERRO_TYPED_TRACE=1 FERRO_STRING_TRACE=1` marker supplies the next Wasm entry addresses and operation name to the debugger.
+
+### Performance targets
+
+* A five-byte cached literal read takes 241 promoted instructions over control, below 300. A repeated 256-unit UTF-16 result takes 413 and allocates nothing on a hit. Closing the additional 114 instructions to get below 300 for the long repeat would require a cheaper proof of equality. A host-supplied generation or immutable value ID could avoid rereading the prior array and comparing up to 512 bytes. A hash by itself cannot establish equality.
+* A genuinely fresh 32-unit reply takes 642 over control for Latin-1 and 724 for UTF-16. Those exceed 450 by 192 and 274. The two baseline-relative costs differ even though the shortest no-collection binding activations have similar lengths. Both allocate a backing and a wrapper, and both pay the amortized cost of collection. Saving 192–274 would require changes on both sides of the import. The trace shows one opportunity in fusing the prior-array check, destination allocation and copy. Delivering an already-formed string with an inline payload could also eliminate the second allocation and its publication checks. Such a representation needs support from the string operators and collector.
+* A setter with a literal key and literal string value takes 272 over control. Substituting a dynamic flat value raises it to 420. The flat value is borrowed with zero copies. This fixture compares the value’s actual bytes, and the full adapter must validate its concrete packed type, width and range. Reaching 300 for this shape would require recovering about 121 further instructions. Two concrete array operands or a typed view established in the guest could carry the storage-type proof across the import. A host that needs the contents must still read them.
+* The realm-aware five-byte getter takes 485 promoted instructions in total. Returning the same string together with an I32 status takes 500, **15 extra**. The corresponding interpreted totals are 1,400 and 1,415. Unkeyed and keyed interpreter controls in this run differ, so use the typed totals for this matched comparison. Reading the status in JS and branching on present costs another 53 in both tiers. The 20-instruction target is met for status publication. Including the JS decision costs 68 over the plain keyed getter. Narrowing that difference would require compiling the private field read and JS status test into a direct unboxed branch.
+
+### Empty Browser runtime and verification
+
+Three alternating warm starts for each binary used core 2 and the full-engine startup probe with zero declarations. The counter covers instantiation, dynamic linking setup, runtime start and page initialization. The first process per binary primed its own cache.
+
+| Empty runtime | Integration head | Text changes |
+| --- | ---: | ---: |
+| Startup instruction range | 10,826,853–10,827,197 | 10,826,782–10,827,043 |
+| Median startup instructions | 10,827,007 | 10,826,927 |
+| Median RssAnon before startup, KiB | 7,092 | 7,096 |
+| Median RssAnon after startup, KiB | 7,956 | 7,960 |
+| Median paired RssAnon increase, KiB | 864 | 864 |
+| Browser window Wasm bytes | 2,171,811 | 2,171,811 |
+| Serialized native runtime bytes | 15,097,080 | 15,097,080 |
+
+The gate compared the supplied `cand-539739ec-ferroscript` with the branch build. 53 of 54 checks passed. The empty Browser Wasm and serialized native runtime both matched byte for byte. Startup retired 80 fewer instructions at the median and added the same 864 KiB of anonymous RSS. The installed CLI grew by 27,424 bytes on disk.
+
+| Zoo workload | Best score, before → after | Instructions, before → after | Wasm SHA-256 match |
+| --- | ---: | ---: | --- |
+| RayTrace | 7,076 → 7,023 | 783,571,856 → 783,572,608 | Yes |
+| Richards | 3,230 → 3,241 | 680,875,126 → 680,886,280 | Yes |
+| NavierStokes | 7,102 → 7,046 | 1,643,203,730 → 1,643,211,474 | Yes |
+| DeltaBlue | 3,187 → 3,279 | 868,040,129 → 868,035,029 | Yes |
+| Splay | 5,221 → 5,346 | 666,417,955 → 666,410,253 | Yes |
+| Crypto | 3,549 → 3,609 | 858,066,666 → 858,085,141 | Yes |
+
+The sole gate failure was minimal compile CPU time, 0.3707 → 0.4306 seconds (+16.14%, limit 15%). The compiler retired 0.07% fewer instructions and emitted identical Wasm. Nine additional paired compiles of that program alone, reversing the order each round on the same two CPUs, measured best times of 0.3551 → 0.3614 seconds (+1.75%) and medians of 0.3727 → 0.3764 seconds (+0.99%). The original gate result stands.
+
+All 917 JavaScript regressions and all 29 CLI tests passed. The library suite passed 722 with 46 ignored. The call-hook build also passed the focused Browser regression. Both linked interpreter corpus runs passed all 1,834 cases with encoding checks. Promotion disabled recorded 26,825,699 interpreter entries and zero compilations. Threshold two recorded 132,852 interpreter entries and 9,874 compilations. The agents path check passed. Vendor replay verified the archive, 254 pristine files, 268 files after patching with zero fuzz and 76 patched-file digests.
 
 ## Direct signatures, tuples and short strings at 527b93cc
 

@@ -343,6 +343,21 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         layout: &GcArrayLayout,
     ) -> Result<Result<VMArrayRef, u64>>;
 
+    /// Optionally allocate and publish a packed array without collecting,
+    /// growing, or entering guest code. None requests the rooted allocator.
+    ///
+    /// # Safety
+    /// The live array type must match the layout and its element count must
+    /// describe exactly the source bytes. Only i8 and i16 elements are allowed.
+    unsafe fn try_leaf_packed_array(
+        &mut self,
+        _ty: VMSharedTypeIndex,
+        _len: u32,
+        _layout: &GcArrayLayout,
+        _bytes: &[u8],
+    ) -> Option<u32> {
+        None
+    }
     /// Deallocate an uninitialized, GC-managed array.
     ///
     /// This is useful for if initialization of the array's fields fails, so

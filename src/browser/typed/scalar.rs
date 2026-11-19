@@ -69,6 +69,8 @@ pub trait ScalarList: sealed::List + Copy + 'static {
     unsafe fn read(p: *mut ValRaw) -> Self;
     #[doc(hidden)]
     unsafe fn write(self, p: *mut ValRaw);
+    #[doc(hidden)]
+    unsafe fn write_fields(self, p: *mut ValRaw);
 }
 impl<A: Value + 'static> sealed::List for A {}
 impl<A: Value + 'static> ScalarList for A {
@@ -76,6 +78,10 @@ impl<A: Value + 'static> ScalarList for A {
     #[inline]
     unsafe fn read(p: *mut ValRaw) -> Self {
         A::load(unsafe { &*p })
+    }
+    #[inline]
+    unsafe fn write_fields(self, p: *mut ValRaw) {
+        unsafe { p.write(self.store()) }
     }
     #[inline]
     unsafe fn write(self, p: *mut ValRaw) {
@@ -89,6 +95,7 @@ impl ScalarList for () {
     const KINDS: &'static [Option<Scalar>] = &[];
     unsafe fn read(_: *mut ValRaw) -> Self {}
     unsafe fn write(self, _: *mut ValRaw) {}
+    unsafe fn write_fields(self, _: *mut ValRaw) {}
 }
 macro_rules! tuple {
     ($($t:ident:$i:tt),+) => {
@@ -97,6 +104,9 @@ macro_rules! tuple {
             const KINDS: &'static [Option<Scalar>] = &[$($t::KIND),+];
             #[inline] unsafe fn read(p: *mut ValRaw) -> Self {
                 ($($t::load(unsafe { &*p.add($i) }),)+)
+            }
+            #[inline] unsafe fn write_fields(self, p: *mut ValRaw) {
+                $(unsafe { p.add($i).write(self.$i.store()) };)+
             }
             #[inline] unsafe fn write(self, p: *mut ValRaw) {
                 if !matches!(Self::KINDS, [Some(Scalar::Null | Scalar::Undefined)]) {
@@ -116,7 +126,7 @@ tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7);
 tuple!(A:0,B:1,C:2,D:3,E:4,F:5,G:6,H:7,I:8);
 
-fn primitive(ty: Option<Scalar>) -> ValType {
+pub(super) fn primitive(ty: Option<Scalar>) -> ValType {
     match ty {
         None | Some(Scalar::Handle) => ValType::I64,
         Some(Scalar::Number) => ValType::F64,

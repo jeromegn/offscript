@@ -1,5 +1,6 @@
 //! Private imports for a Browser runtime. See docs/typed-bindings.md.
 mod scalar;
+mod text;
 use super::data;
 use crate::ecmascript::raw;
 use anyhow::{Result, ensure};
@@ -7,6 +8,7 @@ pub use scalar::{CallingRealm, Null, ScalarList, Undefined, link, link_with_call
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, sync::OnceLock};
 use tarnik_ast::{Global, Signature, WasmType as T, WatInstruction as W, WatModule};
+pub use text::{TextArgument, TextCall, link_text};
 
 pub const IMPORT_MODULE: &str = "ferroscript:page-host/v1";
 pub const MAX_STRING_UNITS: usize = 256;
@@ -64,6 +66,8 @@ pub(crate) struct Config {
     pub key: String,
     direct: bool,
     realm_ops: &'static [&'static str],
+    text_ops: &'static [&'static str],
+    names: &'static [&'static str],
 }
 static CONFIG: OnceLock<Config> = OnceLock::new();
 pub(crate) fn config() -> &'static Config {
@@ -73,7 +77,7 @@ pub(crate) fn config() -> &'static Config {
 /// Configure before compiling, loading or preparing any Browser runtime in
 /// this process. Repeating the same registration is harmless.
 pub fn configure(bindings: &'static [Binding], installer: &'static str) -> Result<()> {
-    configure_abi(bindings, installer, false, &[])
+    configure_abi(bindings, installer, false, &[], &[], &[])
 }
 
 /// Configure direct scalar results, borrowed flat strings and optional realm
@@ -83,7 +87,18 @@ pub fn configure_direct(
     installer: &'static str,
     realm_ops: &'static [&'static str],
 ) -> Result<()> {
-    configure_abi(bindings, installer, true, realm_ops)
+    configure_abi(bindings, installer, true, realm_ops, &[], &[])
+}
+
+/// Select packed short-text imports by name. Canonical names are indexed in declaration order.
+pub fn configure_text(
+    bindings: &'static [Binding],
+    installer: &'static str,
+    realm_ops: &'static [&'static str],
+    text_ops: &'static [&'static str],
+    names: &'static [&'static str],
+) -> Result<()> {
+    configure_abi(bindings, installer, true, realm_ops, text_ops, names)
 }
 
 fn configure_abi(
@@ -91,7 +106,30 @@ fn configure_abi(
     installer: &'static str,
     direct: bool,
     realm_ops: &'static [&'static str],
+    text_ops: &'static [&'static str],
+    names: &'static [&'static str],
 ) -> Result<()> {
+    ensure!(
+        names.len() <= 64 && (!text_ops.is_empty() || names.is_empty()),
+        "invalid page name table"
+    );
+    for (i, name) in names.iter().enumerate() {
+        ensure!(
+            name.encode_utf16().count() <= MAX_STRING_UNITS && !names[..i].contains(name),
+            "invalid or duplicate page name"
+        );
+    }
+    for (i, name) in text_ops.iter().enumerate() {
+        let op = bindings.iter().find(|op| op.name == *name);
+        ensure!(
+            op.is_some_and(|b| b.params.first() == Some(&Scalar::Handle)
+                && b.params[1..].iter().all(|v| v.text())
+                && (b.results.is_empty() || b.results.iter().any(|v| v.text()))
+                && (b.params.len() > 1 || b.results.iter().any(|v| v.text())))
+                && !text_ops[..i].contains(name),
+            "invalid text operation {name}"
+        );
+    }
     let direct = direct && !bindings.is_empty();
     for (i, name) in realm_ops.iter().enumerate() {
         ensure!(
@@ -123,8 +161,10 @@ fn configure_abi(
             op.name
         );
         ensure!(
-            op.results.len() < 2 || !op.results.iter().any(|r| r.text()),
-            "tuple fields must be fixed-size scalars"
+            op.results.len() < 2
+                || op.results.iter().filter(|r| r.text()).count()
+                    <= usize::from(text_ops.contains(&op.name)),
+            "a packed text tuple accepts one string field, other tuples require scalars"
         );
     }
     let current = CONFIG.get_or_init(|| {
@@ -133,7 +173,18 @@ fn configure_abi(
         if direct {
             hash.update(b"direct-v2\0");
         }
+        if !text_ops.is_empty() {
+            hash.update(b"packed-text-v5\0");
+            hash.update([names.len() as u8]);
+            for name in names {
+                hash.update((name.len() as u64).to_le_bytes());
+                hash.update(name);
+            }
+        }
         for op in bindings {
+            if !text_ops.is_empty() {
+                hash.update([text_ops.contains(&op.name) as u8]);
+            }
             if direct {
                 hash.update([realm_ops.contains(&op.name) as u8]);
             }
@@ -158,12 +209,18 @@ fn configure_abi(
             key,
             direct,
             realm_ops,
+            text_ops,
+            names,
         }
     });
     ensure!(
         current.bindings == bindings
             && current.installer == installer
             && current.direct == direct
+            && current.names == names
+            && bindings
+                .iter()
+                .all(|b| current.text_ops.contains(&b.name) == text_ops.contains(&b.name))
             && bindings
                 .iter()
                 .all(|b| current.realm_ops.contains(&b.name) == realm_ops.contains(&b.name)),
@@ -642,7 +699,7 @@ pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
     m.add_export("page_host_throw", "func", "$bp_typed_error");
     if bindings
         .iter()
-        .any(|op| matches!(op.results, [t] if t.text()))
+        .any(|op| op.results.iter().any(|t| t.text()))
     {
         // Signature metadata for the host's allocators, once per Store.
         raw(
@@ -657,14 +714,17 @@ pub(super) fn install(m: &mut WatModule, legacy_bytes: i32) -> (i32, String) {
             "",
         );
         m.add_export("page_host_string_types", "func", "$bp_typed_string_types");
-        raw(m,"bp_typed_wrap_text",&[("$v",T::Anyref)],Some(T::Anyref),&[],"
+        raw(m,"bp_typed_wrap_text",&[("$v",T::Anyref)],Some(T::Anyref),&[],&format!("
             local.get $v ref.test (ref $String) if
               local.get $v ref.cast (ref $String) struct.get $String $length call $bp_typed_length drop local.get $v return end
-            local.get $v ref.test (ref i31) if i32.const 257 call $bp_typed_length drop end
+            local.get $v ref.test (ref i31) if i32.const {} call $bp_typed_length drop end
             local.get $v ref.test (ref $StringBytes) local.get $v ref.test (ref $StringChars) i32.or i32.eqz
             if call $bp_typed_invalid end
-            local.get $v local.get $v ref.cast (ref array) array.len call $bp_typed_length i32.const 0 call $fs_string_wrap");
+            local.get $v local.get $v ref.cast (ref array) array.len call $bp_typed_length i32.const 0 call $fs_string_wrap", MAX_STRING_UNITS + 1));
         m.add_export("page_host_wrap_text", "func", "$bp_typed_wrap_text");
+    }
+    if !config().text_ops.is_empty() {
+        text::install_helpers(m);
     }
     for (i, binding) in bindings.iter().enumerate() {
         install_op(m, i, binding, tuple_bytes);
@@ -815,6 +875,7 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
     let mut body = String::new();
     let mut text_slot = 0;
     let direct = config().direct;
+    let packed = config().text_ops.contains(&op.name);
     if config().realm_ops.contains(&op.name) {
         body.push_str("global.get $bp_typed_active_realm ");
         host_types.push((None, T::I64));
@@ -891,9 +952,14 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
                 } else {
                     copy
                 };
+                let canonical = if packed && !config().names.is_empty() {
+                    "local.get $ptr local.get $len call $bp_text_name local.set $len"
+                } else {
+                    ""
+                };
                 write!(body,"{v} ref.test (ref $StaticString) if
                     {v} ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $ptr
-                    {v} ref.cast (ref $StaticString) struct.get $StaticString $length call $bp_typed_length local.set $len
+                    {v} ref.cast (ref $StaticString) struct.get $StaticString $length call $bp_typed_length local.set $len {canonical}
                     else {v} ref.test (ref $String) i32.eqz if call $bp_typed_invalid end
                     {v} ref.cast (ref $String) struct.get $String $length call $bp_typed_length local.set $len
                     {dynamic} end ").unwrap();
@@ -903,12 +969,21 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
                 if direct {
                     body.push_str("local.get $backing ");
                 }
-                body.push_str("local.get $ptr local.get $len ");
-                host_types.push((None, T::I32));
-                T::I32
+                if packed {
+                    body.push_str("local.get $ptr i64.extend_i32_u i64.const 32 i64.shl local.get $len i64.extend_i32_u i64.or ");
+                    T::I64
+                } else {
+                    body.push_str("local.get $ptr local.get $len ");
+                    host_types.push((None, T::I32));
+                    T::I32
+                }
             }
         };
         host_types.push((None, param));
+    }
+    if packed && op.results.iter().any(|v| v.text()) {
+        text::install_result(m, i, op, params, host_types, body);
+        return;
     }
     let host_result = match op.results {
         [Scalar::Number] => Some(T::F64),
@@ -958,35 +1033,7 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
         }
         body.push_str("ref.null any");
         for (slot, ty) in op.results.iter().enumerate() {
-            let field_ty = if direct && matches!(ty, Scalar::I32 | Scalar::Boolean) {
-                T::I32
-            } else if ty.numeric() {
-                T::F64
-            } else {
-                T::Anyref
-            };
-            let code = if direct {
-                let slot = slot_name(slot, &wasm_scalar(*ty));
-                match ty {
-                    Scalar::Handle => format!(
-                        "global.get {slot} i64.const 9007199254740992 i64.ge_u if call $bp_typed_invalid end global.get {slot} f64.convert_i64_s"
-                    ),
-                    Scalar::Boolean => format!("global.get {slot} i32.eqz i32.eqz"),
-                    Scalar::Undefined => "ref.null any".into(),
-                    Scalar::Null => "i32.const 2 ref.i31".into(),
-                    _ => format!("global.get {slot}"),
-                }
-            } else {
-                result_code(*ty, slot)
-            };
-            raw(
-                m,
-                &format!("bp_typed_read_{i}_{slot}"),
-                &[],
-                Some(field_ty),
-                &[],
-                &code,
-            );
+            install_reader(m, i, slot, ty, direct);
         }
     }
     raw(
@@ -1012,5 +1059,37 @@ fn install_op(m: &mut WatModule, i: usize, op: &Binding, tuple_bytes: usize) {
             ("$handle", T::I64),
         ],
         &body,
+    );
+}
+
+fn install_reader(m: &mut WatModule, i: usize, slot: usize, ty: &Scalar, direct: bool) {
+    let field_ty = if direct && matches!(ty, Scalar::I32 | Scalar::Boolean) {
+        T::I32
+    } else if ty.numeric() {
+        T::F64
+    } else {
+        T::Anyref
+    };
+    let code = if direct {
+        let slot = slot_name(slot, &wasm_scalar(*ty));
+        match ty {
+            Scalar::Handle => format!(
+                "global.get {slot} i64.const 9007199254740992 i64.ge_u if call $bp_typed_invalid end global.get {slot} f64.convert_i64_s"
+            ),
+            Scalar::Boolean => format!("global.get {slot} i32.eqz i32.eqz"),
+            Scalar::Undefined => "ref.null any".into(),
+            Scalar::Null => "i32.const 2 ref.i31".into(),
+            _ => format!("global.get {slot}"),
+        }
+    } else {
+        result_code(*ty, slot)
+    };
+    raw(
+        m,
+        &format!("bp_typed_read_{i}_{slot}"),
+        &[],
+        Some(field_ty),
+        &[],
+        &code,
     );
 }

@@ -2955,6 +2955,43 @@ unsafe impl GcHeap for MarkCompactHeap {
         Ok(Ok(gc_ref.into_arrayref_unchecked()))
     }
 
+    unsafe fn try_leaf_packed_array(
+        &mut self,
+        ty: VMSharedTypeIndex,
+        len: u32,
+        layout: &GcArrayLayout,
+        bytes: &[u8],
+    ) -> Option<u32> {
+        // Use the same bounded bump frontier as compiled array.new. At its
+        // limit, hand control back to normal allocation and collection policy.
+        if cfg!(gc_zeal) || layout.ferroscript_wrapper || layout.elems_are_gc_refs {
+            return None;
+        }
+        let size = layout.size_for_len(len)?.checked_next_multiple_of(ALIGN)?;
+        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
+        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
+        let index = self.allocate(size)?;
+        let memory = self.vmmemory.as_ref().unwrap();
+        // SAFETY: allocate reserved the entire aligned object above. The
+        // fields match alloc_uninit_array, and bytes covers the exact packed
+        // payload. This collector's expose_gc_ref_to_wasm barrier is a no-op.
+        unsafe {
+            let base = memory.base.as_ptr().add(index as usize);
+            base.cast::<VMGcHeader>().write(header);
+            base.add(OBJECT_SIZE_OFFSET as usize)
+                .cast::<u32>()
+                .write(size);
+            base.add(ARRAY_LENGTH_OFFSET as usize)
+                .cast::<u32>()
+                .write(len);
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                base.add(layout.base_size as usize),
+                bytes.len(),
+            );
+        }
+        Some(index)
+    }
     fn dealloc_uninit_array(&mut self, arrayref: VMArrayRef) -> Result<()> {
         self.forget_uninit(arrayref.as_gc_ref())
     }

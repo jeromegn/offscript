@@ -2887,9 +2887,10 @@
          store.0.validate_sync_call()?;
  
 -        self.call_impl_check_args(&mut store, params, results)?;
-+        let ty = self.call_impl_check_args(&mut store, params, results)?;
- 
+-
 -        unsafe { self.call_impl_do_call(&mut store, params, results) }
++        let ty = self.call_impl_check_args(&mut store, params, results)?;
++
 +        unsafe { self.call_impl_do_call(&mut store, &ty, params, results) }
      }
  
@@ -2938,10 +2939,12 @@
          let values_vec_size = params.len().max(ty.results().len());
          let mut values_vec = store.0.take_wasm_val_raw_storage();
          debug_assert!(values_vec.is_empty());
-@@ -1214,6 +1214,23 @@
+@@ -1212,6 +1212,23 @@
+     pub(crate) fn vm_func_ref(&self, store: &StoreOpaque) -> NonNull<VMFuncRef> {
+         self.store.assert_belongs_to(store.id());
          self.unsafe_func_ref.as_non_null()
-     }
- 
++    }
++
 +    /// Ferroscript: find the defining core instance for a store-owned function.
 +    /// Host/component contexts have no core exports and return None. This cold
 +    /// lookup does not execute code, enter a second store or retain a new root.
@@ -2957,11 +2960,9 @@
 +            vm::Instance::from_vmctx(context.cast()).as_ref().id()
 +        };
 +        Some(Instance::from_wasmtime(id,store))
-+    }
-+
+     }
+
      pub(crate) fn vmimport(&self, store: &StoreOpaque) -> VMFunctionImport {
-         // Safety: it should be fine to dereference the funcref pointer while we
-         // borrow the store.
 @@ -1431,7 +1448,7 @@
  
          // and then we can construct the typed version of this function
@@ -3021,20 +3022,20 @@
      fn sub_caller(&mut self) -> Caller<'_, T> {
          Caller {
              store: self.store.as_context_mut(),
-@@ -2054,6 +2092,12 @@
+@@ -2052,6 +2090,12 @@
+         // then it probably means it was a host-created object like `Func::new`
+         // which doesn't have any exports we want to return anyway.
          self.caller.get_export(&mut self.store, name)
-     }
- 
++    }
++
 +    /// Resolve a fixed host import's export once on the calling instance.
 +    #[inline]
 +    pub fn get_cached_export(&mut self, key: crate::instance::ExportKey) -> Option<Extern> {
 +        self.caller.get_cached_export(&mut self.store, key)
-+    }
-+
+     }
+
      /// Looks up an exported [`Extern`] value by a [`ModuleExport`] value.
-     ///
-     /// This is similar to [`Self::get_export`] but uses a [`ModuleExport`]
-@@ -2260,7 +2304,115 @@
+@@ -2260,7 +2304,130 @@
      }
  }
  
@@ -3058,6 +3059,21 @@
 +        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
 +        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
 +    {
++        unsafe { Self::leaf_import::<T, _, _>(engine, ty, fast, move |c,p,_| slow(c,p)) }
++    }
++
++    #[cfg(feature = "std")]
++    pub(crate) unsafe fn leaf_import<T, F, S>(
++        engine: &Engine,
++        ty: FuncType,
++        fast: F,
++        slow: S,
++    ) -> Result<Self, OutOfMemory>
++    where
++        T: 'static,
++        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
++        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()> + Send + Sync + 'static,
++    {
 +        let index = ty.type_index();
 +        let state = try_new::<Box<_>>(HostFuncState {
 +            func: (fast, slow),
@@ -3080,7 +3096,7 @@
 +    where
 +        T: 'static,
 +        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
-+        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
++        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()> + Send + Sync + 'static,
 +    {
 +        // SAFETY: scalar_import pairs this entry with the exact (F,S) state.
 +        // The adapters obey the slot layout of its registered FuncType.
@@ -3117,7 +3133,7 @@
 +    where
 +        T: 'static,
 +        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool,
-+        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()>,
++        S: Fn(Caller<'_, T>, *mut ValRaw, bool) -> Result<()>,
 +    {
 +        // SAFETY: same Store, calling instance and value slot as the array
 +        // entry. No guest reference escaped the callerless path.
@@ -3142,7 +3158,7 @@
 +                    caller: instance,
 +                    store: scope.as_context_mut(),
 +                };
-+                (state.func.1)(caller, args.as_ptr())
++                (state.func.1)(caller, args.as_ptr(), matches!(fallback, ScalarFallback::Hooked))
 +            })
 +        }
 +    }
@@ -3150,7 +3166,7 @@
      /// Requires that the signature in `ctx` is already registered
      /// within `Engine`, which is done by [`Self::vmctx_sync`] and
      /// [`Self::vmctx_async`].
-@@ -2755,7 +2907,7 @@
+@@ -2755,7 +2922,7 @@
      }
  
      /// Same as [`HostFunc::to_func`], different ownership.
@@ -10833,7 +10849,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,4297 @@
+@@ -0,0 +1,4334 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -13791,6 +13807,43 @@
 +        Ok(Ok(gc_ref.into_arrayref_unchecked()))
 +    }
 +
++    unsafe fn try_leaf_packed_array(
++        &mut self,
++        ty: VMSharedTypeIndex,
++        len: u32,
++        layout: &GcArrayLayout,
++        bytes: &[u8],
++    ) -> Option<u32> {
++        // Use the same bounded bump frontier as compiled array.new. At its
++        // limit, hand control back to normal allocation and collection policy.
++        if cfg!(gc_zeal) || layout.ferroscript_wrapper || layout.elems_are_gc_refs {
++            return None;
++        }
++        let size = layout.size_for_len(len)?.checked_next_multiple_of(ALIGN)?;
++        let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
++        header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
++        let index = self.allocate(size)?;
++        let memory = self.vmmemory.as_ref().unwrap();
++        // SAFETY: allocate reserved the entire aligned object above. The
++        // fields match alloc_uninit_array, and bytes covers the exact packed
++        // payload. This collector's expose_gc_ref_to_wasm barrier is a no-op.
++        unsafe {
++            let base = memory.base.as_ptr().add(index as usize);
++            base.cast::<VMGcHeader>().write(header);
++            base.add(OBJECT_SIZE_OFFSET as usize)
++                .cast::<u32>()
++                .write(size);
++            base.add(ARRAY_LENGTH_OFFSET as usize)
++                .cast::<u32>()
++                .write(len);
++            core::ptr::copy_nonoverlapping(
++                bytes.as_ptr(),
++                base.add(layout.base_size as usize),
++                bytes.len(),
++            );
++        }
++        Some(index)
++    }
 +    fn dealloc_uninit_array(&mut self, arrayref: VMArrayRef) -> Result<()> {
 +        self.forget_uninit(arrayref.as_gc_ref())
 +    }
@@ -15278,7 +15331,29 @@
      /// Write barrier called whenever the runtime is nulling out a GC reference.
      ///
      /// Default implemented in terms of the `write_gc_ref` barrier.
-@@ -365,6 +369,82 @@
+@@ -339,6 +343,21 @@
+         layout: &GcArrayLayout,
+     ) -> Result<Result<VMArrayRef, u64>>;
+
++    /// Optionally allocate and publish a packed array without collecting,
++    /// growing, or entering guest code. None requests the rooted allocator.
++    ///
++    /// # Safety
++    /// The live array type must match the layout and its element count must
++    /// describe exactly the source bytes. Only i8 and i16 elements are allowed.
++    unsafe fn try_leaf_packed_array(
++        &mut self,
++        _ty: VMSharedTypeIndex,
++        _len: u32,
++        _layout: &GcArrayLayout,
++        _bytes: &[u8],
++    ) -> Option<u32> {
++        None
++    }
+     /// Deallocate an uninitialized, GC-managed array.
+     ///
+     /// This is useful for if initialization of the array's fields fails, so
+@@ -365,6 +384,82 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
  
@@ -15361,10 +15436,13 @@
      /// Whether a GC should be performed before the next heap growth.
      ///
      /// Some collectors (e.g. the copying collector) need to perform a GC before
-@@ -376,6 +456,16 @@
-         false
-     }
- 
+@@ -373,6 +468,16 @@
+     ///
+     /// Defaults to `false`.
+     fn needs_gc_before_next_growth(&self) -> bool {
++        false
++    }
++
 +    /// Ferroscript: whether the collector asks for a collection at the next
 +    /// allocation libcall, although the heap has room (the generational
 +    /// collector starts and finishes incremental marking this way). The
@@ -15372,13 +15450,10 @@
 +    ///
 +    /// Defaults to `false`.
 +    fn collection_due(&self) -> bool {
-+        false
-+    }
-+
-     /// Start a new garbage collection process.
-     ///
-     /// The given `roots` are GC roots and should not be collected (nor anything
-@@ -669,6 +759,19 @@
+         false
+     }
+
+@@ -669,6 +774,19 @@
          }
      }
  
@@ -15398,10 +15473,12 @@
      /// Is this list empty?
      pub fn is_empty(&self) -> bool {
          self.0.is_empty()
-@@ -687,6 +790,16 @@
+@@ -685,6 +803,16 @@
+ pub struct GcRootsIter<'a> {
+     list: &'a mut GcRootsList,
      index: usize,
- }
- 
++}
++
 +impl GcRootsIter<'_> {
 +    /// Ferroscript: start over from the first root, for collectors that
 +    /// visit the roots twice (the mark-compact collector marks from them,
@@ -15410,11 +15487,9 @@
 +    pub fn rewind(&mut self) {
 +        self.index = 0;
 +    }
-+}
-+
+ }
+
  impl<'a> Iterator for GcRootsIter<'a> {
-     type Item = GcRoot<'a>;
- 
 --- /dev/null
 +++ b/src/runtime/vm/gc/gc_runtime.rs.orig
 @@ -0,0 +1,853 @@
@@ -16905,14 +16980,15 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -340,6 +341,34 @@
+@@ -340,6 +341,35 @@
          catch_unwind_and_record_trap(store, |store| f(store, instance))
      }
  
 +    /// Borrow the Store in a private non-collecting leaf. No Rust reference
-+    /// may escape the closure and it must not call guest code or the embedder.
++    /// may escape the closure. Code called during the borrow must have no way
++    /// to access this Store, enter its guest, grow its memory, or collect.
 +    /// The caller must satisfy the vmctx contract of enter_host_from_wasm.
-+    #[cfg(all(feature="std",feature="gc-copying",target_arch="x86_64"))]
++    #[cfg(all(feature="std",feature="gc"))]
 +    #[inline]
 +    pub(crate) unsafe fn borrow_leaf_store<R>(vmctx: NonNull<VMContext>,
 +        f: impl FnOnce(&mut crate::store::StoreOpaque, InstanceId) -> R) -> R {
@@ -16940,7 +17016,7 @@
      /// Converts the provided `*mut VMContext` to an `Instance` pointer and
      /// returns it with the same lifetime as `self`.
      ///
-@@ -393,6 +422,14 @@
+@@ -393,6 +423,14 @@
          unsafe { Pin::new_unchecked(ptr.as_mut()) }
      }
  
@@ -16955,10 +17031,12 @@
      pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
          self.runtime_info.env_module()
      }
-@@ -416,6 +453,17 @@
+@@ -414,6 +452,17 @@
+     #[inline]
+     fn offsets(&self) -> &VMOffsets<HostPtr> {
          self.runtime_info.offsets()
-     }
- 
++    }
++
 +    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
 +    /// the `VMFuncRef`s of its functions.
 +    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
@@ -16968,12 +17046,10 @@
 +
 +    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
 +        Self::alloc_layout(self.runtime_info.offsets()).size()
-+    }
-+
+     }
+
      /// Return the indexed `VMFunctionImport`.
-     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
-         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
-@@ -501,27 +549,57 @@
+@@ -501,27 +550,57 @@
          }
      }
  
@@ -17043,7 +17119,7 @@
      }
  
      /// Get the globals defined in this instance (not imported).
-@@ -529,10 +607,11 @@
+@@ -529,10 +608,11 @@
          &self,
          store: StoreId,
      ) -> impl ExactSizeIterator<Item = (DefinedGlobalIndex, crate::Global)> + '_ {
@@ -17059,7 +17135,7 @@
      }
  
      /// Return a pointer to the interrupts structure
-@@ -720,6 +799,8 @@
+@@ -720,6 +800,8 @@
          let import = self.imported_global(index);
          match import.kind {
              VMGlobalKind::Host(index) => crate::Global::from_host(store, index),
@@ -17068,7 +17144,7 @@
              VMGlobalKind::Instance(index) => {
                  // SAFETY: validity of this `&Instance` means validity of its
                  // imports meaning we can read the id of the vmctx within.
-@@ -946,15 +1027,24 @@
+@@ -946,15 +1028,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
  
@@ -17096,7 +17172,7 @@
  
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -967,6 +1057,13 @@
+@@ -967,6 +1058,13 @@
              .unwrap(),
          ));
  
@@ -17110,7 +17186,7 @@
          let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
  
          // SAFETY: the offset calculated here should be correct with
-@@ -981,6 +1078,7 @@
+@@ -981,6 +1079,7 @@
                  wasm_call,
                  vmctx,
                  type_index,
@@ -17118,7 +17194,7 @@
              });
          }
  
-@@ -1887,3 +1985,18 @@
+@@ -1887,3 +1986,18 @@
          &mut self.elements
      }
  }
@@ -20111,7 +20187,7 @@
 +}
 --- a/src/runtime/linker.rs
 +++ b/src/runtime/linker.rs
-@@ -549,6 +549,55 @@
+@@ -549,6 +549,156 @@
          self.func_insert(module, name, func.into_func(&self.engine)?)
      }
  
@@ -20164,9 +20240,221 @@
 +        self.func_insert(module, name, func)
 +    }
 +
++    /// Link a synchronous text leaf. The view borrows only the currently
++    /// executing Store. It can create packed arrays within the existing heap
++    /// without collection, growth or re-entry.
++    /// A false return enters the normal rooted Caller fallback. Registered
++    /// hooks run before either callback.
++    ///
++    /// # Safety
++    /// The signature must belong to this engine. Read only initialized
++    /// parameters with their declared types, and initialize every result on
++    /// success. Leave inputs intact on fallback. Root raw GC references
++    /// before any possible collection in the Caller callback. Never retain
++    /// the slots or guest addresses. Non-null fast results must come from
++    /// this view’s packed result allocator.
++    #[cfg(all(feature = "std", feature = "gc"))]
++    pub unsafe fn ferroscript_text_import(
++        &mut self,
++        module: &str,
++        name: &str,
++        ty: crate::FuncType,
++        arrays: [&crate::ArrayType; 2],
++        fast: impl Fn(&mut FerroscriptTextMemory<'_>, *mut crate::ValRaw) -> bool
++        + Send
++        + Sync
++        + 'static,
++        slow: impl Fn(Caller<'_, T>, *mut crate::ValRaw) -> Result<()> + Send + Sync + 'static,
++    ) -> Result<&mut Self>
++    where
++        T: 'static,
++    {
++        use wasmtime_environ::GcLayout;
++        for (i, a) in arrays.iter().enumerate() {
++            let field = a.field_type();
++            crate::ensure!(
++                a.comes_from_same_engine(&self.engine)
++                    && field.mutability().is_var()
++                    && matches!(
++                        (i, field.element_type()),
++                        (0, crate::StorageType::I8) | (1, crate::StorageType::I16)
++                    ),
++                "expected this engine's mutable packed arrays"
++            );
++        }
++        let layout = |a: &crate::ArrayType| match a.registered_type().layout() {
++            Some(GcLayout::Array(layout)) => Ok(layout.clone()),
++            _ => Err(crate::format_err!("missing packed array layout")),
++        };
++        // The import accepts abstract array references. Keep its two concrete
++        // type registrations alive independently of any particular Module.
++        let plan = alloc::sync::Arc::new(FerroscriptPackedTypes {
++            layouts: [layout(arrays[0])?, layout(arrays[1])?],
++            arrays: arrays.map(Clone::clone),
++            length_at: self
++                .engine
++                .gc_runtime()
++                .ok_or_else(|| crate::format_err!("GC disabled"))?
++                .layouts()
++                .array_length_field_offset(),
++        });
++        let fast = alloc::sync::Arc::new(fast);
++        let normal = fast.clone();
++        let normal_plan = plan.clone();
++        let func = unsafe {
++            HostFunc::leaf_import(
++                &self.engine,
++                ty,
++                move |caller, p| {
++                    caller.is_some_and(|ctx| {
++                        crate::vm::Instance::borrow_leaf_store(ctx, |store, id| {
++                            normal(
++                                &mut FerroscriptTextMemory {
++                                    store,
++                                    id,
++                                    plan: &normal_plan,
++                                },
++                                p,
++                            )
++                        })
++                    })
++                },
++                move |mut c: Caller<'_, T>, p, hooked| {
++                    // StoreHookState cannot collect or re-enter. Hooks have run under
++                    // Wasmtime's transition protocol before either closure sees input.
++                    if hooked {
++                        let id = c.ferroscript_instance().id.instance();
++                        if fast(
++                            &mut FerroscriptTextMemory {
++                                store: c.as_context_mut().0,
++                                id,
++                                plan: &plan,
++                            },
++                            p,
++                        ) {
++                            return Ok(());
++                        }
++                    }
++                    slow(c, p)
++                },
++            )?
++        };
++        self.func_insert(module, name, func)
++    }
      /// Asynchronous analog of [`Linker::func_wrap`].
      #[cfg(feature = "async")]
      pub fn func_wrap_async<F, Params: crate::WasmTyList, Args: crate::WasmRet>(
+@@ -1596,3 +1746,110 @@
+ }
+
+ impl core::error::Error for UnknownImportError {}
++
++/// A short-lived view of the active instance. Its constructor is private.
++/// No method can collect, re-enter Wasm, grow memory or yield Store access.
++#[cfg(all(feature = "std", feature = "gc"))]
++pub struct FerroscriptTextMemory<'a> {
++    store: &'a mut crate::store::StoreOpaque,
++    id: crate::store::InstanceId,
++    plan: &'a FerroscriptPackedTypes,
++}
++
++#[cfg(all(feature = "std", feature = "gc"))]
++struct FerroscriptPackedTypes {
++    arrays: [crate::ArrayType; 2],
++    layouts: [wasmtime_environ::GcArrayLayout; 2],
++    length_at: u32,
++}
++
++#[cfg(all(feature = "std", feature = "gc"))]
++impl FerroscriptTextMemory<'_> {
++    /// Borrow part of the caller's private defined memory zero. An imported
++    /// or shared memory must be handled with a Caller.
++    #[inline(always)]
++    pub fn linear(&self, offset: u32, bytes: usize) -> Option<&[u8]> {
++        let instance = self.store.instance(self.id);
++        let module = instance.env_module();
++        let idx = wasmtime_environ::MemoryIndex::from_u32(0);
++        if module.memories.get(idx)?.shared {
++            return None;
++        }
++        let memory = instance.memory(module.defined_memory_index(idx)?);
++        let end = (offset as usize).checked_add(bytes)?;
++        if end > memory.current_length() {
++            return None;
++        }
++        Some(unsafe {
++            core::slice::from_raw_parts(memory.base.as_ptr().add(offset as usize), bytes)
++        })
++    }
++
++    /// Borrow an abstract array parameter after checking its concrete packed
++    /// type. Offset and count are in elements. This view cannot mutate input.
++    ///
++    /// # Safety
++    /// The raw reference must be a live array argument of the current call.
++    #[inline(always)]
++    pub unsafe fn packed_input(
++        &mut self,
++        raw: u32,
++        wide: bool,
++        offset: u32,
++        count: u32,
++    ) -> Option<&[u8]> {
++        // The unsafe caller supplies a live abstract array. Its header and
++        // length are initialized. Check the concrete type before interpreting
++        // the payload. The exclusive Store borrow rules out moving GC.
++        let memory = unsafe { &*self.store.vm_store_context().gc_heap.get() };
++        let i = usize::from(wide);
++        let bound = memory.current_length().checked_sub(raw as usize)?;
++        if bound < self.plan.length_at as usize + 4 {
++            return None;
++        }
++        let base = unsafe { memory.base.as_ptr().add(raw as usize) };
++        let header = unsafe { base.cast::<crate::vm::VMGcHeader>().read_unaligned() };
++        if header.ty() != Some(self.plan.arrays[i].type_index()) {
++            return None;
++        }
++        let len = unsafe {
++            base.add(self.plan.length_at as usize)
++                .cast::<u32>()
++                .read_unaligned()
++        };
++        if offset.checked_add(count)? > len {
++            return None;
++        }
++        let layout = &self.plan.layouts[i];
++        let start = layout.elem_offset(offset)? as usize;
++        let size = count.checked_mul(layout.elem_size)? as usize;
++        if start.checked_add(size)? > bound {
++            return None;
++        }
++        Some(unsafe { core::slice::from_raw_parts(base.add(start), size) })
++    }
++
++    /// Attempt one allocation inside the current heap. This never collects or
++    /// grows the heap. None requests the rooted allocator with its ordinary
++    /// collection, growth, limiter and exception behavior. A successful
++    /// result has already passed the collector's Wasm exposure barrier.
++    #[inline]
++    pub fn try_packed_result(&mut self, wide: bool, bytes: &[u8]) -> Option<u32> {
++        let i = usize::from(wide);
++        let layout = &self.plan.layouts[i];
++        let count = u32::try_from(bytes.len()).ok()?;
++        if wide && count % 2 != 0 {
++            return None;
++        }
++        let gc = self.store.require_gc_store_mut().ok()?;
++        // The collector supplies its own allocation and publication barrier.
++        unsafe {
++            gc.gc_heap.try_leaf_packed_array(
++                self.plan.arrays[i].type_index(),
++                count >> i,
++                layout,
++                bytes,
++            )
++        }
++    }
++}
 --- /dev/null
 +++ b/src/runtime/ferroscript/page_idle.rs
 @@ -0,0 +1,167 @@

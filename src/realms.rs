@@ -1354,9 +1354,110 @@ mod tests {
                 globalThis.oldNode = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['node',h])));return a[0]+a[1]+a[2]+a[3]+a[4]+a[5]+a[6]};
             "#;
         let direct = std::env::var_os("FERRO_TYPED_LEGACY").is_none();
+        let packed = direct && std::env::var_os("FERRO_TEXT_BEFORE").is_none();
+        const TEXT_OPS: &[&str] = &["getText", "labelText", "putText", "putKey", "getStatus", "fieldsText", "getKeyed"];
+        const NAMES: &[&str] = &["title", "value"];
+        let (ops, install): (&'static [Binding], &'static str) = if direct {
+            let mut ops = OPS.to_vec();
+            ops.extend([
+                Binding {
+                    name: "getText",
+                    params: &[Handle, String],
+                    results: &[StringOrNull],
+                },
+                Binding {
+                    name: "labelText",
+                    params: &[Handle],
+                    results: &[String],
+                },
+                Binding {
+                    name: "putText",
+                    params: &[Handle, String, String],
+                    results: &[],
+                },
+                Binding {
+                    name: "putKey",
+                    params: &[Handle, String],
+                    results: &[],
+                },
+            ]);
+            if packed {
+                ops.push(Binding {
+                    name: "getStatus",
+                    params: &[Handle, String],
+                    results: &[I32, StringOrNull],
+                });
+            }
+            if packed {
+                ops.push(Binding {
+                    name: "getKeyed",
+                    params: &[Handle, String],
+                    results: &[StringOrNull],
+                });
+                ops.push(Binding {
+                    name: "fieldsText",
+                    params: &[Handle, StringOrNull],
+                    results: &[Boolean, StringOrNull, Handle, Number],
+                });
+            }
+            let mut source = INSTALL.to_owned();
+            source.push_str(
+                r#"
+            globalThis.gettext=function(h,n){return __pageHost_getText(h,n)};
+            globalThis.labeltext=function(h){return __pageHost_labelText(h)};
+            globalThis.puttext=function(h,n,v){__pageHost_putText(h,n,v);return h};
+            globalThis.putkey=function(h,n){__pageHost_putKey(h,n);return h};
+            globalThis.controlGettext=function(h,n){return 'value'};
+            globalThis.controlLabeltext=function(h){return 'value'};
+            globalThis.controlPuttext=function(h,n,v){return h};
+            globalThis.controlPutkey=function(h,n){return h};
+            globalThis.controlGetstatus=globalThis.controlGettext;
+        "#,
+            );
+            for (name, units, unit) in [
+                ("L5", 5, "a"),
+                ("L32", 32, "a"),
+                ("L256", 256, "a"),
+                ("W5", 5, "\\ud8d8"),
+                ("W32", 32, "\\ud8d8"),
+                ("W256", 256, "\\ud8d8"),
+            ] {
+                source.push_str(&format!(
+                    "globalThis.control{name}=function(h,n){{return '{}'}};",
+                    unit.repeat(units)
+                ));
+            }
+            source.push_str("globalThis.controlNullText=function(h,n){return null};");
+            if packed {
+                source.push_str(r#"
+            globalThis.getkeyed=function(h,n){return __pageHost_getKeyed(h,n)};
+            globalThis.getstatus=function(h,n){return __pageHost_getStatus(h,n)};
+            globalThis.getstatususe=function(h,n){const v=__pageHost_getStatus(h,n);return __pageHost_getStatus$0()===0?v:null};
+            globalThis.fieldstext=function(h,n){let v=__pageHost_fieldsText(h,n);
+                return __pageHost_fieldsText$0() && __pageHost_fieldsText$1()===v &&
+                    __pageHost_fieldsText$2()===h && Object.is(__pageHost_fieldsText$3(),-0) && v===n};
+            globalThis.outcome=function(h,n){__pageHost_getStatus(h,n);let s=__pageHost_getStatus$0(),v=__pageHost_getStatus$1();return [s,v]};
+        "#);
+            }
+            (ops.leak(), source.leak())
+        } else {
+            (OPS, INSTALL)
+        };
         for _ in 0..2 {
-            if direct { typed::configure_direct(OPS, INSTALL, &["realm","widekey"]).unwrap(); }
-            else { typed::configure(OPS, INSTALL).unwrap(); }
+            if packed {
+                typed::configure_text(
+                    ops,
+                    install,
+                    &["realm", "widekey", "getStatus", "getKeyed"],
+                    TEXT_OPS,
+                    NAMES,
+                )
+                .unwrap();
+            } else if direct {
+                typed::configure_direct(ops, install, &["realm", "widekey"]).unwrap();
+            } else {
+                typed::configure(ops, install).unwrap();
+            }
         }
         assert!(typed::configure(&[], "").is_err());
         let snapshot = crate::dynamic::ScriptSnapshot::independent(
@@ -1464,6 +1565,285 @@ mod tests {
                 typed::link(linker, "flag", |_: u64| true).unwrap();
                 typed::link(linker, "nullret", |_: u64| typed::Null).unwrap();
                 typed::link(linker, "undefret", |_: u64| typed::Undefined).unwrap();
+                if direct {
+                    type Value = Option<wasmtime::Rooted<wasmtime::AnyRef>>;
+                    fn sample(h: u64) -> typed::ShortText<'static> {
+                        use typed::ShortText::*;
+                        let (n, wide) = match h & !1 {
+                            32 => (32, false),
+                            64 => (32, true),
+                            256 => (256, false),
+                            512 => (256, true),
+                            10 => (5, true),
+                            _ => (5, false),
+                        };
+                        if h == 0 {
+                            return Null;
+                        }
+                        if h == 2 {
+                            return Latin1(&[b'x'; 257]);
+                        }
+                        if h == 6 {
+                            return Latin1(b"");
+                        }
+                        if h == 7 {
+                            return Latin1(b"missing");
+                        }
+                        if h == 8 {
+                            return Latin1(b"denied");
+                        }
+                        if h == 9 {
+                            return Latin1(b"\0\xff");
+                        }
+                        if wide {
+                            Utf16Le(if h & 1 == 0 {
+                                &[0xd8; 512][..2 * n]
+                            } else {
+                                &[0xdc; 512][..2 * n]
+                            })
+                        } else if h == 17 {
+                            Latin1(b"value")
+                        } else {
+                            Latin1(if h & 1 == 0 {
+                                &[b'a'; 256][..n]
+                            } else {
+                                &[b'b'; 256][..n]
+                            })
+                        }
+                    }
+                    let value = std::sync::Arc::new(std::sync::OnceLock::<
+                        wasmtime::OwnedRooted<wasmtime::AnyRef>,
+                    >::new());
+                    let pre = std::sync::Arc::new(std::sync::OnceLock::<typed::Strings>::new());
+                    let ordinary = move |c: &mut Caller<'_>, h: u64| -> wasmtime::Result<Value> {
+                        let rt = c.ferroscript_instance();
+                        let alloc = pre.get_or_init(|| typed::Strings::new(&mut *c, rt).unwrap());
+                        if h == 17 {
+                            return Ok(Some(
+                                value
+                                    .get_or_init(|| alloc.cache(&mut *c, rt, sample(h)).unwrap())
+                                    .to_rooted(c),
+                            ));
+                        }
+                        match sample(h) {
+                            typed::ShortText::Null => Ok(None),
+                            typed::ShortText::Latin1(b) => alloc.latin1(c, b),
+                            typed::ShortText::Utf16Le(b) => alloc.utf16_le(c, b),
+                        }
+                    };
+                    if packed {
+                        for getter in ["getText", "getKeyed"] {
+                            let r = ordinary.clone();
+                            let m = memory.clone();
+                            typed::link_text(
+                                linker,
+                                getter,
+                                |_, h, a: &mut typed::TextCall<1>| {
+                                    if h == 17 && a.name(0) == Some(0) {
+                                        return a.set(typed::ShortText::Latin1(b"value"));
+                                    }
+                                    let known = a
+                                        .name(0)
+                                        .map(|n| n == 0)
+                                        .or_else(|| a.read(0, |s| s.eq_ascii(b"title")))?;
+                                    a.set(sample(if known { h } else { 0 }))
+                                },
+                                move |c, _, h, [arg]| {
+                                    let mem = m(c);
+                                    let known = match arg {
+                                        typed::TextArgument::Name(n) => n == 0,
+                                        _ => arg.read(c, mem, |s| s.eq_ascii(b"title"))?,
+                                    };
+                                    Ok(((), r(c, if known { h } else { 0 })?))
+                                },
+                            )
+                            .unwrap();
+                        }
+                        let r = ordinary.clone();
+                        typed::link_text(
+                            linker,
+                            "labelText",
+                            |_, h, a: &mut typed::TextCall<0>| a.set(sample(h)),
+                            move |c, _, h, []| Ok(((), r(c, h)?)),
+                        )
+                        .unwrap();
+                        typed::link_text(
+                            linker,
+                            "putText",
+                            |_, h, a: &mut typed::TextCall<2>| {
+                                let key = a
+                                    .name(0)
+                                    .map(|id| id == 0)
+                                    .or_else(|| a.read(0, |s| s.eq_ascii(b"title")))?;
+                                let val = a
+                                    .name(1)
+                                    .map(|id| id == 1)
+                                    .or_else(|| a.read(1, |s| s.eq_ascii(b"value")))?;
+                                std::hint::black_box((h, key, val));
+                                Some(())
+                            },
+                            |_, _, _, _| Ok(((), None)),
+                        )
+                        .unwrap();
+                        typed::link_text(
+                            linker,
+                            "putKey",
+                            |_, h, a: &mut typed::TextCall<1>| {
+                                let key = a
+                                    .name(0)
+                                    .map(|id| id == 0)
+                                    .or_else(|| a.read(0, |s| s.eq_ascii(b"title")))?;
+                                std::hint::black_box((h, key));
+                                Some(())
+                            },
+                            |_, _, _, _| Ok(((), None)),
+                        )
+                        .unwrap();
+                        typed::link_text(
+                            linker, "fieldsText",
+                            |_, h, a: &mut typed::TextCall<1>| {
+                                let present = a.read(0, |s| !matches!(s, typed::ShortText::Null))?;
+                                a.set(if present { typed::ShortText::Latin1(b"title") } else { typed::ShortText::Null })?;
+                                Some((true, h, -0.0))
+                            },
+                            |_, _, _, _| wasmtime::bail!("unexpected fallback"),
+                        ).unwrap();
+                        let cb = callback.clone();
+                        let m = memory.clone();
+                        typed::link_text(
+                            linker,
+                            "getStatus",
+                            |realm, h, a: &mut typed::TextCall<1>| {
+                                if h == 17 && a.name(0) == Some(0) {
+                                    a.set(typed::ShortText::Latin1(b"value"))?;
+                                    return Some(0);
+                                }
+                                if h == 99 || h == 98 {
+                                    return None;
+                                }
+                                let key = a
+                                    .name(0)
+                                    .map(|id| id == 0)
+                                    .or_else(|| a.read(0, |s| s.eq_ascii(b"title")))?;
+                                let status = if !key {
+                                    1
+                                } else {
+                                    match h {
+                                        0 => 1,
+                                        1 => 2,
+                                        3 => 3,
+                                        _ => 0,
+                                    }
+                                };
+                                std::hint::black_box(realm);
+                                a.set(if status == 0 {
+                                    sample(h)
+                                } else {
+                                    typed::ShortText::Null
+                                })?;
+                                Some(status)
+                            },
+                            move |c, realm, h, [arg]| {
+                                if h == 98 {
+                                    return typed::throw_error(c, "AccessError", "denied");
+                                }
+                                if h == 99 {
+                                    cb.get().unwrap().call(
+                                        &mut *c,
+                                        &[],
+                                        &mut [wasmtime::Val::null_any_ref()],
+                                    )?;
+                                    c.gc(None)?;
+                                    if let typed::TextArgument::Borrowed { .. } = arg {
+                                        let mem = m(c);
+                                        assert!(arg.read(c, mem, |s| s.eq_ascii(b"title"))?);
+                                    }
+                                }
+                                let name_ok = match arg {
+                                    typed::TextArgument::Name(id) => id == 0,
+                                    _ => { let mem = m(c); arg.read(c, mem, |s| s.eq_ascii(b"title"))? }
+                                };
+                                let status = match (name_ok, h) {
+                                    (false, _) | (_, 0) => 1,
+                                    (_, 1) => 2,
+                                    (_, 3) => 3,
+                                    _ => 0,
+                                };
+                                let value = if status == 0 { ordinary(c, h)? } else { None };
+                                Ok((if h == 99 { realm.0 as i32 } else { status }, value))
+                            },
+                        )
+                        .unwrap();
+                    } else {
+                        let m = memory.clone();
+                        let r = ordinary.clone();
+                        linker
+                            .func_wrap(
+                                NS,
+                                "getText",
+                                move |mut c: Caller,
+                                      h: i64,
+                                      a: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                      p: i32,
+                                      n: i32| {
+                                    let mem = m(&mut c);
+                                    let known =
+                                        typed::with_string(&mut c, mem, a, p, n, |s| s.eq_ascii(b"title"))?;
+                                    r(&mut c, if known { h as u64 } else { 0 })
+                                },
+                            )
+                            .unwrap();
+                        linker
+                            .func_wrap(NS, "labelText", move |mut c: Caller, h: i64| {
+                                ordinary(&mut c, h as u64)
+                            })
+                            .unwrap();
+                        let m = memory.clone();
+                        linker
+                            .func_wrap(
+                                NS,
+                                "putKey",
+                                move |mut c: Caller,
+                                      h: i64,
+                                      a: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                      p: i32,
+                                      n: i32|
+                                      -> wasmtime::Result<()> {
+                                    let mem = m(&mut c);
+                                    std::hint::black_box((
+                                        h,
+                                        typed::with_string(&mut c, mem, a, p, n, |s| s.eq_ascii(b"title"))?,
+                                    ));
+                                    Ok(())
+                                },
+                            )
+                            .unwrap();
+                        let m = memory.clone();
+                        linker
+                            .func_wrap(
+                                NS,
+                                "putText",
+                                move |mut c: Caller,
+                                      h: i64,
+                                      a: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                      p: i32,
+                                      n: i32,
+                                      b: Option<wasmtime::Rooted<wasmtime::ArrayRef>>,
+                                      q: i32,
+                                      k: i32|
+                                      -> wasmtime::Result<()> {
+                                    let mem = m(&mut c);
+                                    std::hint::black_box((
+                                        h,
+                                        typed::with_string(&mut c, mem, a, p, n, |s| s.eq_ascii(b"title"))?,
+                                        typed::with_string(&mut c, mem, b, q, k, |s| s.eq_ascii(b"value"))?,
+                                    ));
+                                    Ok(())
+                                },
+                            )
+                            .unwrap();
+                    }
+                }
                 let mem = memory.clone();
                 let allocators = std::sync::OnceLock::<typed::Strings>::new();
                 let cached_value = std::sync::OnceLock::<wasmtime::OwnedRooted<wasmtime::AnyRef>>::new();
@@ -1773,8 +2153,45 @@ mod tests {
                 function scalarKeepsRoot(){const v={x:17};return count(5)+v.x}check(scalarKeepsRoot()===22);
             "#);
         }
+        if packed {
+            f.script(r#"
+                check(gettext(17,'title')==='value' && gettext(17,flatTitle)==='value' && gettext(17,'other')===null);
+                check(labeltext(32)==='a'.repeat(32) && labeltext(256)==='a'.repeat(256));
+                check(labeltext(64).charCodeAt(31)===0xd8d8 && labeltext(513).charCodeAt(255)===0xdcdc);
+                for(let h of [0,1,3,17,256]){let a=outcome(h,'title');check(a[0]===(h===0?1:h===1?2:h===3?3:0));check(a[1]===gettext(h===1||h===3?0:h,'title'))}
+                let textOversized=false;try{labeltext(2)}catch(e){textOversized=e instanceof RangeError}check(textOversized);
+                globalThis.onReaction=function(){frame.collect();frame.outcome(32,'title')};
+                let outer=outcome(99,flatTitle);check(outer[0]===123 && outer[1]==='b'.repeat(5));
+                try{outcome(98,'title');check(false)}catch(e){check(e.name==='AccessError' && e.message==='denied')}
+                check(outcome(6,'title')[1]==='' && outcome(7,'title')[1]==='missing' && outcome(8,'title')[1]==='denied');
+                check(labeltext(9).charCodeAt(0)===0 && labeltext(9).charCodeAt(1)===255);
+                let previous=labeltext(512); check(labeltext(513)!==previous && previous.charCodeAt(255)===0xd8d8);
+                globalThis.onReaction=function(){frame.collect();throw token};let textThrown;
+                try{outcome(99,flatTitle)}catch(e){textThrown=e}check(textThrown===token);
+                check(typeof __pageHost_getStatus==='undefined');
+                check(fieldstext(9007199254740991,null) && fieldstext(17,'title'));
+            "#);
+        }
+        #[cfg(feature = "http")]
+        if packed {
+            use wasmtime::CallHook;
+            let transitions = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = transitions.clone();
+            f.store.call_hook(move |_, event| {
+                if matches!(event, CallHook::CallingHost | CallHook::ReturningFromHost) {
+                    seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(())
+            });
+            f.script("check(gettext(32,flatTitle)==='a'.repeat(32) && gettext(33,flatTitle)==='b'.repeat(32));check(outcome(512,'title')[1].charCodeAt(255)===0xd8d8)");
+            assert!(transitions.load(std::sync::atomic::Ordering::Relaxed) >= 6);
+            f.store.call_hook(|_, _| Ok(()));
+        }
         let mut worker = fixture();
         worker.script("if(realmId()!==0 || pair(8)!==9 || typeof __pageHost_count!=='undefined')throw Error('worker installation');");
+        if packed {
+            worker.script("if(!fieldstext(17,null) || outcome(17,'title')[1]!=='value' || typeof __pageHost_getStatus!=='undefined')throw Error('worker text installation')");
+        }
         worker.script(INSTALL);
         worker.script("var privateDenied=false;try{count(3)}catch(e){privateDenied=e instanceof ReferenceError}if(!privateDenied)throw Error('installer text conferred authority');");
         #[cfg(target_os = "linux")]
@@ -1802,6 +2219,10 @@ mod tests {
                 typed_trace_entry(pcs.as_ptr(), pcs.len(), label.as_ptr(), label.len());
             }
             let mut counter = instruction_counter();
+            eprintln!("page-host native layout ArrayType={} GcArrayLayout={} TextCall1={}",
+                std::mem::size_of::<wasmtime::ArrayType>(),
+                std::mem::size_of::<wasmtime_environ::GcArrayLayout>(),
+                std::mem::size_of::<typed::TextCall<1>>());
             // Same Rust import, same Store, direct call from a plain Wasm loop.
             // Comparing to a Wasm identity function separates the host adapter
             // from JavaScript call protocol and argument/result representation.
@@ -1834,6 +2255,57 @@ mod tests {
                 let before=instructions(&mut counter);
                 assert_eq!(run.call(&mut f.store,(17,n)).unwrap(),17*n);
                 eprintln!("page-host raw {label} {} instructions/call",(instructions(&mut counter)-before)/n as u64);
+            }
+            // Identical Wasm driver, no JS or string work. A live array
+            // exercises root creation on input and raw exposure on output.
+            for (sig, param, value, result) in [
+                ("i32-i32", "i32", "i32.const 1", "i32"),
+                ("ref-i32", "arrayref", "global.get $a", "i32"),
+                ("ref-null", "arrayref", "global.get $a", "anyref"),
+                ("ref-ref", "arrayref", "global.get $a", "anyref"),
+            ] {
+                let engine = crate::units::testing::engine();
+                let module = wasmtime::Module::new(
+                    engine,
+                    format!(
+                        r#"(module
+                (type $bytes (array (mut i8)))
+                (import "bench" "op" (func $op (param {param}) (result {result})))
+                (global $a (ref $bytes) (array.new_fixed $bytes 0))
+                (func (export "run") (param $n i32)
+                  loop $next {value} call $op drop local.get $n i32.const 1 i32.sub
+                  local.tee $n br_if $next end))"#
+                    ),
+                )
+                .unwrap();
+                let mut linker = wasmtime::Linker::<crate::host::Host>::new(engine);
+                type A = Option<wasmtime::Rooted<wasmtime::ArrayRef>>;
+                type V = Option<wasmtime::Rooted<wasmtime::AnyRef>>;
+                match sig {
+                    "i32-i32" => linker.func_wrap("bench", "op", |v: i32| std::hint::black_box(v)),
+                    "ref-i32" => linker.func_wrap("bench", "op", |v: A| {
+                        i32::from(std::hint::black_box(v).is_some())
+                    }),
+                    "ref-null" => linker.func_wrap("bench", "op", |v: A| -> V {
+                        std::hint::black_box(v);
+                        None
+                    }),
+                    _ => linker.func_wrap("bench", "op", |v: A| -> V {
+                        std::hint::black_box(v).map(Into::into)
+                    }),
+                }
+                .unwrap();
+                let instance = linker.instantiate(&mut f.store, &module).unwrap();
+                let run = instance
+                    .get_typed_func::<i32, ()>(&mut f.store, "run")
+                    .unwrap();
+                run.call(&mut f.store, 8).unwrap();
+                let before = instructions(&mut counter);
+                run.call(&mut f.store, 65536).unwrap();
+                eprintln!(
+                    "page-host raw {sig} {} instructions/call",
+                    (instructions(&mut counter) - before) / 65536
+                );
             }
             for packed in [false, true] {
                 let engine = crate::units::testing::engine();
@@ -1904,18 +2376,30 @@ mod tests {
                 ("AttrSkipRead","19,'title'",".length"),("AttrBacking","21,'title'",".length"),
                 ("AttrFlatSkip","19,flatTitle",".length"),("Attrwrite","17,'title'",""),
                 ("AttrWriteSkip","19,'title'",""),("AttrWriteFlat","17,flatTitle",""),("AttrFresh","18,'title'",".length"),("AttrFlat","17,flatTitle",".length"),
+                ("Gettext","17,'title'",".length"),("FlatText","17,flatTitle",".length"),
+                ("NullText","0,'title'","===null"),
+                ("LongHit","512,'title'",".length"),("L5","4+(i&1),'title'",".length"),("L32","32+(i&1),'title'",".length"),("L256","256+(i&1),'title'",".length"),
+                ("W5","10+(i&1),'title'",".length"),("W32","64+(i&1),'title'",".length"),("W256","512+(i&1),'title'",".length"),
+                ("Labeltext","17",".length"),("Puttext","17,'title','value'",""),("Putflat","17,'title',flatTitle",""),("Putkey","17,'title'",""),
+                ("Getkeyed","17,'title'",".length"), ("Getstatus","17,'title'",".length"),
+                ("Getstatususe","17,'title'",".length"),
                 ("Burst", "17", ""),
             ] {
                 // Identical null tests isolate the incremental string result
                 // cost above the same import and short-string input.
+                if !direct && matches!(name,"Gettext"|"FlatText"|"NullText"|"LongHit"|"L5"|"L32"|"L256"|"W5"|"W32"|"W256"|"Labeltext"|"Puttext"|"Putflat"|"Putkey"|"Getstatus") {continue;}
+                if matches!(name,"Getstatus"|"Getkeyed"|"Getstatususe") && !packed {continue;}
                 let facade = match name {
+                    "FlatText"|"NullText"|"LongHit"|"L5"|"L32"|"L256"|"W5"|"W32"|"W256"=>"Gettext",
+                    "Putflat"=>"Puttext",
                     "AttrMiss" | "AttrHit" | "AttrSkipRead" | "AttrBacking" | "AttrFlatSkip" | "AttrFresh" | "AttrFlat" => "Attr",
                     "PairNoWrite" => "Discardpair",
                     "AttrWriteSkip" | "AttrWriteFlat" => "Attrwrite",
                     _ => name,
                 };
+                let control=if matches!(name,"Getkeyed"|"Getstatususe") {"Gettext"} else if name=="LongHit" {"W256"} else if matches!(name,"L5"|"L32"|"L256"|"W5"|"W32"|"W256"|"NullText"){name}else{facade};
                 for (prefix, method) in [
-                    ("control", format!("control{facade}")),
+                    ("control", format!("control{control}")),
                     ("typed", facade.to_ascii_lowercase()),
                     ("text", format!("old{facade}")),
                 ] {
@@ -1933,11 +2417,15 @@ mod tests {
                     let run = entry
                         .typed::<(), Option<wasmtime::Rooted<wasmtime::AnyRef>>>(&f.store)
                         .unwrap();
+                    if prefix=="typed" && std::env::var_os("FERRO_STRING_TRACE").is_some()
+                        && matches!(name,"Gettext"|"Getkeyed"|"Getstatususe"|"LongHit"|"FlatText"|"NullText"|"Labeltext"|"Puttext"|"Putkey"|"Putflat"|"L5"|"L32"|"L256"|"W5"|"W32"|"W256"|"Getstatus") {
+                        trace_module(name,&module);
+                    }
                     if name == "Count" && prefix != "text" {
                         trace_module(prefix, &module);
                     }
                     run.call(&mut f.store, ()).unwrap();
-                    if matches!(name, "Pair" | "Node" | "Attr" | "AttrFresh" | "AttrBacking") {
+                    if matches!(name, "Pair" | "Node" | "Attr" | "AttrFresh" | "AttrBacking" | "Gettext" | "Getstatus" | "L32" | "L256" | "W32" | "W256" | "LongHit") {
                         let unit = crate::dynamic::compile_script_unit(&mut f.store, "runCalls(128);")
                             .unwrap();
                         let module =
@@ -1946,7 +2434,7 @@ mod tests {
                         let entry =
                             crate::dynamic::link_script_unit(&mut f.store, &unit, &module).unwrap();
                         let mut ids = Vec::new();
-                        let string_census = matches!(name, "Attr" | "AttrFresh" | "AttrBacking");
+                        let string_census = !matches!(name,"Pair"|"Node");
                         let constructors: &[&str] = if string_census { &["func/fs_string_wrap", "func/fs_memory_bytes"] } else { &[
                             "func/create_array",
                             "func/create_object",
@@ -1961,6 +2449,10 @@ mod tests {
                                     .gc_heap_type_id(ty.unwrap_ref().heap_type())
                                     .unwrap(),
                             );
+                        }
+                        if string_census {
+                            let sig=f.runtime.get_func(&mut f.store,"page_host_string_types").unwrap().ty(&f.store);
+                            ids.push(f.store.gc_heap_type_id(sig.param(1).unwrap().unwrap_ref().heap_type()).unwrap());
                         }
                         let census = |store: &wasmtime::Store<crate::host::Host>| {
                             let rows = store.gc_heap_object_statistics().unwrap();
