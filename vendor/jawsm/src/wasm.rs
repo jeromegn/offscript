@@ -2241,7 +2241,7 @@ pub fn generate_module() -> WatModule {
 
         // The constructor's map is a dictionary. A slot hint validates
         // its current descriptor, including after delete or replacement.
-        fn fs_read_object_method(target: anyref, name: i32, slot: i32) -> anyref {
+        fn fs_object_method_entry(target: anyref, name: i32, slot: i32) -> Nullable<Property> {
             if ref_test!(target, Function) {
                 if (target as Nullable<Function>) == fs_object_constructor {
                     let state: anyref = (target as Function).properties;
@@ -2252,16 +2252,32 @@ pub fn generate_module() -> WatModule {
                             let entry: Nullable<Property> = entries[slot];
                             if !ref_test!(entry, null) {
                                 let p: Property = entry as Property;
-                                if p.key == name && (p.flags & 24) == 0 { return p.value; }
+                                if p.key == name && (p.flags & 24) == 0 { return p; }
                             }
                         }
                     }
                 }
             }
-            return fs_get_call_property(target, name);
+            return null;
+        }
+        fn fs_peek_create_method(target: anyref) -> anyref {
+            let entry: Nullable<Property> = fs_object_method_entry(target, data!("create"), fs_create_method_slot);
+            if ref_test!(entry, null) { return null; }
+            return (entry as Property).value;
+        }
+        fn fs_read_object_method(target: anyref, name: i32, slot: i32) -> anyref {
+            let entry: Nullable<Property> = fs_object_method_entry(target, name, slot);
+            if ref_test!(entry, null) { return fs_get_call_property(target, name); }
+            return (entry as Property).value;
         }
         fn fs_read_create_method(target: anyref) -> anyref { return fs_read_object_method(target, data!("create"), fs_create_method_slot); }
         fn fs_read_define_method(target: anyref) -> anyref { return fs_read_object_method(target, data!("defineProperty"), fs_define_method_slot); }
+
+        // Installed immediately after defineProperty. The common reader
+        // verifies the current key, flags and value even after reordering.
+        fn fs_read_define_properties_method(target: anyref) -> anyref {
+            return fs_read_object_method(target, data!("defineProperties"), fs_define_method_slot + 1);
+        }
 
         fn setup_object_constructor(constructor: Function) {
             set_property(constructor, data!("assign"), Property {
@@ -8646,8 +8662,13 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(descriptor.value, null) || ref_test!(descriptor.shape, null) { return -1; }
             if !fs_descriptor_parent_clean(descriptor.own_prototype) { return -1; }
             let shape: PropertyShape = descriptor.shape as PropertyShape;
+            if descriptor.shape == fs_value_descriptor_shape { return (1 << 9) | 16; }
             let keys: I32Array = shape.keys;
             let values: PropertyValuesArray = descriptor.values;
+            if descriptor.shape == fs_config_descriptor_shape {
+                if is_true(ToBoolean(values[1])) { return (1 << 9) | 16 | 4 | 8; }
+                return (1 << 9) | 16 | 4;
+            }
             let size: i32 = descriptor.size;
             if ref_test!(shape.attributes, null) && size > 0 {
                 if keys[0] == data!("value") {
@@ -8704,27 +8725,75 @@ pub fn generate_module() -> WatModule {
             return (flags & 2) | ((flags & 8) >> 1) | ((flags & 64) >> 6);
         }
 
-        // The immediate flags describe a new data property. A matching
-        // transition alone proves absence in its parent. Existing descriptors
-        // still use ValidateAndApply, including its SameValue checks.
-        fn fs_define_new_data(target: anyref, key: anyref, value: anyref, flags: i32) -> i32 {
+        // Remember one immutable, small flat key. Views with large backing
+        // arrays and ropes must not retain their inputs through this hint.
+        static mut fs_define_key_text: Nullable<String> = null;
+        static mut fs_define_key_static: Nullable<StaticString> = null;
+        static mut fs_define_key_offset: i32 = 0;
+
+        fn fs_define_string_name(key: anyref) -> i32 {
+            if ref_test!(key, StaticString) {
+                let static_key: StaticString = key as StaticString;
+                if (static_key as Nullable<StaticString>) == fs_define_key_static { return fs_define_key_offset; }
+                let static_name: i32 = get_data_offset_static_str(static_key);
+                if static_name > 0 {
+                    fs_define_key_static = static_key;
+                    fs_define_key_text = null;
+                    fs_define_key_offset = static_name;
+                }
+                return static_name;
+            }
+            let text: String = key as String;
+            if (text as Nullable<String>) == fs_define_key_text { return fs_define_key_offset; }
+            let name: i32 = get_data_offset_str(text);
+            if name > 0 && text.length <= 64 {
+                let data: anyref = text.data;
+                let small: i32 = 0;
+                if ref_test!(data, StringBytes) {
+                    let bytes: StringBytes = data as StringBytes;
+                    small = len!(bytes) <= 64;
+                } else if ref_test!(data, StringChars) {
+                    let chars: StringChars = data as StringChars;
+                    small = len!(chars) <= 64;
+                }
+                if small {
+                    fs_define_key_static = null;
+                    fs_define_key_text = text;
+                    fs_define_key_offset = name;
+                }
+            }
+            return name;
+        }
+
+        fn fs_compatible_data_entry(entry: Nullable<Property>, value: anyref, flags: i32, has_value: i32) -> i32 {
+            if ref_test!(entry, null) { return 0; }
+            let own: Property = entry as Property;
+            if own.flags != flags || (flags & PROPERTY_WRITABLE) == 0 { return 0; }
+            if has_value { own.value = value; }
+            return 1;
+        }
+
+        fn fs_define_new_data(target: anyref, key: anyref, value: anyref, flags: i32, has_value: i32) -> i32 {
             if !ref_test!(target, Object) { return 0; }
             let o: Object = target as Object;
             if !ref_test!(o.value, null) || o.identity < 0 { return 0; }
             if fs_is_intrinsic_prototype(o) { return 0; }
             if ref_test!(key, Symbol) {
-                if !ref_test!(propertymap_get_sym(o, key as Symbol), null) { return 0; }
+                let entry: Nullable<Property> = propertymap_get_sym(o, key as Symbol);
+                if !ref_test!(entry, null) { return fs_compatible_data_entry(entry, value, flags, has_value); }
                 propertymap_set_sym(o, key as Symbol, Property { value:value, flags:flags, key:0 });
                 return 1;
             }
-            if ref_test!(o.shape, null) { return 0; }
             if !ref_test!(key, StaticString) && !ref_test!(key, String) { return 0; }
-            let name: i32 = fs_string_key_offset(key);
+            if ref_test!(o.shape, null) {
+                return fs_compatible_data_entry(get_own_property_str(o, key), value, flags, has_value);
+            }
+            let name: i32 = fs_define_string_name(key);
             if name <= 0 { return 0; }
-            return fs_append_named_data(o, name, value, flags);
+            return fs_append_named_data(o, name, value, flags, has_value);
         }
 
-        fn fs_append_named_data(o: Object, name: i32, value: anyref, flags: i32) -> i32 {
+        fn fs_append_named_data(o: Object, name: i32, value: anyref, flags: i32, has_value: i32) -> i32 {
             let shape: PropertyShape = o.shape as PropertyShape;
             let recent: Nullable<PropertyShape> = shape.transition;
             if !ref_test!(recent, null) {
@@ -8734,12 +8803,21 @@ pub fn generate_module() -> WatModule {
                     return 1;
                 }
             }
-            if fs_compact_slot(o, name) >= 0 { return 0; }
+            let slot: i32 = fs_compact_slot(o, name);
+            if slot >= 0 {
+                if (flags & PROPERTY_WRITABLE) == 0 || fs_shape_flags(shape, slot) != flags { return 0; }
+                if has_value {
+                    let values: PropertyValuesArray = o.values;
+                    values[slot] = value;
+                }
+                return 1;
+            }
             return fs_compact_define_new(o, name, value, flags);
         }
 
         // The function-table pass specializes these two predicates after
         // assigning code indices. Other runtimes execute the original call.
+        fn fs_is_define_properties_callee(func: anyref) -> i32 { return 0; }
         fn fs_is_define_callee(func: anyref) -> i32 { return 0; }
         fn fs_is_create_callee(func: anyref) -> i32 { return 0; }
 
@@ -8748,7 +8826,7 @@ pub fn generate_module() -> WatModule {
             let o: Object = target as Object;
             if !ref_test!(o.value, null) || o.identity < 0 || ref_test!(o.shape, null) { return 0; }
             if fs_is_intrinsic_prototype(o) || !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
-            return fs_append_named_data(o, name, value, flags);
+            return fs_append_named_data(o, name, value, flags, 1);
         }
 
         fn fs_try_define_named_literal(func: anyref, target: anyref, name: i32, value: anyref, flags: i32) -> i32 {
@@ -8767,13 +8845,34 @@ pub fn generate_module() -> WatModule {
         fn fs_try_define_literal(func: anyref, target: anyref, key: anyref, value: anyref, flags: i32) -> i32 {
             if !fs_is_define_callee(func) { return 0; }
             if !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
-            return fs_define_new_data(target, key, value, flags);
+            return fs_define_new_data(target, key, value, flags, 1);
         }
 
+        // These are the ordinary literal shapes, shared with every other way
+        // to create the same fields. The values and the descriptor stay fresh.
+        static mut fs_value_descriptor_shape: Nullable<PropertyShape> = null;
+        static mut fs_config_descriptor_shape: Nullable<PropertyShape> = null;
+
         fn fs_materialize_descriptor(value: anyref, flags: i32) -> Object {
+            let shape: Nullable<PropertyShape> = fs_value_descriptor_shape;
+            if flags != 0 { shape = fs_config_descriptor_shape; }
+            if fs_compact_properties_enabled && !ref_test!(shape, null) {
+                let values: PropertyValuesArray = fs_empty_property_values;
+                if flags == 0 { values = [value]; }
+                else { values = [value, new_boolean(1)]; }
+                return Object {
+                    key_filter: 0, entries: fs_empty_property_entries, size: len!(values),
+                    interner: null, identity: 0, shape: shape, values: values,
+                    own_prototype: global_object_prototype, value: null,
+                };
+            }
             let descriptor: Object = create_object();
             fs_define_literal_named(descriptor, data!("value"), value);
-            if flags != 0 { fs_define_literal_named(descriptor, data!("configurable"), new_boolean(1)); }
+            if flags == 0 { fs_value_descriptor_shape = descriptor.shape; }
+            else {
+                fs_define_literal_named(descriptor, data!("configurable"), new_boolean(1));
+                fs_config_descriptor_shape = descriptor.shape;
+            }
             return descriptor;
         }
 
@@ -8783,12 +8882,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_try_define_descriptor(target: anyref, key: anyref, descriptor: anyref) -> i32 {
+            return fs_try_define_descriptor_slow(target, key, descriptor);
+        }
+
+        fn fs_try_define_descriptor_slow(target: anyref, key: anyref, descriptor: anyref) -> i32 {
             if !ref_test!(descriptor, Object) { return 0; }
             if !ref_test!(key, StaticString) && !ref_test!(key, String) && !ref_test!(key, Symbol) { return 0; }
             let d: Object = descriptor as Object;
             let packed: i32 = fs_plain_descriptor(d);
             if packed < 0 || (packed & 384) != 0 { return 0; }
-            return fs_define_new_data(target, key, fs_descriptor_value(d, packed), fs_descriptor_attributes(packed));
+            return fs_define_new_data(target, key, fs_descriptor_value(d, packed), fs_descriptor_attributes(packed), packed & 16);
         }
 
         // Convert and snapshot ToPropertyDescriptor fields before any target
@@ -8903,7 +9006,21 @@ pub fn generate_module() -> WatModule {
         // Validate compact, enumerable own data entries into private values
         // and a candidate shape. Publish only after all conversions succeed.
         // Even if a descriptor aliases the receiver, it sees the initial state.
+        // Both shapes are immutable and already owned by the bounded transition
+        // table. The most recently installed layout is a hint, never a guard on
+        // the identity or the mutable contents of a descriptor.
+        static mut fs_bulk_source_shape: Nullable<PropertyShape> = null;
+        static mut fs_bulk_target_shape: Nullable<PropertyShape> = null;
+        // Table lowering specializes the plain-data prefix. A zero prefix is
+        // always valid, including in a runtime without function tables.
+        fn fs_copy_descriptor_prefix(input: PropertyValuesArray, output: PropertyValuesArray, layout: PropertyShape, size: i32) -> i32 {
+            return 0;
+        }
         fn fs_define_bulk_data(target: anyref, source: anyref) -> i32 {
+            return fs_define_bulk_data_slow(target, source);
+        }
+
+        fn fs_define_bulk_data_slow(target: anyref, source: anyref) -> i32 {
             if !ref_test!(target, Object) || !ref_test!(source, Object) { return 0; }
             let o: Object = target as Object;
             let bag: Object = source as Object;
@@ -8914,23 +9031,60 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(schema.attributes, null) { return 0; }
             let size: i32 = bag.size;
             if size == 0 { return 1; }
-            let keys: I32Array = schema.keys;
-            let input: PropertyValuesArray = bag.values;
             let values: PropertyValuesArray = [null; size];
             let shape: PropertyShape = o.shape as PropertyShape;
-            let i: i32 = 0;
+            let reuse: i32 = bag.shape == fs_bulk_source_shape && !ref_test!(fs_bulk_target_shape, null);
+            if reuse { shape = fs_bulk_target_shape as PropertyShape; }
+            let clean: i32 = fs_descriptor_parent_clean(global_object_prototype);
+            return fs_bulk_suffix(o, bag, values, shape, reuse, clean, 0);
+        }
+
+        fn fs_bulk_suffix(o: Object, bag: Object, values: PropertyValuesArray, shape: PropertyShape, reuse: i32, clean: i32, i: i32) -> i32 {
+            let schema: PropertyShape = bag.shape as PropertyShape;
+            let keys: I32Array = schema.keys;
+            let input: PropertyValuesArray = bag.values;
+            let size: i32 = bag.size;
             while i < size {
                 let item: anyref = input[i];
                 if !ref_test!(item, Object) { return 0; }
                 let descriptor: Object = item as Object;
-                let packed: i32 = fs_plain_descriptor(descriptor);
-                if packed < 0 || (packed & 384) != 0 { return 0; }
-                let child: Nullable<PropertyShape> = fs_property_transition_flags(shape, keys[i], fs_descriptor_attributes(packed));
-                if ref_test!(child, null) { return 0; }
-                shape = child as PropertyShape;
-                values[i] = fs_descriptor_value(descriptor, packed);
+                let flags: i32 = -1;
+                if clean && ref_test!(descriptor.value, null) && (is_null_or_undefined(descriptor.own_prototype) || (ref_test!(descriptor.own_prototype, Object) && (descriptor.own_prototype as Nullable<Object>) == global_object_prototype)) {
+                    if !ref_test!(descriptor.shape, null) {
+                        if descriptor.shape == fs_value_descriptor_shape { flags = 0; }
+                        else if descriptor.shape == fs_config_descriptor_shape {
+                            let fields: PropertyValuesArray = descriptor.values;
+                            flags = is_true(ToBoolean(fields[1])) << 2;
+                        }
+                    }
+                }
+                if flags >= 0 {
+                    let fields: PropertyValuesArray = descriptor.values;
+                    values[i] = fields[0];
+                } else {
+                    let packed: i32 = fs_plain_descriptor(descriptor);
+                    if packed < 0 || (packed & 384) != 0 { return 0; }
+                    flags = fs_descriptor_attributes(packed);
+                    values[i] = fs_descriptor_value(descriptor, packed);
+                }
+                if reuse {
+                    if fs_shape_flags(shape, i) != flags {
+                        // Prefix properties already matched. Recover their
+                        // ancestor once and continue from the differing field.
+                        let depth: i32 = size;
+                        while depth > i { shape = shape.parent as PropertyShape; depth -= 1; }
+                        reuse = 0;
+                    }
+                }
+                if !reuse {
+                    let child: Nullable<PropertyShape> = fs_property_transition_flags(shape, keys[i], flags);
+                    if ref_test!(child, null) { return 0; }
+                    shape = child as PropertyShape;
+                }
                 i += 1;
             }
+            fs_bulk_source_shape = schema;
+            fs_bulk_target_shape = shape;
             o.values = values;
             o.size = size;
             o.shape = shape;
@@ -9145,7 +9299,7 @@ pub fn generate_module() -> WatModule {
                     if packed >= 0 {
                         let held: anyref = fs_descriptor_value(object, packed);
                         if (packed & 384) == 0 {
-                            if fs_define_new_data(target, arg1, held, fs_descriptor_attributes(packed)) { return 1; }
+                            if fs_define_new_data(target, arg1, held, fs_descriptor_attributes(packed), packed & 16) { return 1; }
                         }
                         return fs_apply_property_descriptor(target, ToPropertyKey(arg1),
                             (packed & 1) != 0, (packed & 2) != 0, (packed & 4) != 0, (packed & 8) != 0,
@@ -31419,6 +31573,20 @@ pub fn generate_module() -> WatModule {
         // bits and the compiler's cache slot above it. A shape fixes its
         // keys and attributes; the slot is only a hint and every key is
         // verified, including after separate-unit address relocation.
+        fn fs_new_descriptor_bag(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            return fs_new_descriptor_bag_slow(values, layout, k0, k1, k2, k3, k4, k5);
+        }
+        fn fs_new_descriptor_bag_slow(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            let i: i32 = 0;
+            let flags: i32 = layout >> 11;
+            while i < (layout & 7) {
+                values[i] = fs_materialize_descriptor(values[i], (flags & 1) << 2);
+                flags = flags >> 1;
+                i += 1;
+            }
+            return fs_new_literal(values, layout & 2047, k0, k1, k2, k3, k4, k5);
+        }
+
         fn fs_new_literal(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
             let count: i32 = layout & 7;
             if fs_compact_properties_enabled {
@@ -33310,7 +33478,7 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(property, null) {
                             let value: anyref = property.value;
                             if !ref_test!(value, AccessorMethod) { return value; }
-                        }
+                        } else { return fs_global_read_slot(scope, name, memory::<i32>[way + 4]); }
                     }
                     return fs_global_read(scope, name);
                 }
@@ -33388,7 +33556,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(property, null) {
                         let value: anyref = property.value;
                         if !ref_test!(value, AccessorMethod) { return value; }
-                    }
+                    } else { return fs_global_read_slot(global_scope as Scope, name, memory::<i32>[way + 4]); }
                 }
                 if !ref_test!(global_this, null) { return fs_global_read(global_scope as Scope, name); }
             }
@@ -33477,21 +33645,33 @@ pub fn generate_module() -> WatModule {
             return record;
         }
 
+        // A unit's disposable read/write hint. Object bindings hold the live
+        // Property; declarative bindings hold only the tagged scope index.
         struct GlobalBindingRecord {
             epoch: mut i32,
-            property: mut Property
+            location: mut anyref
         }
 
         fn fs_binding_remember(name: i32, cell: Nullable<GlobalBindingRecord>) -> Nullable<GlobalBindingRecord> {
-            let property: Nullable<Property> = fs_global_record(name);
-            if ref_test!(property, null) { return null; }
-            let data: Property = property as Property;
-            if ref_test!(data.value, AccessorMethod) { return null; }
+            if ref_test!(fs_global_read_properties, null) { return null; }
+            let set: i32 = (name ^ (name >> 9)) & 255;
+            let way: i32 = fs_global_reads_offset + set * 32;
+            let at: i32 = set * 2;
+            if memory::<i32>[way] != name { way += 16; at += 1; }
+            if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return null; }
+            let location: anyref = fs_global_read_properties[at];
+            if ref_test!(location, null) {
+                let index: i32 = memory::<i32>[way + 4];
+                if index < GLOBAL_LEXICAL_READ { return null; }
+                location = (index - GLOBAL_LEXICAL_READ) as i31ref;
+            } else {
+                if ref_test!((location as Property).value, AccessorMethod) { return null; }
+            }
             if ref_test!(cell, null) {
-                return GlobalBindingRecord { epoch: fs_global_read_epoch, property: data };
+                return GlobalBindingRecord { epoch: fs_global_read_epoch, location: location };
             }
             cell.epoch = fs_global_read_epoch;
-            cell.property = data;
+            cell.location = location;
             return cell;
         }
 
@@ -33523,7 +33703,8 @@ pub fn generate_module() -> WatModule {
         fn fs_binding_write_hit(value: anyref, cell: Nullable<GlobalBindingRecord>) -> i32 {
             if ref_test!(cell, null) { return 0; }
             if cell.epoch != fs_global_read_epoch { return 0; }
-            let property: Property = cell.property;
+            if !ref_test!(cell.location, Property) { return 0; }
+            let property: Property = cell.location as Property;
             if (property.flags & (PROPERTY_WRITABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != PROPERTY_WRITABLE { return 0; }
             property.value = value;
             return 1;
@@ -33560,34 +33741,23 @@ pub fn generate_module() -> WatModule {
             fs_put_binding_reference(scope, name, value);
         }
 
-        fn fs_global_read(scope: Scope, name: i32) -> anyref {
-            // A declarative (let, const, class) binding cached by get_variable's
-            // read cache: its slot in the global scope, tagged by
-            // GLOBAL_LEXICAL_READ. Global bindings only move when the epoch
-            // changes.
-            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
-            if memory::<i32>[way] != name { way = way + 16; }
-            if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
-                let index: i32 = memory::<i32>[way + 4];
-                if index >= GLOBAL_LEXICAL_READ {
-                    let slot: i32 = index - GLOBAL_LEXICAL_READ;
-                    if slot < scope.size {
-                        let entries: EntriesArray = scope.entries;
-                        let metadata: anyref = entries[slot * 2];
-                        let value: anyref = entries[slot * 2 + 1];
-                        // ref_test!(_, i31ref) also holds for null (undefined).
-                        let uninitialized: i32 = 0;
-                        if !ref_test!(value, null) {
-                            if ref_test!(value, i31ref) {
-                                uninitialized = (value as i31ref) == (4 as i31ref);
-                            }
-                        }
-                        if uninitialized == 0 && !ref_test!(metadata, null) {
-                            if fs_binding_key(metadata) == name { return value; }
-                        }
-                    }
+        // The caller already validated the name and epoch of this read-cache
+        // way. Keep the live binding, including TDZ, authoritative.
+        fn fs_global_read_slot(scope: Scope, name: i32, index: i32) -> anyref {
+            let slot: i32 = index - GLOBAL_LEXICAL_READ;
+            if slot >= 0 && slot < scope.size {
+                let entries: EntriesArray = scope.entries;
+                let metadata: anyref = entries[slot * 2];
+                if !ref_test!(metadata, null) && fs_binding_key(metadata) == name {
+                    let value: anyref = entries[slot * 2 + 1];
+                    if !ref_test!(value, i31ref) || ref_test!(value, null) { return value; }
+                    if (value as i31ref) != (4 as i31ref) { return value; }
                 }
             }
+            return fs_global_read(scope, name);
+        }
+
+        fn fs_global_read(scope: Scope, name: i32) -> anyref {
             let map: PropertyMap = (global_this as GlobalThis).properties;
             if name != 0 && ref_test!(map.shape, null) {
                 // The global index keeps a lexical binding ahead of an
@@ -38879,6 +39049,21 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // A loop index and a present reference cell need no floating-point
+            // conversion. Sparse/descriptor-backed indices have a hole here.
+            if ref_test!(target, Array) && fs_is_small_integer(prop_name) {
+                let array: Array = target as Array;
+                let index: i32 = fs_small_integer_value(prop_name);
+                if index >= 0 && index < array.length && ref_test!(array.numbers, null) {
+                    let cells: AnyrefArray = array.array;
+                    let value: anyref = cells[index];
+                    if !is_empty(value) { return value; }
+                }
+            }
+            return fs_get_other_computed_value(target, prop_name);
+        }
+
+        fn fs_get_other_computed_value(target: anyref, prop_name: anyref) -> anyref {
             // A Number key on an Array or typed array, the common computed
             // reads (`a[i]`, `heap32[p >> 2]`): neither receiver is null or
             // undefined, and a Number's property key is its canonical numeric

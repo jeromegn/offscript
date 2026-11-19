@@ -8,6 +8,30 @@
 //! Number result is dropped. Pair helpers materialize the value on slow paths.
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
+/// Keep the common dense reference-cell read inside the linked caller's
+/// module. Wasmtime cannot inline the runtime import across this boundary.
+pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, numeric: bool) {
+    let (name, ty, original, integer) = if numeric {
+        ("fs_unit_dense_number", T::F64, "$fs_get_numeric_index",
+         "local.get $key i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $key f64.ne br_if $miss")
+    } else {
+        ("fs_unit_dense_key", T::Anyref, "$fs_get_other_computed_value",
+         "local.get $key call $fs_is_small_integer i32.eqz br_if $miss
+          local.get $key call $fs_small_integer_value local.set $i")
+    };
+    crate::ecmascript::raw(module, name, &[("$target", T::Anyref), ("$key", ty)], Some(T::Anyref),
+        &[("$a", T::r#ref("$Array")), ("$i", T::I32), ("$v", T::Anyref)],
+        &format!("block $miss
+           (block $array (result (ref $Array))
+             local.get $target br_on_cast $array anyref (ref $Array) drop br $miss)
+           local.tee $a struct.get $Array $numbers ref.is_null i32.eqz br_if $miss
+           {integer}
+           local.get $i local.get $a struct.get $Array $length i32.ge_u br_if $miss
+           local.get $a struct.get $Array $array local.get $i array.get $AnyrefArray
+           local.tee $v {hole} br_if $miss local.get $v return
+         end local.get $target local.get $key return_call {original}", hole=crate::linear_buffers::BOXED_HOLE_TEST));
+}
+
 /// The split producer for a read through `original`: `$fs_get_numeric_index`
 /// (the key is a proven Number, an f64) or `$get_property_or_array_value`.
 pub(crate) fn split_name(original: &str) -> Option<&'static str> {

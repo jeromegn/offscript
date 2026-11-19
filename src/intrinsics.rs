@@ -265,6 +265,19 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
             text: "local.get $a0 local.get $a1 local.get $a2 call $fs_try_define_descriptor
                    i32.eqz br_if $fs_slow local.get $a0 return".into(),
         },
+        ("defineProperties", 2) => Body {
+            locals: vec![],
+            text: "local.get $a0 local.get $a1 call $fs_define_bulk_data i32.eqz br_if $fs_slow
+                   local.get $a0 return".into(),
+        },
+        ("create", 2) => Body {
+            locals: vec![("$object", T::r#ref("$Object"))],
+            text: "local.get $a0 ref.test (ref $Object) i32.eqz
+                   if local.get $a0 call $is_null i32.eqz br_if $fs_slow end
+                   local.get $a1 ref.test (ref $Object) i32.eqz br_if $fs_slow
+                   local.get $a0 ref.null any call $fs_new_object local.tee $object local.get $a1
+                   call $fs_define_bulk_data i32.eqz br_if $fs_slow local.get $object return".into(),
+        },
         ("create", 1) => Body {
             locals: vec![],
             text: "local.get $a0 ref.test (ref $Object) i32.eqz
@@ -684,6 +697,18 @@ fn dataview_code(method: &str) -> Option<i32> {
     })
 }
 
+mod descriptor_bags;
+
+const OBJECT_METHOD_ENTRY: &str = "(block $function (result (ref $Function)) local.get $target br_on_cast $function anyref (ref $Function) drop br $miss)
+               local.tee $f global.get $fs_object_constructor ref.eq i32.eqz br_if $miss
+               (block $map (result (ref $PropertyMap)) local.get $f struct.get $Function $properties
+                 br_on_cast $map anyref (ref $PropertyMap) drop br $miss)
+               local.tee $m struct.get $PropertyMap $shape ref.is_null i32.eqz br_if $miss
+               local.get $slot local.get $m struct.get $PropertyMap $size i32.ge_u br_if $miss
+               local.get $m struct.get $PropertyMap $entries local.get $slot array.get $PropertyEntriesArray br_on_null $miss
+               local.tee $p struct.get $Property $key local.get $name i32.ne br_if $miss
+               local.get $p struct.get $Property $flags i32.const 24 i32.and br_if $miss";
+
 /// Give each helper whose built-ins are in the module's code table its fast
 /// path. Code indices must be final (after `function_tables::lower`); a unit
 /// calls its runtime's helpers.
@@ -693,13 +718,19 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         return Ok(stats);
     };
     let entries = table.functions.clone();
-    for (predicate, builtin) in [("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty")] {
+    for (predicate, builtin) in [("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty"), ("fs_is_define_properties_callee", "$Object_defineProperties")] {
         if module.get_function(predicate).is_some()
             && let Some(code) = entries.iter().position(|entry| entry == builtin) {
             crate::ecmascript::raw(module, predicate, &[("$func", T::Anyref)], Some(T::I32), &[],
                 &format!("local.get $func ref.test (ref $Function) i32.eqz if i32.const 0 return end
                     local.get $func ref.cast (ref $Function) struct.get $Function $func i32.const {code} i32.eq"));
         }
+    }
+    if module.get_function("fs_object_method_entry").is_some() {
+        crate::ecmascript::raw(module, "fs_object_method_entry",
+            &[("$target", T::Anyref), ("$name", T::I32), ("$slot", T::I32)], Some(T::ref_null("$Property")),
+            &[("$f", T::r#ref("$Function")), ("$m", T::r#ref("$PropertyMap")), ("$p", T::r#ref("$Property"))],
+            &format!("block $miss {OBJECT_METHOD_ENTRY} local.get $p return end ref.null $Property"));
     }
     // The latest child proves both absence in the parent and the attributes of
     // the new slot. On this path keep the type tests and epoch check in one
@@ -708,11 +739,11 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         && module.get_function("fs_try_define_named_literal").is_some() {
         let params = &[("$func", T::Anyref), ("$target", T::Anyref), ("$name", T::I32),
             ("$value", T::Anyref), ("$flags", T::I32)];
-        let guard = format!("block $miss
+        let callee_guard = format!("
                 (block $function (result (ref $Function))
                     local.get $func br_on_cast $function anyref (ref $Function) drop br $miss)
-                struct.get $Function $func i32.const {code} i32.ne br_if $miss
-                (block $ordinary (result (ref $Object))
+                struct.get $Function $func i32.const {code} i32.ne br_if $miss");
+        let append_guard = "(block $ordinary (result (ref $Object))
                     local.get $target br_on_cast $ordinary anyref (ref $Object) drop br $miss)
                 local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
                 local.get $o struct.get $Object $identity i32.const 0 i32.lt_s br_if $miss
@@ -727,18 +758,143 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                 struct.get $PropertyShape $transition br_on_null $miss local.tee $child
                 struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
                 local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u local.get $flags i32.ne br_if $miss
-                local.get $o struct.get $PropertyMap $values local.tee $values array.len
+                block $installed local.get $o struct.get $PropertyMap $values local.tee $values array.len
                 local.get $o struct.get $PropertyMap $size local.tee $size i32.le_u
                 if
-                  local.get $o local.get $child local.get $name local.get $value call $fs_compact_append
-                else
-                  local.get $values local.get $size local.get $value array.set $PropertyValuesArray
-                  local.get $o local.get $child struct.set $PropertyMap $shape
-                  local.get $o local.get $size i32.const 1 i32.add struct.set $PropertyMap $size
-                  local.get $o struct.get $PropertyMap $identity i32.const 1073741824 i32.and if call $fs_watch_bump end
-                end");
+                  local.get $size i32.eqz
+                  if local.get $o local.get $value ref.null any ref.null any ref.null any array.new_fixed $PropertyValuesArray 4 struct.set $PropertyMap $values
+                  else local.get $o local.get $child local.get $name local.get $value call $fs_compact_append br $installed end
+                else local.get $values local.get $size local.get $value array.set $PropertyValuesArray end
+                local.get $o local.get $child struct.set $PropertyMap $shape
+                local.get $o local.get $size i32.const 1 i32.add struct.set $PropertyMap $size
+                local.get $o struct.get $PropertyMap $identity i32.const 1073741824 i32.and if call $fs_watch_bump end end";
         let locals = &[("$o", T::r#ref("$Object")), ("$child", T::r#ref("$PropertyShape")),
             ("$size", T::I32), ("$values", T::r#ref("$PropertyValuesArray"))];
+        let guard = format!("block $miss {callee_guard} {append_guard}");
+        let mut descriptor_locals = locals.to_vec();
+        descriptor_locals.extend([("$d", T::r#ref("$Object")), ("$schema", T::r#ref("$PropertyShape")),
+            ("$flags", T::I32), ("$name", T::I32), ("$value", T::Anyref)]);
+        crate::ecmascript::raw(module, "fs_try_define_descriptor",
+            &[("$target", T::Anyref), ("$key", T::Anyref), ("$descriptor", T::Anyref)], Some(T::I32), &descriptor_locals,
+            &format!("block $miss
+              block $matched
+                local.get $key ref.test (ref $StaticString) if
+                  local.get $key ref.cast (ref $StaticString) global.get $fs_define_key_static ref.eq br_if $matched
+                  br $miss end
+                (block $text (result (ref $String))
+                  local.get $key br_on_cast $text anyref (ref $String) drop br $miss)
+                global.get $fs_define_key_text ref.eq i32.eqz br_if $miss
+              end
+              global.get $fs_define_key_offset local.set $name
+              (block $plain (result (ref $Object))
+                local.get $descriptor br_on_cast $plain anyref (ref $Object) drop br $miss)
+              local.tee $d struct.get $Object $value ref.is_null i32.eqz br_if $miss
+              block $parent_ok
+                (block $parent (result (ref $Object))
+                  local.get $d struct.get $Object $own_prototype br_on_cast $parent anyref (ref $Object)
+                  call $is_null_or_undefined i32.eqz br_if $miss br $parent_ok)
+                global.get $global_object_prototype ref.eq i32.eqz br_if $miss end
+              local.get $d struct.get $Object $shape br_on_null $miss local.tee $schema
+              global.get $fs_value_descriptor_shape ref.eq i32.eqz if
+                local.get $schema global.get $fs_config_descriptor_shape ref.eq i32.eqz br_if $miss
+                (block $boolean (result (ref i31))
+                  local.get $d struct.get $Object $values i32.const 1 array.get $PropertyValuesArray
+                  br_on_cast $boolean anyref (ref i31) drop br $miss)
+                i31.get_u local.tee $flags i32.const 1 i32.gt_u br_if $miss
+                local.get $flags i32.const 2 i32.shl local.set $flags end
+              local.get $d struct.get $Object $values i32.const 0 array.get $PropertyValuesArray local.set $value
+              {append_guard} i32.const 1 return end local.get $target local.get $key local.get $descriptor
+              return_call $fs_try_define_descriptor_slow"));
+        // The producer owns this array until it returns the ordinary bag.
+        // Allocate each inner object in its final layout, including distinct
+        // writable values, with no JS calls between the allocations.
+        let mut bag_params = vec![("$values", T::r#ref("$PropertyValuesArray")), ("$layout", T::I32)];
+        for key in ["$k0", "$k1", "$k2", "$k3", "$k4", "$k5"] { bag_params.push((key, T::I32)); }
+        let keys = "local.get $k0 local.get $k1 local.get $k2 local.get $k3 local.get $k4 local.get $k5";
+        crate::ecmascript::raw(module, "fs_new_descriptor_bag", &bag_params, Some(T::r#ref("$Object")),
+            &[("$i", T::I32), ("$n", T::I32), ("$bits", T::I32), ("$shape", T::ref_null("$PropertyShape")),
+              ("$cells", T::r#ref("$PropertyValuesArray")), ("$v", T::Anyref)],
+            &format!("block $slow
+               global.get $fs_compact_properties_enabled i32.eqz br_if $slow
+               global.get $fs_value_descriptor_shape ref.is_null br_if $slow
+               global.get $fs_config_descriptor_shape ref.is_null br_if $slow
+               local.get $layout i32.const 7 i32.and local.set $n
+               local.get $layout i32.const 11 i32.shr_u local.set $bits
+               loop $next
+                 local.get $values local.get $i array.get $PropertyValuesArray local.set $v
+                 local.get $bits i32.const 1 i32.and if (result (ref $PropertyValuesArray))
+                   global.get $fs_config_descriptor_shape local.set $shape
+                   local.get $v i32.const 1 ref.i31 array.new_fixed $PropertyValuesArray 2
+                 else
+                   global.get $fs_value_descriptor_shape local.set $shape
+                   local.get $v array.new_fixed $PropertyValuesArray 1 end local.set $cells
+                 local.get $values local.get $i i32.const 0 global.get $fs_empty_property_entries
+                 local.get $cells array.len ref.null any i32.const 0 local.get $shape local.get $cells
+                 global.get $global_object_prototype ref.null any struct.new $Object array.set $PropertyValuesArray
+                 local.get $bits i32.const 1 i32.shr_u local.set $bits
+                 local.get $i i32.const 1 i32.add local.tee $i local.get $n i32.lt_u br_if $next end
+               local.get $values local.get $layout i32.const 2047 i32.and {keys} return_call $fs_new_literal
+             end local.get $values local.get $layout {keys} return_call $fs_new_descriptor_bag_slow"));
+        // A verified bag layout fixes the own enumerable keys. Its descriptors
+        // and their values remain mutable. Stage only once, even if verification
+        // stops partway and ordered conversion must continue at that slot.
+        crate::ecmascript::raw(module, "fs_define_bulk_data",
+            &[("$target", T::Anyref), ("$source", T::Anyref)], Some(T::I32),
+            &[("$o", T::r#ref("$Object")), ("$bag", T::r#ref("$Object")), ("$shape", T::r#ref("$PropertyShape")),
+              ("$values", T::r#ref("$PropertyValuesArray")), ("$size", T::I32), ("$i", T::I32)],
+            "block $miss
+               (block $receiver (result (ref $Object)) local.get $target br_on_cast $receiver anyref (ref $Object) drop br $miss)
+               local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
+               local.get $o struct.get $Object $identity i32.const -536870912 i32.and br_if $miss
+               local.get $o global.get $global_object_prototype ref.eq br_if $miss
+               local.get $o global.get $global_array_prototype ref.eq br_if $miss
+               local.get $o struct.get $Object $size br_if $miss
+               local.get $o struct.get $Object $shape br_on_null $miss global.get $fs_empty_property_shape ref.eq i32.eqz br_if $miss
+               (block $source_bag (result (ref $Object)) local.get $source br_on_cast $source_bag anyref (ref $Object) drop br $miss)
+               local.tee $bag struct.get $Object $value ref.is_null i32.eqz br_if $miss
+               local.get $bag struct.get $Object $interner ref.is_null i32.eqz br_if $miss
+               local.get $bag struct.get $Object $shape br_on_null $miss global.get $fs_bulk_source_shape ref.eq i32.eqz br_if $miss
+               global.get $fs_bulk_target_shape br_on_null $miss local.set $shape
+               global.get $fs_descriptor_epoch global.get $fs_watch_epoch i32.ne br_if $miss
+               global.get $fs_descriptor_epoch i32.const 0 i32.le_s br_if $miss
+               global.get $global_object_prototype br_on_null $miss struct.get $Object $identity
+               i32.const 536870911 i32.and global.get $fs_descriptor_parent_id i32.ne br_if $miss
+               local.get $bag struct.get $Object $size local.tee $size array.new_default $PropertyValuesArray local.set $values
+               local.get $bag struct.get $Object $values local.get $values local.get $shape local.get $size call $fs_copy_descriptor_prefix
+               local.tee $i local.get $size i32.ne if
+                 local.get $o local.get $bag local.get $values local.get $shape i32.const 1 i32.const 1 local.get $i return_call $fs_bulk_suffix end
+               local.get $o local.get $values struct.set $Object $values local.get $o local.get $size struct.set $Object $size
+               local.get $o local.get $shape struct.set $Object $shape i32.const 1 return
+             end local.get $target local.get $source return_call $fs_define_bulk_data_slow");
+        // The caller already validated the bag and the watched prototype.
+        // Consume only matching descriptors. The ordinary conversion resumes
+        // at the first mismatch with the receiver still untouched.
+        crate::ecmascript::raw(module, "fs_copy_descriptor_prefix",
+            &[("$input", T::r#ref("$PropertyValuesArray")), ("$output", T::r#ref("$PropertyValuesArray")),
+              ("$layout", T::r#ref("$PropertyShape")), ("$size", T::I32)], Some(T::I32),
+            &[("$i", T::I32), ("$d", T::r#ref("$Object")), ("$shape", T::r#ref("$PropertyShape")),
+              ("$attrs", T::r#ref("$I32Array")), ("$flags", T::I32)],
+            "block $end
+               local.get $layout struct.get $PropertyShape $attributes br_on_null $end local.set $attrs
+               loop $next
+                 (block $object (result (ref $Object)) local.get $input local.get $i array.get $PropertyValuesArray
+                   br_on_cast $object anyref (ref $Object) drop br $end)
+                 local.tee $d struct.get $Object $value ref.is_null i32.eqz br_if $end
+              block $parent_ok
+                (block $parent (result (ref $Object))
+                  local.get $d struct.get $Object $own_prototype br_on_cast $parent anyref (ref $Object)
+                  call $is_null_or_undefined i32.eqz br_if $end br $parent_ok)
+                global.get $global_object_prototype ref.eq i32.eqz br_if $end end
+                 local.get $d struct.get $Object $shape br_on_null $end local.tee $shape global.get $fs_value_descriptor_shape ref.eq
+                 if (result i32) i32.const 0 else
+                   local.get $shape global.get $fs_config_descriptor_shape ref.eq i32.eqz br_if $end
+                   (block $bool (result (ref i31)) local.get $d struct.get $Object $values i32.const 1 array.get $PropertyValuesArray
+                    br_on_cast $bool anyref (ref i31) drop br $end)
+                   i31.get_u local.tee $flags i32.const 1 i32.gt_u br_if $end local.get $flags i32.const 2 i32.shl end
+                 local.get $attrs local.get $i array.get $I32Array i32.ne br_if $end
+                 local.get $output local.get $i local.get $d struct.get $Object $values i32.const 0 array.get $PropertyValuesArray
+                 array.set $PropertyValuesArray local.get $i i32.const 1 i32.add local.tee $i local.get $size i32.lt_u br_if $next end
+             end local.get $i");
         let operands = "local.get $func local.get $target local.get $name local.get $value local.get $flags";
         crate::ecmascript::raw(module, "fs_try_define_named_literal", params, Some(T::I32), locals,
             &format!("{guard} i32.const 1 return end {operands} return_call $fs_try_define_named_slow"));
@@ -805,6 +961,55 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     Ok(stats)
 }
 
+
+/// A small linked caller can allocate the same ordinary object as a literal
+/// after checking its already evaluated public callee and prototype. The
+/// generic helper owns replacement, primitive and other object-kind cases.
+pub(crate) fn localize_object_calls(module: &mut WatModule, entries: &crate::function_tables::RuntimeEntries) {
+    let Some(code) = entries.get("$Object_create") else { return };
+    fn visit(list: &mut [W], used: &mut bool, methods: &mut bool, bags: &mut bool) {
+        for op in list {
+            if matches!(op, W::Call(n) if n == "$fs_intrinsic_create_1") {
+                *op = W::call("$fs_unit_create");
+                *used = true;
+            } else if matches!(op, W::Call(n) if n == "$fs_read_object_method") {
+                *op = W::call("$fs_unit_object_method");
+                *methods = true;
+            } else if matches!(op, W::Call(n) if n == "$fs_new_descriptor_bag") {
+                *bags = true;
+            } else { crate::late_cleanup::for_each_list(op, |nested| visit(nested, used, methods, bags)); }
+        }
+    }
+    let mut used = false;
+    let mut methods = false;
+    let mut bags = false;
+    for f in module.functions_mut() {
+        if crate::global_records::instruction_count(&f.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
+            visit(&mut f.body.borrow_mut(), &mut used, &mut methods, &mut bags);
+        }
+    }
+    if methods {
+        crate::ecmascript::raw(module, "fs_unit_object_method",
+            &[("$target", T::Anyref), ("$name", T::I32), ("$slot", T::I32)], Some(T::Anyref),
+            &[("$f", T::r#ref("$Function")), ("$m", T::r#ref("$PropertyMap")), ("$p", T::r#ref("$Property"))],
+            &format!("block $miss {OBJECT_METHOD_ENTRY}
+              local.get $p struct.get $Property $value return end local.get $target local.get $name return_call $fs_get_call_property"));
+    }
+    if bags { descriptor_bags::localize(module); }
+    if used {
+        crate::ecmascript::raw(module, "fs_unit_create",
+            &[("$func", T::Anyref), ("$this", T::Anyref), ("$proto", T::Anyref)], Some(T::Anyref), &[],
+            &format!("block $miss
+              (block $function (result (ref $Function)) local.get $func br_on_cast $function anyref (ref $Function) drop br $miss)
+              struct.get $Function $func i32.const {code} i32.ne br_if $miss
+              local.get $proto ref.test (ref $Object) i32.eqz br_if $miss
+              i32.const 0 global.get $fs_empty_property_entries i32.const 0 ref.null any i32.const 0
+              global.get $fs_compact_properties_enabled if (result (ref null $PropertyShape))
+                global.get $fs_empty_property_shape else ref.null $PropertyShape end
+              global.get $fs_empty_property_values local.get $proto ref.null any struct.new $Object return
+             end local.get $func local.get $this local.get $proto return_call $fs_intrinsic_create_1"));
+    }
+}
 
 /// Unit-local primitive string intrinsics expose their guarded numeric path to
 /// Cranelift. The callee was read before the arguments, exactly as before;

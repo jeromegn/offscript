@@ -518,20 +518,57 @@ fn wrapper_define_cost() {
         control('_handle',i=>({value:i}));
         add('read define method',null,i=>Object.defineProperty);
         add('read create method',null,i=>Object.create);
+        add('bare factory',null,i=>makeValue(i));
+        add('bare descriptor bag',null,i=>descriptors(i));
+        add('bare pooled bag',null,i=>pool);
+        add('apply pooled bag',null,i=>Object.defineProperties(Object.create(proto),pool));
+        add('create pooled bag',null,i=>Object.create(proto,pool));
         var row;
         function runBatch(row){for(let i=0;i<count;i++)sink=row.operation(i)}
         function prepare(){if(row.setup)row.setup()}
     "#;
+    let local_driver = std::env::var_os("FS_WRAPPER_LOCAL").is_some();
+    // The local comparison executes the row body in the loop with its operands
+    // as parameters. Capture the two private factory arguments at registration.
+    let source = if local_driver {
+        source.replace("function property(label,position,name,makeDescriptor){",
+            "function property(label,position,name,makeDescriptor){fixtureInputs[label]=[name,makeDescriptor];")
+    } else { source.to_owned() };
     // In the page's next() the selected row is a local and the loop and
     // callbacks belong to the same script. Preserve both for tier analysis.
-    f.script(&format!("{source}\n{controls}"));
+    f.script(&format!("const fixtureInputs=Object.create(null);\n{source}\n{controls}"));
+    if local_driver {
+        f.script(r#"
+            fixtureInputs['factory and receiver']=['_handle',makeValue];
+            var localKernel;
+            function selectKernel() {
+                const text=Function.prototype.toString.call(row.operation);
+                let body;
+                if (row.operation===original) {
+                    body='const id=i;'+text.slice(text.indexOf('{')+1,text.lastIndexOf('}'));
+                } else {
+                    const rhs=text.slice(text.indexOf('=>')+2).trim();
+                    body=rhs[0]==='{' ? rhs.slice(1,-1) : 'last=('+rhs+')';
+                }
+                body=body.replace(/\breturn\s+/g,'last=');
+                localKernel=Function('count','proto','objects','map','weak','tag','local','ns',
+                    'metadata','set','apply','boundWeakSet','pool','name','makeDescriptor','makeValue',
+                    'descSink','original','descriptors','let last;for(let i=0;i<count;++i){'+body+'}return last');
+            }
+            function runLocal() {
+                const inputs=fixtureInputs[row.name]||[];
+                sink=localKernel(count,proto,objects,map,weak,tag,local,ns,metadata,set,apply,
+                    boundWeakSet,pool,inputs[0],inputs[1],makeValue,descSink,original,descriptors);
+            }
+        "#);
+    }
     let compile = |f: &mut PolicyFixture, source: &str| {
         let unit = js::compile_script_unit(&mut f.store, source).unwrap();
         let module =
             crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
         js::link_script_unit(&mut f.store, &unit, &module).unwrap()
     };
-    let run = compile(&mut f, "runBatch(row);");
+    let run = compile(&mut f, if local_driver { "runLocal();" } else { "runBatch(row);" });
     let prep = compile(&mut f, "prepare();");
     let mut names = vec![
         "loop control".into(),
@@ -579,6 +616,7 @@ fn wrapper_define_cost() {
             "read create method",
             "direct fixed",
             "direct pooled",
+            "bare factory", "bare descriptor bag", "bare pooled bag", "apply pooled bag", "create pooled bag",
         ]
         .map(String::from),
     );
@@ -592,6 +630,7 @@ fn wrapper_define_cost() {
             "row=cases.find(r=>r.name==={}); if(!row)throw Error('case');",
             serde_json::to_string(&name).unwrap()
         ));
+        if local_driver { f.script("selectKernel();"); }
         let mut samples = Vec::new();
         for batch in 0..6 {
             prep.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
@@ -692,11 +731,23 @@ fn wrapper_inner_cost() {
     let mut f = wrapper_page();
     let mut perf = counter();
     f.script(
-        "var p={}, rows, last; function prepareRows(){rows=Array.from({length:8192},()=>({}))}",
+        "var p={}, rows, last; const topRows=Array.from({length:8192},()=>({})); function capture(reader){const captured=topRows;return reader(captured)} function prepareRows(){rows=Array.from({length:8192},()=>({}))}",
     );
+    f.script("let globalRows=topRows, globalSink; function identity(x){return x}");
     for (name, body) in [
         ("loop", "last=p;"),
         ("receiver", "last=rows[i];"),
+        ("local", "last=localRows[i];"),
+        ("captured", "last=captured[i];"),
+        ("topConst", "last=topRows[i];"),
+        ("topLet", "last=globalRows[i];"),
+        ("topOnly", "last=topRows;"),
+        ("capturedOnly", "last=captured;"),
+        ("paramOnly", "last=rows;"),
+        ("globalSink", "globalSink=p;"),
+        ("callback", "last=identity(i);"),
+        ("emptyObject", "last={};"),
+        ("literalProto", "last={__proto__:p};"),
         ("create", "last=Object.create(p);"),
         (
             "define",
@@ -708,9 +759,10 @@ fn wrapper_inner_cost() {
         ),
         ("literal", "last={__proto__:p,a:i,b:1,c:2,d:3,e:4};"),
     ] {
-        f.script(&format!(
-            "function kernel(p,rows,n){{let last;for(let i=0;i<n;++i){{{body}}}return last}}"
-        ));
+        let kernel = format!("function kernel(p,rows,n){{let last;const localRows=rows;for(let i=0;i<n;++i){{{body}}}return last}}");
+        if name.starts_with("captured") {
+            f.script(&format!("var kernel=capture(captured=>({kernel}));"));
+        } else { f.script(&kernel); }
         let unit = js::compile_script_unit(&mut f.store, "last=kernel(p,rows,8192);").unwrap();
         let module =
             crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();

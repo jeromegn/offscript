@@ -170,7 +170,8 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         // adjacent markers calibrate the round-trip cost of the Browser import.
         for parent in ["Object_defineProperty", "Object_create", "Object_defineProperties",
             "fs_define_property", "fs_snapshot_property_descriptor", "fs_apply_property_descriptor",
-            "get_own_property_str", "set_property_str"] {
+            "get_own_property_str", "set_property_str", "fs_try_define_descriptor_slow",
+            "fs_define_new_data", "fs_append_named_data", "fs_define_bulk_data", "fs_define_bulk_data_slow", "fs_bulk_suffix", "fs_define_properties"] {
             let Some(f) = m.get_function(parent) else { continue };
             let (mut has, mut get) = (0, 0);
             tarnik_ast::rewrite::rewrite(m, &f.body, &mut |out, op| {
@@ -186,6 +187,10 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
                     "$fs_snapshot_property_descriptor" => 43, "$fs_materialize_propertymap" => 44,
                     "$get_property_name" => 45, "$propertymap_peek" => 46, "$get_value_of_property" => 47,
                     "$get_arguments_element" => 48, "$get_own_property_sym" => 49, "$set_property_sym" => 50,
+                    "$fs_plain_descriptor" => 61, "$fs_define_new_data" => 62,
+                    "$fs_string_key_offset" | "$fs_define_string_name" => 63, "$fs_append_named_data" => 64,
+                    "$fs_compact_append" => 65, "$fs_property_transition_flags" => 66,
+                    "$fs_define_bulk_data" => 67, "$fs_descriptor_value" => 68,
                     _ => return Some(op),
                 };
                 let mark = |id| [W::i32_const(id), W::i32_const(0), W::call("$bp_host___bowserConsole")];

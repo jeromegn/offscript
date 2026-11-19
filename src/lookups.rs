@@ -584,6 +584,7 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
     let mut lengths = false;
     let mut hoisted_lengths = false;
     let mut local_string_methods = false;
+    let (mut dense_key, mut dense_number) = (false, false);
     let native_lengths = crate::native_ops::enabled("LENGTH");
     let native_strings = crate::native_ops::enabled("STRING");
     let (mut local_entry, mut local_store, mut local_split, mut local_method) = (false, false, false, false);
@@ -612,6 +613,7 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
             total += reads + stores;
         }
         if small && local_reads {
+            local_dense_calls(&mut function.body.borrow_mut(), &mut dense_key, &mut dense_number);
             let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits);
             local_entry |= reads;
             local_store |= stores;
@@ -619,6 +621,8 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
             local_method |= methods;
         }
     }
+    if dense_key { crate::element_reads::local_dense(module, false); }
+    if dense_number { crate::element_reads::local_dense(module, true); }
     if local_entry { module.add_function(local_read_entry(false)); }
     if local_method { module.add_function(local_read_entry(true)); }
     if local_split { module.add_function(local_split_entry()); }
@@ -637,6 +641,20 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
 /// their existing guards and fallback, but let Cranelift see across the helper
 /// calls in a loop. One copy per unit, never per site; straight-line callers
 /// retain the runtime entry and its code-size/compile-time tradeoff.
+fn local_dense_calls(list: &mut [W], key: &mut bool, number: &mut bool) {
+    for instruction in list {
+        match instruction {
+            W::Call(name) if name == "$get_property_or_array_value" => {
+                *key = true; *instruction = W::call("$fs_unit_dense_key");
+            }
+            W::Call(name) if name == "$fs_get_numeric_index" => {
+                *number = true; *instruction = W::call("$fs_unit_dense_number");
+            }
+            _ => crate::late_cleanup::for_each_list(instruction, |nested| local_dense_calls(nested, key, number)),
+        }
+    }
+}
+
 fn local_loop_lengths(list: &mut tarnik_ast::InstructionsList, looping: bool) -> bool {
     let mut used = false;
     for index in 0..list.len() {

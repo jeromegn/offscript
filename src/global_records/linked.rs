@@ -9,15 +9,25 @@ use tarnik_ast::Name;
 const HIT: &str =
     "local.get $cell ref.is_null br_if $miss local.get $cell struct.get $GlobalBindingRecord $epoch
     global.get $fs_global_read_epoch i32.ne br_if $miss";
-const RECORD: &str = "local.get $cell struct.get $GlobalBindingRecord $property";
+const RECORD: &str = "local.get $cell struct.get $GlobalBindingRecord $location";
+
+// A positive record identifies this scope and binding until the epoch
+// changes. Recheck the slot, packed name and initialization at the use.
+const LEXICAL: &str = "ref.cast (ref i31) i31.get_u local.tee $slot
+    global.get $global_scope struct.get $Scope $size i32.ge_u br_if $miss
+    global.get $global_scope struct.get $Scope $entries local.tee $entries
+    local.get $slot i32.const 1 i32.shl local.tee $slot array.get $EntriesArray
+    (block $packed (param anyref) (result (ref i31))
+      br_on_cast $packed anyref (ref i31) drop br $miss)
+    i31.get_u local.tee $meta i32.const 5 i32.shr_u local.get $name i32.ne br_if $miss
+    local.get $entries local.get $slot i32.const 1 i32.add local.tee $slot array.get $EntriesArray local.tee $held
+    ref.test (ref i31) if local.get $held ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $miss end";
 
 pub(super) fn run(
     module: &mut WatModule,
-    lexical: &BTreeSet<i32>,
     selection: Option<&Selection>,
 ) -> Stats {
     let mut sites = Sites {
-        lexical,
         selection,
         slots: BTreeMap::new(),
         loop_store: false,
@@ -52,15 +62,21 @@ pub(super) fn run(
     }
     let params = [("$name", T::I32), ("$cell", cell.clone())];
     let scope = T::ref_null("$Scope");
+    let lexical_locals = [("$slot", T::I32), ("$meta", T::I32), ("$held", T::Anyref),
+        ("$entries", T::ref_null("$EntriesArray"))];
     if sites.uses.read || sites.uses.reference_read {
         crate::ecmascript::raw(
             module,
             "fs_unit_binding_read",
             &params,
             Some(T::Anyref),
-            &[],
+            &lexical_locals,
             &format!(
-                "block $miss {HIT} {RECORD} struct.get $Property $value local.get $cell return end
+                "block $miss {HIT}
+                   block $object (result (ref $Property))
+                     {RECORD} br_on_cast $object anyref (ref $Property)
+                     {LEXICAL} local.get $held local.get $cell return
+                   end struct.get $Property $value local.get $cell return end
                 local.get $name local.get $cell return_call $fs_binding_miss"
             ),
         );
@@ -91,8 +107,12 @@ pub(super) fn run(
             .add_result(cell.clone());
     }
     if sites.loop_store {
-        crate::ecmascript::raw(module, "fs_unit_binding_store", &[("$name", T::I32), ("$value", T::Anyref), ("$cell", cell.clone())], Some(cell), &[("$record", T::ref_null("$Property"))],
-            &format!("block $miss {HIT} {RECORD} local.tee $record struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
+        let mut locals = lexical_locals.to_vec();
+        locals.push(("$record", T::ref_null("$Property")));
+        crate::ecmascript::raw(module, "fs_unit_binding_store", &[("$name", T::I32), ("$value", T::Anyref), ("$cell", cell.clone())], Some(cell), &locals,
+            &format!("block $miss {HIT} (block $object (result (ref $Property)) {RECORD} br_on_cast $object anyref (ref $Property)
+                  {LEXICAL} local.get $meta i32.const 21 i32.and br_if $miss
+                  local.get $entries local.get $slot local.get $value array.set $EntriesArray local.get $cell return) local.tee $record struct.get $Property $flags i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
                 local.get $record local.get $value struct.set $Property $value local.get $cell return end
                 local.get $name local.get $value local.get $cell return_call $fs_binding_store"));
     }
@@ -123,7 +143,6 @@ fn count_reference_reads(list: &[W], uses: &mut BTreeMap<&str, u8>) {
 }
 
 struct Sites<'a> {
-    lexical: &'a BTreeSet<i32>,
     selection: Option<&'a Selection>,
     slots: BTreeMap<i32, Name>,
     loop_store: bool,
@@ -140,7 +159,6 @@ impl Sites<'_> {
     fn selected(&self, key: &W, read: bool) -> Option<i32> {
         let name = binding_name(key)?;
         (name > 0
-            && !self.lexical.contains(&name)
             && self.selection.is_none_or(|s| {
                 if read {
                     s.reads.contains(&name)

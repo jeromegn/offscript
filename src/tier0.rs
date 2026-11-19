@@ -27,6 +27,7 @@ mod class_recipes;
 mod recipes;
 mod islands;
 mod runtime;
+mod leaf_reads;
 pub(crate) mod profiling;
 pub(crate) mod linked;
 mod suspension;
@@ -271,6 +272,19 @@ enum Op {
     TryDefineNamedFixed,
     TryDefineNamedConfigurable,
     ObjectMethod,
+    DescriptorLiteral,
+    GetRegisterKey,
+    DescriptorBag,
+    LeafParameterDescriptor,
+    LeafBinding,
+    LeafElement,
+    LeafBindingDescriptor,
+    LeafCreate,
+    TryCreateProperties,
+    TryDefineProperties,
+    GetRegisterPair,
+    DefinePropertiesMethod,
+    ObjectCallee,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1734,10 +1748,13 @@ impl<'a> Emitter<'a, '_> {
             if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
             if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
             if receiver.is_some() && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
-                && matches!(m.property.name.as_str(), "create" | "defineProperty")
+                && matches!(m.property.name.as_str(), "create" | "defineProperty" | "defineProperties")
             {
-                self.op(Op::ObjectMethod);
-                self.body.code.push(u8::from(m.property.name == "defineProperty"));
+                if m.property.name == "defineProperties" { self.op(Op::DefinePropertiesMethod); }
+                else {
+                    self.op(Op::ObjectMethod);
+                    self.body.code.push(u8::from(m.property.name == "defineProperty"));
+                }
             } else { self.name(Op::Get, m.property.name.as_str()); }
         }
         Some(())
@@ -1752,6 +1769,17 @@ impl<'a> Emitter<'a, '_> {
             self.op(Op::SuperBase); self.reg_op(Op::Store, base);
             self.reg_op(Op::Load, key); self.op(Op::PropertyKey);
             self.reg_op(Op::SuperGetKey, base);
+            return Some(());
+        }
+        if receiver.is_none() && let Some(index) = self.register_operand(&m.expression) {
+            if !m.optional && let Some(array) = self.register_operand(&m.object) {
+                self.reg_op(Op::GetRegisterPair, array);
+                self.word(index);
+                return Some(());
+            }
+            self.chain_value(&m.object, None, shorts)?;
+            if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            self.reg_op(Op::GetRegisterKey, index);
             return Some(());
         }
         let receiver = receiver.or_else(|| self.temp())?;
@@ -1888,9 +1916,28 @@ impl<'a> Emitter<'a, '_> {
         };
         let callee = self.temp()?;
         let receiver = self.temp()?;
-        self.chain_value(&c.callee, Some(receiver), shorts)?;
-        if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
-        self.reg_op(Op::Store, callee);
+        let object_method = match name {
+            Expression::StaticMemberExpression(m) if !c.optional && !m.optional
+                && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object") => {
+                match (m.property.name.as_str(), c.arguments.len()) {
+                    ("defineProperty", 3) => Some((&m.object, 1)),
+                    ("defineProperties", 2) => Some((&m.object, 2)),
+                    ("create", 2) => Some((&m.object, 0)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some((object, method)) = object_method {
+            self.expr(object)?;
+            self.reg_op(Op::ObjectCallee, receiver);
+            self.word(callee);
+            self.body.code.push(method);
+        } else {
+            self.chain_value(&c.callee, Some(receiver), shorts)?;
+            if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            self.reg_op(Op::Store, callee);
+        }
         if c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_))) {
             let arguments = self.call_arguments(&c.arguments)?;
             if !direct { self.call_site(site); }
@@ -1928,6 +1975,8 @@ impl<'a> Emitter<'a, '_> {
             self.name(if flags == 0 { Op::TryDefineNamedFixed } else { Op::TryDefineNamedConfigurable }, key);
         } else { match (method, c.arguments.len(), literal) {
             (Some("create"), 1, _) => self.op(Op::TryCreate),
+            (Some("create"), 2, _) => self.op(Op::TryCreateProperties),
+            (Some("defineProperties"), 2, _) => self.op(Op::TryDefineProperties),
             (Some("defineProperty"), 3, Some((_, 0))) => self.op(Op::TryDefineFixed),
             (Some("defineProperty"), 3, Some(_)) => self.op(Op::TryDefineConfigurable),
             (Some("defineProperty"), 3, None) => self.op(Op::TryDefine),
@@ -1987,6 +2036,34 @@ impl<'a> Emitter<'a, '_> {
                 return Some(());
             }
             if let Expression::ClassExpression(class) = expr { return self.direct_class(class, None); }
+        }
+        if let Some((value, flags)) = jawsm::intrinsics::descriptor_literal(expr) {
+            self.expr(value)?;
+            self.op(Op::DescriptorLiteral);
+            self.body.code.push(flags as u8);
+            self.next = mark;
+            return Some(());
+        }
+        if let Expression::ObjectExpression(object) = expr
+            && let Some((layout, fields)) = jawsm::intrinsics::descriptor_bag(object)
+        {
+            let first = self.next;
+            for _ in &fields { self.temp()?; }
+            for (i, &(_, value)) in fields.iter().enumerate() {
+                self.expr(value)?;
+                self.reg_op(Op::Store, first + i as u16);
+            }
+            self.reg_op(Op::DescriptorBag, first);
+            self.body.code.extend(layout.to_le_bytes());
+            for i in 0..6 {
+                let key = fields.get(i).map_or(0, |&(name, _)| {
+                    self.body.fixups.push(self.body.code.len() as u32);
+                    self.name_index(name)
+                });
+                self.body.code.extend(key.to_le_bytes());
+            }
+            self.next = mark;
+            return Some(());
         }
         let direct_object = self.field_captures.direct && matches!(expr, Expression::ObjectExpression(_));
         if islands::expression_kind(expr).is_some_and(|kind| kind != 14 && !(self.field_captures.direct && matches!(kind, 6 | 13)) && !(direct_object && kind == 2)) {
@@ -4272,6 +4349,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         // All trailing layouts are known. Avoid geometric growth while
         // the symbolic body and final packed payload overlap.
         body.code.reserve_exact(final_code_len - body.code.len());
+        leaf_reads::mark(&mut body.code);
         prepare_call_sites(&mut body.code, &body.call_sites, threshold, body.no_tierup);
         append_call_sites(&mut body.code, &body.call_sites, body.call_anchor.and_then(|anchor| body.source_end.checked_sub(anchor)));
         let scope_keys = at + body.code.len();

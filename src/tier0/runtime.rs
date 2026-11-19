@@ -402,6 +402,29 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $this");
     let rd = |offset| format!("local.get $pc i32.load16_u offset={offset} local.get $base i32.add");
     let get = |offset| format!("{} table.get $fs_tier0_registers", rd(offset));
+    // The environment is the actual saved Reference, resolved before the RHS.
+    // Refresh through PutValue on any change of name, epoch, realm, TDZ or
+    // writability. The common global let stores directly in its live slot.
+    crate::ecmascript::raw(module, "fs_tier0_write_reference",
+        &[("$scope", T::ref_null("$Scope")), ("$name", T::I32), ("$value", T::Anyref)], None,
+        &[("$row", T::I32), ("$i", T::I32), ("$held", T::Anyref), ("$entries", T::r#ref("$EntriesArray"))],
+        "block $miss
+           global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
+           local.get $scope ref.is_null br_if $miss
+           local.get $scope global.get $global_scope ref.eq i32.eqz br_if $miss
+           local.get $name local.get $name i32.const 9 i32.shr_s i32.xor i32.const 255 i32.and
+           i32.const 5 i32.shl global.get $fs_global_reads_offset i32.add local.tee $row i32.load local.get $name i32.ne
+           if local.get $row i32.const 16 i32.add local.tee $row i32.load local.get $name i32.ne br_if $miss end
+           local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $miss
+           local.get $row i32.load offset=4 i32.const 1073741824 i32.sub local.tee $i local.get $scope ref.as_non_null struct.get $Scope $size i32.ge_u br_if $miss
+           local.get $scope ref.as_non_null struct.get $Scope $entries local.tee $entries local.get $i i32.const 1 i32.shl
+           local.tee $i array.get $EntriesArray
+           (block $packed (param anyref) (result (ref i31)) br_on_cast $packed anyref (ref i31) drop br $miss)
+           i31.get_u local.get $name i32.const 5 i32.shl i32.const 2 i32.or i32.ne br_if $miss
+           local.get $entries local.get $i i32.const 1 i32.add local.tee $i array.get $EntriesArray local.tee $held
+           ref.test (ref i31) if local.get $held ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $miss end
+           local.get $entries local.get $i local.get $value array.set $EntriesArray return
+         end local.get $scope local.get $name local.get $value return_call $fs_tier0_put_reference");
     let mut handlers = vec![
         "local.get $acc return".to_string(),
         "ref.null any local.set $acc".into(),
@@ -413,18 +436,24 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         format!("{} local.get $acc table.set $fs_tier0_registers", rd(1)),
         "local.get $this local.set $acc".into(),
         "local.get $scope local.get $pc i32.load offset=1 call $get_variable local.set $acc".into(),
-        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_tier0_put_reference", get(5)),
+        format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_tier0_write_reference", get(5)),
         "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
         String::new(),
     ];
-    let scalar_call = {
-        format!("{} local.get $pc i32.load8_u offset=7 i32.add ref.null any
-                 i32.const 4 local.get $pc i32.load8_u offset=7 i32.sub table.fill $fs_tier0_registers
-                 {} {} {} table.get $fs_tier0_registers {} i32.const 1 i32.add table.get $fs_tier0_registers
-                 {} i32.const 2 i32.add table.get $fs_tier0_registers {} i32.const 3 i32.add table.get $fs_tier0_registers
-                 local.get $pc i32.load8_u offset=7 ref.null any call $fs_call_scalar local.set $acc",
-                 rd(5), get(1), get(3), rd(5), rd(5), rd(5), rd(5))
-    };
+    // Keep scalar marshalling out of the recursive dispatcher frame.
+    // A tail call transfers to the usual protocol with all GC arguments live.
+    if scalar {
+        crate::ecmascript::raw(module, "fs_tier0_scalar_call", &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
+            &[("$first", T::I32), ("$n", T::I32)],
+            &format!("{} local.tee $first local.get $pc i32.load8_u offset=7 local.tee $n i32.add
+                     ref.null any i32.const 4 local.get $n i32.sub table.fill $fs_tier0_registers
+                     {} {} local.get $first table.get $fs_tier0_registers
+                     local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
+                     local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
+                     local.get $first i32.const 3 i32.add table.get $fs_tier0_registers
+                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), get(3)));
+    }
+    let scalar_call = "local.get $pc local.get $base call $fs_tier0_scalar_call local.set $acc";
     // Small calls can initialize the final GC array directly. Keep the copying
     // loop out of the dispatch frame and share it with the other call forms.
     crate::ecmascript::raw(module, "fs_tier0_call_vector",
@@ -579,8 +608,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // growth (including the 65536-register limit). Heat and the depth guard
     // precede this check. Receiver conversion can allocate or throw, so keep
     // it before the entry. The two bytecodes themselves cannot call out.
-    let register_return = format!("block $normal_entry
-        local.get $crecord i32.load8_u offset=36 i32.const {load} i32.ne br_if $normal_entry
+    super::leaf_reads::install(module);
+    let register_return = format!("block $normal_entry block $returned
+        local.get $crecord i32.load8_u offset=36 local.tee $index i32.const {load} i32.ne
+        if
+          local.get $index i32.const {leaf} i32.sub i32.const {kinds} i32.ge_u br_if $normal_entry
+          global.get $fs_tier0_top local.get $crecord i32.load i32.add table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
+          local.get $crecord {first} local.get $pc i32.load8_u offset=7 call $fs_tier0_leaf_read local.tee $acc ref.is_null br_if $normal_entry
+          br $returned end
         local.get $crecord i32.load8_u offset=39 i32.const {ret} i32.ne br_if $normal_entry
         local.get $crecord i32.load offset=20 i32.const -5 i32.and br_if $normal_entry
         global.get $fs_tier0_top local.get $crecord i32.load i32.add
@@ -589,11 +624,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $crecord i32.load16_u offset=37 local.tee $index local.get $crecord i32.load offset=4 i32.lt_u
         local.get $index local.get $pc i32.load8_u offset=7 i32.lt_u i32.and
         if (result anyref) {first} local.get $index i32.add table.get $fs_tier0_registers
-        else ref.null any end local.set $acc
+        else ref.null any end local.set $acc end
         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
-        load=super::Op::Load as u8, ret=super::Op::Return as u8, this=get(3), first=rd(5));
+        kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1), leaf=super::Op::LeafParameterDescriptor as u8, load=super::Op::Load as u8, ret=super::Op::Return as u8, this=get(3), first=rd(5));
     let sample = profiling::argument("local.get $csource");
     let direct_call = if function_tables {
         format!(
@@ -1578,7 +1613,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &[("$pc", T::I32), ("$base", T::I32), ("$value", T::Anyref)], Some(T::Anyref),
         &[("$op", T::I32), ("$call", T::I32), ("$first", T::I32), ("$flags", T::I32),
           ("$callee", T::Anyref), ("$target", T::Anyref)],
-        &format!("local.get $pc i32.load8_u local.set $op
+        &format!("local.get $pc i32.load8_u local.tee $op i32.const {bulk} i32.ge_u
+          if local.get $pc local.get $base return_call $fs_tier0_bulk_call end
           local.get $pc i32.const 5 i32.const 1 local.get $op i32.const {named_op} i32.ge_u select i32.add local.set $call
           local.get $base local.get $call i32.load16_u offset=1 i32.add table.get $fs_tier0_registers local.set $callee
           local.get $base local.get $call i32.load16_u offset=5 i32.add local.set $first
@@ -1605,7 +1641,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           end
           local.get $first i32.const 2 i32.add local.get $value local.get $flags call $fs_materialize_descriptor
           table.set $fs_tier0_registers ref.null any",
-          descriptor=super::Op::TryDefine as usize, configurable=super::Op::TryDefineConfigurable as usize,
+          bulk=super::Op::TryCreateProperties as usize, descriptor=super::Op::TryDefine as usize, configurable=super::Op::TryDefineConfigurable as usize,
           named_configurable=super::Op::TryDefineNamedConfigurable as usize,
           key="local.get $first i32.const 1 i32.add table.get $fs_tier0_registers"));
     for (i, length) in [1, 1, 1, 1, 5, 5].into_iter().enumerate() {
@@ -1618,11 +1654,70 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc i32.load8_u offset=1 if (result anyref)
         local.get $acc call $fs_read_define_method else local.get $acc call $fs_read_create_method end local.set $acc".into());
     lengths.push(2);
+    handlers.push("local.get $acc local.get $pc i32.load8_u offset=1 call $fs_materialize_descriptor local.set $acc".into());
+    lengths.push(2);
+    handlers.push(format!("local.get $acc {} call $get_property_or_array_value local.set $acc", get(1)));
+    lengths.push(3);
+    // The staging registers belong to this expression. Transfer the references
+    // into the bag's values array before releasing them.
+    crate::ecmascript::raw(module, "fs_tier0_descriptor_bag",
+        &[("$first", T::I32), ("$pc", T::I32)], Some(T::r#ref("$Object")),
+        &[("$values", T::r#ref("$PropertyValuesArray")), ("$layout", T::I32), ("$i", T::I32), ("$n", T::I32)],
+        "local.get $pc i32.load offset=3 local.tee $layout i32.const 7 i32.and local.tee $n
+         array.new_default $PropertyValuesArray local.set $values
+         loop $copy
+           local.get $values local.get $i local.get $first local.get $i i32.add table.get $fs_tier0_registers array.set $PropertyValuesArray
+           local.get $i i32.const 1 i32.add local.tee $i local.get $n i32.lt_u br_if $copy end
+         local.get $first ref.null any local.get $n table.fill $fs_tier0_registers
+         local.get $values local.get $layout local.get $pc i32.load offset=7 local.get $pc i32.load offset=11
+         local.get $pc i32.load offset=15 local.get $pc i32.load offset=19 local.get $pc i32.load offset=23
+         local.get $pc i32.load offset=27 return_call $fs_new_descriptor_bag");
+    handlers.push(format!("{} local.get $pc call $fs_tier0_descriptor_bag local.set $acc", rd(1)));
+    lengths.push(31);
+    for op in [super::Op::Load, super::Op::ReadCached, super::Op::ReadCached, super::Op::ReadCached, super::Op::ReadCached] {
+        handlers.push("unreachable".into());
+        lengths.push(lengths[op as usize]);
+    }
+    crate::ecmascript::raw(module, "fs_tier0_bulk_call", &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
+        &[("$callee", T::Anyref), ("$target", T::Anyref), ("$first", T::I32)],
+        &format!("block $miss
+           local.get $base local.get $pc i32.load16_u offset=2 i32.add table.get $fs_tier0_registers local.set $callee
+           local.get $base local.get $pc i32.load16_u offset=6 i32.add local.tee $first table.get $fs_tier0_registers local.set $target
+           local.get $pc i32.load8_u i32.const {create} i32.eq
+           if
+             local.get $callee call $fs_is_create_callee i32.eqz br_if $miss
+             local.get $target ref.test (ref $Object) i32.eqz if local.get $target call $is_null i32.eqz br_if $miss end
+             local.get $target ref.null any call $fs_new_object local.set $target
+           else local.get $callee call $fs_is_define_properties_callee i32.eqz br_if $miss end
+           local.get $target local.get $first i32.const 1 i32.add table.get $fs_tier0_registers call $fs_define_bulk_data
+           if local.get $target return end
+         end ref.null any", create=super::Op::TryCreateProperties as u8));
+    for _ in 0..2 {
+        handlers.push("unreachable".into());
+        lengths.push(1);
+    }
+    handlers.push(format!("{} {} call $get_property_or_array_value local.set $acc", get(1), get(3)));
+    lengths.push(5);
+    handlers.push("local.get $acc call $fs_read_define_properties_method local.set $acc".into());
+    lengths.push(1);
+    // Resolve the live method before evaluating any argument. Both original
+    // call operands are in their normal registers for a guard miss.
+    crate::ecmascript::raw(module, "fs_tier0_object_callee",
+        &[("$pc", T::I32), ("$base", T::I32), ("$object", T::Anyref)], Some(T::Anyref),
+        &[("$callee", T::Anyref)],
+        "local.get $pc i32.load16_u offset=1 local.get $base i32.add local.get $object table.set $fs_tier0_registers
+         local.get $pc i32.load16_u offset=3 local.get $base i32.add
+         local.get $pc i32.load8_u offset=5 i32.const 1 i32.eq if (result anyref) local.get $object call $fs_read_define_method
+         else local.get $pc i32.load8_u offset=5 if (result anyref) local.get $object call $fs_read_define_properties_method
+           else local.get $object call $fs_read_create_method end end
+         local.tee $callee table.set $fs_tier0_registers local.get $callee");
+    handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_object_callee local.set $acc".into());
+    lengths.push(6);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next
     // instruction early is the same program, wherever jumps land.
-    for opcode in [1usize, 6, 8, 9, 11, 53] {
+    for opcode in [1usize, 6, 8, 9, 11, 53, super::Op::Resolve as usize, super::Op::GetRegisterKey as usize, super::Op::GetRegisterPair as usize] {
         let length = lengths[opcode];
         handlers[opcode].push_str(&format!(
             " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
@@ -1640,6 +1735,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                     let target = if (field_ops..field_ops + 3).contains(&i) { field_ops }
                         else if (object_ops..named_op).contains(&i) { object_ops }
                         else if (named_op..named_op + 2).contains(&i) { named_op }
+                        else if i == super::Op::LeafParameterDescriptor as usize { super::Op::Load as usize }
+                        else if (super::Op::LeafBinding as usize..=super::Op::LeafCreate as usize).contains(&i) { super::Op::ReadCached as usize }
+                        else if (super::Op::TryCreateProperties as usize..=super::Op::TryDefineProperties as usize).contains(&i) { object_ops }
                         else { i };
                     format!("$op{target}")
                 })

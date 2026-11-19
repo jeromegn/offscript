@@ -1,0 +1,90 @@
+//! Small arrow callbacks that can return directly from the caller's window.
+//! The marked opcode has the same operands and ordinary dispatch as the first
+//! instruction it replaces. Cache misses take the full call before any
+//! observable operation (including receiver conversion or a global getter).
+use super::{Op, T, WatModule};
+
+pub(super) fn mark(code: &mut [u8]) {
+    if code.get(20..24) != Some(&4u32.to_le_bytes()) {
+        return;
+    }
+    let ops = &mut code[36..];
+    let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
+    let word = |at| u16::from_le_bytes([ops[at], ops[at + 1]]);
+    let kind = if is(0, Op::Load) && is(3, Op::DescriptorLiteral) && is(5, Op::Return) {
+        Op::LeafParameterDescriptor
+    } else if !is(0, Op::ReadCached) {
+        return;
+    } else if is(9, Op::Return) {
+        Op::LeafBinding
+    } else if is(9, Op::GetRegisterKey) && is(12, Op::Return) {
+        Op::LeafElement
+    } else if is(9, Op::DescriptorLiteral) && is(11, Op::Return) {
+        Op::LeafBindingDescriptor
+    } else if is(9, Op::Store)
+        && is(12, Op::ObjectMethod)
+        && ops[13] == 0
+        && is(14, Op::Store)
+        && is(17, Op::ReadCached)
+        && is(26, Op::TryCreate)
+        && (is(27, Op::TailCall) || is(27, Op::FeedbackTailCall))
+        && is(39, Op::Return)
+        && ops[34] == 1
+        && word(28) == word(15)
+        && word(30) == word(10)
+        && word(28) != word(30)
+    {
+        Op::LeafCreate
+    } else {
+        return;
+    };
+    ops[0] = kind as u8;
+}
+
+pub(super) fn install(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_tier0_peek_binding", &[("$pc", T::I32)], Some(T::Anyref),
+        &[("$way", T::I32), ("$row", T::I32), ("$entries", T::r#ref("$EntriesArray")), ("$v", T::Anyref)],
+        "block $miss
+           local.get $pc i32.load offset=5 local.tee $way i32.const -2 i32.gt_s br_if $miss
+           i32.const -2 local.get $way i32.sub local.tee $way i32.const 4 i32.shl global.get $fs_global_reads_offset
+           i32.add local.tee $row i32.load local.get $pc i32.load offset=1 i32.ne br_if $miss
+           local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $miss
+           (block $data (result (ref $Property))
+             global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_non_null $data
+             local.get $row i32.load offset=4 i32.const 1073741824 i32.sub local.tee $way
+             global.get $global_scope struct.get $Scope $size i32.ge_u br_if $miss
+             global.get $global_scope struct.get $Scope $entries local.tee $entries local.get $way i32.const 1 i32.shl
+             local.tee $way array.get $EntriesArray br_on_null $miss call $fs_binding_key local.get $pc i32.load offset=1 i32.ne br_if $miss
+             local.get $entries local.get $way i32.const 1 i32.add array.get $EntriesArray local.tee $v
+             ref.test (ref i31) if local.get $v ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $miss end local.get $v return)
+           struct.get $Property $value local.tee $v ref.test (ref $AccessorMethod) br_if $miss local.get $v return
+         end ref.null any");
+    crate::ecmascript::raw(module, "fs_tier0_leaf_read",
+        &[("$record", T::I32), ("$first", T::I32), ("$argc", T::I32)], Some(T::Anyref),
+        &[("$kind", T::I32), ("$arg", T::Anyref), ("$v", T::Anyref), ("$index", T::I32), ("$a", T::r#ref("$Array"))],
+        &format!("block $miss
+           local.get $record i32.load8_u offset=36 local.tee $kind i32.const {param} i32.eq
+           local.get $kind i32.const {element} i32.eq i32.or if
+             local.get $kind i32.const {param} i32.eq
+             if (result i32) local.get $record i32.load16_u offset=37 else local.get $record i32.load16_u offset=46 end local.tee $index
+             local.get $argc i32.lt_u local.get $index local.get $record i32.load offset=4 i32.lt_u i32.and
+             if local.get $first local.get $index i32.add table.get $fs_tier0_registers local.set $arg end
+             local.get $kind i32.const {param} i32.eq if local.get $arg local.get $record i32.load8_u offset=40 call $fs_materialize_descriptor return end
+           end
+           local.get $record i32.const 36 i32.add call $fs_tier0_peek_binding br_on_null $miss local.set $v
+           local.get $kind i32.const {binding} i32.eq if local.get $v return end
+           local.get $kind i32.const {desc} i32.eq if local.get $v local.get $record i32.load8_u offset=46 call $fs_materialize_descriptor return end
+           local.get $kind i32.const {create} i32.eq if
+             local.get $v call $fs_peek_create_method call $fs_is_create_callee i32.eqz br_if $miss
+             local.get $record i32.const 53 i32.add call $fs_tier0_peek_binding br_on_null $miss local.set $v
+             local.get $v ref.test (ref $Object) i32.eqz if local.get $v call $is_null i32.eqz br_if $miss end
+             local.get $v ref.null any call $fs_new_object return end
+           (block $array (result (ref $Array)) local.get $v br_on_cast $array anyref (ref $Array) drop br $miss)
+           local.tee $a struct.get $Array $numbers ref.is_null i32.eqz br_if $miss
+           local.get $arg call $fs_is_small_integer i32.eqz br_if $miss
+           local.get $arg call $fs_small_integer_value local.tee $index local.get $a struct.get $Array $length i32.ge_u br_if $miss
+           local.get $a struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v {hole} br_if $miss
+           local.get $v return
+         end ref.null any", param=Op::LeafParameterDescriptor as u8, binding=Op::LeafBinding as u8, desc=Op::LeafBindingDescriptor as u8,
+            element=Op::LeafElement as u8, create=Op::LeafCreate as u8, hole=crate::linear_buffers::BOXED_HOLE_TEST));
+}

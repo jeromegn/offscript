@@ -1692,6 +1692,7 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         }
         if let Some(feedback) = feedback { crate::call_feedback::external_entries(module, feedback); }
         crate::intrinsics::localize_strings(module, runtime.code_entries()?);
+        crate::intrinsics::localize_object_calls(module, runtime.code_entries()?);
         // Reuse basic-block temporaries before direct-call fast paths add
         // conditional arms which make the same values appear cross-block.
         time("local slots before call protocol", || crate::local_slots::run(module));
@@ -4639,7 +4640,7 @@ fn compile_dynamic_unit(
     if records {
         time("global records", || {
             if request.kind == DynamicKind::Script {
-                crate::global_records::linked_script(&mut module, &translator.global_lexical_names)
+                crate::global_records::linked_script(&mut module)
             } else {
                 crate::global_records::run(&mut module, None, &translator.global_lexical_names, &translator.global_const_names)
             }

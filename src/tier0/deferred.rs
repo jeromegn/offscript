@@ -883,6 +883,7 @@ pub(crate) fn place(
         u64::from(start) + code.len() as u64 <= i32::MAX as u64,
         "deferred data overflow"
     );
+    super::leaf_reads::mark(&mut code[..body.code.len()]);
     Ok(super::expressions::Unit {
         data: code,
         names,

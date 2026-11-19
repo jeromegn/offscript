@@ -18,8 +18,8 @@ pub(crate) fn install_runtime(module: &mut WatModule) {
     module.get_function_mut("fs_binding_miss").unwrap().add_result(T::ref_null("$GlobalBindingRecord"));
 }
 
-pub(crate) fn linked_script(module: &mut WatModule, lexical: &BTreeSet<i32>) -> Stats {
-    linked::run(module, lexical, None)
+pub(crate) fn linked_script(module: &mut WatModule) -> Stats {
+    linked::run(module, None)
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,7 +171,7 @@ fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) ->
         collect_sites(&function.body.borrow(), false, hot, lexical, &mut selected);
     }
     if selected.reads.is_empty() && selected.writes.is_empty() { return Stats::default(); }
-    linked::run(module, lexical, Some(&selected))
+    linked::run(module, Some(&selected))
 }
 
 // A relocatable unit uses the linker's immutable data-address import.
@@ -192,7 +192,7 @@ fn collect_sites(list: &[W], in_loop: bool, hot: bool, lexical: &BTreeSet<i32>, 
             if let [key, W::Call(callee)] = pair
                 && (callee == READ || (hot && in_loop && callee == RESOLVE))
                 && let Some(name) = binding_name(key)
-                && name > 0 && !lexical.contains(&name)
+                && name > 0 && (callee == READ || !lexical.contains(&name))
             {
                 if callee == READ {
                     selected.reads.insert(name);
@@ -754,8 +754,10 @@ mod tests {
         let lexical = BTreeSet::from([43]);
         let mut deferred = fixture(true);
         let stats = loop_reads(&mut deferred, &lexical);
-        assert_eq!((stats.names, stats.sites, stats.assignments), (1, 2, 0));
-        assert_eq!(deferred.globals.len(), 1, "one disposable slot for the selected name");
+        // Both 37 (object property) and 43 (lexical slot) occur in the loop.
+        // The second occurrence of 37 reuses its record; the cold 41 gets none.
+        assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
+        assert_eq!(deferred.globals.len(), 2, "one disposable slot per selected name");
         assert_eq!(deferred.functions().len(), 2, "one original function and one fast read");
         assert!(deferred.get_function("fs_unit_binding_read").is_some());
         let body = deferred.get_function("fixture").unwrap().body.borrow();
@@ -786,8 +788,9 @@ mod tests {
     fn promoted_records_share_straight_line_readers_without_assignment_helpers() {
         let mut module = fixture(false);
         let stats = hot_reads(&mut module, &BTreeSet::from([43]));
-        assert_eq!((stats.names, stats.sites, stats.assignments), (2, 3, 0));
-        assert_eq!(module.globals.len(), 2);
+        // Promotion includes the straight-line read of 41 as well.
+        assert_eq!((stats.names, stats.sites, stats.assignments), (3, 4, 0));
+        assert_eq!(module.globals.len(), 3);
         assert_eq!(module.functions().len(), 2);
         assert!(module.get_function("fs_unit_binding_read").is_some());
         assert!(module.get_function("fs_unit_binding_put").is_none());

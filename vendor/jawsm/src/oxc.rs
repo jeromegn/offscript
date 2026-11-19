@@ -4656,9 +4656,13 @@ impl WasmTranslator {
                 c.push(W::local_tee(&receiver));
                 method_name = Some(m.property.name.as_str());
                 if matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
-                    && matches!(method_name, Some("create" | "defineProperty"))
+                    && matches!(method_name, Some("create" | "defineProperty" | "defineProperties"))
                 {
-                    c.push(W::call(if method_name == Some("create") { "$fs_read_create_method" } else { "$fs_read_define_method" }));
+                    let key = self.oxc_key(m.property.name.as_str());
+                    c.push(self.module.data_address(key));
+                    c.push(W::global_get(if method_name == Some("create") { "$fs_create_method_slot" } else { "$fs_define_method_slot" }));
+                    if method_name == Some("defineProperties") { c.extend([W::i32_const(1), W::I32Add]); }
+                    c.push(W::call("$fs_read_object_method"));
                 } else {
                     let key = self.oxc_key(m.property.name.as_str());
                     c.extend([self.module.data_address(key), W::call("$fs_get_call_property")]);
@@ -5248,6 +5252,26 @@ impl WasmTranslator {
     }
 
     pub(crate) fn oxc_expression(&mut self, e: &Expression<'_>) -> InstructionsList {
+        if let Some((value, flags)) = crate::intrinsics::descriptor_literal(e) {
+            let mut code = self.oxc_expression(value);
+            code.extend([W::i32_const(flags), W::call("$fs_materialize_descriptor")]);
+            return code;
+        }
+        let bag = match e { Expression::ObjectExpression(o) => crate::intrinsics::descriptor_bag(o), _ => None };
+        if let Some((layout, fields)) = bag {
+            let mut code = Vec::new();
+            for &(_, value) in &fields { code.extend(self.oxc_expression(value)); }
+            code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), fields.len() as u16));
+            code.push(W::i32_const(layout as i32));
+            for i in 0..6 {
+                if let Some(&(name, _)) = fields.get(i) {
+                    let key = self.oxc_key(name);
+                    code.push(self.module.data_address(key));
+                } else { code.push(W::i32_const(0)); }
+            }
+            code.push(W::call("$fs_new_descriptor_bag"));
+            return code;
+        }
         if matches!(e, Expression::ArrayExpression(_) | Expression::ObjectExpression(_)) {
             if let Some((offset, keyed)) = self.oxc_data_literal(e) {
                 let at = self.module.data_address(offset);

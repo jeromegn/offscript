@@ -53,6 +53,8 @@ macro_rules! intrinsic {
 
 pub const INTRINSICS: &[Intrinsic] = &[
     intrinsic!("defineProperty", 3, ["$Object_defineProperty"], unboxed: false, split: false),
+    intrinsic!("defineProperties", 2, ["$Object_defineProperties"], unboxed: false, split: false),
+    intrinsic!("create", 2, ["$Object_create"], unboxed: false, split: false),
     intrinsic!("create", 1, ["$Object_create"], unboxed: false, split: false),
     intrinsic!("charCodeAt", 1, ["$String_charCodeAt"], unboxed: true, split: true),
     intrinsic!("charAt", 1, ["$String_charAt"], unboxed: true, split: false),
@@ -177,4 +179,33 @@ pub fn descriptor_literal<'a, 'b>(
         _ => return None,
     };
     Some((&field.value, flags))
+}
+
+/// At most six plain, statically named fields, each holding a fresh ordinary
+/// descriptor. All keys and flags are known. The values still run in source
+/// order. Keep this restricted to expressions with no naming or home-object
+/// semantics, just like descriptor_literal.
+pub fn descriptor_bag<'a, 'b>(
+    object: &'b oxc_ast::ast::ObjectExpression<'a>,
+) -> Option<(u32, Vec<(&'b str, &'b oxc_ast::ast::Expression<'a>)>)> {
+    use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
+    if !(2..=6).contains(&object.properties.len()) { return None; }
+    let mut fields = Vec::new();
+    let mut flags = 0;
+    let mut hash = 2_166_136_261u32;
+    for (i, property) in object.properties.iter().enumerate() {
+        let ObjectPropertyKind::ObjectProperty(p) = property else { return None };
+        let PropertyKey::StaticIdentifier(key) = &p.key else { return None };
+        let name = key.name.as_str();
+        if p.computed || p.method || p.kind != PropertyKind::Init || name == "__proto__"
+            || fields.iter().any(|&(prior, _)| prior == name) { return None; }
+        let (value, attributes) = descriptor_literal(&p.value)?;
+        fields.push((name, value));
+        flags |= u32::from(attributes != 0) << i;
+        for unit in name.encode_utf16().map(u32::from).chain([65536]) {
+            hash = (hash ^ unit).wrapping_mul(16_777_619);
+        }
+    }
+    let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+    Some(((flags << 11) | (slot << 3) | fields.len() as u32, fields))
 }
