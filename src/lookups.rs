@@ -2049,6 +2049,9 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
         ensure!(stub.params.len() == function.params.len(), "add site signature changed");
         stub.replace(function);
     }
+    // Both reader forms call these helpers. Whole-only custom targets can
+    // reach this pass without the earlier JavaScript runtime installation.
+    method_sites::install_helpers(module);
     for (name, store, body) in functions {
         let mut function = WatFunction::new(name);
         function.add_param("$target", &WasmType::Anyref);
@@ -2085,11 +2088,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
         function.add_instruction(W::Identifier(body));
         let stub = module.get_function_mut(name).context("property site stub")?;
         ensure!(stub.params.len() == function.params.len(), "property site signature changed");
-        if store || inline_own {
-            stub.replace(function);
-        } else {
-            method_sites::install(module, function);
-        }
+        stub.replace(function);
     }
     Ok(())
 }
@@ -2270,6 +2269,87 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// Resolve all symbolic calls (including raw WAT) in both encoders.
+    /// A custom target can lower checked TS itself or translate its emitted JS.
+    #[test]
+    fn custom_target_site_helpers_resolve() {
+        use crate::{JavascriptOptions, target};
+        target::on_compiler_thread("custom-target-property-sites", |compiler| {
+            let ts = compiler.check_typescript(
+                "class Counter { n: number = 1; step(): number { return ++this.n; } } new Counter().step();",
+                target::SCRIPT_DECLARATIONS,
+            )?;
+            let js = ts.javascript()?;
+            let hints = ts.type_hints();
+            let sources = [js.as_str()];
+            for scripts in [false, true] {
+                for install in [false, true] {
+                    for text in [false, true] {
+                        for lookups in [false, true] {
+                            let opt = JavascriptOptions { optimize_lookups: lookups, ..Default::default() };
+                            let mut t = if scripts {
+                                compiler.translate(target::Scripts::new(&sources).hints(0, &hints).options(opt))?
+                            } else {
+                                compiler.translate_without_scripts(opt)?
+                            };
+                            if install {
+                                t.install_runtime()?;
+                                if text && lookups {
+                                    // A target may keep a subset of the installed helpers.
+                                    t.module().retain_functions(|f| f.name != "fs_read_prototype_site");
+                                }
+                            }
+                            let result = if text {
+                                t.finish_with_text(|wat| {
+                                    let end = wat.rfind(')').unwrap();
+                                    wat.insert_str(end, "(func (export \"step_count\") (param i32) (result i32) local.get 0)\n");
+                                    Ok(())
+                                })
+                            } else { t.finish() };
+                            let artifact = result.unwrap_or_else(|e| panic!(
+                                "scripts={scripts}, install_runtime={install}, text={text}, lookups={lookups}: {e:#}"));
+                            wasmtime::Module::validate(crate::units::testing::engine(), &artifact.wasm).unwrap();
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn library_site_helpers_resolve() {
+        use crate::{JavascriptOptions, WebLinking};
+        let engine = crate::units::testing::engine();
+        let validate = |artifact: crate::Artifact| {
+            wasmtime::Module::validate(engine, &artifact.wasm).unwrap();
+        };
+        let js = "function size(a) { return a.slice(1).length; } console.log(size([1, 2]));";
+        validate(crate::compile_javascript(js).unwrap());
+        for options in [
+            JavascriptOptions::UNOPTIMIZED,
+            JavascriptOptions { optimize_function_tables: false, web_linking: WebLinking::Conservative, ..Default::default() },
+            JavascriptOptions { optimize_call_arguments: false, web_linking: WebLinking::All, ..Default::default() },
+        ] {
+            validate(crate::compile_javascript_with_options(js, options).unwrap());
+        }
+        let source = "function count(x: number): number { return x + 1; } console.log(count(3));";
+        let comparison = crate::compile(source).unwrap();
+        for artifact in [comparison.typed, comparison.scalar, comparison.baseline] { validate(artifact); }
+        validate(crate::compile_native(source).unwrap());
+        validate(crate::compile_native_linked(source).unwrap());
+        let entries = crate::StatefulEntrypoints { setup: "setup", step: "step", inspect: "inspect" };
+        let stateful = crate::compile_stateful(
+            "type S = { a: Float64Array }; function setup(): S { return { a: new Float64Array(2) }; }
+             function step(s: S): number { s.a[0] = 1; return 0; }
+             function inspect(s: S, i: number): number { return s.a[0]; }", entries,
+        ).unwrap();
+        validate(stateful.typed);
+        validate(stateful.scalar);
+        #[cfg(feature = "http")]
+        validate(crate::http::compile_http(js).unwrap());
+    }
+
     #[test]
     fn lazy_name_index_headroom_is_bounded_and_preserves_empty_slots() {
         for count in [0, 1, 32, 128, 255, 256, 4095, 4096, 4097] {

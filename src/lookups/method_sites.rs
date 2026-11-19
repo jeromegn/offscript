@@ -22,14 +22,6 @@ fn tail(entry: &str) -> [W; 4] {
     ]
 }
 
-fn set(module: &mut WatModule, f: WatFunction) {
-    if let Some(old) = module.get_function_mut(f.name.as_str()) {
-        old.replace(f);
-    } else {
-        module.add_function(f);
-    }
-}
-
 // Names without an inherited primary retain the original miss. Splitting
 // this test keeps whole-program own-slot hits small enough to inline.
 pub(super) fn whole_miss() -> WatFunction {
@@ -219,10 +211,14 @@ pub(super) fn compact_primary() -> String {
       struct.get $PropertyMap $values local.get $entry i32.const 63 i32.and array.get $PropertyValuesArray return)")
 }
 
-pub(super) fn install(module: &mut WatModule, original: WatFunction) {
+pub(super) fn install_helpers(module: &mut WatModule) {
     if module.get_function("fs_other_read_site").is_none() {
-        set(module, other_entry(super::length_name(module)));
-        set(module, entry("fs_read_prototype_site", "$fs_read_named_property_miss"));
+        module.add_function(other_entry(super::length_name(module)));
+    }
+    if module.get_function("fs_read_prototype_site").is_none() {
+        module.add_function(entry("fs_read_prototype_site", "$fs_read_named_property_miss"));
+    }
+    if module.get_function("fs_read_stale_site").is_none() {
         let mut stale = reader("fs_read_stale_site");
         stale.add_instruction(W::Identifier(crate::allocator::flat_body(
             "local.get $site i32.const 0 i32.store offset=24 local.get $site i32.const 0 i32.store offset=8",
@@ -230,9 +226,8 @@ pub(super) fn install(module: &mut WatModule, original: WatFunction) {
         for op in tail("$fs_read_named_property_miss") {
             stale.add_instruction(op);
         }
-        set(module, stale);
+        module.add_function(stale);
     }
-    set(module, original);
 }
 
 // Keep the own data hit in the interpreter frame. `pc + 5` addresses the

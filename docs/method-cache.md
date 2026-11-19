@@ -762,3 +762,77 @@ zero fuzz against `6eb14d47`, then matched the working vendor tree byte-for-byte
 The focused Browser cross-realm test passed in eager native, threshold-2
 and interpreter-only modes. The Node-derived mutation test passed in both
 JS configurations and in the encoded interpreter corpus at both thresholds.
+
+## Standalone custom targets
+
+A custom target can finish a bare translation with lookup optimization enabled.
+The whole-program reader always emitted a tail call from `fs_whole_read_miss`
+to `fs_read_prototype_site` for a packed inherited slot. Previously only
+the earlier JavaScript runtime installation defined that entry and its
+`fs_other_read_site` and `fs_read_stale_site` continuations. The whole reader
+now installs all three missing definitions in the same pass as its call sites.
+It preserves existing definitions and their positions. There is no new guest
+instruction, site cell or runtime check in previously complete modules.
+
+On d7e54c62 the public API sweep reproduced the missing name with
+`optimize_lookups = true` and no `install_runtime()`. Both `translate` of
+checked TypeScript emitted as JavaScript and `translate_without_scripts`
+failed, with either `finish` or `finish_with_text`. All twelve other
+combinations of these four switches passed. In a separate run, the public
+eight-script sequence with the four preludes, hints at index six, embedder
+timers, runtime installation, custom WAT exports and embedded sources **passed
+before the fix** with default Cargo features disabled. The embedder reported
+the same unresolved call after its own installation step. Its bindings are
+outside this reproduction. A test also removes just the prototype entry
+between installation and whole finalization, as a check that a surviving
+sibling cannot mask a missing definition.
+
+| Producer or consumer | When the dependency exists |
+| --- | --- |
+| Whole-program reader | `backend::finish_partition` installs the whole reader for `Whole && optimize_lookups`. Its packed-slot miss names the prototype entry even when the application never takes the branch. Text parsing and binary encoding both require the name to resolve. |
+| JavaScript runtime installer | `javascript::install` installs the shared readers unconditionally. Custom `Translation::install_runtime`, whole JS, checked JS with hints and the optional HTTP guest compiler use it. Host boundary installation, source embedding and typed exports do not themselves supply lookup helpers. |
+| Interpreter | Shared Script, Browser and Test262 runtimes install the JS runtime before the tier-zero handlers. Named Get can dispatch to the prototype entry. Its leaf shortcut uses `fs_tier0_peek_inherited`, installed with that shortcut. A standalone custom target does not need either interpreter entry. Turning off function tables changes dispatch and scalar forwarding. |
+| Linked native and lazy units | A unit with a local named/method entry can call the runtime's stale, other-receiver and general readers. Unit imports resolve against the matching runtime manifest. Tier-up uses that same runtime. Precompiled distribution keys include the engine build, variant, options and runtime ID. A unit and runtime from different revisions do not constitute a supported pair. |
+| Native TypeScript | The strict whole native path uses unoptimized options and reachability pruning. The comparison and stateful builders also turn off lookup optimization. Native reachability follows AST and textual `call`, `return_call` and `ref.func`. The name-section pass runs after resolution. |
+| Optional helpers | The own-query entries have baseline JAWSM definitions, including the generic scalar fallback. Enumeration and keyed writes have baseline definitions for the translator to name. Argument access and small-integer string conversion also have portable bodies. Shared runtime policy, web selection and host Cargo features change individual services. None guards the property-site dependency. Epoch/deadline checkpoint selection is host-side and does not introduce a custom-target Wasm call. The later object-building decimal cache first appears after this branch point. |
+
+`custom_target_site_helpers_run` links the target with its own console, runs an
+inherited method, enumerates, checks own properties, reads and adds keyed
+values, uses `arguments.length`, builds a string and drains a promise job.
+`custom_target_site_helpers_resolve` compiles the complete module through
+both finishers. Name resolution covers references in raw WAT as well as Rust
+instruction trees, including helpers outside the property-reader family.
+`library_site_helpers_resolve` exercises the JS and strict TypeScript APIs,
+typed/scalar, whole and linked native outputs, and the HTTP compiler in HTTP
+builds. The existing runtime baseline test compares the full and filtered
+helper sets for Script, Browser and Test262; it does not run the Test262 suite.
+Use `scripts/agent-cargo.sh test --no-default-features --lib -- site_helpers`
+to check the minimal host build. The wrapper additionally enables Wasmtime's
+incremental compilation cache.
+
+The engine's global object is a separate `GlobalThis` struct. It fails the
+ordinary `Object` guard. An own-slot hit on an ordinary object reads the
+actual receiver's values at a slot established by
+an immutable Store-wide shape. A dictionary checks the live key and flags.
+A cached absence also checks the actual first prototype's watched identity
+and the Store-wide mutation epoch. Shapes, watched identities and the epoch
+are allocated across realm switches. These guards do not identify two globals
+merely because both occupy the current-global binding in different realms.
+A caller reusing a cell for a different property name, or bypassing those
+guards for a virtual global property, would need its own proof. The compile
+failure does not establish that either occurs.
+
+A separate dependent binary selected `ferroscript = { default-features = false, … }`.
+Cargo resolved zero Ferroscript features. At d7e54c62 it ran the eight-source
+installed target and parsed its returned WAT. Its bare optimized target failed
+at the reported `return_call`. At b7a360654 both targets compiled and their
+WAT parsed, and the installed script produced the expected output. The exact
+embedder binding installer was unavailable for this comparison.
+
+All 1,844 JS regressions, 725 library tests and 29 CLI tests passed. The
+library run included private precompile and cache round trips for both engine
+profiles. Each encoded interpreter corpus passed 1,844 cases, with 9,916
+compilations at threshold 2 and zero with promotion disabled. The worktree
+check and the gate against d7e54c62 passed. The minimal program and all six
+Zoo programs had byte-identical Wasm. Zoo run instructions varied by at most
+0.005% between binaries.

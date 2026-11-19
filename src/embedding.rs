@@ -688,7 +688,6 @@ mod tests {
     #[test]
     fn link_runs_target_artifacts_with_the_cli_math() {
         use crate::target::{self, Scripts};
-        use wasmtime::{Caller, Linker, Module, Store};
         let source = r#"
 const view = new DataView(new ArrayBuffer(8));
 const bits = x => (view.setFloat64(0, x), view.getBigUint64(0).toString(16));
@@ -716,6 +715,58 @@ console.log([
         })
         .unwrap();
 
+        let output = run_target(&artifact, &["exp", "pow", "hypot", "now", "random"]);
+        assert_eq!(output, cli);
+        assert!(output.ends_with(" true true\n"), "{output}");
+    }
+
+    #[test]
+    fn custom_target_site_helpers_run() {
+        use crate::target::{self, Scripts, wat::WasmType};
+        let artifact = target::on_compiler_thread("custom-target-property-sites", |compiler| {
+            let [js, es, iterators, collections] = target::RUNTIME_PRELUDES;
+            let program = r#"
+                class Counter {
+                    step(config) {
+                        if (arguments[0] !== config) throw 'argument';
+                        let copy = {}, text = '';
+                        for (let k in config) {
+                            if (Object.prototype.hasOwnProperty.call(config, k)) {
+                                copy[k] = config[k];
+                                text += k + copy[k];
+                            }
+                        }
+                        return text + arguments.length;
+                    }
+                }
+                console.log(frame(new Counter(), {x: 3, y: 4}));
+                Promise.resolve().then(() => console.log("checkpoint"));
+            "#;
+            let sources = [js, es, iterators, collections, "var lastFrame;",
+                "function frame(c, opts) { return lastFrame = c.step(opts); }",
+                program, target::DRAIN_JOBS];
+            let hints = target::TypeHints::default();
+            let mut translation = compiler.translate(Scripts::new(&sources).hints(6, &hints).direct_set_timeout(false))?;
+            translation.install_runtime()?;
+            translation.install_host_boundary("embedding_test_console")?;
+            let m = translation.module();
+            target::add_wat_function(m, "test_run", &[], None, &[], "call $install_globals call $init");
+            m.add_export("run", "func", "$test_run");
+            let mut count = target::wat::WatFunction::new("step_count");
+            count.add_param("$n", &WasmType::I32);
+            count.add_result(WasmType::I32);
+            count.add_instruction(target::wat_body("local.get $n i32.const 1 i32.add"));
+            m.add_function(count);
+            m.add_export("step_count", "func", "$step_count");
+            translation.embed_script_sources(&sources);
+            translation.finish()
+        }).unwrap();
+        assert_eq!(run_target(&artifact, &[]), "x3y41\ncheckpoint\n");
+    }
+
+    fn run_target(artifact: &crate::Artifact, expected_imports: &[&str]) -> String {
+        use wasmtime::{Caller, Linker, Module, Store};
+        const CONSOLE: &str = "embedding_test_console";
         struct Embedder {
             state: super::State,
             console: Vec<u8>,
@@ -758,8 +809,8 @@ console.log([
             .map(|import| format!("{} {}", import.module(), import.name()))
             .collect();
         assert!(runtime.iter().all(|import| import.starts_with("ferroscript:")), "{runtime:?}");
-        for import in ["exp", "pow", "hypot", "now", "random"] {
-            assert!(runtime.contains(&format!("ferroscript:js {import}")), "{runtime:?}");
+        for name in expected_imports {
+            assert!(runtime.contains(&format!("ferroscript:js {name}")), "{runtime:?}");
         }
         for wasi in ["_start", "main_loop", "wasi:cli/run@0.2.1#run"] {
             assert!(module.get_export(wasi).is_none(), "{wasi}");
@@ -769,10 +820,9 @@ console.log([
         let instance = linker.instantiate(&mut store, &module).unwrap();
         let run = instance.get_typed_func::<(), ()>(&mut store, "run").unwrap();
         run.call(&mut store, ()).unwrap();
-        let output = String::from_utf8(store.data().console.clone()).unwrap();
-        assert_eq!(output, cli);
-        assert!(output.ends_with(" true true\n"), "{output}");
+        String::from_utf8(store.data().console.clone()).unwrap()
     }
+
 }
 
 /// Linked page runtime services. Only use for compiler-produced runtime modules;
