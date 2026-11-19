@@ -718,10 +718,10 @@ pub(crate) fn place(
         for &at in &body.context_ops {
             let at = at as usize;
             code[at] = match code[at] {
-                n if n == Op::This as u8 => Op::DerivedThis,
-                n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
+                n if n == Op::This.primary() => Op::DerivedThis,
+                n if n == Op::NewTarget.primary() => Op::LexicalNewTarget,
                 _ => anyhow::bail!("deferred lexical operation"),
-            } as u8;
+            }.primary();
         }
     }
     for creation in &body.creations {
@@ -834,15 +834,15 @@ pub(crate) fn place(
         let (Ok(hops), Ok(slot)) = (u16::try_from(usize::from(hops) + depth), u16::try_from(slot)) else { continue };
         if hops == u16::MAX || write && binding.flags & 1 != 0 { continue; }
         let at = at as usize;
-        if code[at] == Op::ResolveSaved as u8 {
-            code[at] = if code.get(at + 8) == Some(&(Op::ReadSlot as u8)) {
+        if code[at] == Op::ResolveSaved.primary() {
+            code[at] = if code.get(at + 8) == Some(&(Op::ReadSlot.primary())) {
                 Op::SkipToReadSlot
             } else {
                 Op::SkipResolution
-            } as u8;
+            }.primary();
             continue;
         }
-        code[at] = if write { Op::WriteSlot } else { Op::ReadSlot } as u8;
+        code[at] = (if write { Op::WriteSlot } else { Op::ReadSlot }).primary();
         code[at + 5..at + 7].copy_from_slice(&hops.to_le_bytes());
         code[at + 7..at + 9].copy_from_slice(&slot.to_le_bytes());
     }
@@ -912,7 +912,7 @@ pub(crate) fn place(
 // under the same content key `cached` computes. The units module reads a
 // program's record before it runs (`load_stored`) and writes the bodies the
 // run emitted afterwards (`stored_record`).
-const STORED_MAGIC: &[u8; 8] = b"fsbody3\0";
+const STORED_MAGIC: &[u8; 8] = b"fsbody6\0";
 /// At most this many bytes in one program's record, and this many bodies
 /// emitted by a run kept for writing.
 pub(crate) const STORED_LIMIT: u64 = 32 << 20;
@@ -1106,6 +1106,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_stored_single_byte_dispatch_before_indexing_any_body() {
+        // Emitted by 40042430 for function erase() { return delete legacyFlag; }.
+        // 118 was the one-byte DeleteName. Only the dispatch ABI is obsolete.
+        let record: &[u8] = &[
+            102, 115, 98, 111, 100, 121, 51, 0, 106, 191, 216, 12, 202, 221, 19, 132,
+            249, 240, 239, 160, 245, 142, 80, 227, 151, 81, 193, 53, 64, 182, 57, 20,
+            119, 162, 160, 181, 154, 232, 179, 38, 104, 0, 0, 0, 0, 0, 0, 46,
+            0, 0, 0, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 118, 0, 0, 0, 0,
+            0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+            0, 0, 1, 10, 108, 101, 103, 97, 99, 121, 70, 108, 97, 103, 1, 37,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+        ];
+        assert_eq!(record.len(), 44 + u32::from_le_bytes(record[40..44].try_into().unwrap()) as usize);
+        let old: Body = postcard::from_bytes(&record[44..]).unwrap();
+        assert!(old.code.windows(5).any(|w| w == [118, 0, 0, 0, 0]));
+        assert!(stored_index(record).is_none());
+    }
+
+    #[test]
     fn stored_bodies_round_trip_and_bind_their_text() {
         let key = |source: &str| -> [u8; 32] {
             use sha2::Digest;
@@ -1129,7 +1151,6 @@ mod tests {
         assert!(!index.contains_key(&key(&source.replace("* 2", "* 3"))));
         // Damaged records are ignored whole.
         assert!(stored_index(&record[..record.len() - 1]).is_none());
-        assert!(stored_index(b"fsbody0\0").is_none());
         // Written by rename: a reader holds the old record or the new one.
         let root = std::env::current_dir().unwrap().join("target").join(format!("stored-bodies-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -1154,7 +1175,7 @@ mod tests {
             let creators: Vec<_> = creators.into_iter().enumerate().flat_map(|(id, distance)| {
                 let mut entry = [0; 9];
                 entry[..4].copy_from_slice(&distance.to_le_bytes());
-                entry[4] = Op::Closure as u8;
+                entry[4] = Op::Closure.primary();
                 entry[5..].copy_from_slice(&(id as u32).to_le_bytes());
                 entry
             }).collect();

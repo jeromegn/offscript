@@ -893,3 +893,25 @@ The gate reference was `cand-d7e54c62-ferroscript`. 0 of 54 comparisons failed. 
 | deltablue | -0.02% | +0.12% | -4.87% | -0.35% | -0.03% | -0.07% | -0.17% | +0.68% |
 | splay | -2.47% | -1.28% | -1.18% | -0.37% | -0.04% | -0.06% | -0.49% | +0.04% |
 | crypto | -0.01% | +0.31% | -1.99% | -0.32% | -0.03% | -0.13% | -0.28% | -3.06% |
+
+## Class update retest with matched heaps
+
+The promoted class prefix cost 242 instructions on both `fed11b2d` and `d7e54c62`. The earlier integration comparison mixed the release benchmark (`FERROSCRIPT_BRAND_RELEASE=1`, 8 MiB initial GC heap) and the retirement probe (`FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE=1`, 1 MiB). Replaying the **same query test binary** under those settings gave 1,563 and 1,666 instructions above control for the steady update, and 2,841 and 2,944 for changed props. Both settings enable the same compiler inlining.
+
+The four additional declarations allocate an eight-element entries array and a Scope in promoted code. Each initializer uses the named read site's existing `fs_unit_read_at` and writes the result to the entries array. All 15 promoted update bodies across the two historical revisions matched after normalizing unit addresses and binding IDs. In the retirement configuration the heap had grown to 2 MiB by the time the class rows ran. The zero-, one- and two-field reductions had zero collections in all three timed batches. Three and four fields each had one collection per 8,192 iterations, as did both complete class updates. The release heap stayed at 8 MiB with zero collections in those batches. This accounts for the apparent change without altering a property guard.
+
+Set `FERROSCRIPT_JSX_PREFIXES=1` on the ignored `jsx_loop_costs` test for successive one-, two- and three-field bodies. Subtract adjacent rows, starting with `update-0` and ending at `update-1` (four fields). These differences include initializing each binding. The first one includes creating the lexical environment. `FERROSCRIPT_JSX_COLLECTIONS=1` records GC count and heap capacity around each timed entry. The whole-loop figures subtract the same run's driver.
+
+The integrated column includes the call and object-construction changes in `40042430`. The four promoted field costs are identical on all three builds.
+
+| Matched 8 MiB heap, instructions per iteration | `fed11b2d` promoted / tier 0 | `d7e54c62` promoted / tier 0 | Integrated two-table dispatch promoted / tier 0 |
+|---|---:|---:|---:|
+| Read node.instance | 89 / 91 | 89 / 90 | 89 / 91 |
+| Read node.previous | 51 / 104 | 51 / 103 | 51 / 104 |
+| Read node.state | 50 / 104 | 50 / 103 | 50 / 104 |
+| Read type.contextType | 52 / 104 | 52 / 103 | 52 / 104 |
+| All four reads | 242 / 403 | 242 / 399 | 242 / 403 |
+| Steady class update | 1,563 / 4,773 | 1,563 / 4,767 | 1,539 / 4,636 |
+| Changed-props class update | 2,841 / 7,774 | 2,841 / 7,764 | 2,826 / 7,492 |
+| React factory | 9,855 / 21,613 | 7,005 / 19,214 | 5,910 / 16,746 |
+| Redux factory | 9,802 / 20,992 | 6,952 / 18,367 | 5,857 / 15,773 |

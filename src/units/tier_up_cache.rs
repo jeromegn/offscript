@@ -24,8 +24,8 @@ use std::sync::Arc;
 use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
-const MAGIC: &[u8; 8] = b"fstierU1";
-const INDEX_MAGIC: &[u8; 8] = b"fstierI1";
+const MAGIC: &[u8; 8] = b"fstierU3";
+const INDEX_MAGIC: &[u8; 8] = b"fstierI3";
 const RECORD_LIMIT: u64 = 64 << 20;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
@@ -298,6 +298,23 @@ mod tests {
             names_digest: [0; 32], dependencies: vec![] });
         let entry = Entry { heat: 32, ids: vec![0], batches: vec![0] };
         let history = TierUpHistory::default();
+        // Hold the source, build token, engine and executable digest constant.
+        // Only the dispatch ABI in the shared history key changes.
+        let options = Default::default();
+        let snapshot = crate::dynamic::LazyScriptSnapshot::independent(Variant::Script, options,
+            "function revisionProbe() { return 1; }".to_owned(), 0, crate::lazy::LazyOptions {
+                tier_threshold: Some(u32::MAX), ..Default::default()
+            });
+        let compiled = crate::dynamic::compile_lazy_script_snapshot(&snapshot).unwrap();
+        let current = Identity::identity(None, Some(history.clone()), "-test", engine, Variant::Script,
+            options, &compiled.program, None, None).unwrap();
+        let suffix = current.stem.strip_prefix(&format!("unit-v{}-", super::super::VERSION)).unwrap();
+        for old in [19, 20, 21] {
+            history.insert(&format!("unit-v{old}-{suffix}"), current.source, &entry, true, &unit, &module);
+        }
+        assert!(history.may_contain(current.source));
+        assert!(current.index(engine).is_empty());
+        assert!(current.load(engine, &entry, true).is_none());
         for id in 0..2048u64 { history.insert(&id.to_string(), (id, 1), &entry, true, &unit, &module); }
         assert_eq!(history.usage().1, 128);
         assert!(!history.may_contain((0, 1)));
@@ -320,6 +337,15 @@ mod tests {
         assert!(decode_record(&record[..record.len() - 1]).is_none());
         let entries = vec![Entry { heat: 1, ids: vec![1, 2], batches: vec![1, 2] }, Entry { heat: 1, ids: vec![4], batches: vec![4] }];
         assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
+        // A previous writer produced a valid checksum for its own version.
+        // Even placed under today's filename, neither old record can be used.
+        let legacy = |encoded: &[u8], tag: &[u8; 8]| {
+            let mut payload = verified(encoded).unwrap().to_vec();
+            payload[..8].copy_from_slice(tag);
+            checked(payload)
+        };
+        assert!(decode_record(&legacy(&record, b"fstierU1")).is_none());
+        assert!(decode_index(&legacy(&encode_index(&entries), b"fstierI1")).is_none());
         let unsorted = vec![Entry { heat: 1, ids: vec![2, 1], batches: vec![2, 1] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());
     }

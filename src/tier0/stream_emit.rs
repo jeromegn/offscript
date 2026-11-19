@@ -18,7 +18,7 @@ impl ListEmitter {
         let mut code = vec![0; 36];
         code[32..36].fill(255);
         if script {
-            code.extend([Op::Undefined as u8, Op::Store as u8, 0, 0]);
+            code.extend([Op::Undefined.primary(), Op::Store.primary(), 0, 0]);
         }
         Self {
             body: Some(Body { code, source_end, own_scope: true, arrow: script || facts.arrow,
@@ -88,10 +88,10 @@ impl ListEmitter {
             let key = self.name(name);
             let body = self.body.as_mut().unwrap();
             let at = start + index * 10;
-            body.code[at] = Op::Closure as u8;
+            body.code[at] = Op::Closure.primary();
             body.creations.push(Creation { at: at + 1, start: span.start, end: span.end, environments: Vec::new() });
             body.code[at + 1..at + 5].fill(0);
-            body.code[at + 5] = Op::WriteVar as u8;
+            body.code[at + 5] = Op::WriteVar.primary();
             body.fixups.push((at + 6) as u32);
             body.code[at + 6..at + 10].copy_from_slice(&key.to_le_bytes());
         }
@@ -196,9 +196,9 @@ impl ListEmitter {
 
     pub fn finish(mut self) -> Result<Body, &'static str> {
         let mut body = self.body.take().ok_or("failed streamed emitter")?;
-        if self.script { body.code.extend([Op::Load as u8, 0, 0]); }
-        else { body.code.push(Op::Undefined as u8); }
-        body.code.push(Op::Return as u8);
+        if self.script { body.code.extend([Op::Load.primary(), 0, 0]); }
+        else { body.code.push(Op::Undefined.primary()); }
+        body.code.push(Op::Return.primary());
         if body.heap_layouts() {
             body.registers = body.registers.checked_add(1).ok_or("streamed registers")?;
             if body.registers > 512 { return Err("streamed register limit"); }

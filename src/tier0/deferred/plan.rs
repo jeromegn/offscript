@@ -198,7 +198,7 @@ impl CreationPlan {
         code.extend((count as u32).to_le_bytes());
         let creations = self.children.into_vec().into_iter().map(|span| {
             code.extend((self.end - span.end).to_le_bytes());
-            code.push(Op::Closure as u8);
+            code.push(Op::Closure.primary());
             let at = code.len();
             code.extend(0u32.to_le_bytes());
             Creation { at, start: span.start, end: span.end, environments: Vec::new() }

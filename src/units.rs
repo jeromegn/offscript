@@ -35,7 +35,7 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 19;
+const VERSION: u32 = 22;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -116,6 +116,7 @@ pub(crate) fn option_bits(options: crate::JavascriptOptions) -> u64 {
         // Process-wide code generation setting, also part of all runtime and
         // unit artifact identities. The receiving process selects it locally.
         crate::tier0::profiling::enabled(),
+        crate::tier0::census_enabled(),
     ]
     .iter()
     .enumerate()
@@ -502,8 +503,8 @@ fn fingerprint(module: &WatModule) -> String {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     let mut text = Fnv(BASIS);
     // Bytecode records are part of the linked runtime ABI too. Signatures
-    // alone cannot distinguish the old eight-byte calls from feedback calls.
-    text.bytes(b"tier0-call-feedback-window-v2\0");
+    // alone cannot distinguish runtimes with different dispatch tables.
+    let _ = write!(text, "tier0-abi-{VERSION}\0");
     for function in module.all_functions() {
         // As `function_import`.
         let _ = write!(text, "(func ${}", function.name);
@@ -8270,7 +8271,7 @@ show((0, eval)('big.n19997'));
         on_compiler_thread(|| {
             let runtime = runtime(Variant::Script, Default::default())?;
             let module = &runtime.baseline().unwrap().module;
-            let mut text = String::from("tier0-call-feedback-window-v2\0");
+            let mut text = format!("tier0-abi-{VERSION}\0");
             for function in module.all_functions() {
                 text.push_str(&function_import(function));
             }

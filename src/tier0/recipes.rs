@@ -931,16 +931,16 @@ pub(super) fn lower(
             }
             let op = *opcodes.get(address).context("setup opcode missing")?;
             let replacement = match op {
-                op if op == super::Op::Closure as u8 => super::Op::RecipeClosure,
-                op if op == super::Op::Pattern as u8 => super::Op::RecipePattern,
-                op if op == super::Op::DerivedClosure as u8 => super::Op::DerivedRecipeClosure,
-                op if op == super::Op::DerivedPattern as u8 => super::Op::DerivedRecipePattern,
+                op if op == super::Op::Closure.primary() => super::Op::RecipeClosure,
+                op if op == super::Op::Pattern.primary() => super::Op::RecipePattern,
+                op if op == super::Op::DerivedClosure.primary() => super::Op::DerivedRecipeClosure,
+                op if op == super::Op::DerivedPattern.primary() => super::Op::DerivedRecipePattern,
                 _ => {
                     native.insert(helper.clone());
                     continue;
                 }
             };
-            cells.push((*address, record, Some(replacement as u8)));
+            cells.push((*address, record, Some(replacement.primary())));
         }
     }
     let native_addresses: HashSet<_> = patches

@@ -4,8 +4,8 @@ use anyhow::{Context, Result, ensure};
 use tarnik_ast::WatModule;
 use foldhash::HashMap;
 pub(crate) const NAMES_SECTION: &str = "ferroscript.tier0.names.v1";
-const LEGACY_SECTION: &str = "ferroscript.tier0.link.v1";
-const SECTION: &str = "ferroscript.tier0.link.v2";
+const FIXED_SECTION: &str = "ferroscript.tier0.link.fixed.v4";
+const SECTION: &str = "ferroscript.tier0.link.v4";
 
 pub(crate) struct Data {
     pub directory: u32,
@@ -292,8 +292,14 @@ impl Data {
         let mut found = None;
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
-                if section.name() != SECTION && section.name() != LEGACY_SECTION { continue; }
-                let compact = section.name() == SECTION;
+                let compact = match section.name() {
+                    SECTION => true,
+                    FIXED_SECTION => false,
+                    name if name.starts_with("ferroscript.tier0.link.") => {
+                        anyhow::bail!("incompatible tier0 bytecode directory {name}");
+                    }
+                    _ => continue,
+                };
                 ensure!(found.is_none(), "duplicate tier0 link section");
                 let bytes = section.data();
                 ensure!(bytes.len() >= 8 && (compact || bytes.len() % 8 == 0), "invalid tier0 link section");
@@ -519,6 +525,16 @@ mod tests {
         let mut wasm = b"\0asm\x01\0\0\0".to_vec();
         append(&mut wasm, &module, 0, &[], Some((0, 0))).unwrap();
         wasm
+    }
+
+    #[test]
+    fn old_opcode_directory_is_rejected_before_placement() {
+        let mut wasm = wire(&[]);
+        let at = wasm.windows(SECTION.len()).position(|name| name == SECTION.as_bytes()).unwrap();
+        for old in [b'1', b'2', b'3'] {
+            wasm[at + SECTION.len() - 1] = old;
+            assert!(Data::read(&wasm).err().unwrap().to_string().contains("incompatible tier0 bytecode"));
+        }
     }
 
     #[test]
@@ -758,7 +774,7 @@ fn legacy_append(wasm: &mut Vec<u8>, module: &WatModule, start: u32, names: &[(u
         if wanted.contains(&at) { uses.entry(at).and_modify(|only_value| *only_value &= value).or_insert(value); }
     }
     wasm.push(0);
-    wasm_encoder::CustomSection { name: LEGACY_SECTION.into(), data: bytes.into() }.encode(wasm);
+    wasm_encoder::CustomSection { name: FIXED_SECTION.into(), data: bytes.into() }.encode(wasm);
     if !uses.is_empty() {
         let mut uses: Vec<_> = uses.into_iter().collect();
         uses.sort_unstable_by_key(|&(at, _)| at);

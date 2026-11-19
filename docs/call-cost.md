@@ -521,7 +521,7 @@ Each pair gives promoted / tier 0 instructions. The query rows include the drive
 
 For four enumerated keys the final loop control consumed 1,075 / 5,913 instructions and the loop with the captured own check consumed 2,018 / 8,081. The incremental cost per key was 236 / 542.
 
-In the promoted changed-props reduction, the prefix reading the instance, previous props, state and context added 344 instructions, versus 242 in the enumeration report. This accounts for nearly all of the difference in the complete promoted class row. The class reduction contains no own-property query.
+The JSX columns above used different initial GC heap sizes. Replaying the query binary with the enumeration benchmark’s 8 MiB heap puts the promoted class prefix back at 242 instructions. The 1 MiB retirement configuration collects during the timed batch. The matched-heap figures and individual reads are in [the JSX measurements](jsx-loops.md#class-update-retest-with-matched-heaps).
 
 Across 182 promoted query rows, the absolute change between the two merged heads ranged from +0 to +9 instructions per iteration, driver included.
 

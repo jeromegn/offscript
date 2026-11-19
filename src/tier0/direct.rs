@@ -1406,9 +1406,9 @@ pub(crate) fn emit_showing(
     if prepared.deferred_root {
         let at = 37;
         prepared.root.code.truncate(36);
-        prepared.root.code.push(Op::RecipeClosure as u8);
+        prepared.root.code.push(Op::RecipeClosure.primary());
         prepared.root.code.extend(0u32.to_le_bytes());
-        prepared.root.code.push(Op::Return as u8);
+        prepared.root.code.push(Op::Return.primary());
         deferred.push((
             root_id,
             at,
@@ -1461,7 +1461,7 @@ pub(crate) fn emit_showing(
                     Op::DerivedRecipeClosure
                 } else {
                     opcode
-                } as u8;
+                }.primary();
         }
         for (at, kind, _, _, (start, end)) in std::mem::take(&mut body.islands) {
             deferred.push((
@@ -1480,7 +1480,7 @@ pub(crate) fn emit_showing(
                 Op::RecipePattern
             } else {
                 Op::RecipeClosure
-            } as u8;
+            }.primary();
         }
     }
     // These source/recipe indexes have finished patching their last creation.

@@ -96,13 +96,18 @@ fn run() -> Result<()> {
                     let mut relocation_bytes = 0;
                     for section in wasmparser::Parser::new(0).parse_all(&unit.unit.wasm) {
                         if let wasmparser::Payload::CustomSection(section) = section? {
-                            if section.name() == "ferroscript.tier0.link.v1" {
+                            if matches!(section.name(), "ferroscript.tier0.link.v4" | "ferroscript.tier0.link.fixed.v4") {
                                 let bytes = section.data();
                                 let dir = u32::from_le_bytes(bytes[..4].try_into()?) as usize;
                                 let count = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;
-                                let first = (0..count).map(|i| u32::from_le_bytes(unit.unit.data[dir+i*4..dir+i*4+4].try_into().unwrap()) as usize).min().unwrap();
-                                bytecode_region = dir + unit.unit.data_start as usize - first;
                                 directory_bytes = count * 4;
+                                let records = &unit.unit.data[dir..dir + directory_bytes];
+                                if let Some(first) = records.chunks_exact(4)
+                                    .map(|word| u32::from_le_bytes(word.try_into().unwrap()) as usize)
+                                    .filter(|&address| address != 0).min()
+                                {
+                                    bytecode_region = dir + unit.unit.data_start as usize - first;
+                                }
                                 relocation_bytes = bytes.len() - 8;
                             }
                         }

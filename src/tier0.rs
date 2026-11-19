@@ -55,267 +55,278 @@ pub fn threshold() -> Result<Option<u32>> {
 
 // Compact instructions: opcode followed by little-endian operands, no padding.
 // Registers are u16; addresses are u32. Only compiler-produced bytecode is loaded.
-#[derive(Clone, Copy)]
-#[repr(u8)]
+#[macro_use]
+mod opcodes;
+pub use opcodes::opcode_counts;
+pub(crate) use opcodes::census_enabled;
+
+// Append a new handler and its name without a number: it gets a secondary
+// byte. Assign a vacant primary byte only for measured hot dispatches or a
+// fixed-width rewrite family. Keep existing primary numbers and update the
+// dispatch ABI guards for stored bodies, linked units and tier-up batches
+// on wire changes. See the stored-code table in docs/tier0-fast-paths.md.
+opcodes! {
+escape 121;
 enum Op {
-    Return,
-    Undefined,
-    Null,
-    True,
-    False,
-    Number,
-    Load,
-    Store,
-    This,
-    Read,
-    Write,
-    Get,
-    Call,
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Rem,
-    Equal,
-    Throw,
-    Resolve,
-    Jump,
-    JumpFalse,
-    JumpTrue,
-    NotEqual,
-    LooseEqual,
-    LooseNotEqual,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
-    BitAnd,
-    BitOr,
-    BitXor,
-    Shl,
-    Shr,
-    Ushr,
-    Neg,
-    Plus,
-    Not,
-    BitNot,
-    Typeof,
-    TypeofName,
-    Increment,
-    Decrement,
-    Numeric,
-    String,
-    Object,
-    Array,
-    DefineNamed,
-    DefineKey,
+    Return = 0,
+    Undefined = 1,
+    Null = 2,
+    True = 3,
+    False = 4,
+    Number = 5,
+    Load = 6,
+    Store = 7,
+    This = 8,
+    Read = 9,
+    Write = 10,
+    Get = 11,
+    Call = 12,
+    Add = 13,
+    Sub = 14,
+    Mul = 15,
+    Div = 16,
+    Rem = 17,
+    Equal = 18,
+    Throw = 19,
+    Resolve = 20,
+    Jump = 21,
+    JumpFalse = 22,
+    JumpTrue = 23,
+    NotEqual = 24,
+    LooseEqual = 25,
+    LooseNotEqual = 26,
+    Less = 27,
+    LessEqual = 28,
+    Greater = 29,
+    GreaterEqual = 30,
+    BitAnd = 31,
+    BitOr = 32,
+    BitXor = 33,
+    Shl = 34,
+    Shr = 35,
+    Ushr = 36,
+    Neg = 37,
+    Plus = 38,
+    Not = 39,
+    BitNot = 40,
+    Typeof = 41,
+    TypeofName = 42,
+    Increment = 43,
+    Decrement = 44,
+    Numeric = 45,
+    String = 46,
+    Object = 47,
+    Array = 48,
+    DefineNamed = 49,
+    DefineKey = 50,
     Prototype,
-    Element,
-    GetKey,
+    Element = 52,
+    GetKey = 53,
     PutNamed,
-    PutKey,
-    ReferenceKey,
-    PropertyKey,
-    ReadReference,
-    In,
-    Instanceof,
+    PutKey = 55,
+    ReferenceKey = 56,
+    PropertyKey = 57,
+    ReadReference = 58,
+    In = 59,
+    Instanceof = 60,
     WriteLocal,
-    TailCall,
-    Construct,
-    Closure,
-    ApplyStringLiteral,
-    FunctionKey,
-    EnterScope,
-    LeaveScope,
-    InitLexical,
-    WriteVar,
-    CloneScope,
-    Pattern,
-    JumpNullish,
-    JumpNotNullish,
-    ToString,
-    Handler,
-    EndHandler,
-    Iterator,
-    IteratorNext,
-    IteratorStep,
-    IteratorDone,
-    IteratorClose,
-    IteratorCloseThrow,
-    Append,
+    TailCall = 62,
+    Construct = 63,
+    Closure = 64,
+    ApplyStringLiteral = 65,
+    FunctionKey = 66,
+    EnterScope = 67,
+    LeaveScope = 68,
+    InitLexical = 69,
+    WriteVar = 70,
+    CloneScope = 71,
+    Pattern = 72,
+    JumpNullish = 73,
+    JumpNotNullish = 74,
+    ToString = 75,
+    Handler = 76,
+    EndHandler = 77,
+    Iterator = 78,
+    IteratorNext = 79,
+    IteratorStep = 80,
+    IteratorDone = 81,
+    IteratorClose = 82,
+    IteratorCloseThrow = 83,
+    Append = 84,
     AppendHole,
-    Spread,
-    ObjectSpread,
-    CallSpread,
-    ConstructSpread,
-    Clear,
-    JumpDefined,
-    RequireObject,
-    Exclusions,
-    Exclude,
-    ObjectRest,
-    PatternStep,
-    Argument,
-    RestArguments,
-    PatternSkip,
-    GeneratorStart,
-    Suspend,
-    Resume,
-    ResumeKind,
+    Spread = 86,
+    ObjectSpread = 87,
+    CallSpread = 88,
+    ConstructSpread = 89,
+    Clear = 90,
+    JumpDefined = 91,
+    RequireObject = 92,
+    Exclusions = 93,
+    Exclude = 94,
+    ObjectRest = 95,
+    PatternStep = 96,
+    Argument = 97,
+    RestArguments = 98,
+    PatternSkip = 99,
+    GeneratorStart = 100,
+    Suspend = 101,
+    Resume = 102,
+    ResumeKind = 103,
     IteratorThrow,
     IteratorReturn,
-    IteratorCall,
-    IteratorValue,
+    IteratorCall = 106,
+    IteratorValue = 107,
     MissingThrow,
-    AsyncIterator,
+    AsyncIterator = 109,
     AsyncIteratorCall,
-    AsyncIteratorResult,
+    AsyncIteratorResult = 111,
     AsyncIteratorReturn,
     AsyncIteratorHasResult,
-    IteratorResultDone,
-    AsyncIteratorStep,
-    Exp,
-    DeleteKey,
+    IteratorResultDone = 114,
+    AsyncIteratorStep = 115,
+    Exp = 116,
+    DeleteKey = 117,
     DeleteName,
-    NewTarget,
-    ForInIterator,
+    NewTarget = 119,
+    ForInIterator = 120,
     ForInNext,
-    ParameterBodyScope,
-    DeleteNamed,
-    SuperBase,
-    SuperGetNamed,
+    ParameterBodyScope = 122,
+    DeleteNamed = 123,
+    SuperBase = 124,
+    SuperGetNamed = 125,
     SuperGetKey,
     SuperPutNamed,
     SuperPutKey,
-    DerivedThis,
-    DerivedSuperBase,
-    DerivedReturn,
-    SuperConstructor,
-    SuperCall,
-    SuperCallSpread,
-    DerivedClosure,
-    DerivedPattern,
-    LexicalNewTarget,
-    LexicalSuperConstructor,
-    LexicalSuperCall,
-    LexicalSuperCallSpread,
-    PrivateGet,
-    PrivatePut,
-    PrivateIn,
-    RecipeClosure,
-    RecipePattern,
-    DerivedRecipeClosure,
-    DerivedRecipePattern,
+    DerivedThis = 129,
+    DerivedSuperBase = 130,
+    DerivedReturn = 131,
+    SuperConstructor = 132,
+    SuperCall = 133,
+    SuperCallSpread = 134,
+    DerivedClosure = 135,
+    DerivedPattern = 136,
+    LexicalNewTarget = 137,
+    LexicalSuperConstructor = 138,
+    LexicalSuperCall = 139,
+    LexicalSuperCallSpread = 140,
+    PrivateGet = 141,
+    PrivatePut = 142,
+    PrivateIn = 143,
+    RecipeClosure = 144,
+    RecipePattern = 145,
+    DerivedRecipeClosure = 146,
+    DerivedRecipePattern = 147,
     DirectEval,
     LegacyTimer,
     LegacyTimerSpread,
-    Intrinsic,
-    Integer,
-    CurrentScope,
-    EmptyArguments,
-    ClassSource,
-    Template,
-    RegExp,
-    InitializerName,
-    SiteClosure,
+    Intrinsic = 151,
+    Integer = 152,
+    CurrentScope = 153,
+    EmptyArguments = 154,
+    ClassSource = 155,
+    Template = 156,
+    RegExp = 157,
+    InitializerName = 158,
+    SiteClosure = 159,
     ResourceNew,
     ResourceAdd,
     ResourceDispose,
-    NamedSiteClosure,
-    BigInt,
+    NamedSiteClosure = 163,
+    BigInt = 164,
     DirectEvalSpread,
     WithEnter,
-    WithRead,
-    WithResolve,
+    WithRead = 167,
+    WithResolve = 168,
     WithTypeofName,
     WithDelete,
     WithWrite,
-    WithReadReference,
+    WithReadReference = 172,
     WithWriteVar,
-    WithReferenceThis,
+    WithReferenceThis = 174,
     AnnexB,
     ArgumentVector,
-    ArgumentSet,
+    ArgumentSet = 177,
     DeleteSuper,
-    Int32,
-    Uint32,
-    ReadCached,
-    WriteCached,
-    InitCached,
-    ReadSlot,
-    WriteSlot,
-    ReadVarSlot,
-    WriteVarSlot,
-    FieldRunCheck,
-    FieldRunTry,
-    FieldRunRecord,
-    FeedbackCall,
-    FeedbackTailCall,
-    FeedbackConstruct,
-    FeedbackCallSpread,
-    FeedbackConstructSpread,
-    FeedbackSuperCall,
-    FeedbackSuperCallSpread,
-    FeedbackLexicalSuperCall,
-    FeedbackLexicalSuperCallSpread,
-    EnterFrame,
-    LeaveFrame,
-    ReadFrame,
-    WriteFrame,
-    WriteConstFrame,
-    IncrementLocal,
-    DecrementLocal,
-    TryCreate,
-    TryDefine,
-    TryDefineFixed,
-    TryDefineConfigurable,
-    TryDefineNamedFixed,
-    TryDefineNamedConfigurable,
-    ObjectMethod,
-    DescriptorLiteral,
-    GetRegisterKey,
-    BuildLiteral,
-    LeafParameterDescriptor,
-    LeafBinding,
+    Int32 = 179,
+    Uint32 = 180,
+    ReadCached = 181,
+    WriteCached = 182,
+    InitCached = 183,
+    ReadSlot = 184,
+    WriteSlot = 185,
+    ReadVarSlot = 186,
+    WriteVarSlot = 187,
+    FieldRunCheck = 188,
+    FieldRunTry = 189,
+    FieldRunRecord = 190,
+    FeedbackCall = 191,
+    FeedbackTailCall = 192,
+    FeedbackConstruct = 193,
+    FeedbackCallSpread = 194,
+    FeedbackConstructSpread = 195,
+    FeedbackSuperCall = 196,
+    FeedbackSuperCallSpread = 197,
+    FeedbackLexicalSuperCall = 198,
+    FeedbackLexicalSuperCallSpread = 199,
+    EnterFrame = 200,
+    LeaveFrame = 201,
+    ReadFrame = 202,
+    WriteFrame = 203,
+    WriteConstFrame = 204,
+    IncrementLocal = 205,
+    DecrementLocal = 206,
+    TryCreate = 207,
+    TryDefine = 208,
+    TryDefineFixed = 209,
+    TryDefineConfigurable = 210,
+    TryDefineNamedFixed = 211,
+    TryDefineNamedConfigurable = 212,
+    ObjectMethod = 213,
+    DescriptorLiteral = 214,
+    GetRegisterKey = 215,
+    BuildLiteral = 216,
+    LeafParameterDescriptor = 217,
+    LeafBinding = 218,
     // Binding-based leaf projections share their marker and use the next
     // instruction to distinguish the four certified bodies.
-    ProbeLocal,
-    ReadGlobalData,
-    LoadForLess,
-    TryCreateProperties,
-    TryDefineProperties,
+    ProbeLocal = 219,
+    ReadGlobalData = 220,
+    LoadForLess = 221,
+    TryCreateProperties = 222,
+    TryDefineProperties = 223,
     DefinePropertiesMethod,
-    ObjectCallee,
-    PutNamedSite,
-    WriteSaved,
-    SkipResolution,
-    IncrementFrame,
-    DecrementFrame,
-    LoadForGet,
-    LoadForGetKey,
-    SkipToReadSlot,
-    DescriptorRecipe,
-    ActualProperty,
-    ForwardActualApply,
+    ObjectCallee = 225,
+    PutNamedSite = 226,
+    WriteSaved = 227,
+    SkipResolution = 228,
+    IncrementFrame = 229,
+    DecrementFrame = 230,
+    LoadForGet = 231,
+    LoadForGetKey = 232,
+    SkipToReadSlot = 233,
+    DescriptorRecipe = 234,
+    ActualProperty = 235,
+    ForwardActualApply = 236,
     ForwardActualSlice,
-    ActualObject,
-    ActualLength,
-    ActualIndex,
+    ActualObject = 238,
+    ActualLength = 239,
+    ActualIndex = 240,
     ForwardSliceChain,
-    ApplyLiteral,
-    EmptyStringAdd,
-    TypeofLiteral,
-    ForInNextOrDone,
-    EnumeratedGet,
-    EnumeratedPut,
-    TestNamedFunction,
-    TryOwnQuery,
-    OwnView,
-    QueryIn,
-    PrimeCallee,
-    ProbeCallee,
-    RepeatArgument,
-    ResolveSaved,
+    ApplyLiteral = 242,
+    EmptyStringAdd = 243,
+    TypeofLiteral = 244,
+    ForInNextOrDone = 245,
+    EnumeratedGet = 246,
+    EnumeratedPut = 247,
+    TestNamedFunction = 248,
+    TryOwnQuery = 249,
+    OwnView = 250,
+    QueryIn = 251,
+    PrimeCallee = 252,
+    ProbeCallee = 253,
+    RepeatArgument = 254,
+    ResolveSaved = 255,
+}
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -423,21 +434,21 @@ fn return_flag(code: &[u8], flags: u32, parameters: u32) -> u32 {
     // return that same parameter. Jumps still have record-relative offsets
     // here, in both eager and deferred placement.
     if let [load, lo, hi, defined, target @ ..] = body
-        && *load == Op::Load as u8 && *defined == Op::JumpDefined as u8
+        && *load == Op::Load.primary() && *defined == Op::JumpDefined.primary()
         && u32::from(u16::from_le_bytes([*lo, *hi])) < parameters
-        && target.starts_with(&56u32.to_le_bytes()) && body.get(8) == Some(&(Op::Number as u8))
-        && body.get(17..24) == Some(&[Op::Store as u8, *lo, *hi, *load, *lo, *hi, Op::Return as u8])
+        && target.starts_with(&56u32.to_le_bytes()) && body.get(8) == Some(&(Op::Number.primary()))
+        && body.get(17..24) == Some(&[Op::Store.primary(), *lo, *hi, *load, *lo, *hi, Op::Return.primary()])
     {
         return SIMPLE_RETURN | DEFAULT_NUMBER_RETURN;
     }
     let length = match body {
-        [op, lo, hi, ..] if *op == Op::Load as u8
+        [op, lo, hi, ..] if *op == Op::Load.primary()
             && u32::from(u16::from_le_bytes([*lo, *hi])) < parameters => 3,
-        [op, ..] if *op == Op::Number as u8 => 9,
-        [op, ..] if [Op::Undefined, Op::Null, Op::True, Op::False, Op::This].iter().any(|v| *v as u8 == *op) => 1,
+        [op, ..] if *op == Op::Number.primary() => 9,
+        [op, ..] if [Op::Undefined, Op::Null, Op::True, Op::False, Op::This].iter().any(|v| v.primary() == *op) => 1,
         _ => return 0,
     };
-    if body.get(length) == Some(&(Op::Return as u8)) { SIMPLE_RETURN } else { 0 }
+    if body.get(length) == Some(&(Op::Return.primary())) { SIMPLE_RETURN } else { 0 }
 }
 
 impl Body {
@@ -697,7 +708,7 @@ impl<'a> Emitter<'a, '_> {
         } else if matches!(op, Op::This) && self.body.register_inputs.0 == 2 {
             self.body.register_inputs.0 = 1;
         }
-        self.body.code.push(op as u8);
+        op.emit(&mut self.body.code);
     }
     fn word(&mut self, value: u16) {
         self.body.code.extend(value.to_le_bytes());
@@ -784,7 +795,7 @@ impl<'a> Emitter<'a, '_> {
                 self.body.code.extend((slot as u16).to_le_bytes());
             }
             Some(_) => {
-                self.body.code[at] = if write { Op::WriteCached } else { Op::ReadCached } as u8;
+                self.body.code[at] = (if write { Op::WriteCached } else { Op::ReadCached }).primary();
                 self.body.code.extend(0u32.to_le_bytes());
             }
             None => {
@@ -808,12 +819,12 @@ impl<'a> Emitter<'a, '_> {
                 .filter(|&slot| unique && slot < 0xFFFF && !(write && self.body.binding_flags[slot] & 1 != 0));
             match slot {
                 Some(slot) => {
-                    self.body.code[at] = if write { Op::WriteVarSlot } else { Op::ReadVarSlot } as u8;
+                    self.body.code[at] = (if write { Op::WriteVarSlot } else { Op::ReadVarSlot }).primary();
                     self.body.code[at + 5..at + 7].copy_from_slice(&0xFFFFu16.to_le_bytes());
                     self.body.code[at + 7..at + 9].copy_from_slice(&(slot as u16).to_le_bytes());
                 }
                 None => {
-                    self.body.code[at] = if write { Op::WriteCached } else { Op::ReadCached } as u8;
+                    self.body.code[at] = (if write { Op::WriteCached } else { Op::ReadCached }).primary();
                     self.body.code[at + 5..at + 9].fill(0);
                 }
             }
@@ -2411,7 +2422,7 @@ impl<'a> Emitter<'a, '_> {
         if !direct && let Some(store) = callee_store && store + 3 == call {
             // Same three bytes as Store. The next instruction owns the saved
             // callee register and every argument is already in its window.
-            self.body.code[store] = Op::PrimeCallee as u8;
+            self.body.code[store] = Op::PrimeCallee.primary();
         }
         if !direct { self.call_site(site); }
         self.op(if direct { Op::DirectEval } else { Op::Call });
@@ -2667,7 +2678,7 @@ impl<'a> Emitter<'a, '_> {
                 // static-data placement, without creating a guest String.
                 let at = self.body.code.len();
                 self.string(n.value.encode_utf16().collect());
-                self.body.code[at] = Op::BigInt as u8;
+                self.body.code[at] = Op::BigInt.primary();
             }
             Expression::NumericLiteral(n) => {
                 self.op(Op::Number);
@@ -2934,7 +2945,7 @@ impl<'a> Emitter<'a, '_> {
                 // only once it is placed. Keep the pre-RHS resolve until then.
                 if !compound && self.cached && !self.field_captures.dynamic_enclosing
                     && let Reference::Binding(name, register) = reference
-                    && self.body.code.get(resolve) == Some(&(Op::Resolve as u8))
+                    && self.body.code.get(resolve) == Some(&(Op::Resolve.primary()))
                     && let Some(SimpleAssignmentTarget::AssignmentTargetIdentifier(id)) = a.left.as_simple_assignment_target()
                     && self.site_of(id) == Site::Capture
                     && let Ok(hops) = u16::try_from(self.heap_depth() + usize::from(self.body.own_scope))
@@ -2942,7 +2953,7 @@ impl<'a> Emitter<'a, '_> {
                 {
                     // Keep the eight-byte Resolve/Store footprint for static
                     // capture placement. The paired write owns the name and register.
-                    self.body.code[resolve] = Op::ResolveSaved as u8;
+                    self.body.code[resolve] = Op::ResolveSaved.primary();
                     self.body.code[resolve + 1..resolve + 6].fill(0);
                     self.body.code[resolve + 6..resolve + 8].copy_from_slice(&distance.to_le_bytes());
                     // The paired write owns the name relocation. A fixup is
@@ -3175,7 +3186,7 @@ impl<'a> Emitter<'a, '_> {
         // Constructors validate completion; suspended calls cannot tail-transfer.
         if self.body.constructor != 0 { return self.abrupt_return(); }
         if self.body.suspension == 0 {
-            if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall as u8; }
+            if let Some(call) = self.last_call { self.body.code[call] = Op::TailCall.primary(); }
         }
         self.op(Op::Return);
         Some(())
@@ -4429,7 +4440,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             emitter.body.binding_flags.truncate(parameter_bindings);
             emitter.scope_bindings.truncate(parameter_bindings);
             let at = emitter.body.code.len();
-            if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope as u8; }
+            if emitter.enter_layout(layout)? { emitter.body.code[at] = Op::ParameterBodyScope.primary(); }
         }
         if !eval_lexicals.bindings.is_empty() { emitter.enter_layout(eval_lexicals)?; }
         if !plan {
@@ -4533,7 +4544,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         emitter.body.code.extend(count.to_le_bytes());
         for creation in &mut emitter.body.creations {
             emitter.body.code.extend((span.end - creation.end).to_le_bytes());
-            emitter.body.code.push(Op::Closure as u8);
+            emitter.body.code.push(Op::Closure.primary());
             creation.at = emitter.body.code.len();
             emitter.body.code.extend(0u32.to_le_bytes());
         }
@@ -4658,20 +4669,26 @@ pub(crate) fn owners(translator: &mut jawsm::WasmTranslator, stubs: &[jawsm::laz
     owners
 }
 
-/// Marks the call-site table a record's bytecode ends with, just before its
-/// scope keys: pairs of (pc offset in the record, byte offset of the call in
-/// the function's text), ascending by pc, then their count, then this word
-/// (src/stack_traces.rs reads it back from the scope keys' address).
-/// The first field-run opcode (`field_run_begin`), which the interpreter's
-/// dispatch gives the handler of all three.
-pub(crate) const FIELD_RUN_CHECK: u8 = Op::FieldRunCheck as u8;
 /// An unconditional jump (an absolute target after the opcode), which a field
 /// run's ops become once its cache gives up.
-pub(crate) const JUMP: u8 = Op::Jump as u8;
+pub(crate) const JUMP: u8 = Op::Jump.primary();
 
-pub(crate) const FRAME_ENTER: u8 = Op::EnterFrame as u8;
-pub(crate) const FEEDBACK_CALL: u8 = Op::FeedbackCall as u8;
-pub(crate) const CALL_OPS: [u8; 9] = [12, 62, 63, 88, 89, 133, 134, 139, 140];
+pub(crate) const FEEDBACK_CALL: u8 = Op::FeedbackCall.primary();
+const CALL_HANDLERS: [Op; 9] = [
+    Op::Call, Op::TailCall, Op::Construct, Op::CallSpread, Op::ConstructSpread,
+    Op::SuperCall, Op::SuperCallSpread, Op::LexicalSuperCall, Op::LexicalSuperCallSpread,
+];
+pub(crate) const CALL_OPS: [u8; CALL_HANDLERS.len()] = {
+    let mut bytes = [0; CALL_HANDLERS.len()];
+    let mut i = 0;
+    while i < bytes.len() {
+        // Feedback opening and closing rewrite one byte using this displacement.
+        assert!(Op::ALL[Op::FeedbackCall as usize + i].primary() == FEEDBACK_CALL + i as u8);
+        bytes[i] = CALL_HANDLERS[i].primary();
+        i += 1;
+    }
+    bytes
+};
 
 /// Only low thresholds start recording immediately. Infinite thresholds never
 /// record. The heat path patches these same bytes once on opening/closing.
@@ -4686,6 +4703,10 @@ fn prepare_call_sites(code: &mut [u8], sites: &[(u32, u32)], threshold: u32, dis
     }
 }
 
+/// Marks the call-site table a record's bytecode ends with, just before its
+/// scope keys: pairs of (pc offset in the record, byte offset of the call in
+/// the function's text), ascending by pc, then their count, then this word
+/// (src/stack_traces.rs reads it back from the scope keys' address).
 pub(crate) const CALL_SITES_MAGIC: u32 = 0x5354_4b31;
 
 fn call_sites_len(sites: &[(u32, u32)]) -> usize {
@@ -4958,14 +4979,14 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             for &at in &body.context_ops {
                 let at = at as usize;
                 body.code[at] = match body.code[at] {
-                    n if n == Op::This as u8 => Op::DerivedThis,
-                    n if n == Op::SuperBase as u8 => Op::DerivedSuperBase,
-                    n if n == Op::NewTarget as u8 => Op::LexicalNewTarget,
-                    n if n == Op::SuperConstructor as u8 => Op::LexicalSuperConstructor,
-                    n if n == Op::SuperCall as u8 => Op::LexicalSuperCall,
-                    n if n == Op::SuperCallSpread as u8 => Op::LexicalSuperCallSpread,
+                    n if n == Op::This.primary() => Op::DerivedThis,
+                    n if n == Op::SuperBase.primary() => Op::DerivedSuperBase,
+                    n if n == Op::NewTarget.primary() => Op::LexicalNewTarget,
+                    n if n == Op::SuperConstructor.primary() => Op::LexicalSuperConstructor,
+                    n if n == Op::SuperCall.primary() => Op::LexicalSuperCall,
+                    n if n == Op::SuperCallSpread.primary() => Op::LexicalSuperCallSpread,
                     _ => unreachable!(),
-                } as u8;
+                }.primary();
             }
         }
         let mut eval_names = None;
@@ -5062,13 +5083,13 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
                 .filter(|creator| creator.0 <= start)
                 .min_by_key(|creator| start - creator.0)
                 .with_context(|| format!("missing tier0 creator for {start}..{end}"))?;
-            if creator.2 { body.code[operand - 1] = Op::DerivedClosure as u8; }
+            if creator.2 { body.code[operand - 1] = Op::DerivedClosure.primary(); }
             patches.push(((at + operand) as u32, creator.1.clone()));
         }
         for (operand, kind, ordinal, _, _) in body.islands {
             let helper = islands.get(&(stub.candidate(), kind, ordinal)).context("missing tier0 native island")?;
             if contextual_islands.contains(&(stub.candidate(), kind, ordinal)) {
-                body.code[operand - 1] = if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure } as u8;
+                body.code[operand - 1] = (if matches!(kind, 11 | 12) { Op::DerivedPattern } else { Op::DerivedClosure }).primary();
             }
             patches.push(((at + operand) as u32, helper.clone()));
         }
@@ -5600,6 +5621,8 @@ mod tests {
             assert!(!paths.is_empty(), "empty corpus filter");
         }
         let mut cases = 0;
+        let census = census_enabled();
+        let mut dispatch_counts = [0u64; Op::ALL.len()];
         let mut total_entries = 0;
         let mut total_compiles = 0;
         let mut failures = Vec::new();
@@ -5655,6 +5678,11 @@ mod tests {
                         ));
                     }
                 }
+                if census {
+                    for (i, (_, count)) in opcode_counts(&mut store, instance).into_iter().enumerate() {
+                        dispatch_counts[i] += count;
+                    }
+                }
                 total_entries += i64::from(
                     instance
                         .get_global(&mut store, "global/fs_tier0_entries")
@@ -5681,6 +5709,9 @@ mod tests {
                     .lazy_translation_attempts;
                 cases += 1;
             }
+        }
+        if census {
+            for (op, count) in Op::ALL.iter().zip(dispatch_counts) { eprintln!("dispatch {op:?} {count}"); }
         }
         eprintln!(
             "tier0 corpus: threshold={threshold} cases={cases} interpreter_entries={total_entries} compilations={total_compiles} failures={}",

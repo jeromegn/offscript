@@ -10,7 +10,7 @@ pub(super) fn mark(code: &mut [u8]) {
         return;
     }
     let ops = &mut code[36..];
-    let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
+    let is = |at, op: Op| ops.get(at) == Some(&(op.primary()));
     let kind = if is(0, Op::Load) && is(3, Op::DescriptorLiteral) && is(5, Op::Return) {
         Op::LeafParameterDescriptor
     } else if is(0, Op::ReadCached) && (is(9, Op::Return)
@@ -21,14 +21,14 @@ pub(super) fn mark(code: &mut [u8]) {
     } else {
         return;
     };
-    ops[0] = kind as u8;
+    ops[0] = kind.primary();
 }
 
 // Match the actual call registers, including the saved receiver. The first
 // ReadCached can yield a captured function directly, the public constructor,
 // or an ordinary holder. The callee's code is still checked on every hit.
 fn create_return(ops: &[u8]) -> bool {
-    let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
+    let is = |at, op: Op| ops.get(at) == Some(&(op.primary()));
     let reg = |at| ops.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
     let (arg, callee, receiver) = if is(12, Op::ReadCached) {
         (12, reg(10), Some(u16::MAX))
@@ -110,6 +110,6 @@ pub(super) fn install(module: &mut WatModule) {
            local.get $arg call $fs_small_integer_value local.tee $index local.get $a struct.get $Array $length i32.ge_u br_if $miss
            local.get $a struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v {hole} br_if $miss
            local.get $v return
-         end ref.null any", param=Op::LeafParameterDescriptor as u8, binding=Op::Return as u8, desc=Op::DescriptorLiteral as u8,
-            element=Op::GetRegisterKey as u8, create=Op::Store as u8, read=Op::ReadCached as u8, get=Op::Get as u8, holder_arg=36+12+5+crate::lookups::SITE_BYTES+3, hole=crate::linear_buffers::BOXED_HOLE_TEST));
+         end ref.null any", param=Op::LeafParameterDescriptor.primary(), binding=Op::Return.primary(), desc=Op::DescriptorLiteral.primary(),
+            element=Op::GetRegisterKey.primary(), create=Op::Store.primary(), read=Op::ReadCached.primary(), get=Op::Get.primary(), holder_arg=36+12+5+crate::lookups::SITE_BYTES+3, hole=crate::linear_buffers::BOXED_HOLE_TEST));
 }

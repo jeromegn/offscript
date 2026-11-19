@@ -64,12 +64,13 @@ fn factory(step: usize, redux: bool, query: bool) -> String {
     format!("(()=>{{{body}}}return (i,j)=>make(kind,inputs[j],undefined)}})()")
 }
 
-fn update(step: usize, alternating: bool) -> String {
+fn update(step: usize, alternating: bool, reads: usize) -> String {
     let mut body = String::from("function update(node,type,next){");
     if step >= 1 {
-        body.push_str(
-            "const inst=node.instance, prev=node.previous, state=node.state, ctx=type.contextType;",
-        );
+        let fields = ["inst=node.instance", "prev=node.previous", "state=node.state", "ctx=type.contextType"];
+        body.push_str("const ");
+        body.push_str(&fields[..reads].join(", "));
+        body.push(';');
     }
     if step >= 2 {
         body.push_str("inst.props=prev;inst.state=state;");
@@ -123,7 +124,7 @@ fn jsx_loop_costs() {
     }
     for (series, alt) in [("update", false), ("changed", true)] {
         for step in 0..=5 {
-            rows.push((format!("{series}-{step}"), update(step, alt)));
+            rows.push((format!("{series}-{step}"), update(step, alt, 4)));
         }
     }
     for (name, body) in [
@@ -188,6 +189,11 @@ fn jsx_loop_costs() {
     ] {
         rows.push((name.to_owned(), body.to_owned()));
     }
+    if std::env::var_os("FERROSCRIPT_JSX_PREFIXES").is_some() {
+        for fields in 1..4 {
+            rows.push((format!("update-read-{fields}"), update(1, false, fields)));
+        }
+    }
     let source = include_str!("jsx_workload.js").replace(
         "/* OPERATIONS */",
         &rows
@@ -203,6 +209,9 @@ fn jsx_loop_costs() {
 // tier installation, host calls that select a row and explicit GC are outside.
 fn measure(f: &mut PolicyFixture, source: &str, rows: &[(String, String)], promoted: bool) {
     let census = std::env::var_os("FERROSCRIPT_JSX_ALLOCATIONS").is_some();
+    let collections = std::env::var_os("FERROSCRIPT_JSX_COLLECTIONS").is_some();
+    if collections { f.store.enable_gc_diagnostics(); }
+    eprintln!("jsx initial heap capacity {} bytes", f.store.gc_heap_capacity());
     let iterations = if census { 32 } else { 8192 };
     let types = if census {
         f.store.enable_gc_diagnostics();
@@ -238,11 +247,15 @@ fn measure(f: &mut PolicyFixture, source: &str, rows: &[(String, String)], promo
             let initial = shapes.get(&mut f.store).i32().unwrap();
             let initial_heap = (census && batch == warmups + 2)
                 .then(|| (totals(f), f.store.gc_heap_allocated_bytes(), collection_count(f)));
+            let gc_before = collections.then(|| collection_count(f));
             let before = count(&mut perf);
             entry
                 .call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
                 .unwrap();
             let elapsed = count(&mut perf) - before;
+            if let Some(gc) = gc_before {
+                eprintln!("jsx-gc {name} batch {batch} collections {} capacity {}", collection_count(f) - gc, f.store.gc_heap_capacity());
+            }
             if let Some((initial_types, initial_bytes, collections)) = initial_heap {
                 assert_eq!(collection_count(f), collections, "collection during {name} census");
                 let delta = totals(f).into_iter().zip(initial_types).map(|(end, start)| end - start)

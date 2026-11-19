@@ -2,9 +2,13 @@
 """Audit one native loop iteration by parent ptrace; never used for timings.
 Offset is from the loop function's symbol, taken from its cached ELF disassembly.
 """
-import argparse,bisect,collections,ctypes,json,os,signal,subprocess,time
+import argparse,bisect,collections,ctypes,json,os,re,signal,subprocess,time
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('--pc-stack',type=lambda x:int(x,0));p.add_argument('--memory-stack',type=lambda x:int(x,0));p.add_argument('--until-return',action='store_true');p.add_argument('--skip',type=int,default=0);p.add_argument('--mode',choices=['native','interp'],default='interp');p.add_argument('--binary',required=True);p.add_argument('--cache',required=True);p.add_argument('--file',required=True);p.add_argument('--symbol',default='fs_scalar_body_encode-2@');p.add_argument('--offset',type=lambda x:int(x,0),required=True);p.add_argument('--out',required=True);p.add_argument('--iterations',type=int,default=6);p.add_argument('--keep',type=int,default=1);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('--pc-stack',type=lambda x:int(x,0));p.add_argument('--memory-stack',type=lambda x:int(x,0));p.add_argument('--until-return',action='store_true');p.add_argument('--skip',type=int,default=0);p.add_argument('--mode',choices=['native','interp'],default='interp');p.add_argument('--binary',required=True);p.add_argument('--cache',required=True);p.add_argument('--file',required=True);p.add_argument('--symbol',default='fs_scalar_body_encode-2@');p.add_argument('--offset',type=lambda x:int(x,0),required=True);p.add_argument('--out',required=True);p.add_argument('--iterations',type=int,default=6);p.add_argument('--keep',type=int,default=1)
+p.add_argument('--opcode-source',type=Path,default=Path(__file__).resolve().parents[2]/'src/tier0.rs',help='src/tier0.rs used to build the traced binary')
+a=p.parse_args()
+escape=re.search(r'^escape (\d+);',a.opcode_source.read_text(),re.M) if a.pc_stack is not None else None
+escape=int(escape[1]) if escape else None
 if not 1<=a.keep<=a.iterations<=128:p.error('require 1 <= keep <= iterations <= 128')
 lib=ctypes.CDLL(None,use_errno=True);lib.ptrace.restype=ctypes.c_long
 class Regs(ctypes.Structure):_fields_=[(n,ctypes.c_ulonglong) for n in 'r15 r14 r13 r12 rbp rbx r11 r10 r9 r8 rax rcx rdx rsi rdi orig_rax rip cs eflags rsp ss fs_base gs_base ds es fs gs'.split()]
@@ -54,7 +58,9 @@ with open(a.out+'.stdout','w') as log:
     if a.pc_stack is None:return None
     pc_value=ptrace(1,traced,r.rsp+a.pc_stack)&0xffffffff
     base_value=ptrace(1,traced,r.rsp+a.memory_stack)
-    return ptrace(1,traced,base_value+pc_value)&255
+    word=ptrace(1,traced,base_value+pc_value)
+    byte=word&255
+    return 256+((word>>8)&255) if byte==escape else byte
    opcodes.append(opcode_at(r))
    for i in range(100000):
     r=regs(traced)

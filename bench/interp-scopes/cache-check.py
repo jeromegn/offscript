@@ -13,5 +13,5 @@ off=run('0');before=set(a.cache.rglob('*.tier0-bodies'));on=run('1');after=set(a
 assert off==on and len(before)==1 and len(after-before)==1
 record=(after-before).pop();old=a.old_record.read_bytes();assert old[:8]==b'fsbody1\0'
 record.write_bytes(old);again=run('1');fresh=record.read_bytes()
-assert again==on and fresh[:8]==b'fsbody3\0' and fresh!=old
+assert again==on and fresh[:8]==b'fsbody6\0' and fresh!=old
 print(json.dumps(dict(off_record=next(iter(before)).name,on_record=record.name,old_magic=old[:8].hex(),new_magic=fresh[:8].hex(),new_record_bytes=len(fresh),stdout_sha256=hashlib.sha256(on.encode()).hexdigest(),result='pass'),indent=2))

@@ -687,9 +687,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             end
           end
           br $returned
-        end", flag=super::SIMPLE_RETURN, load=super::Op::Load as u8, this_op=super::Op::This as u8,
-        number=super::Op::Number as u8, undefined=super::Op::Undefined as u8, null=super::Op::Null as u8,
-        true_op=super::Op::True as u8, first=rd(5), receiver=call_receiver);
+        end", flag=super::SIMPLE_RETURN, load=super::Op::Load.primary(), this_op=super::Op::This.primary(),
+        number=super::Op::Number.primary(), undefined=super::Op::Undefined.primary(), null=super::Op::Null.primary(),
+        true_op=super::Op::True.primary(), first=rd(5), receiver=call_receiver);
     let register_return = format!("block $normal_entry block $returned
         {simple_return}
         local.get $crecord i32.load8_u offset=36 local.tee $count i32.const {load} i32.ne
@@ -749,8 +749,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         {record_entry}
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
-        context_flags=!((super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) as i32 | 4), actual=super::Op::ActualProperty as u8, leaf=super::Op::LeafParameterDescriptor as u8, kinds=(super::Op::LeafBinding as u8 - super::Op::LeafParameterDescriptor as u8 + 1),
-        load_get=super::Op::LoadForGet as u8, capture=super::Op::ReadSlot as u8, get=super::Op::Get as u8, get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load as u8, ret=super::Op::Return as u8, first=rd(5));
+        context_flags=!((super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) as i32 | 4), actual=super::Op::ActualProperty.primary(), leaf=super::Op::LeafParameterDescriptor.primary(), kinds=(super::Op::LeafBinding.primary() - super::Op::LeafParameterDescriptor.primary() + 1),
+        load_get=super::Op::LoadForGet.primary(), capture=super::Op::ReadSlot.primary(), get=super::Op::Get.primary(), get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load.primary(), ret=super::Op::Return.primary(), first=rd(5));
     let register_return = if profiling::enabled() { "" } else { &register_return };
     let sample = profiling::argument("local.get $csource");
     let direct_call = if function_tables {
@@ -1415,7 +1415,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               local.get $pc i32.load8_u i32.const {} i32.eq if
                 global.get $fs_global_read_properties i32.const -2 local.get $way i32.sub array.get $PropertyEntriesArray
                 ref.is_null i32.eqz if local.get $pc i32.const {} i32.store8 end end end",
-            super::Op::ReadCached as u8, super::Op::ReadGlobalData as u8));
+            super::Op::ReadCached.primary(), super::Op::ReadGlobalData.primary()));
     crate::ecmascript::raw(module, "fs_tier0_read_fill",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref),
         &[("$current", T::ref_null("$Scope")), ("$hops", T::I32), ("$slot", T::I32), ("$name", T::I32)],
@@ -1680,10 +1680,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            if local.get $pc i32.load offset=1 return end
            local.get $pc i32.const 12 i32.add return
          end
-         local.get $pc local.get $base call $fs_tier0_field_record", check = crate::tier0::FIELD_RUN_CHECK, try_op = crate::tier0::FIELD_RUN_CHECK + 1, jump = crate::tier0::JUMP),
+         local.get $pc local.get $base call $fs_tier0_field_record", check = super::Op::FieldRunCheck.primary(), try_op = super::Op::FieldRunTry.primary(), jump = crate::tier0::JUMP),
     );
     let field_ops = handlers.len();
-    debug_assert_eq!(field_ops, crate::tier0::FIELD_RUN_CHECK as usize);
+    debug_assert_eq!(field_ops, super::Op::FieldRunCheck as usize);
     handlers.push("local.get $pc local.get $base call $fs_tier0_field_op local.set $pc br $dispatch".into());
     handlers.push("unreachable".into());
     handlers.push("unreachable".into());
@@ -1707,7 +1707,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         17, 12, 8,
     ];
     debug_assert_eq!(lengths.len(), handlers.len());
-    for opcode in [12usize, 62, 63, 88, 89, 133, 134, 139, 140] { lengths[opcode] += 4; }
+    for op in super::CALL_HANDLERS { lengths[op as usize] += 4; }
     // Call sites (docs/error-stack.md): a call or construction records its
     // pc in the activation's side-array entry while it runs, and clears it
     // when it returns, so a stack trace knows where each interpreted frame
@@ -1715,7 +1715,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let entry = "global.get $fs_tier0_side local.get $base local.get $record i32.load i32.add i32.const 4 i32.shl i32.add";
     // Call, TailCall, Construct, CallSpread, ConstructSpread, SuperCall,
     // SuperCallSpread and their lexical forms.
-    for opcode in crate::tier0::CALL_OPS.map(usize::from) {
+    for op in super::CALL_HANDLERS {
+        let opcode = op as usize;
         let clear = "local.get $site_entry i32.const 0 i32.store offset=12";
         let handler = handlers[opcode].replace("br $dispatch", &format!("{clear} br $dispatch"));
         let feedback = if function_tables && crate::call_feedback::collecting() {
@@ -1761,7 +1762,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         }
         handlers[opcode] = normal;
     }
-    debug_assert_eq!(handlers.len(), crate::tier0::FRAME_ENTER as usize);
+    debug_assert_eq!(handlers.len(), super::Op::EnterFrame as usize);
     // Keep operand lifetimes inside one shared helper. Holding a table index
     // across a checked write in this large dispatch function causes copies
     // throughout ordinary handlers, even in functions with no block slots.
@@ -1774,7 +1775,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             local.get $index local.get $value local.get $current local.get $pc i32.load offset=3 call $fs_lexical_write table.set $fs_tier0_registers
             local.get $value return end
           local.get $value local.get $current local.get $pc i32.load offset=3 return_call $fs_const_write",
-          write=crate::tier0::FRAME_ENTER+3));
+          write=super::Op::WriteFrame.primary()));
     handlers.push(format!("{} i32.const 4 ref.i31 local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
     handlers.push(format!("{} ref.null any local.get $pc i32.load16_u offset=3 table.fill $fs_tier0_registers", rd(1)));
     handlers.push(format!("{} local.set $acc local.get $acc ref.test (ref i31)
@@ -1828,8 +1829,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           end
           local.get $first i32.const 2 i32.add local.get $value local.get $flags call $fs_materialize_descriptor
           table.set $fs_tier0_registers ref.null any",
-          bulk=super::Op::TryCreateProperties as usize, descriptor=super::Op::TryDefine as usize, configurable=super::Op::TryDefineConfigurable as usize,
-          named_configurable=super::Op::TryDefineNamedConfigurable as usize,
+          object_ops=super::Op::TryCreate.primary(), named_op=super::Op::TryDefineNamedFixed.primary(),
+          bulk=super::Op::TryCreateProperties.primary(), descriptor=super::Op::TryDefine.primary(), configurable=super::Op::TryDefineConfigurable.primary(),
+          named_configurable=super::Op::TryDefineNamedConfigurable.primary(),
           key="local.get $first i32.const 1 i32.add table.get $fs_tier0_registers"));
     for (i, length) in [1, 1, 1, 5, 5, 9].into_iter().enumerate() {
         handlers.push(if i == 0 || length != 1 {
@@ -1896,7 +1898,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            else local.get $callee call $fs_is_define_properties_callee i32.eqz br_if $miss end
            local.get $target local.get $first i32.const 1 i32.add table.get $fs_tier0_registers call $fs_define_bulk_data
            if local.get $target return end
-         end ref.null any", create=super::Op::TryCreateProperties as u8));
+         end ref.null any", create=super::Op::TryCreateProperties.primary()));
     for _ in 0..2 {
         handlers.push("unreachable".into());
         lengths.push(1);
@@ -2026,7 +2028,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         let i = op as usize;
         let len = lengths[i];
         handlers[i].push_str(&format!(" local.get $pc i32.load8_u offset={len} i32.const {} i32.eq
-            if local.get $pc i32.const {len} i32.add local.set $pc {branch} end", super::Op::Jump as u8));
+            if local.get $pc i32.const {len} i32.add local.set $pc {branch} end", super::Op::Jump.primary()));
     }
     // After one ordinary call, try a scope-free parameter return while the
     // freshly evaluated callee is still in the accumulator. A miss restores
@@ -2071,9 +2073,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              local.get $pc i32.const 3 i32.add local.set $pc br $dispatch end
           local.get $pc i32.const {store} i32.store8 end
           ref.null $Function local.set $callee {store_callee}",
-          write=super::Op::WriteSaved as u8, destination=get(5), local_op=super::Op::ProbeLocal as u8, feedback=super::FEEDBACK_CALL, call=super::Op::Call as u8, flag=super::SIMPLE_RETURN, load=super::Op::Load as u8,
-          first=rd(8), saved=rd(1), store=super::Op::Store as u8);
-        (format!("local.get $pc i32.const {} i32.store8 {store_callee}", super::Op::ProbeCallee as u8), probe)
+          write=super::Op::WriteSaved.primary(), destination=get(5), local_op=super::Op::ProbeLocal.primary(), feedback=super::FEEDBACK_CALL, call=super::Op::Call.primary(), flag=super::SIMPLE_RETURN, load=super::Op::Load.primary(),
+          first=rd(8), saved=rd(1), store=super::Op::Store.primary());
+        (format!("local.get $pc i32.const {} i32.store8 {store_callee}", super::Op::ProbeCallee.primary()), probe)
     } else { (store_callee.clone(), store_callee) };
     // A true comparison falls straight through the following JumpFalse.
     let less = super::Op::Less as usize;
@@ -2087,7 +2089,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     }
     handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
         if local.get $acc ref.cast (ref i31) i31.get_u
-           if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse as u8));
+           if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse.primary()));
     debug_assert_eq!(handlers.len(), super::Op::ApplyLiteral as usize);
     // The following instruction is the original Call or TailCall, including
     // its feedback cell. On a miss fill its last argument and let it run.
@@ -2193,7 +2195,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push(format!("{} {} local.get $pc i32.load8_u offset=5 table.fill $fs_tier0_registers", rd(3), get(1)));
     lengths.push(6);
     let index = super::Op::ProbeLocal as usize;
-    handlers[index] = format!("{} local.set $acc br $op{}", get(1), super::Op::ProbeCallee as u8);
+    handlers[index] = format!("{} local.set $acc br $op{}", get(1), super::Op::ProbeCallee as usize);
     lengths[index] = 3;
     // Reuse the two operands of the original Resolve/Store pair. The name
     // lives at the write; a successful lookup certifies resolution for this
@@ -2231,10 +2233,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $pc i32.const {ordinary} i32.store8
         local.get $scope local.get $pc call $fs_tier0_read_cached local.set $acc end
         local.get $pc i32.const 9 i32.add local.tee $pc i32.load8_u local.tee $index i32.const {probe} i32.eq
-        br_if $op{probe}
+        br_if $op{probe_label}
         local.get $index i32.const {store} i32.eq if {slot} local.get $acc table.set $fs_tier0_registers
             local.get $pc i32.const 3 i32.add local.set $pc end br $dispatch",
-        ordinary=super::Op::ReadCached as u8, probe=super::Op::ProbeCallee as u8, store=super::Op::Store as u8, slot=rd(1));
+        probe_label=super::Op::ProbeCallee as usize, ordinary=super::Op::ReadCached.primary(), probe=super::Op::ProbeCallee.primary(), store=super::Op::Store.primary(), slot=rd(1));
     lengths[index] = 9;
     // The RHS is already a register. Fall through into the same comparison
     // that would have followed Load, at its original pc (including on throw).
@@ -2272,23 +2274,30 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               end", length + 1));
     }
     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
-        let mut dispatch = format!(
-            "local.get $pc i32.load8_u br_table {} $bad",
-            (0..handlers.len())
-                // The field-run ops share the first one's handler.
-                .map(|i| {
-                    let target = if (field_ops..field_ops + 3).contains(&i) { field_ops }
-                        else if (object_ops..super::Op::TryDefineConfigurable as usize).contains(&i) { object_ops }
-                        else if i == super::Op::TryDefineConfigurable as usize { named_op }
-                        else if i == super::Op::LeafParameterDescriptor as usize { super::Op::Load as usize }
-                        else if i == super::Op::LeafBinding as usize { super::Op::ReadCached as usize }
-                        else if (super::Op::TryCreateProperties as usize..=super::Op::TryDefineProperties as usize).contains(&i) { object_ops }
-                        else { i };
-                    format!("$op{target}")
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        );
+        use super::Op;
+        assert_eq!(handlers.len(), Op::ALL.len());
+        let labels: Vec<_> = (0..handlers.len()).map(|i| format!("$op{i}")).collect();
+        let mut primary = ["$bad"; 256];
+        let mut secondary = Vec::new();
+        primary[Op::ESCAPE as usize] = "$extended";
+        for (i, &wire) in Op::WIRE.iter().enumerate() {
+            let target = if (field_ops..field_ops + 3).contains(&i) { field_ops }
+            else if (object_ops..super::Op::TryDefineConfigurable as usize).contains(&i) { object_ops }
+            else if i == super::Op::TryDefineConfigurable as usize { named_op }
+            else if i == super::Op::LeafParameterDescriptor as usize { super::Op::Load as usize }
+            else if i == super::Op::LeafBinding as usize { super::Op::ReadCached as usize }
+            else if (super::Op::TryCreateProperties as usize..=super::Op::TryDefineProperties as usize).contains(&i) { object_ops }
+            else { i };
+            let label = labels[target].as_str();
+            if wire < 256 {
+                primary[wire as usize] = label;
+            } else {
+                debug_assert_eq!(wire as usize, 256 + secondary.len());
+                secondary.push(label);
+            }
+        }
+        let counted = super::census_enabled();
+        if counted { super::opcodes::install_census(module); }
         // Each feedback block is inside its ordinary call block: recording
         // branches to that block's exit, then executes the shared call body.
         // This avoids nine copies of the interpreter's largest handlers.
@@ -2296,16 +2305,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         // its feedback alias before Call regardless of their opcode numbers.
         let call = super::Op::Call as usize;
         let tail = super::Op::TailCall as usize;
-        let order = (0..crate::tier0::FEEDBACK_CALL as usize)
+        let order = (0..super::Op::FeedbackCall as usize)
             .filter(|i| *i != tail)
             .flat_map(|i| (i == call).then_some(tail).into_iter().chain([i]))
             .flat_map(|i| {
-                crate::tier0::CALL_OPS.iter().position(|op| *op as usize == i)
-                    .filter(|_| handlers.len() > crate::tier0::FEEDBACK_CALL as usize)
-                    .map(|index| crate::tier0::FEEDBACK_CALL as usize + index).into_iter().chain([i])
+                super::CALL_HANDLERS.iter().position(|op| *op as usize == i)
+                    .filter(|_| handlers.len() > super::Op::FeedbackCall as usize)
+                    .map(|index| super::Op::FeedbackCall as usize + index).into_iter().chain([i])
             });
         let prefix = super::Op::LoadForGet as usize;
-        let order = order.chain(crate::tier0::FRAME_ENTER as usize..prefix)
+        let order = order.chain(super::Op::EnterFrame as usize..prefix)
             .filter(|op| ![super::Op::ProbeLocal as usize, super::Op::ReadGlobalData as usize,
                 super::Op::LoadForLess as usize].contains(op))
             .flat_map(|op| {
@@ -2321,16 +2330,37 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         let probe = super::Op::ProbeCallee as usize;
         let local = super::Op::ProbeLocal as usize;
         let global = super::Op::ReadGlobalData as usize;
-        for i in order.chain((super::Op::DescriptorRecipe as usize..handlers.len())
-            .flat_map(|i| (i == probe).then_some([local, global]).into_iter().flatten().chain([i]))) {
-            let handler = &handlers[i];
-            dispatch = if [tail, global, super::Op::Jump as usize, super::Op::SkipToReadSlot as usize, super::Op::LoadForLess as usize].contains(&i) {
-                // A prefix falls through into its consumer. TailCall returns
-                // or branches. Both omit the ordinary dispatch epilogue.
-                format!("block $op{i} {dispatch} end {handler}")
-            } else {
-                format!("block $op{i} {dispatch} end {handler} local.get $pc i32.const {} i32.add local.set $pc br $dispatch", lengths[i])
-            };
+        let order = order.chain((super::Op::DescriptorRecipe as usize..handlers.len())
+            .flat_map(|i| (i == probe).then_some([local, global]).into_iter().flatten().chain([i])));
+        let (hot, cold): (Vec<_>, Vec<_>) = order.partition(|&i| Op::WIRE[i] < 256);
+        let mut dispatch = String::from("block $extended ");
+        use std::fmt::Write;
+        for (extended, cases, table) in [(false, hot, primary.as_slice()), (true, cold, secondary.as_slice())] {
+            if extended {
+                // Leaving the primary switch through its prefix enters a separate switch.
+                dispatch.push_str(" end ");
+            }
+            for i in cases.iter().rev() {
+                write!(dispatch, "block $op{i} ").unwrap();
+            }
+            let offset = usize::from(extended);
+            if counted {
+                write!(dispatch, "local.get $pc i32.load8_u offset={offset} ").unwrap();
+                if extended { dispatch.push_str("i32.const 256 i32.add "); }
+                dispatch.push_str("call $fs_count_dispatch ");
+            }
+            write!(dispatch, "local.get $pc i32.load8_u offset={offset} br_table {} $bad", table.join(" ")).unwrap();
+            for i in cases {
+                dispatch.push_str(" end ");
+                if extended {
+                    // Both pages' handlers address operands relative to the last opcode byte.
+                    dispatch.push_str("local.get $pc i32.const 1 i32.add local.set $pc ");
+                }
+                dispatch.push_str(&handlers[i]);
+                if ![tail, global, Op::Jump as usize, Op::SkipToReadSlot as usize, Op::LoadForLess as usize].contains(&i) {
+                    write!(dispatch, " local.get $pc i32.const {} i32.add local.set $pc br $dispatch", lengths[i]).unwrap();
+                }
+            }
         }
         dispatch
     } else { String::new() };

@@ -161,6 +161,11 @@ fn main() -> Result<()> {
                 eprintln!("helper,{mode},{row},{name},{}", g.get(&mut store).unwrap_i64() - before);
             }
         }
+        if std::env::var_os("FERROSCRIPT_TIER0_OPCODE_COUNTS").is_some() {
+            for (name, count) in ferroscript::tier0::opcode_counts(&mut store, rt) {
+                if count != 0 { eprintln!("dispatch {row} {name} {count}"); }
+            }
+        }
         if let Ok(check) = std::fs::read_to_string(path.with_extension("check")) {
             command(&mut store, &check)?
                 .call(&mut store, &[], &mut out)

@@ -1237,7 +1237,7 @@ fn a_cached_record_that_fails_to_link_is_recompiled_in_the_same_run() {
     // negative in the record's Wasm (the cached files are 0600 and replaced
     // by rename, so write a new file over it the same way).
     let mut bytes = fs::read(&wasm[0]).unwrap();
-    let name = b"ferroscript.tier0.link.v2";
+    let name = b"ferroscript.tier0.link.v4";
     let at = bytes.windows(name.len()).position(|window| window == name).expect("relocation section") + name.len() + 8;
     bytes[at] = 0x7f;
     let replacement = runtimes.join("replacement.tmp");

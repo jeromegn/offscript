@@ -70,24 +70,58 @@ def decoded(binary, origin=0):
     return {int(m[1], 16): m[2].strip() for m in re.finditer(r'^\s*([0-9a-f]+):\s+([^\n]+)$', listing, re.M)}
 
 
-def dispatch_targets(memory, symbols, opcodes):
-    # Cranelift's x86-64 br_table loads signed displacements relative to the
-    # table. Several opcodes deliberately share a handler. Label those blocks
-    # by the first opcode, as in the interpreter's generated dispatch.
+def opcode_tables(source):
+    text = source.read_text()
+    body = text.split('enum Op {', 1)[1].split('}', 1)[0]
+    entries = re.findall(r'^\s*(\w+)(?:\s*=\s*(\d+))?,', body, re.M)
+    escape = re.search(r'^escape (\d+);', text, re.M)
+    if not escape:  # Historical single-table builds.
+        return [name for name, _ in entries], [], None
+    prefix = int(escape[1])
+    primary = [None] * 256
+    primary[prefix] = 'Extended'
+    secondary = []
+    for name, number in entries:
+        if number:
+            primary[int(number)] = name
+        else:
+            secondary.append(name)
+    return primary, secondary, prefix
+
+
+def dispatch_targets(memory, symbols, tables):
+    # Cranelift's x86-64 tables use signed displacements from their base.
+    # Read the second table at the primary prefix target. Free primary bytes
+    # all branch to the invalid-instruction block and have no attribution.
+    primary, secondary, prefix = tables
+    load = re.compile(rb'[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d](....).{5,13}?\xff[\xe0-\xe7]', re.S)
     targets = {}
     for base, size, name in symbols:
         if name != 'fs_tier0_loop':
             continue
         memory.seek(base)
         code = memory.read(size)
-        table_load = re.search(rb'[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d](....).{5,13}?\xff[\xe0-\xe7]', code[:6000], re.S)
-        if table_load is None:
-            continue
-        table = table_load.start() + 7 + struct.unpack('<i', table_load[1])[0]
-        for i, op in enumerate(opcodes):
-            offset = table + struct.unpack_from('<i', code, table + 4*i)[0]
-            if 0 <= offset < size:
-                targets.setdefault(base + offset, op)
+
+        def read_table(start, end, names):
+            for match in load.finditer(code, start, min(end, size)):
+                table = match.start() + 7 + struct.unpack('<i', match[1])[0]
+                if table < 0 or table + 4 * len(names) > size:
+                    continue
+                offsets = [table + d[0] for d in struct.iter_unpack('<i', code[table:table + 4 * len(names)])]
+                if any(not 0 <= off < size for off in offsets):
+                    continue
+                if len({off for op, off in zip(names, offsets) if op is None}) > 1:
+                    continue
+                for op, off in zip(names, offsets):
+                    if op is not None:
+                        targets.setdefault(base + off, op)
+                return offsets
+            raise ValueError(f'cannot locate interpreter jump table near offset {start}')
+
+        offsets = read_table(0, 6000, primary)
+        if secondary:
+            start = offsets[prefix]
+            read_table(start, start + 256, secondary)
     return targets
 
 
@@ -205,8 +239,7 @@ def main():
     parser.add_argument('--opcode-source', type=Path, default=Path('src/tier0.rs'),
                         help='src/tier0.rs used to build this probe')
     options = parser.parse_args()
-    enum = options.opcode_source.read_text().split('enum Op {', 1)[1].split('}', 1)[0]
-    options.ops = re.findall(r'^\s*(\w+),', enum, re.M)
+    options.ops = opcode_tables(options.opcode_source)
     rows = options.rows or sorted(p.stem for p in options.one.glob('*.src'))
     with options.output.open('w') as destination:
         writer = csv.writer(destination, delimiter='\t', lineterminator='\n')
