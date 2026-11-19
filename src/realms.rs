@@ -61,6 +61,11 @@ const AGENT_GLOBALS: &[&str] = &[
     // Epoch-guarded rows index shared linear memory. GC clears the shared
     // records/holders and bumps the epoch; Realm banks must not pin old rows.
     "$fs_global_read_properties",
+    // Immutable key identities must switch together with their canonical
+    // offsets. The name table and both offset globals belong to the Store.
+    "$fs_define_key_static",
+    "$fs_define_key_text",
+    "$fs_query_other_static",
     "$fs_empty_function_name",
     "$fs_error_data_marker",
     // Platform brands follow objects across realms; keys remain weak.
@@ -1031,6 +1036,9 @@ mod tests {
             "$fs_weak_generations",
             "$fs_weak_free",
             "$fs_field_caches",
+            "$fs_define_key_static",
+            "$fs_define_key_text",
+            "$fs_query_other_static",
         ] {
             assert!(!values.contains(&shared), "{shared} must be agent-wide");
         }
@@ -1206,6 +1214,126 @@ mod tests {
         }
     }
 
+    // These functions live in the runtime image and are installed anew in each
+    // realm. A page unit can also call one with an object from another realm.
+    const QUERY_PRELUDE: &str = r#"
+        globalThis.self = globalThis.window = globalThis;
+        globalThis.qHolder = {__proto__:null, has:Object.prototype.hasOwnProperty,
+            own:Object.hasOwn, descriptor:Object.getOwnPropertyDescriptor};
+        globalThis.qKeys = ['queryApple','queryBerry'].map(s => [s.slice(0,3),s.slice(3)].join(''));
+        const descriptor = Object.create(null);
+        descriptor.value = 17;
+        const fields = Object.create(null);
+        fields.queryApple = descriptor;
+        globalThis.qRecord = Object.create(null, fields);
+        globalThis.qMember = function(o,k){return k in o};
+        globalThis.qOwn = function(o,k){return qHolder.has.call(o,k)};
+        globalThis.qCheck = function(ok,label){if(!ok) throw Error(label)};
+        globalThis.qGlobal = function(g,k,present){
+            qCheck(qMember(g,k) === present, 'in ' + k);
+            qCheck(qOwn(g,k) === present, 'has.call ' + k);
+            qCheck(qHolder.own(g,k) === present, 'hasOwn ' + k);
+            qCheck((qHolder.descriptor(g,k) !== undefined) === present, 'descriptor ' + k);
+        };
+        globalThis.qDeleted = function(){};
+        qGlobal(globalThis,'qDeleted',true);
+        delete globalThis.qDeleted;
+    "#;
+
+    fn typed_page_query_checks(f: &mut PolicyFixture, child: wasmtime::Val) {
+        fn page(f: &mut PolicyFixture, source: &str) {
+            let policy = crate::lazy::LazyOptions { tier_threshold: Some(10_000), ..Default::default() };
+            let unit = crate::dynamic::compile_lazy_script_unit(&mut f.store, source, 0, &policy).unwrap();
+            let module = crate::units::quick_module(f.store.engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::dynamic::link_lazy_script_unit(&mut f.store, &unit, &module).unwrap();
+            entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+                .unwrap_or_else(|error| f.script_error(error, source));
+        }
+        let other = crate::embedding::create_realm(&mut f.store, f.runtime, 789).unwrap();
+        let other = wasmtime::Val::AnyRef(other);
+        f.expose("otherPage", other);
+        for realm in [child, other] {
+            let probe = f.get(realm, "Object");
+            let parent = f.call("func/fs_realm_enter_probe", &[probe])[0];
+            f.call("func/bp_install", &[]);
+            f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+            f.call("func/fs_realm_restore", &[parent]);
+        }
+        page(f, r#"
+            const qr=globalThis,qc=frame,qs=otherPage;
+            for (const keys of [g => g.qKeys, g => g.Function("return ['queryApple','queryBerry']")()]) {
+                for (const [here, away] of [[qr,qc], [qc,qs], [qs,qr]]) {
+                    const [present] = keys(here), [, absent] = keys(away);
+                    qCheck(here.qMember(here.qRecord,present),'initial member');
+                    qCheck(!away.qMember(away.qRecord,absent),'other member');
+                    qCheck(here.qMember(here.qRecord,present),'member after realm switch');
+                }
+            }
+            qCheck(qHostField(42,'title')===undefined,'typed call then field read');
+            for(const g of [qr,qc,qs]){
+                const source="['qDeleted','__pageHost_pair','queryNeverDefined'].every(k=>!(k in globalThis))";
+                qCheck(g.eval(source) && g.Function('return '+source)(),'dynamic membership');
+            }
+            qr.queryRootOnly=1;
+            for(const test of [qr.qGlobal,qc.qGlobal,qs.qGlobal])
+                for(const g of [qr,qc,qs,qc,qr]) test(g.window,'queryRootOnly',g.self===qr);
+            qc.eval("Object.defineProperty(globalThis,'queryToggle',{value:42,configurable:true})");
+            qGlobal(qc,'queryToggle',true);
+            qCheck(qc.eval("delete globalThis.queryToggle"),'delete in owner');
+            qGlobal(qc,'queryToggle',false);
+            Object.defineProperty(qc,'queryToggle',{value:7,configurable:true}); qGlobal(qc,'queryToggle',true);
+            qCheck(qc.pair.call(null,3)===4 && qc.realmId()===456,'pair and realm');
+            qGlobal(qr,'queryLaterVar',false); qGlobal(qr,'queryLaterFn',false);
+        "#);
+        page(f, "var queryLaterVar; function queryLaterFn(){}");
+        page(f, r#"
+            qGlobal(qr,'queryLaterVar',true); qGlobal(qr,'queryLaterFn',true);
+            qGlobal(qc,'queryLaterVar',false); qGlobal(qs,'queryLaterFn',false);
+        "#);
+        page(f, r#"
+            let visible=true, probes=0;
+            const collection=new Proxy({},{
+                has(_,key){ ++probes; return visible && key==='0' },
+                getOwnPropertyDescriptor(_,key){
+                    ++probes;
+                    if(visible && key==='0') return {value:17,configurable:true};
+                }
+            });
+            for(visible of [true,false,true]){
+                qCheck(qc.qMember(Object.create(collection),'0')===visible,'prototype trap');
+                qCheck(qs.qOwn(collection,'0')===visible,'own trap');
+                qCheck(!!qr.qHolder.descriptor(collection,'0')===visible,'descriptor trap');
+            }
+            qCheck(probes===9,'one trap per query');
+            let hostError;
+            try { frame.qHostField(1,'title') } catch(e) { hostError=e }
+            qCheck(hostError instanceof frame.SyntaxError,'typed exception realm');
+
+            let observed=0;
+            globalThis.onReaction=()=>{
+                frame.qGlobal(frame,'qDeleted',false);
+                ++observed;
+            };
+            qCheck(react(15)===15 && observed===1 && realmId()===123,'host re-entry');
+            function invoke(f,o){ return f.call(o,'leaf') }
+            function identity(x){return this.id + x}
+            const receiver={id:'root-'}, wrapped=new Proxy(identity,{});
+            function checkInvoke(){
+                qCheck(invoke(wrapped,receiver)==='root-leaf','proxy call');
+                qCheck(invoke(qc.qHolder.has,{leaf:0}),'borrowed method');
+            }
+            checkInvoke();
+        "#);
+        f.store.data_mut().embedded.take_lazy_totals();
+        crate::dynamic::take_tier_up_totals(&mut f.store);
+        page(f, "for(let i=0;i<10005;++i) checkInvoke()");
+        crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+        let compiled = f.store.data_mut().embedded.take_lazy_totals().heat_promotions;
+        let installed = crate::dynamic::take_tier_up_totals(&mut f.store).installations;
+        assert!(compiled > 0 || installed > 0, "exercise the call site after tier-up");
+        page(f, "checkInvoke()");
+    }
+
     // One compiler configuration per process. Test the real freeze point while
     // allowing the other library tests to keep their ordinary Browser runtime.
     #[test]
@@ -1354,6 +1482,7 @@ mod tests {
                 globalThis.oldNode = function(h){var a=JSON.parse(__ferroDocument(JSON.stringify(['node',h])));return a[0]+a[1]+a[2]+a[3]+a[4]+a[5]+a[6]};
             "#;
         let direct = std::env::var_os("FERRO_TYPED_LEGACY").is_none();
+        let query_fixture = direct && std::env::var_os("FERRO_TYPED_BENCH").is_none();
         let packed = direct && std::env::var_os("FERRO_TEXT_BEFORE").is_none();
         const TEXT_OPS: &[&str] = &["getText", "labelText", "putText", "putKey", "getStatus", "fieldsText", "getKeyed"];
         const NAMES: &[&str] = &["title", "value"];
@@ -1401,6 +1530,14 @@ mod tests {
                 });
             }
             let mut source = INSTALL.to_owned();
+            if query_fixture {
+                source.push_str(r#"
+                    globalThis.qHostField = function(handle, key) {
+                        const answer = __pageHost_attr(handle, key);
+                        return answer.value;
+                    };
+                "#);
+            }
             source.push_str(
                 r#"
             globalThis.gettext=function(h,n){return __pageHost_getText(h,n)};
@@ -1443,6 +1580,9 @@ mod tests {
         } else {
             (OPS, INSTALL)
         };
+        if query_fixture {
+            crate::browser::page::configure_bindings(&[QUERY_PRELUDE]).unwrap();
+        }
         for _ in 0..2 {
             if packed {
                 typed::configure_text(
@@ -1482,7 +1622,15 @@ mod tests {
         }
         let callback = std::sync::Arc::new(std::sync::OnceLock::<wasmtime::Func>::new());
         let fixture = || {
-            PolicyFixture::with_imports(Default::default(), |linker| {
+            let options = if query_fixture {
+                crate::JavascriptOptions {
+                    host_fetch: true, web_fetch: Some(true), web_fetch_browser_rules: true,
+                    web_headers: Some(true), web_blob: Some(true), web_form_data: Some(true),
+                    web_abort: Some(true), web_events: Some(true), web_streams: true,
+                    web_url: true, text_codecs: true, web_clone: true, ..Default::default()
+                }
+            } else { Default::default() };
+            PolicyFixture::with_imports(options, |linker| {
                 type Caller<'a> = wasmtime::Caller<'a, crate::host::Host>;
                 use typed::{IMPORT_MODULE as NS, Reply};
                 // This linker instantiates exactly one runtime. Keep its Memory
@@ -2140,6 +2288,9 @@ mod tests {
         callback
             .set(crate::dynamic::link_script_unit(&mut f.store, &unit, &module).unwrap())
             .unwrap();
+        if query_fixture {
+            typed_page_query_checks(&mut f, child);
+        }
         f.script(r#"
                 var token={};globalThis.onReaction=function(){frame.collect();check(realmId()===123);frame.node(11);};
                 function keepAlive(){let held={v:17};let n=react(23);return n+held.v}check(keepAlive()===40);

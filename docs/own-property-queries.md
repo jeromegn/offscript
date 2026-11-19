@@ -765,3 +765,45 @@ The embedder guard measured 458 / 1411 over control. Fresh data and accessor des
 | changed-5 | 2944 / 7865 |
 
 Four-key enumeration including the driver, control 1179 / 5839, captured call 2137 / 7943. Per key over control 240 / 526.
+
+## Linked Browser realms at d7e54c62
+
+A runtime-image prelude installed the same membership function in a root and two child realms. The root queried a present field of its record, the child queried a different, absent field, and the root repeated its first query using the same string object. At d7e54c62 the repeated query returned false for all three realm orders, with both computed strings and literal strings supplied by a dynamic function. The e3c04d30 control returned true. The receiver can be an ordinary null-prototype record. Global membership for the installer-deleted names agreed across revisions.
+
+A wrapper probe exercised both directions. On a false negative, `key in record ? record[key] : null` returned null and the next field read threw `Cannot read property of null or undefined`. On a false positive, an optional-handler check passed and calling the missing method threw `Can't call a non-function object`. Both operations produced their expected values on e3c04d30 and on the fixed Browser runtime. The embedder's private DOM suites and Speedometer were outside this run.
+
+The canonical-name cache saved three string references in realm banks while leaving their two numeric name offsets in the Store. Returning from the child restored a reference that now identified the wrong offset. All five values now have Store lifetime. The cache retains at most two static string headers and one flat string of up to 64 code units backed by at most 64 elements. It adds no storage or instructions to a lookup. The padded Browser realm bank loses three 16-byte fields.
+
+Two call paths had independent failures.
+
+- A two-argument typed installer call followed by a read of the result's `value` qualified for descriptor projection. Projection tried to load the import name as a JavaScript function and threw `ReferenceError`. The compiler now checks the installer's binding resolver for both calls in a projected guard. A match uses the existing typed lowering, including argument checks and host exceptions.
+- A strict function can call itself through a member with the name of a query intrinsic. Its native self-tail branch skipped the fallback that reconstructs an elided literal. The callee received `undefined`. The self-transfer now evaluates the literal in that branch. Ordinary query hits still pass the name offset.
+
+The Browser regression runs precompiled page and typed installers, lazy classic units with a 10,000-call threshold, and eval and Function code. It checks active-realm global deletion and later declarations, borrowed intrinsics, changing Proxy answers, host re-entry, host exceptions and calls on either side of tier-up. To reproduce the native self-transfer, run `FERROSCRIPT_TIER_THRESHOLD=0 target/test262/ferroscript run --tiered tests/js/own-query-tail-operand.js`. Its first line changed from Node's `true/entry/2` to `true//2` at d7e54c62 and matches Node again with the fix. Separately, a deletion issued against a foreign global left its property visible in both revisions. Performing the deletion in the owning realm removed it in both.
+
+### Query matrix cost
+
+Median page-thread user instructions per iteration including the callback and loop, using the 8,192-iteration child-realm fixture above. The full guard held at 1,019.2 promoted and 2,911.3 interpreted. Subtracting its control gives 458.0 and 1,411.0 on both builds. Both descriptor kinds still occupy 80 bytes. The following are all cells whose measurements differed at the precision printed by the fixture. The other cells matched exactly.
+
+| Tier | Receiver / result / key / operation | d7e54c62 | Fixed |
+| --- | --- | ---: | ---: |
+| Promoted | function / hit / constant / descriptor | 1423.8 | 1423.7 |
+| Interpreted | compact / hit / constant / descriptor | 2855.2 | 2854.7 |
+| Interpreted | compact / miss / variable / get | 2706.6 | 2706.5 |
+| Interpreted | dict / hit / constant / static | 2356.6 | 2356.5 |
+| Interpreted | dict / hit / variable / descriptor | 2808.9 | 2808.4 |
+| Interpreted | dict / miss / constant / descriptor | 2747.0 | 2747.3 |
+| Interpreted | array / hit / constant / descriptor | 2900.1 | 2899.0 |
+| Interpreted | array / hit / variable / descriptor | 2772.2 | 2771.6 |
+| Interpreted | prototype / hit / constant / descriptor | 2995.9 | 2995.1 |
+| Interpreted | prototype / miss / constant / descriptor | 2723.4 | 2723.2 |
+| Interpreted | function / hit / constant / static | 2540.9 | 2540.3 |
+| Interpreted | function / hit / constant / method | 3232.3 | 3232.8 |
+| Interpreted | function / hit / constant / call | 3029.9 | 3029.4 |
+| Interpreted | function / hit / constant / capturedCall | 2740.4 | 2740.9 |
+| Interpreted | function / hit / constant / in | 2586.9 | 2586.3 |
+| Interpreted | function / hit / constant / enum | 3240.4 | 3240.9 |
+| Interpreted | function / hit / variable / method | 3311.0 | 3310.9 |
+| Interpreted | function / hit / variable / value | 3001.2 | 3000.6 |
+| Interpreted | function / hit / variable / get | 3062.6 | 3063.2 |
+| Interpreted | function / miss / constant / descriptor | 3038.6 | 3038.8 |

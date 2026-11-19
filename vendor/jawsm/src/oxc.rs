@@ -1480,6 +1480,7 @@ impl WasmTranslator {
             } else {
                 if let Some(view) = (self.optimize_scalar_arguments && f.suspension == 0 && env.preparation.is_none())
                     .then(|| crate::intrinsics::own_queries::projection(&body.statements)).flatten()
+                    .filter(|view| self.can_project_query(view))
                 {
                     let code = self.oxc_own_projection(view);
                     self.current_function().add_instructions(code);
@@ -4098,6 +4099,16 @@ impl WasmTranslator {
             }
         }
     }
+    // A typed installer import has a Wasm calling convention and no JS
+    // function value. Preserve its ordinary lowering in either call here.
+    fn can_project_query(&self, view: &crate::intrinsics::own_queries::Projection<'_, '_>) -> bool {
+        let Some(lookup) = self.prelude_call else { return true };
+        let typed = |callee: &Expression<'_>| {
+            matches!(callee, Expression::Identifier(id) if lookup(id.name.as_str()).is_some())
+        };
+        !typed(&view.call.callee)
+            && !matches!(&view.tail, crate::intrinsics::own_queries::Tail::Guard { has, .. } if typed(has))
+    }
     fn oxc_own_projection(&mut self, view: crate::intrinsics::own_queries::Projection<'_, '_>) -> InstructionsList {
         use crate::intrinsics::own_queries::Tail;
         let value = self.current_function().add_local("$query_value", WasmType::Anyref);
@@ -5268,7 +5279,14 @@ impl WasmTranslator {
         }
         if let Some(target) = tail {
             let mut same = vec![W::local_get("$parentScope"), call_this];
-            same.extend(args.iter().map(W::local_get));
+            // The ordinary query fallback reconstructs an elided literal.
+            // A self transfer bypasses that helper and needs the JS value too.
+            if literal_key.is_some() {
+                same.extend(args[..args.len() - 1].iter().map(W::local_get));
+                same.extend(self.oxc_expression(e.arguments.last().unwrap().as_expression().unwrap()));
+            } else {
+                same.extend(args.iter().map(W::local_get));
+            }
             same.extend([
                 W::ArrayNewFixed("$JSArgs".into(), args.len() as u16),
                 W::ref_null_any(),
