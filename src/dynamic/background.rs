@@ -879,8 +879,9 @@ pub fn install_tier_up<T: crate::embedding::Host>(
     set_global_i32(&mut store, runtime, RuntimeGlobal::StrictMode, strict as u32)?;
     result.map_err(|e| anyhow::anyhow!("{e:#}"))?;
     if let (Some(started), Some(linked)) = (stats, linked) {
+        let generated = store.data().ferroscript().dynamic.as_ref().unwrap().eval_key(base).is_some();
         eprintln!("ferroscript-tier-up-install: {}", serde_json::json!({
-            "ticket": compiled.ticket.serial, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
+            "ticket": compiled.ticket.serial, "base": base, "generated": generated, "link_ms": linked, "run_ms": thread_cpu_ms() - started - linked,
             "data": compiled.unit.data.len(), "names": compiled.unit.names.len(),
             "since_open_ms": opened_at.map_or(0., |at| at.elapsed().as_secs_f64() * 1e3), "cached": compiled.cached,
         }));
@@ -1145,6 +1146,98 @@ mod tests {
         assert!(take_tier_up_requests(&mut next).unwrap().is_empty());
         crate::units::tier_up_cache::TEST_STORE.with(|cache| *cache.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn replay_generated_with_in_a_new_namespace() {
+        // Keep both old closures callable, so a mistaken absolute function id
+        // or a write into a previous namespace is visible on either side.
+        let (mut store, _) = setup(Default::default(), 64);
+        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        state.eval_threshold = std::num::NonZeroU32::new(3);
+        let history = TierUpHistory::default();
+        let offers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = offers.clone();
+        enable_tier_up_checkpoints(&mut store, history, move |mut store| {
+            for result in take_cached_tier_ups(&mut store, 64) {
+                let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+                let base = state
+                    .background
+                    .as_ref()
+                    .unwrap()
+                    .pending
+                    .iter()
+                    .find(|p| p.ticket == result.ticket())
+                    .unwrap()
+                    .base;
+                assert!(state.eval_key(base).is_some());
+                assert!(install_tier_up(&mut store, result)?);
+                seen.lock().unwrap().push(base);
+            }
+            for job in take_tier_up_requests(&mut store)? {
+                let result = job.compile(testing::engine(), crate::units::script_module)?;
+                assert!(install_tier_up(&mut store, result)?);
+            }
+            Ok(())
+        })
+        .unwrap();
+        turn(
+            &mut store,
+            r#"try {
+                var reading = "with (obj || {}) { return completed + ':' + outerName + ':' + typeof absentName; }";
+                var other = "with (obj || {}) { return prefix + ':' + completed; }";
+                var outerName = 42;
+                var first = Function('obj', reading), second = Function('prefix', 'obj', other);
+                for (var i=0; i<400; i++) {
+                    if(first({completed:false}) !== 'false:42:undefined' || second('old',{completed:true}) !== 'old:true') throw Error('training');
+                }
+            } catch (e) { print("visit failed", i, String(e)); }"#,
+        );
+        assert!(
+            store.data().stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&store.data().stdout)
+        );
+        // Simulate a reuse-map miss without retiring the live original code.
+        // The production linker must allocate fresh bases for both programs.
+        let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        let old: Vec<_> = state
+            .lazy_scripts
+            .iter()
+            .filter(|s| s.dynamic_key.is_some())
+            .map(|s| s.base)
+            .collect();
+        assert_eq!(old.len(), 2);
+        state.linked.clear();
+        turn(
+            &mut store,
+            r#"try {
+                var alsoSecond = Function('prefix', 'obj', other), alsoFirst = Function('obj', reading);
+                var attrs = Object.create({completed:true});
+                attrs.outerName = 23;
+                for (var i=0; i<100; i++) {
+                    if(alsoFirst(attrs) !== 'true:23:undefined' || first(attrs) !== alsoFirst(attrs) ||
+                       second('old',attrs) !== 'old:true' || alsoSecond('new',attrs) !== 'new:true') throw Error('replayed body');
+                }
+                attrs[Symbol.unscopables] = {outerName:true};
+                if(alsoFirst(attrs) !== 'true:42:undefined') throw Error('unscopables');
+                delete Object.getPrototypeOf(attrs).completed;
+                try { alsoFirst(attrs); throw Error('missing name returned'); }
+                catch(e) { if (!(e instanceof ReferenceError)) throw e; }
+            } catch (e) { print("visit failed", i, String(e)); }"#,
+        );
+        assert!(
+            store.data().stdout.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&store.data().stdout)
+        );
+        let offers = offers.lock().unwrap();
+        assert_eq!(
+            offers.len(),
+            2,
+            "both generated programs must replay before first call"
+        );
+        assert!(offers[0] < offers[1] && old[1] < offers[0]);
     }
 
     /// Run `source` as a linked script with deterministic managed tier-up at

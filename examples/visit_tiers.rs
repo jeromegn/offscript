@@ -29,7 +29,7 @@ struct Scheduler {
     start: Instant,
 }
 impl Scheduler {
-    fn new(engine: Engine, start: Instant) -> Result<(Arc<Self>, std::thread::JoinHandle<()>)> {
+    fn new(engine: Engine, start: Instant, delays: Vec<u64>) -> Result<(Arc<Self>, std::thread::JoinHandle<()>)> {
         let (work, rx) = mpsc::channel::<e::TierUpRequest>();
         let (done, results) = mpsc::channel();
         let wake = Arc::new(OnceLock::<e::TierUpWake>::new());
@@ -37,9 +37,12 @@ impl Scheduler {
         let worker = std::thread::Builder::new()
             .name("visit-compiler".into())
             .spawn(move || {
-                for request in rx {
+                for (n, request) in rx.into_iter().enumerate() {
                     let ticket = request.ticket();
                     println!("worker,{ticket:?},{:.3}", ms(start));
+                    if !delays.is_empty() {
+                        std::thread::sleep(std::time::Duration::from_millis(delays[n % delays.len()]));
+                    }
                     let mut compiled = false;
                     let result = request.compile(&engine, |engine, wasm, full| {
                         compiled = true;
@@ -104,10 +107,20 @@ impl Scheduler {
         }
         Ok(())
     }
-    fn leave(&self, store: &mut Store<Host>) -> Result<()> {
-        for ticket in self.outstanding.lock().unwrap().drain(..) {
+    fn cancel(&self, store: &mut impl AsContextMut<Data = Host>) -> Result<Vec<e::TierUpTicket>> {
+        let tickets = std::mem::take(&mut *self.outstanding.lock().unwrap());
+        for &ticket in &tickets {
             ensure!(e::cancel_tier_up(store, ticket));
             println!("cancel,{ticket:?},{:.3}", ms(self.start));
+        }
+        Ok(tickets)
+    }
+    fn discard(
+        &self,
+        store: &mut impl AsContextMut<Data = Host>,
+        cancelled: Vec<e::TierUpTicket>,
+    ) -> Result<()> {
+        for ticket in cancelled {
             let (finished, result) = self.results.lock().unwrap().recv()?;
             ensure!(finished == ticket && !e::install_tier_up(store, result?)?);
         }
@@ -146,6 +159,10 @@ fn store(
     Ok((store, rt))
 }
 fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "--replay-stress") {
+        return ferroscript::target::on_compiler_thread("replay-stress", |_| replay_stress(&args[2..]));
+    }
     let process = instructions::Instructions::open_with_children(true)?;
     ferroscript::target::on_compiler_thread("visit-page", |_| run(&process))
 }
@@ -201,7 +218,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
     let mut visits = 0;
     while visits < 2 {
         let (mut store, runtime) = store(&engine, &module, &linker)?;
-        let (scheduler, worker) = Scheduler::new(engine.clone(), start)?;
+        let (scheduler, worker) = Scheduler::new(engine.clone(), start, Vec::new())?;
         if !sync {
             e::enable_background_tier_up(&mut store, 128)?;
         }
@@ -273,7 +290,8 @@ fn run(process: &instructions::Instructions) -> Result<()> {
             );
             let all_calls = entries.get(&mut store).i32().unwrap().wrapping_sub(all_before);
             println!("all_calls,{visits},{all_calls}");
-            scheduler.leave(&mut store)?;
+            let cancelled = scheduler.cancel(&mut store)?;
+            scheduler.discard(&mut store, cancelled)?;
             println!(
                 "quiescent,{visits},{:.3},{}",
                 ms(visit_start), process.read() - whole
@@ -315,5 +333,117 @@ fn run(process: &instructions::Instructions) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+// Rotate the order of generated programs without changing the application's
+// text. Drop every host root and entry from a visit before reclaiming units.
+fn replay_stress(args: &[String]) -> Result<()> {
+    ensure!(
+        (3..=5).contains(&args.len()),
+        "--replay-stress THRESHOLD VISITS DELAY_MS[,DELAY_MS...] [CHURN] [FIRST_PHASE]"
+    );
+    let threshold = args[0].parse()?;
+    let visits: u64 = args[1].parse()?;
+    let churn: u32 = args.get(3).map(|n| n.parse()).transpose()?.unwrap_or(0);
+    let first_phase: usize = args.get(4).map(|n| n.parse()).transpose()?.unwrap_or(0);
+    let delays = args[2]
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut config = ferroscript::runtime_config();
+    config.epoch_interruption(true);
+    let engine = Engine::new(&config).map_err(error)?;
+    let (module, linker) = page::runtime(&engine, Variant::Browser)?;
+    let (mut store, runtime) = store(&engine, &module, &linker)?;
+    let history = e::TierUpHistory::default();
+    let start = Instant::now();
+    let (scheduler, worker) = Scheduler::new(engine.clone(), start, delays)?;
+    e::enable_background_tier_up(&mut store, 128)?;
+    let host = scheduler.clone();
+    let wake =
+        e::enable_tier_up_checkpoints(&mut store, history.clone(), move |s| host.poll(s, false))?;
+    scheduler.wake.set(wake).ok().context("duplicate wake")?;
+    let source = include_str!("../tests/js/replay-defaults-template.js");
+    let policy = LazyOptions {
+        tier_threshold: Some(threshold),
+        batch_bytes: 1,
+        ..Default::default()
+    };
+    let unit = e::compile_lazy_script_snapshot(&e::LazyScriptSnapshot::independent(
+        Variant::Browser,
+        Default::default(),
+        source.into(),
+        0,
+        policy,
+    ))?;
+    let shell = units::quick_module(&engine, &unit.unit.wasm)?;
+    let compile = |text: String| -> Result<_> {
+        let unit = e::compile_script_snapshot(&e::ScriptSnapshot::independent(
+            Variant::Browser,
+            Default::default(),
+            text,
+        ))?;
+        let shell = units::quick_module(&engine, &unit.wasm)?;
+        Ok((unit, shell))
+    };
+    let phases = (0..8)
+        .map(|n| {
+            compile(format!(
+                "var replayVisit = {n}; var visitFiller{n} = 1;
+        if (typeof __ferroTTInstall === 'function') __ferroTTInstall(x=>x,x=>x);
+        for (var j=0; j<{churn}; j++) Function('return ' + (j + {n} * {churn}));"
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (driver, driver_shell) = compile("replayRender();".into())?;
+    for visit in 0..visits {
+        println!("visit,{},{}", visit + 1, ms(start));
+        {
+            let mut s = wasmtime::RootScope::new(&mut store);
+            let parent = page::enter_scoped_child(&mut s, runtime, 29939 + visit)?;
+            runtime
+                .get_typed_func::<(), ()>(&mut s, "func/bp_install")
+                .map_err(error)?
+                .call(&mut s, ())
+                .map_err(error)?;
+            let (phase, module) =
+                &phases[(visit as usize + first_phase % phases.len()) % phases.len()];
+            let mut out = [Val::null_any_ref()];
+            e::link_script_unit(&mut s, phase, module)?
+                .call(&mut s, &[], &mut out)
+                .map_err(error)?;
+            let setup = e::link_lazy_script_unit(&mut s, &unit, &shell)?;
+            setup.call(&mut s, &[], &mut out).map_err(error)?;
+            s.as_context_mut().gc(None).map_err(error)?;
+            let render = e::link_script_unit(&mut s, &driver, &driver_shell)?;
+            let result = render.call(&mut s, &[], &mut out);
+            let output = std::mem::take(&mut s.as_context_mut().data_mut().output);
+            let output = String::from_utf8(output)?;
+            println!("digest,{visit},{output:?}");
+            result
+                .map_err(error)
+                .with_context(|| format!("visit {visit}, page output {output:?}"))?;
+            ensure!(
+                output.trim() == "defaults template ok",
+                "visit {visit}: {output}"
+            );
+            scheduler.poll(s.as_context_mut(), true)?;
+            runtime
+                .get_func(&mut s, "func/fs_realm_restore")
+                .unwrap()
+                .call(&mut s, &[parent], &mut [])
+                .map_err(error)?;
+        }
+        let cancelled = scheduler.cancel(&mut store)?;
+        store.gc(None).map_err(error)?;
+        // No script entry Func, child root or foreign instance survives this visit.
+        let retired = unsafe { e::release_unused_script_units(&mut store) }?;
+        println!("retired,{visit},{retired},{:?}", history.usage());
+        scheduler.discard(&mut store, cancelled)?;
+    }
+    drop(store);
+    drop(scheduler);
+    worker.join().unwrap();
     Ok(())
 }

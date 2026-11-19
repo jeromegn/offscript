@@ -5,7 +5,7 @@ use ferroscript::{
     embedding,
     units::{self, Variant},
 };
-use wasmtime::{Engine, ExternType, Instance, Linker, Module, Store, Val};
+use wasmtime::{AsContextMut, Engine, ExternType, Instance, Linker, Module, Store, Val};
 
 pub fn runtime(engine: &Engine, variant: Variant) -> Result<(Module, Linker<Host>)> {
     let runtime = units::runtime(variant, Default::default())?;
@@ -52,6 +52,10 @@ pub fn enter_child(store: &mut Store<Host>, runtime: Instance) -> Result<()> {
 }
 
 pub fn enter_child_id(store: &mut Store<Host>, runtime: Instance, id: embedding::RealmId) -> Result<()> {
+    enter_scoped_child(store, runtime, id).map(drop)
+}
+
+pub fn enter_scoped_child(store: &mut impl AsContextMut<Data=Host>, runtime: Instance, id: embedding::RealmId) -> Result<Val> {
     let child = embedding::create_realm(&mut *store, runtime, id)?;
     let alloc = runtime
         .get_typed_func::<i32, i32>(&mut *store, "page_alloc")
@@ -80,5 +84,5 @@ pub fn enter_child_id(store: &mut Store<Host>, runtime: Instance, id: embedding:
         .call(&mut *store, &object, &mut key)
         .map_err(error)?;
     ensure!(embedding::current_realm_id(&mut *store, runtime)? == id);
-    Ok(())
+    Ok(key[0])
 }

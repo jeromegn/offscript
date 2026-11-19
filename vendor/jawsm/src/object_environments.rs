@@ -49,7 +49,7 @@ pub(crate) fn rewrite(module: &mut WatModule, function: &str, whole: bool) {
         .keys()
         .filter(|local| local.starts_with("$fs_with_reference-"))
         .count();
-    let arguments = module.data_offsets.get(&utf16("arguments")).map(|offset| *offset as i32);
+    let arguments = module.data_offset_of(&utf16("arguments")).map(|offset| offset as i32);
     let mut state = Rewrite { references: first, own: HashSet::new() };
     {
         let mut cursor = module.cursor();
@@ -127,7 +127,7 @@ fn collect(
                 "$declare_variable" | "$fs_predeclare_parameter" => {
                     let arguments = cursor.get_call_arguments().unwrap_or_default();
                     if arguments.first().map(Vec::as_slice) == Some(&[W::local_get("$scope")]) {
-                        if let Some([W::I32Const(id)]) = arguments.get(1).map(Vec::as_slice) {
+                        if let Some(id) = binding_key(&arguments) {
                             let kind = match name.as_str() {
                                 "$declare_variable" => match arguments.get(3).and_then(|kind| kind.last()) {
                                     Some(W::I32Const(kind)) => *kind,
@@ -136,11 +136,11 @@ fn collect(
                                 _ => VarType::Param.to_i32(),
                             };
                             if kind == VarType::Var.to_i32() || kind == VAR_WITHOUT_INITIALIZER {
-                                body.insert(*id);
+                                body.insert(id);
                             } else if top && kind == VarType::Function.to_i32() {
-                                body.insert(*id);
+                                body.insert(id);
                             } else if top && kind == VarType::Param.to_i32() {
-                                parameters.insert(*id);
+                                parameters.insert(id);
                             }
                         }
                     }
@@ -156,6 +156,14 @@ fn collect(
             cursor.exit_block();
         }
     }
+}
+
+/// Binding operations take the name as their second argument. In portable
+/// units it can be an immutable data-address import. Use its compile-time
+/// identity for analysis and keep the operand itself when rewriting calls.
+fn binding_key(arguments: &[Vec<W>]) -> Option<i32> {
+    let [operand] = arguments.get(1)?.as_slice() else { return None };
+    operand.i32_identity()
 }
 
 /// A source name: a data offset. Renamed lexical keys (RENAMED_TAG and up)
@@ -181,10 +189,7 @@ fn site(cursor: &mut InstructionsCursor<'_>, in_body: bool, state: &mut Rewrite)
     let Some(arguments) = cursor.get_call_arguments() else {
         return;
     };
-    let id = match arguments.get(1).map(Vec::as_slice) {
-        Some([W::I32Const(id)]) => *id,
-        _ => return,
-    };
+    let Some(id) = binding_key(&arguments) else { return };
     if !source_name(id) || (!in_body && state.own.contains(&id)) {
         return;
     }
