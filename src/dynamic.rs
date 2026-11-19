@@ -1413,14 +1413,98 @@ fn install_eval_declarations(module: &mut WatModule) -> Result<()> {
 const VARIABLE_DELETABLE: i32 = 0b1000_0000;
 
 /// Only split runtimes can publish names after a map has been populated.
-/// A local key has no predictable future address bit. Mark such dictionaries
-/// as inconclusive for the existing quick absence tests. Shapes never hold
-/// local keys. Preserve the exact integer probe (and its site hints) first.
+/// Keep the ordinary integer filter until the first local insert. A tagged
+/// dictionary remembers exact own misses, including misses on the global.
 fn install_late_property_keys(module: &mut WatModule) -> Result<()> {
-    let bit = module.get_function_mut("fs_map_key_bit").context("dictionary key filter")?;
-    bit.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(
-        "local.get $key i32.const 0 i32.lt_s if i32.const -1 return end"
-    )));
+    // A normal filter uses bits 0..30. A dictionary with local keys uses
+    // -1 until a complete own lookup proves a positive key absent, then
+    // stores its complement. Every append invalidates that proof.
+    // Fold the top address bucket onto the low one, leaving the sign bit
+    // available. Inline the same arithmetic in the combined presence test.
+    let bit = "i32.const 1 local.get $key i32.const -1028477387 i32.mul i32.const 27 i32.shr_u i32.shl
+               local.tee $key i32.const 2147483647 i32.and local.get $key i32.const 31 i32.shr_u i32.or";
+    crate::ecmascript::raw(module, "fs_map_key_bit", &[("$key", T::I32)], Some(T::I32), &[], bit);
+    let map = T::r#ref("$PropertyMap");
+    // Save the old physical filter on the first local insertion. Even an
+    // alternating stream of misses can then skip the integer dictionary
+    // when neither a physical bucket nor a local prefix matches.
+    crate::ecmascript::raw(module, "fs_dictionary_add_key",
+        &[("$map", map.clone()), ("$filter", T::I32), ("$key", T::I32)], Some(T::I32),
+        &[("$cold", T::ref_null("$Interner"))],
+        "local.get $filter local.get $key i32.or i32.const 0 i32.ge_s
+         if local.get $filter local.get $key call $fs_map_key_bit i32.or return end
+         local.get $filter i32.const 0 i32.lt_s
+         if local.get $key i32.const 0 i32.lt_s if i32.const -1 return end
+            local.get $key call $fs_map_key_bit local.set $filter end
+         local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner) local.tee $cold
+         local.get $cold struct.get $Interner $name_bits local.get $filter local.get $filter i32.const 16 i32.shl
+         i32.or i32.const -65536 i32.and i32.or struct.set $Interner $name_bits i32.const -1");
+    crate::ecmascript::raw(module, "fs_record_dictionary_miss", &[("$map", map.clone()), ("$key", T::I32)], Some(T::I32),
+        &[("$table", T::I32), ("$count", T::I32)],
+        // Only remember offsets below the publication frontier. A still
+        // unregistered higher address might be published by a later unit.
+        "global.get $fs_unit_names local.tee $table i32.eqz if i32.const -1 return end
+         local.get $table i32.load local.tee $count i32.eqz if i32.const -1 return end
+         local.get $key local.get $table local.get $count i32.const 3 i32.shl i32.add i32.const 4 i32.sub i32.load
+         i32.gt_u if i32.const -1 return end
+         local.get $map struct.get $PropertyMap $interner ref.test (ref $Interner) i32.eqz if i32.const -1 return end
+         local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner)
+         local.get $map struct.get $PropertyMap $key_filter i32.const -1 i32.xor struct.set $Interner $previous_miss
+         local.get $map local.get $key i32.const -1 i32.xor struct.set $PropertyMap $key_filter i32.const -1");
+    // Put the exact hint ahead of integer scans, including sites whose
+    // validated positive slot still points to another field. Whole-program
+    // modules never produce the tagged filter.
+    for (function, key, absent) in [
+        ("fs_dictionary_index", "$key", "i32.const -1"),
+        ("fs_dictionary_slot", "$key", "i32.const -1"),
+        ("fs_late_property_slot", "$key", "i32.const -1"),
+        ("fs_map_may_hold", "$key", "i32.const 0"),
+    ] {
+        let target = module.get_function_mut(function).context("dictionary miss probe")?;
+        target.add_local_exact("$filter_hint", T::I32);
+        target.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $map struct.get $PropertyMap $key_filter local.tee $filter_hint i32.const -1 i32.lt_s
+             if local.get $filter_hint local.get {key} i32.const -1 i32.xor i32.eq
+                if {absent} return end
+                local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner)
+                struct.get $Interner $previous_miss local.get {key} i32.eq
+                if local.get {key} i32.const 0 i32.gt_s if {absent} return end end end"
+        ))));
+    }
+    // A second cached miss is consulted only under a live primary tag. -1
+    // invalidates both even if the previous key remains in the cold field.
+    let presence = format!(
+        "local.get $map struct.get $PropertyMap $key_filter local.tee $filter i32.const 0 i32.lt_s
+         if local.get $key i32.const 0 i32.le_s if i32.const 1 return end
+            local.get $map struct.get $PropertyMap $interner ref.cast (ref $Interner) local.set $cold
+            local.get $filter i32.const -1 i32.ne
+            if local.get $filter local.get $key i32.const -1 i32.xor i32.eq if i32.const 0 return end
+               local.get $cold struct.get $Interner $previous_miss local.get $key i32.eq if i32.const 0 return end end
+            local.get $cold struct.get $Interner $name_bits local.set $bits
+            local.get $key call $fs_map_key_bit local.tee $physical local.get $physical i32.const 16 i32.shl i32.or
+            local.get $bits i32.and i32.const -65536 i32.and if i32.const 1 return end
+            local.get $key global.get $fs_unit_data_start i32.ge_u
+            if local.get $key i32.const 3 i32.add i32.const 16 i32.shr_u memory.size i32.ge_u if i32.const 1 return end
+               local.get $key i32.load local.tee $prefix local.get $prefix i32.const 16 i32.shr_u i32.const 7 i32.mul
+               i32.xor i32.const 7 i32.and local.set $prefix
+               local.get $bits local.get $prefix i32.shr_u i32.const 1 i32.and if i32.const 1 return end end
+            local.get $map local.get $key call $fs_record_dictionary_miss drop i32.const 0 return end
+         local.get $filter {bit} i32.and i32.eqz i32.eqz");
+    let locals = [("$filter", T::I32), ("$cold", T::ref_null("$Interner")), ("$bits", T::I32),
+                  ("$physical", T::I32), ("$prefix", T::I32)];
+    crate::ecmascript::raw(module, "fs_dictionary_may_hold", &[("$map", map.clone()), ("$key", T::I32)], Some(T::I32),
+        &locals, &presence);
+    crate::ecmascript::raw(module, "fs_dictionary_length_bits", &[("$bit", T::I32)], Some(T::I32), &[],
+        "local.get $bit i32.const -2147483648 i32.or");
+    crate::ecmascript::raw(module, "fs_note_local_name",
+        &[("$interner", T::r#ref("$Interner")), ("$name", T::r#ref("$String"))], None, &[],
+        "local.get $interner local.get $interner struct.get $Interner $name_bits
+         i32.const 256 local.get $name struct.get $String $length i32.const 7 i32.and i32.shl i32.or
+         local.get $name struct.get $String $length i32.const 2 i32.lt_u
+         if (result i32) i32.const 255
+         else i32.const 1 local.get $name i32.const 0 call $fs_string_code
+              local.get $name i32.const 1 call $fs_string_code i32.const 7 i32.mul i32.xor i32.const 7 i32.and i32.shl
+         end i32.or struct.set $Interner $name_bits");
     // Return the matching interner position + 1, or zero on absence.
     // Borrow the canonical UTF-16 and compare directly with the map's GC
     // strings, including long strings and lone surrogates.
@@ -1431,11 +1515,19 @@ fn install_late_property_keys(module: &mut WatModule) -> Result<()> {
         &[("$interner", T::ref_null("$Interner")),
           ("$text", T::ref_null("$String")), ("$table", T::I32), ("$lo", T::I32), ("$hi", T::I32),
           ("$mid", T::I32), ("$at", T::I32), ("$length", T::I32), ("$count", T::I32),
-          ("$hash", T::I32), ("$i", T::I32), ("$slot", T::I32), ("$mask", T::I32),
+          ("$row", T::ref_null("$InternedString")), ("$bits", T::I32), ("$prefix", T::I32), ("$hash", T::I32), ("$i", T::I32), ("$slot", T::I32), ("$mask", T::I32),
           ("$index", T::ref_null("$I32Array"))],
         "local.get $key global.get $fs_unit_data_start i32.lt_u if i32.const 0 return end
          local.get $map call $fs_map_interner local.tee $interner ref.is_null if i32.const 0 return end
          local.get $interner struct.get $Interner $length local.tee $count i32.eqz if i32.const 0 return end
+         local.get $interner struct.get $Interner $name_bits local.tee $bits i32.const 255 i32.and
+         i32.const 255 i32.ne
+         if local.get $key i32.const 3 i32.add i32.const 16 i32.shr_u memory.size i32.lt_u
+            if local.get $key i32.load local.tee $prefix local.get $prefix i32.const 16 i32.shr_u
+               i32.const 7 i32.mul i32.xor i32.const 7 i32.and local.set $prefix
+               local.get $bits local.get $prefix i32.shr_u i32.const 1 i32.and i32.eqz if i32.const 0 return end
+            end
+         end
          global.get $fs_unit_names local.tee $table i32.eqz if i32.const 0 return end
          local.get $table i32.load local.set $hi
          block $found loop $search
@@ -1449,6 +1541,8 @@ fn install_late_property_keys(module: &mut WatModule) -> Result<()> {
          local.get $lo i32.const 3 i32.shl local.get $table i32.add local.tee $at i32.load offset=4
          local.get $key i32.ne if i32.const 0 return end
          local.get $at i32.load offset=8 local.set $length
+         local.get $bits
+         i32.const 256 local.get $length i32.const 7 i32.and i32.shl i32.and i32.eqz if i32.const 0 return end
          local.get $count i32.const 8 i32.ge_u
          if
            local.get $interner struct.get $Interner $index local.tee $index array.len
@@ -1472,10 +1566,13 @@ fn install_late_property_keys(module: &mut WatModule) -> Result<()> {
              local.get $i i32.const 1 i32.sub local.set $i
              local.get $slot i32.const 1 i32.add local.get $mask i32.and local.set $slot
            end
-           local.get $interner struct.get $Interner $entries local.get $i array.get $InternedStringArray
-           struct.get $InternedString $value local.tee $text struct.get $String $length local.get $length i32.eq
-           if local.get $text ref.as_non_null local.get $key call $fs_string_equals_memory
-              if local.get $i i32.const 1 i32.add return end
+           block $next
+             local.get $interner struct.get $Interner $entries local.get $i array.get $InternedStringArray local.set $row
+             local.get $index ref.is_null i32.eqz
+             if local.get $row struct.get $InternedString $hash local.get $hash i32.ne br_if $next end
+             local.get $row struct.get $InternedString $value local.tee $text struct.get $String $length local.get $length i32.ne br_if $next
+             local.get $text ref.as_non_null local.get $key call $fs_string_equals_memory
+             if local.get $i i32.const 1 i32.add return end
            end
            local.get $i i32.const 1 i32.add local.set $i br $probe
          end unreachable");

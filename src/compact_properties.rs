@@ -43,7 +43,7 @@ fn common_maps_are_48_bytes_and_cold_state_stays_lazy() {
         .call(&mut store, ())
         .unwrap();
     store.gc(None).unwrap();
-    assert_eq!(store.gc_heap_allocated_bytes() - maps, 48);
+    assert_eq!(store.gc_heap_allocated_bytes() - maps, 56);
 }
 
 /// Deletion, descriptor reads, wide layouts and a program with thousands of

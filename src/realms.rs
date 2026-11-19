@@ -3742,6 +3742,57 @@ mod tests {
     }
 
     #[test]
+    fn cached_dictionary_misses_survive_new_keys_and_prototype_changes() {
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            var parent = { inheritedMethod() { return 17 } };
+            var dictionary = Object.create(parent);
+            var localText = "x".repeat(65);
+            dictionary[localText] = 2;
+            for (let j=0;j<100;j++) globalThis[localText+j] = j;
+            var oddText = String.fromCharCode(0xd800) + localText;
+            dictionary[oddText] = 3;
+        "#);
+        let x = "x".repeat(65);
+        f.script(&format!(r#"
+            function verifyMiss(o) {{
+                if (o.absentField !== undefined || 'absentField' in o ||
+                    Object.prototype.hasOwnProperty.call(o, 'absentField')) throw Error('missing');
+            }}
+            for (const o of [dictionary, globalThis]) {{
+                verifyMiss(o); verifyMiss(o);
+                Object.defineProperty(o, 'absentField', {{configurable:true, get(){{return 42}}}});
+                if (o.absentField !== 42 || !('absentField' in o) ||
+                    !o.hasOwnProperty('absentField')) throw Error('new descriptor');
+                delete o.absentField; verifyMiss(o);
+            }}
+            if (dictionary.xMissing !== undefined || dictionary.{x} !== 2 ||
+                dictionary['\ud800{x}'] !== 3 || globalThis.{x}99 !== 99)
+                throw Error('late exact match');
+            if (dictionary.inheritedMethod() !== 17) throw Error('initial prototype');
+            verifyMiss(dictionary);
+            parent.absentField = 19;
+            if (dictionary.absentField !== 19 || !('absentField' in dictionary) ||
+                dictionary.hasOwnProperty('absentField')) throw Error('new inherited value');
+            dictionary.absentField = 20;
+            if (dictionary.absentField !== 20 || !dictionary.hasOwnProperty('absentField')) throw Error('shadow');
+            delete dictionary.absentField;
+            if (dictionary.absentField !== 19) throw Error('unshadow');
+            // The fixed-length typed-array shortcut uses a precomputed
+            // dictionary mask for the receiver and its direct prototype.
+            let view = new Uint8Array(3);
+            view[localText] = 1;
+            function viewLength() {{ return view.length }}
+            if (viewLength() !== 3) throw Error('intrinsic length');
+            Object.defineProperty(view, 'length', {{value:7, configurable:true}});
+            if (view.otherField !== undefined || viewLength() !== 7) throw Error('shadow length');
+            delete view.length;
+            if (viewLength() !== 3) throw Error('restore length');
+
+        "#));
+    }
+
+    #[test]
     fn promotion_keeps_dictionary_probe_chains_across_deleted_slots() {
         let mut f = PolicyFixture::new();
         f.script(r#"

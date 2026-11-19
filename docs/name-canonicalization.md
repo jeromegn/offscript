@@ -28,7 +28,7 @@ Frames 33, 34 and 38 were the first sampled checkpoints where at least 1%, 10% a
 
 To reproduce the original eight errors, run `timeout 1200 scripts/agent-cargo.sh test --lib -- retired_frame_names_do_not_block_links --nocapture` at `124c8677`. That commit changes only the embedding test. The branch's ignored `module_link_failures_by_frame` test and its `churn_named_frames` helper also run against e7cb8abd. They print every checkpoint before asserting that all links succeeded.
 
-## Lookup and ownership
+## Lookup and ownership at 47918e79
 
 1. The linker registers new compiled keys and bindings normally. Position-independent code aliases an existing canonical address when text matches. Scope lookup, global declaration and class emission retain their integer operands. A reclaimable eval data root may still keep an entirely value-only name set local to its data region.
 2. A map with a negative key is already a dictionary. In split runtimes inserting a negative key marks its ordinary key-presence bits inconclusive. Compact shapes only hold positive keys. Existing site hints, descriptor slots and integer indexes still get the first chance to answer.
@@ -506,3 +506,71 @@ All 706 active Rust library tests, 906 JavaScript regressions and 29 CLI tests p
 The interpreter passed all 1,812 cases in each mode with encoder checks enabled. At threshold 2 it recorded 132,360 interpreter entries and 9,654 compilations. At infinity it recorded 26,807,617 entries and zero compilations.
 
 The gate compared the rebuilt CLI to the supplied `target/main-47918e79-ferroscript`. The initial five-score run passed 53 of 54 metrics. Splay’s best score fell from 5,772 to 5,346 (−7.4%), while its median rose from 4,481 to 5,158. Each emitted Wasm file grew by 1,732 bytes, so the byte-identical exception did not apply. A full confirmation using eleven scores per workload passed **all 54 metrics** at the same thresholds. Splay scored 5,892 and 5,867 (−0.4%), and its fixed-iteration counts were 664,628,669 and 664,629,160. The largest instruction increase across the six workloads was 0.019%.
+
+## Dictionary misses on maps with local keys
+
+At 47918e79 the first negative physical key set all 32 presence bits. A later read that missed the integer dictionary had to search the sorted canonical table for the name's length. Small interners then scanned their rows. Larger ones hashed the canonical text and probed their existing index. A successful match promoted the descriptor, but every miss repeated the work.
+
+A split runtime now keeps two exact **own** misses per dictionary that has had a local key. Its existing 32-bit presence word holds ordinary physical-key bits until the first local insertion. In that state it uses 31 buckets. The first local insertion folds those bits into 16 physical-key buckets in the cold interner. It sets the map word to −1. A complete own miss can then put the complement of a positive canonical offset in that word and keep the preceding offset in the interner. Two slots cover a call such as `d.hasOwnProperty('absentField')` where method lookup and field lookup can alternate on the same receiver. Unrelated receivers and prototype lookups keep their own results.
+
+Appending a string-keyed descriptor or promoting one invalidates both exact answers. A new positive physical key also sets its bucket. Bulk insertion into literals and JSON objects follows the same rule. Deletion preserves a proof of absence. A cloned dictionary owns a copy of the interner and starts with the same keys. The cache accepts only positive offsets at or below the last published name. Until the table has its first entry, it records no exact misses. The table grows in increasing offset order, so a future publication cannot invalidate an accepted offset. An own miss still lets the caller walk the current prototype chain, invoke an inherited accessor or take an exotic object's general lookup path. A positive match still requires the exact text and promotes the existing descriptor in place.
+
+The other half of the interner word holds eight prefix buckets and eight length buckets. Each new local spelling sets one bit for the first two UTF-16 units and one for length modulo eight. A spelling shorter than two units sets every prefix bit. On a first miss, a clear physical and prefix bucket proves absence directly. Even after a physical bucket collision an impossible prefix skips the sorted name table. A possible prefix needs the registered length, and an impossible length skips the interner scan or hash. Indexed probes also compare the stored hash before comparing UTF-16. Stale bits from deletion or promotion can only send a miss through the exact path. When the final row is removed, the prefix and length bits clear. A sufficiently varied set of names can fill all these buckets. A cold lookup then pays the exact search, and cycling through more than two absent names can evict the exact answers.
+
+In the one-slot prototype, an interpreted missing-field read cost 1,911 instructions with one local key, but a direct `hasOwnProperty` miss cost 3,663. Keeping the two own misses brought the latter below its pre-47918e79 cost in the final measurement.
+
+The summary and second offset add **8 bytes per allocated Interner**, from 48 to 56 bytes in the GC layout. Ordinary objects retain their 48-byte layout. There is no allocation on a miss and no new per-name, per-realm or per-Store table. Both words die with the interner. The global's positive index is also reused when the active map and the indexed size still match.
+
+### Page-thread instruction measurements
+
+The ignored Rust test `realms::tests::name_workloads::dictionary_miss_instructions` creates a Browser Store through the embedding API. One script sets up the receiver and long computed keys. A later script defines the reader. Each timed call checks its sum across 16,384 iterations. The table reports the median of three warmed calls, rounded to retired user instructions per iteration on CPU 2. The native run compiles the reader eagerly. The interpreter run sets `FERROSCRIPT_TIER_THRESHOLD=inf`. The test checks the guest interpreter-entry counter in both modes. Absolute counts include the JavaScript loop and differ from the embedder's harness.
+
+Each cell gives **pre-47918e79 / accepted admission / current**. The first two engines are `500fd3531` and `b5615bbf` with the same measurement harness. Zero local keys is the control. The other receivers have one, eight or 100 distinct keys beginning with 65 copies of `x`. The inherited column calls an Object.prototype method. The own-test column calls the receiver's inherited `hasOwnProperty` directly. The hit column reads the existing `present` field.
+
+| Tier | Receiver | Local keys | Missing field | Inherited method | `in` miss | Own test | Own hit |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Interpreter | Object | 0 | 1,600 / 1,600 / 1,600 | 1,807 / 1,807 / 1,807 | 2,283 / 2,283 / 2,268 | 2,672 / 2,672 / 2,672 | 921 / 921 / 921 |
+| Interpreter | Object | 1 | 1,889 / 2,211 / 1,851 | 2,215 / 2,537 / 2,185 | 2,283 / 2,707 / 2,269 | 3,094 / 3,600 / 3,026 | 927 / 927 / 927 |
+| Interpreter | Object | 8 | 2,088 / 2,420 / 1,851 | 2,215 / 2,790 / 2,185 | 2,582 / 2,916 / 2,269 | 3,300 / 3,908 / 3,026 | 927 / 927 / 927 |
+| Interpreter | Object | 100 | 2,095 / 2,429 / 1,851 | 2,359 / 2,737 / 2,185 | 2,589 / 2,925 / 2,269 | 3,408 / 3,821 / 3,026 | 927 / 927 / 927 |
+| Interpreter | Global | 0 | 2,749 / 2,790 / 2,755 | 2,992 / 3,034 / 2,997 | 3,507 / 3,548 / 3,513 | 4,415 / 4,498 / 4,426 | 1,716 / 1,716 / 1,715 |
+| Interpreter | Global | 1 | 2,749 / 2,963 / 2,618 | 2,992 / 3,207 / 2,885 | 3,507 / 3,721 / 3,380 | 4,415 / 4,707 / 4,181 | 1,716 / 1,716 / 1,715 |
+| Interpreter | Global | 8 | 2,749 / 3,081 / 2,618 | 2,992 / 3,369 / 2,885 | 3,507 / 3,839 / 3,380 | 4,415 / 4,825 / 4,181 | 1,716 / 1,716 / 1,715 |
+| Interpreter | Global | 100 | 2,845 / 3,173 / 2,618 | 2,992 / 3,369 / 2,885 | 3,603 / 3,931 / 3,380 | 4,511 / 4,917 / 4,181 | 1,716 / 1,716 / 1,715 |
+| Native | Object | 0 | 791 / 791 / 791 | 465 / 465 / 465 | 1,403 / 1,403 / 1,388 | 1,550 / 1,550 / 1,550 | 219 / 219 / 219 |
+| Native | Object | 1 | 1,080 / 1,402 / 1,042 | 935 / 1,269 / 905 | 1,403 / 1,827 / 1,389 | 2,034 / 2,552 / 1,966 | 266 / 266 / 266 |
+| Native | Object | 8 | 1,080 / 1,611 / 1,042 | 1,134 / 1,522 / 905 | 1,403 / 2,036 / 1,389 | 2,042 / 2,860 / 1,966 | 266 / 266 / 266 |
+| Native | Object | 100 | 1,216 / 1,550 / 1,042 | 1,044 / 1,434 / 905 | 1,639 / 1,975 / 1,389 | 2,278 / 2,703 / 1,966 | 266 / 266 / 266 |
+| Native | Global | 0 | 1,916 / 1,958 / 1,921 | 1,604 / 1,646 / 1,609 | 2,743 / 2,785 / 2,748 | 3,403 / 3,487 / 3,413 | 1,049 / 1,049 / 1,048 |
+| Native | Global | 1 | 1,916 / 2,131 / 1,809 | 1,604 / 1,831 / 1,497 | 2,743 / 2,958 / 2,640 | 3,403 / 3,708 / 3,193 | 1,049 / 1,049 / 1,048 |
+| Native | Global | 8 | 1,916 / 2,249 / 1,809 | 1,604 / 1,993 / 1,497 | 2,743 / 3,076 / 2,640 | 3,403 / 3,826 / 3,193 | 1,049 / 1,049 / 1,048 |
+| Native | Global | 100 | 1,916 / 2,249 / 1,809 | 1,604 / 1,993 / 1,497 | 2,743 / 3,076 / 2,640 | 3,403 / 3,826 / 3,193 | 1,049 / 1,049 / 1,048 |
+
+Every warmed miss on a receiver with local keys came in below its pre-47918e79 instruction count. The own-hit controls changed by at most one instruction.
+
+### First read on a fresh receiver
+
+One call reads 512 distinct prebuilt dictionaries, once each. A separate batch warms the call site. The second pass revisits the same 512 dictionaries. Counts include the array traversal. Each cell lists one / eight / 100 local keys, in that order. The added `xxsentField` case has exactly the same first two code units as every local spelling. It exercises a prefix collision.
+
+| Tier | Absent name | Pre-47918e79 first pass | Admission first pass | Current first pass | Current second pass |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Interpreter | absentField | 2,228 / 2,427 / 2,434 | 2,550 / 3,236 / 2,768 | 2,369 / 2,369 / 2,369 | 2,190 / 2,190 / 2,190 |
+| Interpreter | xbsentField | 2,228 / 2,427 / 2,329 | 2,562 / 3,279 / 2,675 | 2,369 / 2,369 / 2,369 | 2,190 / 2,190 / 2,190 |
+| Interpreter | xxsentField | — | — | 2,696 / 2,787 / 2,850 | 2,190 / 2,190 / 2,190 |
+| Native | absentField | 1,141 / 1,141 / 1,277 | 1,463 / 2,149 / 1,611 | 1,282 / 1,282 / 1,282 | 1,103 / 1,103 / 1,103 |
+| Native | xbsentField | 1,141 / 1,141 / 1,242 | 1,475 / 2,192 / 1,588 | 1,282 / 1,282 / 1,282 | 1,103 / 1,103 / 1,103 |
+| Native | xxsentField | — | — | 1,609 / 1,700 / 1,763 | 1,103 / 1,103 / 1,103 |
+
+For a single key, the first native `absentField` read still cost 141 instructions more than on the engine predating late-name lookup. It saved 181 against the accepted admission branch. That first read checks the summary and records the proof. The repeated read was cheaper than either baseline. When both prefix units match, the first read can still need the sorted length table and an integer-key probe. The second pass cost the same for all three spellings.
+
+To repeat the instruction study, run `scripts/agent-cargo.sh test --lib -- dictionary_miss_instructions --ignored --nocapture` once with the tier threshold unset and once with `FERROSCRIPT_TIER_THRESHOLD=inf`.
+
+The active embedding regression `cached_dictionary_misses_survive_new_keys_and_prototype_changes` covers repeated absence, later own definitions, inherited values and shadowing, deletion, a late exact match, global properties, an unpaired surrogate and a typed-array length override. The repository measures hardware instructions in ignored tests because execution profiles and host CPUs affect absolute counts.
+
+The empty Browser instance used 20,992 live GC bytes and 720,896 linear-memory bytes on both the accepted admission binary and the updated binary. Both reported 217,948 bytes for the instance allocation and 6,975,488 mapped bytes of shared native text. The same probe timed 101 independent 100-name links per process. Across five alternating pairs the process medians ranged from 62.0 to 87.6 μs before and 62.9 to 90.4 μs after, with a median paired change of +3.3%.
+
+### Acceptance checks for dictionary misses
+
+The JavaScript regressions passed all 906 cases, the library passed all 707 active tests, and the CLI passed all 29. Both interpreter corpus runs passed all 1,812 cases with encoder checks enabled. Threshold 2 recorded 132,360 interpreter entries and 9,654 compilations. The interpreter-only run recorded 26,807,617 entries and zero compilations.
+
+The gate passed all 54 metrics against the supplied `main-47918e79-ferroscript`, with eleven scores per workload, a 5% score budget and a 15% compile budget. RayTrace had the largest fixed-iteration instruction increase, 0.058%. Scores ranged from −1.2% on DeltaBlue to +1.8% on Richards. Each emitted Wasm file grew by 2,077 bytes against that reference, which also predates the accepted admission change.

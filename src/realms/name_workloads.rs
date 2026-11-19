@@ -365,3 +365,66 @@ fn child_name_workloads() {
     }
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+// Compare warmed accesses and the first pass through fresh receivers.
+// PERF_COUNT_HW_INSTRUCTIONS counts only this page thread, in user space.
+#[test]
+#[ignore = "page-thread dictionary miss instruction study"]
+fn dictionary_miss_instructions() {
+    let mut perf = counter();
+    for global in [false, true] {
+        for locals in [0, 1, 8, 100] {
+            let mut f = PolicyFixture::new();
+            let target = if global { "globalThis" } else { "{ present: 1 }" };
+            f.script(&format!("var dictionary={target}; dictionary.present=1;
+                for(let j=0;j<{locals};j++) dictionary['x'.repeat(65)+(j===0?'':j)]=2;
+                Object.prototype.inheritedMethod=function(){{return 1}};"));
+            for (op, expression) in [
+                ("miss", "dictionary.absentField === undefined"),
+                ("inherited", "dictionary.inheritedMethod()"),
+                ("in", "!('absentField' in dictionary)"),
+                ("own", "!dictionary.hasOwnProperty('absentField')"),
+                ("hit", "dictionary.present"),
+            ] {
+                // The function itself follows the selected tier policy. The
+                // small native driver calls it after linking and warm-up.
+                f.script(&format!("function readField(n){{let sum=0; for(let i=0;i<n;++i) sum+=({expression}); return sum;}}"));
+                let unit = js::compile_script_unit(&mut f.store, "if(readField(16384)!==16384)throw Error('sum');").unwrap();
+                let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+                let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+                let entries = f.runtime.get_global(&mut f.store, "global/fs_tier0_entries").unwrap();
+                let initial = entries.get(&mut f.store).unwrap_i32();
+                let mut samples = Vec::new();
+                for _ in 0..4 {
+                    let before = count(&mut perf);
+                    entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+                    samples.push(count(&mut perf) - before);
+                }
+                let interpreted = entries.get(&mut f.store).unwrap_i32() != initial;
+                assert_eq!(interpreted, std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("inf"));
+                samples.remove(0);
+                samples.sort_unstable();
+                eprintln!("MISS global={global} locals={locals} op={op} instructions={:.2}", samples[1] as f64 / 16384.);
+            }
+        }
+    }
+    // One lookup per distinct fresh dictionary. Warm the JS function and
+    // site against a separate batch, then revisit the measured receivers.
+    for locals in [1, 8, 100] {
+        for name in ["absentField", "xbsentField", "xxsentField"] {
+            let mut f = PolicyFixture::new();
+            f.script(&format!("function makeBatch(n){{let rows=[];for(let i=0;i<n;i++){{let d={{present:1}}; for(let j=0;j<{locals};j++) d['x'.repeat(65)+(j===0?'':j)]=j; rows.push(d)}}return rows}}
+                var warmRows=makeBatch(12), freshRows=makeBatch(512);"));
+            f.script(&format!("function scanAbsent(rows){{let sum=0;for(let i=0;i<rows.length;i++)sum+=rows[i].{name}===undefined;return sum}}
+                if(scanAbsent(warmRows)!==12)throw Error('warm');"));
+            let unit = js::compile_script_unit(&mut f.store, "if(scanAbsent(freshRows)!==512)throw Error('scan');").unwrap();
+            let module = crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+            let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+            for pass in 1..=2 {
+                let before = count(&mut perf);
+                entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+                eprintln!("FIRST locals={locals} name={name} pass={pass} instructions={:.2}", (count(&mut perf)-before) as f64 / 512.);
+            }
+        }
+    }
+}

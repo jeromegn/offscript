@@ -1047,6 +1047,8 @@ fn describe(
     // Store even if no run-time name were ever admitted.
     module.direct_only = &[
         "fs_admit_property_name", "fs_admission_eligible", "fs_admission_repeat", "fs_sample_compact_record",
+        "fs_record_dictionary_miss", "fs_dictionary_add_key", "fs_dictionary_length_bits",
+        "fs_note_local_name", "fs_dictionary_may_hold",
         "fs_own_string_entry", "fs_interner_bucket", "fs_remove_interner_row",
         "fs_interner_find", "fs_interner_entry_equals", "fs_interner_reindex", "fs_interner_index_insert",
         // Only fs_json_parse and its public facades invoke the parser.
