@@ -293,6 +293,13 @@ enum Op {
     LoadForGetKey,
     SkipToReadSlot,
     DescriptorRecipe,
+    ActualProperty,
+    ForwardActualApply,
+    ForwardActualSlice,
+    ActualObject,
+    ActualLength,
+    ActualIndex,
+    ForwardSliceChain,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -524,6 +531,7 @@ struct Emitter<'a, 's> {
     last_call: Option<usize>,
     dynamic_bindings: bool,
     completion_register: Option<u16>,
+    actual_register: Option<u16>,
     eval_flags: u16,
     in_parameters: bool,
     with_bindings: bool,
@@ -551,6 +559,41 @@ impl<'a> Emitter<'a, '_> {
         let offset = self.site_anchor.and_then(|anchor| at.checked_sub(anchor)).unwrap_or(u32::MAX);
         self.body.call_anchor = self.site_anchor;
         self.body.call_sites.push((self.body.code.len() as u32, offset));
+    }
+
+    fn return_forwarded_actual(&mut self, call: jawsm::oxc::ActualCall<'a, 'a>) -> Option<()> {
+        use jawsm::oxc::ActualCall;
+        if let ActualCall::Slice(target, start) = call && let Some((base, kind)) = jawsm::oxc::slice_base(target) {
+            if kind == 4 { self.op(Op::Undefined); } else { self.expr(base)?; }
+            self.op(Op::ForwardSliceChain);
+            self.body.code.push(kind);
+            self.body.code.extend(start.to_le_bytes());
+            self.op(Op::Return);
+            return Some(());
+        }
+        let (object, method) = match call {
+            ActualCall::Apply(object, _) => (object, "apply"),
+            ActualCall::Slice(object, _) => (object, "call"),
+        };
+        self.expr(object)?;
+        let target = self.temp()?;
+        self.reg_op(Op::Store, target);
+        self.name(Op::Get, method);
+        match call {
+            ActualCall::Apply(_, receiver) => {
+                let method = self.temp()?;
+                self.reg_op(Op::Store, method);
+                self.expr(receiver)?;
+                self.reg_op(Op::ForwardActualApply, method);
+                self.word(target);
+            }
+            ActualCall::Slice(_, start) => {
+                self.reg_op(Op::ForwardActualSlice, target);
+                self.body.code.extend(start.to_le_bytes());
+            }
+        }
+        self.op(Op::Return);
+        Some(())
     }
 
     fn op(&mut self, op: Op) {
@@ -1754,6 +1797,11 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn static_member(&mut self, m: &'a StaticMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        if let Some(slot) = self.actual_register && receiver.is_none() && m.property.name == "length"
+            && jawsm::oxc::actual_identifier(&m.object) {
+            self.reg_op(Op::ActualLength, slot);
+            return Some(());
+        }
         if matches!(m.object, Expression::Super(_)) {
             if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
             let base = self.temp()?;
@@ -1780,6 +1828,11 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
     fn computed_member(&mut self, m: &'a ComputedMemberExpression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
+        if let Some(slot) = self.actual_register && receiver.is_none() && jawsm::oxc::actual_identifier(&m.object) {
+            self.expr(&m.expression)?;
+            self.reg_op(Op::ActualIndex, slot);
+            return Some(());
+        }
         if matches!(m.object, Expression::Super(_)) {
             if let Some(receiver) = receiver { self.op(Op::This); self.reg_op(Op::Store, receiver); }
             let key = self.temp()?;
@@ -2187,7 +2240,9 @@ impl<'a> Emitter<'a, '_> {
             Expression::ArrowFunctionExpression(f) if self.field_captures.direct || !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
                 let name = id.name.as_str();
-                if let Some(binding) = self.frame_binding(id) {
+                if let Some(slot) = self.actual_register.filter(|_| name == "arguments") {
+                    self.reg_op(Op::ActualObject, slot);
+                } else if let Some(binding) = self.frame_binding(id) {
                     self.frame_op(Op::ReadFrame, binding);
                 } else if let Some(register) = self.local(id) {
                     if self.body.own_scope {
@@ -3499,6 +3554,16 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         start <= span.start && span.end <= end
             && eval_owner.is_none_or(|owner| owner.start.byte < start || owner.end.byte > end)
     });
+    let actual_body = if arguments.observed && !arrow && !script && !initializer && constructor == 0
+        && !dynamic.0 && !with_bindings && suspension == 0 && !non_simple && !duplicate_parameters
+        && params.items.iter().all(|p| matches!(&p.pattern, BindingPattern::BindingIdentifier(id) if id.name != "arguments")) {
+        statements
+    } else { None };
+    let unmapped = params.items.is_empty() || scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode());
+    let returned_actual = actual_body.and_then(jawsm::oxc::returned_actual);
+    let forwarded_actual = actual_body.filter(|_| params.items.is_empty()).and_then(jawsm::oxc::returned_actual_call);
+    let local_actuals = returned_actual.is_none() && forwarded_actual.is_none() && actual_body.is_some_and(|body| jawsm::oxc::local_actuals(body, (!unmapped).then_some(params)));
+    if local_actuals || returned_actual.is_some() || forwarded_actual.is_some() { arguments.observed = false; }
     let eval_function = !script && (initializer || eval_owner.map_or(!arrow, |f| f.kind != crate::function_catalog::Kind::Script))
         || fields.enclosing.new_target;
     let eval_derived = constructor == 2 || arrow && eval_owner.is_some_and(|f| f.kind == crate::function_catalog::Kind::DerivedConstructor);
@@ -3577,6 +3642,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         last_call: None,
         dynamic_bindings: dynamic.0,
         completion_register: None,
+        actual_register: None,
         eval_flags: u16::from(scope_id.is_some_and(|id| scopes.scope_flags(id).is_strict_mode()))
             // Arrows have their own variable environment, independently of
             // the inherited this/new.target environment.
@@ -3628,6 +3694,12 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
     }
     if duplicate_parameters && !emitter.body.own_scope { emitter.body.parameters = 0; }
+    if local_actuals {
+        let slot = emitter.temp()?;
+        emitter.actual_register = Some(slot);
+        emitter.op(Op::Undefined);
+        emitter.reg_op(Op::Store, slot);
+    }
     let parameter_bindings = emitter.body.scope_keys.len();
     // Emit parameter initialization before hoisting body identifiers. Reads
     // resolved by oxc to an outer binding must not see a body var environment.
@@ -3825,7 +3897,13 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                         return None;
                     }
                 }
-                if emitter.statement(statement).is_none() {
+                if let Some(property) = returned_actual {
+                    emitter.op(Op::ActualProperty);
+                    emitter.body.code.extend(property.to_le_bytes());
+                    emitter.op(Op::Return);
+                } else if let Some(call) = forwarded_actual {
+                    emitter.return_forwarded_actual(call)?;
+                } else if emitter.statement(statement).is_none() {
                     *reason = emitter.failure.unwrap_or("parameters/binding");
                     return None;
                 }

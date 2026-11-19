@@ -315,6 +315,14 @@ pub(crate) fn install_stub(module: &mut WatModule) {
     crate::wide_calls::install_stub(module);
 }
 
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+pub(crate) struct ArgumentUses {
+    pub(crate) slots: u8,
+    // A vector entry can receive more arguments than the scalar ABI carries.
+    // A function that forwards them must retain its original vector entry.
+    forwards_all: bool,
+}
+
 /// Prove every use of the argument parameter is a recognized read. Writes,
 /// aliases, raw instruction fragments and passing the array elsewhere reject
 /// specialization. This includes observable arguments and suspension frames.
@@ -322,7 +330,7 @@ pub(crate) fn reads(
     cursor: &mut InstructionsCursor<'_>,
     parameter: &str,
     apply: bool,
-    used: &mut u8,
+    used: &mut ArgumentUses,
     width: usize,
 ) -> Option<usize> {
     let mut count = 0;
@@ -347,6 +355,20 @@ pub(crate) fn reads(
                 let following = &list[position + 1..];
                 let (end, code) = match following {
                     [W::ArrayLen, ..] => (position + 1, vec![W::local_get(COUNT)]),
+                    [W::Call(name), ..] if width == WIDTH &&
+                        matches!(name.as_str(), "$fs_forward_apply" | "$fs_forward_slice") => {
+                        used.forwards_all = true;
+                        let mut forwarded = values();
+                        forwarded.extend([W::local_get(COUNT), W::call(format!("{name}_scalar"))]);
+                        (position + 1, forwarded)
+                    }
+                    // Only the cold missing-index path exposes the receiver.
+                    [W::I32Const(_), W::I32Const(_), W::Call(name), ..]
+                        if width == WIDTH && name == "$fs_missing_actual" => {
+                        let mut vector = values();
+                        vector.extend([W::local_get(COUNT), W::call(VECTOR)]);
+                        (position, vector)
+                    }
                     [W::Call(name), ..] if name == "$first_argument_or_null" => {
                         (position + 1, vec![W::local_get(arg(0))])
                     }
@@ -382,7 +404,7 @@ pub(crate) fn reads(
                         .iter()
                         .any(|instruction| *instruction == W::local_get(arg(i)))
                     {
-                        *used |= 1 << i;
+                        used.slots |= 1 << i;
                     }
                 }
                 drop(list);
@@ -587,7 +609,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
                 name.to_owned(),
                 function.params[2].0.clone().unwrap(),
                 None,
-                0,
+                ArgumentUses::default(),
             ));
         }
         let parameter = function.params[2].0.clone().unwrap();
@@ -609,7 +631,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
                         .any(|(param, _)| param.as_deref() == Some(name.as_str()))),
             "scalar argument local collision"
         );
-        let mut used = 0;
+        let mut used = ArgumentUses::default();
         let eligible = {
             let mut cursor = module.cursor();
             cursor.set_current_function(name)?;
@@ -620,7 +642,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     let mut computed = computed.into_iter();
     let candidates: Vec<_> = entries
         .iter()
-        .map(|name| if name.is_empty() { (String::new(), tarnik_ast::Name::default(), None, 0) } else { computed.next().unwrap() })
+        .map(|name| if name.is_empty() { (String::new(), tarnik_ast::Name::default(), None, ArgumentUses::default()) } else { computed.next().unwrap() })
         .collect();
     let mut scalar_proofs = Vec::new();
     let mut table = Vec::new();
@@ -662,50 +684,52 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let scalar_name = format!("fs_scalar_body_{}", scalar.name);
         scalar.name = scalar_name.clone().into();
         change_params(&mut scalar);
-        // Only a body with self tail calls changes. A deep copy: the clone
-        // shares its instruction lists with the generic entry, whose body the
-        // adapter replaces below.
-        if contains_self_return_call(&scalar.body.borrow(), &name) {
+        // Rewriting shared instruction lists is safe when the vector entry
+        // becomes an adapter. Forwarders need an independent wide body.
+        let self_tail = contains_self_return_call(&scalar.body.borrow(), &name);
+        if self_tail || used.forwards_all {
             let mut body = scalar.body.borrow().iter().map(W::deep_clone).collect::<Vec<_>>();
-            if scalar_self_calls(&mut body, &name, Some(&format!("${scalar_name}"))) {
-                scalar.set_body(body);
+            if self_tail {
+                let rewritten = scalar_self_calls(&mut body, &name, Some(&format!("${scalar_name}")));
+                debug_assert!(rewritten, "self-call proof changed");
             }
+            scalar.set_body(body);
         }
-        // Move the sole implementation to the scalar entry. The generic entry
-        // now reads the first four elements (missing => undefined) and length.
-        let relocatable=module.unit_table_base.is_some();
-        let original = module.get_function_mut(&name).unwrap();
-        let mut adapter = vec![
-            W::local_get(original.params[0].0.as_ref().unwrap()),
-            W::local_get(original.params[1].0.as_ref().unwrap()),
-        ];
-        for i in 0..WIDTH {
-            if used & (1 << i) != 0 {
-                adapter.extend([
-                    W::local_get(&parameter),
-                    W::i32_const(i as i32),
-                    W::call("$get_arguments_element"),
-                ]);
-            } else {
-                adapter.push(W::ref_null_any());
+        let relocatable = module.unit_table_base.is_some();
+        if !used.forwards_all {
+            let original = module.get_function_mut(&name).unwrap();
+            let mut adapter = vec![
+                W::local_get(original.params[0].0.as_ref().unwrap()),
+                W::local_get(original.params[1].0.as_ref().unwrap()),
+            ];
+            for i in 0..WIDTH {
+                if used.slots & (1 << i) != 0 {
+                    adapter.extend([
+                        W::local_get(&parameter),
+                        W::i32_const(i as i32),
+                        W::call("$get_arguments_element"),
+                    ]);
+                } else {
+                    adapter.push(W::ref_null_any());
+                }
             }
+            adapter.extend([
+                W::local_get(&parameter),
+                W::ArrayLen,
+                W::local_get(original.params[3].0.as_ref().unwrap()),
+                // Its own entry is never the fallback, which alone reads CODE.
+                if relocatable {W::global_get(format!("$fs_unit_code_{index}"))}else{W::i32_const(index as i32)},
+                // Keep one machine-code implementation too: a direct adapter call
+                // lets Wasmtime inline the whole scalar body into the legacy entry.
+                W::CallIndirect {
+                    table: TABLE.into(),
+                    signature: SIGNATURE.into(),
+                },
+            ]);
+            original.set_body(adapter);
+            original.locals.clear();
+            original.locals_counters.clear();
         }
-        adapter.extend([
-            W::local_get(&parameter),
-            W::ArrayLen,
-            W::local_get(original.params[3].0.as_ref().unwrap()),
-            // Its own entry is never the fallback, which alone reads CODE.
-            if relocatable {W::global_get(format!("$fs_unit_code_{index}"))}else{W::i32_const(index as i32)},
-            // Keep one machine-code implementation too: a direct adapter call
-            // lets Wasmtime inline the whole scalar body into the legacy entry.
-            W::CallIndirect {
-                table: TABLE.into(),
-                signature: SIGNATURE.into(),
-            },
-        ]);
-        original.set_body(adapter);
-        original.locals.clear();
-        original.locals_counters.clear();
         module.add_function(scalar);
         scalar_proofs.push((scalar_name.clone(), parameter, read_count, used));
         stats.eligible += 1;
@@ -721,7 +745,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         let (parameter, read_count, used) = &proofs[name];
         let mut cursor = module.cursor();
         cursor.set_current_function(name)?;
-        let mut actual_used = 0;
+        let mut actual_used = ArgumentUses::default();
         ensure!(reads(&mut cursor, parameter, true, &mut actual_used, WIDTH) == Some(*read_count)
             && actual_used == *used, "scalar argument proof changed");
         Ok(())
@@ -739,6 +763,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         return Ok(stats);
     }
     variadic_helpers(module);
+    actual_forwarders(module);
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
     fallback.add_param("$scope", &T::r#ref("$Scope"));
     fallback.add_param("$this", &T::Anyref);
@@ -894,6 +919,99 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
     Ok(stats)
+}
+
+/// Small passive forwarders already have their actuals in scalar parameters.
+/// The replaced-method arms reconstruct the exact argument count on demand.
+fn actual_forwarders(module: &mut WatModule) {
+    let actuals = (0..WIDTH).map(|i| format!("local.get {} ", arg(i))).collect::<String>();
+    // The optimized Function.prototype.apply still occupies a call-depth
+    // level while user code runs. Restore it on both normal and Wasm-EH exits.
+    if module.get_function("fs_forward_apply").is_some() {
+        let mut invoke = WatFunction::new("fs_forward_actual_target");
+        invoke.add_param("$target", &T::Anyref);
+        invoke.add_param("$receiver", &T::Anyref);
+        scalar_params(&mut invoke);
+        invoke.add_result(T::Anyref);
+        invoke.add_local_exact("$level", T::I32);
+        invoke.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "global.get $fs_call_budget local.tee $level i32.const 1 i32.sub global.set $fs_call_budget
+             block $thrown (result (ref exn)) try_table (catch_all_ref $thrown)
+               local.get $target local.get $receiver {actuals}local.get {COUNT} ref.null any call $fs_call_scalar_this
+               local.get $level global.set $fs_call_budget return
+             end unreachable end local.get $level global.set $fs_call_budget throw_ref"
+        ))));
+        module.add_function(invoke);
+    }
+    for slice in [false, true] {
+        let name = if slice { "fs_forward_slice" } else { "fs_forward_apply" };
+        if module.get_function(name).is_none() { continue; }
+        let mut function = WatFunction::new(format!("{name}_scalar"));
+        function.add_param("$method", &T::Anyref);
+        function.add_param("$target", &T::Anyref);
+        let mut original = String::from("local.get $method local.get $target ");
+        if slice {
+            function.add_param("$start", &T::I32);
+            function.add_param("$flags", &T::I32);
+            original.push_str("local.get $start local.get $flags ");
+        } else {
+            function.add_param("$receiver", &T::Anyref);
+            original.push_str("local.get $receiver ");
+        }
+        scalar_params(&mut function);
+        function.add_result(T::Anyref);
+        let mut fast = String::from("block $fallback ");
+        if slice {
+            function.add_local_exact("$result", T::r#ref("$Array"));
+            function.add_local_exact("$cells", T::r#ref("$AnyrefArray"));
+            fast.push_str("local.get $method local.get $target local.get $flags call $fs_can_forward_slice i32.eqz br_if $fallback
+                local.get $start i32.const 1 i32.gt_s br_if $fallback
+                local.get $fs_scalar_count i32.const 2 i32.eq if
+                  local.get $start i32.const 1 i32.eq if
+                    local.get $fs_scalar_arg1 i32.const 3 ref.i31 i32.const 3 ref.i31
+                    array.new_fixed $AnyrefArray 3 i32.const 1 return_call $fs_array_from_literal
+                  end
+                  local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 i32.const 3 ref.i31
+                  array.new_fixed $AnyrefArray 3 i32.const 2 return_call $fs_array_from_literal
+                end
+                local.get $start i32.const 1 i32.eq local.get $fs_scalar_count i32.const 0 i32.gt_u i32.and local.set $start
+                local.get $fs_scalar_count local.get $start i32.sub call $create_array local.tee $result
+                struct.get $Array $array local.set $cells ");
+            for i in 0..WIDTH {
+                fast.push_str(&format!("local.get $fs_scalar_count i32.const {i} i32.le_u
+                    if local.get $result return end "));
+                if i == 0 { fast.push_str("local.get $start i32.eqz if "); }
+                fast.push_str(&format!("local.get $cells i32.const {i} local.get $start i32.sub
+                    local.get {} array.set $AnyrefArray ", arg(i)));
+                if i == 0 { fast.push_str("end "); }
+            }
+            fast.push_str("local.get $result return ");
+        } else {
+            fast.push_str(&format!("global.get $fs_call_budget i32.const 2 i32.lt_s br_if $fallback
+                local.get $method ref.test (ref $Function) i32.eqz br_if $fallback
+                local.get $method ref.cast (ref $Function) global.get $fs_builtin_apply ref.eq i32.eqz br_if $fallback
+                local.get $target ref.test (ref $Function) i32.eqz br_if $fallback
+                local.get $target local.get $receiver {actuals} local.get {COUNT}
+                return_call $fs_forward_actual_target "));
+        }
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "{fast}end {original}{actuals}local.get {COUNT} call {VECTOR} return_call ${name}"
+        ))));
+        module.add_function(function);
+    }
+    // An interpreter activation and a wide native caller own a rooted JSArgs.
+    // Transfer a small list to scalar parameters before invoking user code.
+    if let Some(function) = module.get_function_mut("fs_forward_apply") {
+        let slots = (0..WIDTH).map(|i| format!("local.get $source i32.const {i} call $get_arguments_element ")).collect::<String>();
+        function.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(&format!(
+            "block $vector global.get $fs_call_budget i32.const 2 i32.lt_s br_if $vector
+             local.get $source array.len i32.const {WIDTH} i32.gt_u br_if $vector
+             local.get $method ref.test (ref $Function) i32.eqz br_if $vector
+             local.get $method ref.cast (ref $Function) global.get $fs_builtin_apply ref.eq i32.eqz br_if $vector
+             local.get $target ref.test (ref $Function) i32.eqz br_if $vector
+             local.get $target local.get $this_arg {slots}local.get $source array.len return_call $fs_forward_actual_target end"
+        ))));
+    }
 }
 
 /// CreateListFromArrayLike can pass small lists in scalar slots. Keep the
@@ -1472,7 +1590,7 @@ mod tests {
             module.add_function(function);
             let mut cursor = module.cursor();
             cursor.set_current_function("probe").unwrap();
-            assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), None);
+            assert_eq!(reads(&mut cursor, "$args", false, &mut ArgumentUses::default(), WIDTH), None);
         }
     }
 
@@ -1490,7 +1608,7 @@ mod tests {
         module.add_function(function);
         let mut cursor = module.cursor();
         cursor.set_current_function("probe").unwrap();
-        assert_eq!(reads(&mut cursor, "$args", false, &mut 0, WIDTH), Some(1));
+        assert_eq!(reads(&mut cursor, "$args", false, &mut ArgumentUses::default(), WIDTH), Some(1));
     }
 
     #[test]

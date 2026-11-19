@@ -8,6 +8,9 @@ use ferroscript::{
     units::{self, Variant},
 };
 use std::time::Instant;
+#[allow(dead_code)]
+#[path = "runtime_helpers/counts.rs"]
+mod counts;
 #[path = "tier0/instructions.rs"]
 mod instructions;
 use instructions::Instructions;
@@ -36,6 +39,15 @@ fn main() -> Result<()> {
     let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
     let variant = Variant::Browser;
     let (module, linker) = runtime(&engine, variant)?;
+    let census = std::env::var_os("FERROSCRIPT_ARGUMENTS_CENSUS").is_some();
+    let (module, counted_names) = if census {
+        let artifact = units::runtime(variant, Default::default())?;
+        let counted = counts::instrument_selected(&artifact.wasm, true, |name|
+            matches!(name, "fs_arguments_object" | "fs_forward_apply" | "fs_init_mapped_arguments" | "fs_arguments_properties"))?;
+        (wasmtime::Module::new(&engine, &counted.wasm).map_err(error)?, counted.names)
+    } else {
+        (module, Vec::new())
+    };
     let pmu = Instructions::open()?;
     let mut files = Vec::new();
     for entry in std::fs::read_dir(input)? {
@@ -106,7 +118,15 @@ fn main() -> Result<()> {
             std::io::stdout().flush()?;
             std::io::stdin().read_line(&mut String::new())?;
         }
+        let counters = counted_names.iter().enumerate().map(|(i, name)| {
+            (name, rt.get_global(&mut store, &format!("probe-helper-{i}")).unwrap())
+        }).collect::<Vec<_>>();
         for rep in 0..reps {
+            let before_counts = counters.iter().map(|(_, g)| g.get(&mut store).unwrap_i64()).collect::<Vec<_>>();
+            let heap = if std::env::var_os("FERROSCRIPT_PROP_HEAP").is_some() {
+                store.gc(None).map_err(error)?;
+                Some(store.gc_heap_allocated_bytes())
+            } else { None };
             let count = entries.get(&mut store).i32().unwrap();
             let now = Instant::now();
             let before = pmu.read();
@@ -115,11 +135,21 @@ fn main() -> Result<()> {
             let ns = now.elapsed().as_nanos();
             let delta = entries.get(&mut store).i32().unwrap().wrapping_sub(count);
             println!("{realm},{mode},{row},{rep},{ins},{ns},{delta}");
+            if let Some(bytes) = heap {
+                store.gc(None).map_err(error)?;
+                eprintln!("live,{mode},{row},{}", store.gc_heap_allocated_bytes() as i64 - bytes as i64);
+            }
+            for ((name, g), before) in counters.iter().zip(before_counts) {
+                eprintln!("helper,{mode},{row},{name},{}", g.get(&mut store).unwrap_i64() - before);
+            }
         }
         if let Ok(check) = std::fs::read_to_string(path.with_extension("check")) {
             command(&mut store, &check)?
                 .call(&mut store, &[], &mut out)
                 .map_err(error)?;
+        }
+        if std::env::var_os("FERROSCRIPT_PROP_STDOUT").is_some() {
+            eprint!("{}", String::from_utf8_lossy(&store.data().output));
         }
     }
     Ok(())

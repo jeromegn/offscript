@@ -649,6 +649,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         local.get $count i32.const {load_get} i32.ne i32.and
         local.get $count i32.const {capture} i32.ne i32.and
         if
+          local.get $count i32.const {actual} i32.eq
+          if
+            global.get $fs_tier0_top local.get $crecord i32.load i32.add table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
+            local.get $crecord i32.load offset=37 local.tee $index i32.const -1 i32.eq
+            if local.get $pc i32.load8_u offset=7 f64.convert_i32_u call $new_number local.set $acc
+            else local.get $index local.get $pc i32.load8_u offset=7 i32.ge_u br_if $normal_entry
+               {first} local.get $index i32.add table.get $fs_tier0_registers local.set $acc end
+            br $returned
+          end
           local.get $count i32.const {leaf} i32.sub i32.const {kinds} i32.ge_u br_if $normal_entry
           global.get $fs_tier0_top local.get $crecord i32.load i32.add table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
           local.get $crecord {first} local.get $pc i32.load8_u offset=7 call $fs_tier0_leaf_read local.tee $acc ref.is_null br_if $normal_entry
@@ -699,7 +708,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
-        leaf=super::Op::LeafParameterDescriptor as u8, kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1),
+        actual=super::Op::ActualProperty as u8, leaf=super::Op::LeafParameterDescriptor as u8, kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1),
         load_get=super::Op::LoadForGet as u8, capture=super::Op::ReadSlot as u8, get=super::Op::Get as u8, get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load as u8, ret=super::Op::Return as u8, this=call_receiver, first=rd(5));
     let sample = profiling::argument("local.get $csource");
     let direct_call = if function_tables {
@@ -1871,6 +1880,35 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $acc local.get $pc i32.load offset=1 call $fs_materialize_descriptor local.set $acc".into());
     lengths.push(5);
     debug_assert_eq!(handlers.len(), super::Op::DescriptorRecipe as usize + 1);
+    handlers.push("local.get $pc i32.load offset=1 local.tee $index i32.const -1 i32.eq
+        if (result anyref) local.get $original_arguments array.len f64.convert_i32_u call $new_number
+        else local.get $index local.get $original_arguments array.len i32.lt_u
+          if (result anyref) local.get $original_arguments local.get $index array.get $JSArgs
+          else local.get $original_arguments local.get $index global.get $global_strict_mode call $fs_missing_actual end
+        end local.set $acc".into());
+    lengths.push(5);
+    handlers.push(format!("{} {} local.get $acc local.get $original_arguments call $fs_forward_apply local.set $acc", get(1), get(3)));
+    lengths.push(5);
+    handlers.push(format!("local.get $acc {} local.get $pc i32.load offset=3 global.get $global_strict_mode local.get $original_arguments call $fs_forward_slice local.set $acc", get(1)));
+    lengths.push(7);
+    // The register starts empty. Once an accessor has seen this receiver all
+    // future reads must consult that same object, including its descriptors.
+    let materialize = format!("{} ref.is_null if {} local.get $original_arguments global.get $global_strict_mode
+        call $fs_arguments_object table.set $fs_tier0_registers end {}", get(1), rd(1), get(1));
+    handlers.push(format!("{materialize} local.set $acc"));
+    lengths.push(3);
+    let length_key = module.add_data("length".encode_utf16().flat_map(u16::to_le_bytes).collect()).0;
+    handlers.push(format!("{} ref.is_null if (result anyref) local.get $original_arguments array.len f64.convert_i32_u
+        call $new_number else {} i32.const {length_key} call $fs_read_named_property end local.set $acc", get(1), get(1)));
+    lengths.push(3);
+    handlers.push(format!("local.get $acc call $fs_actual_integer local.tee $index local.get $original_arguments array.len i32.lt_u
+        {} ref.is_null i32.and if (result anyref) local.get $original_arguments local.get $index array.get $JSArgs
+        else {materialize} local.get $acc call $get_property_or_array_value end local.set $acc", get(1)));
+    lengths.push(3);
+    handlers.push("ref.null any local.get $acc local.get $pc i32.load offset=2 local.get $pc i32.load8_u offset=1
+        global.get $global_strict_mode i32.or local.get $original_arguments call $fs_forward_slice local.set $acc".into());
+    lengths.push(6);
+    debug_assert_eq!(handlers.len(), super::Op::ForwardSliceChain as usize + 1);
     // The increment cannot overflow i32 for a tagged Number. Constructing
     // a Number also handles the two results outside the immediate range.
     if crate::constant_numbers::immediate_integers() {
@@ -1964,7 +2002,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 else { None };
             load.into_iter().chain([op])
         });
-        for i in order.chain([super::Op::DescriptorRecipe as usize]) {
+        for i in order.chain(super::Op::DescriptorRecipe as usize..handlers.len()) {
             let handler = &handlers[i];
             dispatch = if i == super::Op::SkipToReadSlot as usize || i == tail {
                 // A prefix falls through into its consumer. TailCall returns
@@ -2133,6 +2171,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            if
            local.get $scope local.get $arguments global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or call $declare_arguments
            global.get $global_strict_mode local.get $record i32.load offset=20 i32.const 64 i32.and i32.or i32.eqz
+           local.get $record i32.load offset=4 i32.eqz i32.eqz i32.and
            if
              local.get $scope local.get $record i32.load offset=4 call $fs_init_mapped_arguments local.set $arguments_mapping
              i32.const 0 local.set $index

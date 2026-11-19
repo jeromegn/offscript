@@ -4110,10 +4110,52 @@ pub fn generate_module() -> WatModule {
             return removed;
         }
 
+        // A null property map means every original index is still present, and
+        // length and @@iterator still have their initial descriptors. Mapped
+        // slots must be read from the parameter environment even in this case.
+        fn fs_arguments_copy_cells(args: ArgumentsObject, from: i32, cells: AnyrefArray, at: i32, count: i32) {
+            if ref_test!(args.mapping, null) {
+                array_copy(AnyrefArray, JSArgs, cells, at, args.values, from, count);
+                return;
+            }
+            let i: i32 = 0;
+            while i < count {
+                cells[at + i] = fs_arguments_index_value(args, from + i);
+                i += 1;
+            }
+        }
+
+        fn fs_arguments_slice(args: ArgumentsObject, from: i32, to: i32) -> Array {
+            let count: i32 = 0;
+            if to > from { count = to - from; }
+            let result: Array = create_array(count);
+            fs_arguments_copy_cells(args, from, result.array, 0, count);
+            return result;
+        }
+
+        fn fs_arguments_iterate_plainly(args: ArgumentsObject) -> i32 {
+            if !ref_test!(args.properties, null) { return 0; }
+            // The object's initial values iterator belongs to its creation
+            // realm. A different realm's iterator pins prove nothing about it.
+            if fs_realm_count != 0 {
+                if !ref_test!(args.callee, Function) { return 0; }
+                if (((args.callee as Function).strict ^ fs_realm_tag) & -256) != 0 { return 0; }
+            }
+            return fs_array_iteration_intact();
+        }
+
         fn Array_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let start: anyref = first_argument_or_null(arguments);
             let end: anyref = second_argument_or_null(arguments);
+            if ref_test!(this, ArgumentsObject) {
+                let args: ArgumentsObject = this as ArgumentsObject;
+                if ref_test!(args.properties, null) && fs_array_plain_number_argument(start) && fs_array_plain_number_argument(end) {
+                    let values: JSArgs = args.values as JSArgs;
+                    let length: i32 = len!(values);
+                    return fs_arguments_slice(args, fs_array_relative_index(start, length, 0), fs_array_relative_index(end, length, length));
+                }
+            }
             if ref_test!(this, Array) && fs_array_plain_number_argument(start) && fs_array_plain_number_argument(end) {
                 let array: Array = this as Array;
                 let length: i32 = array.length;
@@ -6098,6 +6140,13 @@ pub fn generate_module() -> WatModule {
             if count > 2 { mapper_this = arg2; }
             if is_null_or_undefined(array) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
+            }
+            if ref_test!(array, ArgumentsObject) && ref_test!(mapper, null) {
+                let args: ArgumentsObject = array as ArgumentsObject;
+                if (ref_test!(constructor, null) || fs_is_array_constructor_value(constructor)) && fs_arguments_iterate_plainly(args) {
+                    let values: JSArgs = args.values as JSArgs;
+                    return fs_arguments_slice(args, 0, len!(values));
+                }
             }
             // A plain Array while the array iteration protector holds:
             // GetMethod(@@iterator) and every step are unobservable, so
@@ -10952,6 +11001,22 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_spread_into_array(target: Array, source: anyref) {
+            if ref_test!(source, ArgumentsObject) {
+                let args: ArgumentsObject = source as ArgumentsObject;
+                if fs_arguments_iterate_plainly(args) {
+                    let values: JSArgs = args.values as JSArgs;
+                    let count: i32 = len!(values);
+                    let start: i32 = target.length;
+                    if count > 2147483647 - start {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
+                    }
+                    if count != 0 {
+                        array_set_length(target, start + count);
+                        fs_arguments_copy_cells(args, 0, fs_array_cells(target), start, count);
+                    }
+                    return;
+                }
+            }
             // A plain Array whose holes read as undefined: no iterator
             // object, and no guest code between the steps it replaces.
             if ref_test!(source, Array) {
@@ -20897,10 +20962,97 @@ pub fn generate_module() -> WatModule {
             set_property_sym(global_function_prototype as Function, symbol_has_instance as Symbol, create_bare_property(has_instance));
         }
 
+        // The final function-table pass installs exact builtin-code guards.
+        fn fs_is_slice_callee(func: anyref) -> i32 { return 0; }
+        fn fs_is_function_call(func: anyref) -> i32 { return 0; }
+
+        // Non-owning slot hints, safe across realms. Check the active map's
+        // key, descriptor and current value at every use.
+        static mut fs_arguments_slice_slot: i32 = 0;
+        static mut fs_arguments_call_slot: i32 = 0;
+
+        fn fs_arguments_method_value(map: PropertyMap, name: i32, hint: i32) -> anyref {
+            if !ref_test!(map.shape, null) {
+                let slot: i32 = fs_compact_slot(map, name);
+                if slot < 0 { return null; }
+                if (fs_shape_flags(map.shape as PropertyShape, slot) & 24) != 0 { return null; }
+                let values: PropertyValuesArray = map.values;
+                return values[slot];
+            }
+            let entries: PropertyEntriesArray = map.entries;
+            let cell: Nullable<Property> = null;
+            if hint < map.size { cell = entries[hint]; }
+            if ref_test!(cell, null) || (cell as Property).key != name {
+                let slot: i32 = fs_dictionary_index(map, name);
+                if slot < 0 { return null; }
+                if name == data!("slice") { fs_arguments_slice_slot = slot; } else { fs_arguments_call_slot = slot; }
+                cell = entries[slot];
+            }
+            let prop: Property = cell as Property;
+            if (prop.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return null; }
+            return prop.value;
+        }
+
+        // flags bit 0 is the arguments object's strict poison. Bits 1 and 2
+        // select Array.prototype.slice and [].slice; 0 means both Gets ran.
+        fn fs_can_forward_slice(method: anyref, target: anyref, flags: i32) -> i32 {
+            if fs_call_budget < 2 { return 0; }
+            if flags >= 2 {
+                if flags < 4 && !fs_is_array_constructor_value(target) { return 0; }
+                if ref_test!(global_array_prototype, null) || ref_test!(global_function_prototype, null) { return 0; }
+                let map: Object = global_array_prototype as Object;
+                target = fs_arguments_method_value(map, data!("slice"), fs_arguments_slice_slot);
+                if !fs_is_slice_callee(target) { return 0; }
+                let slice: Function = target as Function;
+                let holder: Function = global_function_prototype as Function;
+                if !ref_test!(slice.own_prototype, Function) || !((slice.own_prototype as Function) == holder) { return 0; }
+                if ref_test!(slice.properties, PropertyMap) {
+                    let own: PropertyMap = slice.properties as PropertyMap;
+                    if ref_test!(own.shape, null) {
+                        if fs_dictionary_may_hold(own, data!("call")) && fs_dictionary_index(own, data!("call")) >= 0 { return 0; }
+                    } else {
+                        if fs_compact_slot(own, data!("call")) >= 0 { return 0; }
+                    }
+                }
+                if !ref_test!(holder.properties, PropertyMap) { return 0; }
+                method = fs_arguments_method_value(holder.properties as PropertyMap, data!("call"), fs_arguments_call_slot);
+            } else {
+                if !fs_is_slice_callee(target) { return 0; }
+            }
+            if !fs_is_function_call(method) { return 0; }
+            if fs_realm_count != 0 {
+                if ((((method as Function).strict ^ fs_realm_tag) | ((target as Function).strict ^ fs_realm_tag)) & -256) != 0 { return 0; }
+            }
+            return 1;
+        }
+
+        // The chain proof reads only live data cells. On a miss the ordinary
+        // Gets run in source order and a replacement receives the real object.
+        fn fs_forward_slice(method: anyref, target: anyref, start: i32, flags: i32, source: JSArgs) -> anyref {
+            if fs_can_forward_slice(method, target, flags) {
+                let length: i32 = len!(source);
+                let from: i32 = start;
+                if from < 0 { from = 0; }
+                if from > length { from = length; }
+                let result: Array = create_array(length - from);
+                array_copy(AnyrefArray, JSArgs, result.array, 0, source, from, length - from);
+                return result;
+            }
+            if flags >= 2 {
+                let receiver: anyref = null;
+                if flags >= 4 { receiver = create_array(0); } else { receiver = fs_read_named_property(target, data!("prototype")); }
+                target = fs_read_named_property(receiver, data!("slice"));
+                method = fs_read_named_property(target, data!("call"));
+            }
+            let obj: ArgumentsObject = fs_arguments_object(source, flags & 1);
+            if start < 0 { return call_function(method, target, create_arguments_1(obj), null); }
+            return call_function(method, target, create_arguments_2(obj, new_number(start as f64)), null);
+        }
+
         fn fs_forward_apply(method: anyref, target: anyref, this_arg: anyref, source: JSArgs) -> anyref {
             if ref_test!(method, Function) {
                 let function: Function = method as Function;
-                if function == fs_builtin_apply as Function {
+                if fs_call_budget >= 2 && function == fs_builtin_apply as Function {
                     if !ref_test!(target, Function) {
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply target is not callable")));
                     }
@@ -20912,7 +21064,20 @@ pub fn generate_module() -> WatModule {
                     // input buffer, or a suspended callee may retain this one.
                     let forwarded: JSArgs = [null; length];
                     array_copy(JSArgs, JSArgs, forwarded, 0, source, 0, length);
-                    return fs_call_explicit(target as Function, this_arg, forwarded, null);
+                    let previous: i32 = fs_call_budget;
+                    fs_call_budget = previous - 1;
+                    let result: anyref = null;
+                    try {
+                        result = fs_call_explicit(target as Function, this_arg, forwarded, null);
+                    } catch(JSException, thrown: anyref) {
+                        fs_call_budget = previous;
+                        throw!(JSException, thrown);
+                    } catch(GeneratorReturn, returned: anyref) {
+                        fs_call_budget = previous;
+                        throw!(GeneratorReturn, returned);
+                    }
+                    fs_call_budget = previous;
+                    return result;
                 }
             }
             // An overridden or getter-provided method receives a real arguments
@@ -20968,6 +21133,28 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("apply arguments must be an object")));
             }
 
+            if ref_test!(source, ArgumentsObject) {
+                let args: ArgumentsObject = source as ArgumentsObject;
+                if ref_test!(args.properties, null) {
+                    let values: JSArgs = args.values as JSArgs;
+                    let size: i32 = len!(values);
+                    if size <= 65536 {
+                        if size <= 4 && (this as Function).strict & 32 != 0 {
+                            return fs_apply_dispatch(this as Function, new_this, args, size);
+                        }
+                        // An escaping source or re-entrant callee can change the
+                        // snapshot. The target must own an independent argument list.
+                        let list: JSArgs = [null; size];
+                        if ref_test!(args.mapping, null) {
+                            array_copy(JSArgs, JSArgs, list, 0, values, 0, size);
+                        } else {
+                            let i: i32 = 0;
+                            while i < size { list[i] = fs_arguments_index_value(args, i); i += 1; }
+                        }
+                        return fs_call_explicit(this as Function, new_this, list, null);
+                    }
+                }
+            }
             // LengthOfArrayLike, with an explicit implementation limit. Keep the
             // normalized length unboxed and never cast an unchecked f64 to i32.
             // Reading length once also preserves changes made by indexed getters.
@@ -21023,6 +21210,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_apply_get_index(target: anyref, index: i32) -> anyref {
+            if ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                if ref_test!(args.properties, null) {
+                    let values: JSArgs = args.values as JSArgs;
+                    if index >= 0 && index < len!(values) { return fs_arguments_index_value(args, index); }
+                }
+            }
             let mut current: anyref = target;
             let mut offset: i32;
             let name: String;
@@ -32603,6 +32797,17 @@ pub fn generate_module() -> WatModule {
             declare_variable(scope, data!("arguments"), fs_arguments_object(arguments, unmapped), VARIABLE_PARAM);
         }
 
+        fn fs_actual_integer(key: anyref) -> i32 {
+            if fs_is_small_integer(key) { return fs_small_integer_value(key); }
+            return -1;
+        }
+
+        // A missing own index may invoke a prototype getter. It must see the
+        // real arguments receiver with its actual length, indices and callee.
+        fn fs_missing_actual(arguments: JSArgs, index: i32, unmapped: i32) -> anyref {
+            return fs_get_numeric_index(fs_arguments_object(arguments, unmapped), index as f64);
+        }
+
         fn fs_arguments_object(arguments: JSArgs, unmapped: i32) -> ArgumentsObject {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
@@ -37195,10 +37400,19 @@ pub fn generate_module() -> WatModule {
                     }
                     // A Function holder (Function.prototype: `f.call`,
                     // `f.apply`): its own data property at the cell's hint.
-                    if ref_test!(holder, Function) && fs_realm_count == 0 {
+                    // In a shared runtime the same site may be linked again
+                    // in another realm. For call/apply use only the actual
+                    // receiver's prototype in the current realm. The hint
+                    // names a slot; each hit checks its current key and flags.
+                    if ref_test!(holder, Function) {
                         let held_function: Function = holder as Function;
+                        let use_hint: i32 = fs_realm_count == 0;
+                        if !use_hint && !ref_test!(global_function_prototype, null) {
+                            use_hint = held_function == (global_function_prototype as Function)
+                                && (name == data!("call") || name == data!("apply"));
+                        }
                         let held_properties: anyref = held_function.properties;
-                        if !ref_test!(held_function.home_object, ProxyRecord) && ref_test!(held_properties, PropertyMap) {
+                        if use_hint && !ref_test!(held_function.home_object, ProxyRecord) && ref_test!(held_properties, PropertyMap) {
                             if mark == -7 {
                                 let held_value: anyref = fs_read_map_hint_at(held_properties as PropertyMap, name, site);
                                 if !ref_test!(held_value, Number) { return held_value; }

@@ -52,6 +52,136 @@ fn initializer_contains_spread(expression: &Expression<'_>) -> bool {
     find.0
 }
 
+/// An unmapped (or zero-formal) function can keep the implicit binding in its own
+/// activation. Only accept expression reads we lower, with no binding changes,
+/// dynamic scope or nested code that could reach the binding independently.
+pub fn local_actuals(statements: &[Statement<'_>], mapped: Option<&FormalParameters<'_>>) -> bool {
+    use oxc_ast_visit::{Visit, walk};
+    struct Proof<'a, 'b> { valid: bool, reads: bool, mapped: Option<&'b FormalParameters<'a>> }
+    impl Proof<'_, '_> {
+        fn formal(&self, name: &str) -> bool {
+            self.mapped.is_some_and(|params| params.items.iter().any(|p|
+                matches!(&p.pattern, BindingPattern::BindingIdentifier(id) if id.name == name)))
+        }
+    }
+    impl<'a> Visit<'a> for Proof<'_, '_> {
+        fn visit_statement(&mut self, s: &Statement<'a>) {
+            if !self.valid { return; }
+            if matches!(s, Statement::BlockStatement(_) | Statement::ReturnStatement(_)
+                | Statement::VariableDeclaration(_) | Statement::ExpressionStatement(_)
+                | Statement::IfStatement(_) | Statement::ForStatement(_)) {
+                walk::walk_statement(self, s);
+            } else { self.valid = false; }
+        }
+        fn visit_expression(&mut self, e: &Expression<'a>) {
+            if !self.valid { return; }
+            match e {
+                Expression::Identifier(id) if id.name == "arguments" => self.reads = true,
+                Expression::CallExpression(c) if matches!(c.callee.get_inner_expression(),
+                    Expression::Identifier(id) if id.name == "arguments" || id.name == "eval") => self.valid = false,
+                Expression::UnaryExpression(u) if matches!(u.operator, U::Delete | U::Typeof) => self.valid = false,
+                Expression::Identifier(_) | Expression::ThisExpression(_) | Expression::NullLiteral(_)
+                | Expression::NumericLiteral(_) | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+                | Expression::CallExpression(_) | Expression::BinaryExpression(_) | Expression::LogicalExpression(_)
+                | Expression::ConditionalExpression(_) | Expression::ParenthesizedExpression(_)
+                | Expression::ArrayExpression(_) | Expression::ComputedMemberExpression(_)
+                | Expression::StaticMemberExpression(_) | Expression::AssignmentExpression(_)
+                | Expression::UnaryExpression(_) | Expression::UpdateExpression(_) => walk::walk_expression(self, e),
+                _ => self.valid = false,
+            }
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if id.name == "arguments" || self.formal(&id.name) { self.valid = false; }
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            // An occurrence outside an expression operand, e.g. an assignment target.
+            if id.name == "arguments" || self.formal(&id.name) { self.valid = false; }
+        }
+    }
+    let mut proof = Proof { valid: true, reads: false, mapped };
+    for s in statements { proof.visit_statement(s); }
+    proof.valid && proof.reads
+}
+
+pub fn actual_identifier(e: &Expression<'_>) -> bool {
+    matches!(e.get_inner_expression(), Expression::Identifier(id) if id.name == "arguments")
+}
+
+/// The entire body reads one property of its implicit arguments binding.
+pub fn returned_actual(statements: &[Statement<'_>]) -> Option<i32> {
+    let [Statement::ReturnStatement(ret)] = statements else { return None };
+    let (object, index) = match ret.argument.as_ref()?.get_inner_expression() {
+        Expression::StaticMemberExpression(m) if m.property.name == "length" => (&m.object, -1),
+        Expression::ComputedMemberExpression(m) => {
+            let Expression::NumericLiteral(n) = m.expression.get_inner_expression() else { return None };
+            if n.value < 0.0 || n.value > i32::MAX as f64 || n.value.fract() != 0.0 { return None; }
+            (&m.object, n.value as i32)
+        }
+        _ => return None,
+    };
+    matches!(object.get_inner_expression(), Expression::Identifier(id) if id.name == "arguments").then_some(index)
+}
+
+/// The base still has to be evaluated. Only a fresh empty literal or the
+/// active intrinsic Array with its immutable prototype can omit the chain.
+pub fn slice_base<'a, 'b>(target: &'b Expression<'a>) -> Option<(&'b Expression<'a>, u8)> {
+    let Expression::StaticMemberExpression(slice) = target.get_inner_expression() else { return None };
+    if slice.optional || slice.property.name != "slice" { return None; }
+    match slice.object.get_inner_expression() {
+        Expression::StaticMemberExpression(proto) if !proto.optional && proto.property.name == "prototype" => Some((&proto.object, 2)),
+        Expression::ArrayExpression(array) if array.elements.is_empty() => Some((&slice.object, 4)),
+        _ => None,
+    }
+}
+
+/// A sole use of the implicit binding as a call's arguments-list operand.
+#[derive(Clone, Copy)]
+pub enum ActualCall<'a, 'b> {
+    Apply(&'b Expression<'a>, &'b Expression<'a>),
+    Slice(&'b Expression<'a>, i32),
+}
+
+pub fn returned_actual_call<'a, 'b>(statements: &'b [Statement<'a>]) -> Option<ActualCall<'a, 'b>> {
+    let [Statement::ReturnStatement(ret)] = statements else { return None };
+    actual_call(ret.argument.as_ref()?)
+}
+
+fn actual_call<'a, 'b>(expression: &'b Expression<'a>) -> Option<ActualCall<'a, 'b>> {
+    let Expression::CallExpression(call) = expression.get_inner_expression() else { return None };
+    let Expression::StaticMemberExpression(method) = &call.callee else { return None };
+    if method.optional || call.optional { return None; }
+    fn operand(e: &Expression<'_>) -> bool {
+        match e.get_inner_expression() {
+            Expression::ThisExpression(_) | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_) => true,
+            Expression::Identifier(id) => id.name != "arguments",
+            Expression::ArrayExpression(a) => a.elements.is_empty(),
+            Expression::StaticMemberExpression(m) => !m.optional && operand(&m.object),
+            _ => false,
+        }
+    }
+    if !operand(&method.object) { return None; }
+    let actuals = |a: &Argument<'_>| matches!(a.as_expression(), Some(Expression::Identifier(id)) if id.name == "arguments");
+    match (method.property.name.as_str(), call.arguments.as_slice()) {
+        ("apply", [receiver, args]) if actuals(args) && operand(receiver.as_expression()?) =>
+            Some(ActualCall::Apply(&method.object, receiver.as_expression()?)),
+        ("call", args) if matches!(&method.object, Expression::StaticMemberExpression(m) if m.property.name == "slice") => {
+            let start = match args {
+                [list] if actuals(list) => -1,
+                [list, n] if actuals(list) => {
+                    let Expression::NumericLiteral(n) = n.as_expression()? else { return None };
+                    if n.value < 0.0 || n.value > i32::MAX as f64 || n.value.fract() != 0.0 { return None; }
+                    n.value as i32
+                }
+                _ => return None,
+            };
+            Some(ActualCall::Slice(&method.object, start))
+        }
+        _ => None,
+    }
+}
+
 pub fn supports_script(program: &Program<'_>) -> bool {
     program.body.iter().all(|s| match s {
         Statement::FunctionDeclaration(f) => ordinary_function(f),
@@ -1145,7 +1275,24 @@ impl WasmTranslator {
                     .rest
                     .as_ref()
                     .is_some_and(|r| parameter_expressions(&r.rest.argument)));
-        if env.own_arguments {
+        let actual_body = if env.own_arguments && !f.arrow && f.suspension == 0 && !env.derived
+            && !env.constructor_hooks && env.preparation.is_none() && !non_simple
+            && f.params.items.iter().all(|p| matches!(&p.pattern, BindingPattern::BindingIdentifier(id) if id.name != "arguments")) {
+            f.body.map(|body| body.statements.as_slice())
+        } else { None };
+        let unmapped = f.params.items.is_empty() || env.strict;
+        // A literal property return never references a formal. Even a missing
+        // index can expose only the receiver, with no other observer of the alias.
+        let returned_actual = actual_body.and_then(returned_actual);
+        let slice = actual_body.filter(|_| f.params.items.is_empty()).and_then(returned_actual_call).and_then(|call| match call {
+            ActualCall::Slice(target, start) => Some((target, start)),
+            _ => None,
+        });
+        let local_actuals = returned_actual.is_none() && slice.is_none()
+            && actual_body.is_some_and(|body| returned_actual_call(body).is_none() && local_actuals(body, (!unmapped).then_some(f.params)));
+        if local_actuals {
+            self.current_function().add_local_exact("$fs_actual_object", WasmType::Anyref);
+        } else if env.own_arguments && returned_actual.is_none() && slice.is_none() {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::local_get("$arguments"),
@@ -1199,7 +1346,7 @@ impl WasmTranslator {
             self.current_function().add_instructions(code);
         }
         self.parameter_context = None;
-        if env.mapped_arguments && !f.params.items.is_empty() {
+        if env.mapped_arguments && !f.params.items.is_empty() && returned_actual.is_none() && !local_actuals {
             let mapping = self.current_function().add_local(
                 "$arguments_mapping", WasmType::ref_null("$MappedArguments"),
             );
@@ -1290,7 +1437,34 @@ impl WasmTranslator {
         } else {
             None
         };
-        if let Some(code) = forwarding {
+        if let Some(index) = returned_actual {
+            let mut code = vec![W::local_get("$arguments"), W::ArrayLen];
+            if index < 0 {
+                code.extend([W::F64ConvertI32U, W::call("$new_number")]);
+            } else {
+                code.extend([W::i32_const(index), W::I32LeU, W::r#if(vec![
+                    W::local_get("$arguments"), W::i32_const(index), W::i32_const(i32::from(env.strict)),
+                    W::call("$fs_missing_actual"), W::Return,
+                ], None), W::local_get("$arguments"), W::i32_const(index), W::call("$get_arguments_element")]);
+            }
+            code.push(W::Return);
+            self.current_function().add_instructions(code);
+        } else if let Some((target, start)) = slice {
+            let (mut code, kind) = if let Some((base, kind)) = slice_base(target) {
+                let mut code = vec![W::ref_null_any()];
+                if kind == 4 { code.push(W::ref_null_any()); } else { code.extend(self.oxc_expression(base)); }
+                (code, kind)
+            } else {
+                let mut code = self.oxc_expression(target);
+                let receiver = self.current_function().add_local("$slice_receiver", WasmType::Anyref);
+                let key = self.insert_data_string("call").0;
+                code.extend([W::local_tee(&receiver), W::i32_const(key), W::call("$fs_read_named_property"), W::local_get(receiver)]);
+                (code, 0)
+            };
+            code.extend([W::i32_const(start), W::i32_const(i32::from(kind) | i32::from(env.strict)),
+                W::local_get("$arguments"), W::call("$fs_forward_slice"), W::Return]);
+            self.current_function().add_instructions(code);
+        } else if let Some(code) = forwarding {
             self.forwarded_functions.push(name.clone());
             self.current_function().add_instructions(code);
         } else if env.preparation == Some(0) {
@@ -1544,27 +1718,8 @@ impl WasmTranslator {
             Statement::ReturnStatement(s) => (s.argument.as_ref()?, true),
             _ => return None,
         };
-        let Expression::CallExpression(call) = expression else { return None; };
-        let [this_arg, arguments] = call.arguments.as_slice() else { return None; };
-        if !matches!(arguments.as_expression(), Some(Expression::Identifier(id)) if id.name == "arguments") {
-            return None;
-        }
-        let Expression::StaticMemberExpression(access) = &call.callee else { return None; };
-        let this_arg = this_arg.as_expression()?;
-        fn operand(e: &Expression<'_>) -> bool {
-            match e.get_inner_expression() {
-                Expression::ThisExpression(_) | Expression::NumericLiteral(_)
-                | Expression::StringLiteral(_) | Expression::BooleanLiteral(_)
-                | Expression::NullLiteral(_) => true,
-                Expression::Identifier(id) => id.name != "arguments",
-                Expression::StaticMemberExpression(m) => operand(&m.object),
-                _ => false,
-            }
-        }
-        if access.property.name != "apply" || !operand(&access.object) || !operand(this_arg) {
-            return None;
-        }
-        let receiver = self.oxc_expression(&access.object);
+        let ActualCall::Apply(target, this_arg) = actual_call(expression)? else { return None };
+        let receiver = self.oxc_expression(target);
         let this_arg = self.oxc_expression(this_arg);
         Some(self.emit_arguments_forwarder(receiver, this_arg, returns))
     }
@@ -2429,7 +2584,43 @@ impl WasmTranslator {
         (code, scope)
     }
 
+    fn actual_object(&mut self) -> InstructionsList {
+        vec![W::local_get("$fs_actual_object"), W::ref_test(WasmType::NullRef),
+            W::r#if(vec![W::local_get("$arguments"), W::i32_const(i32::from(self.strict)),
+                W::call("$fs_arguments_object"), W::local_set("$fs_actual_object")], None),
+            W::local_get("$fs_actual_object")]
+    }
+
+    fn actual_read(&mut self, key: Option<&Expression<'_>>) -> InstructionsList {
+        let mut fast = vec![W::local_get("$arguments")];
+        let mut slow = self.actual_object();
+        let result = self.current_function().add_local("$actual_value", WasmType::Anyref);
+        let mut code = Vec::new();
+        if let Some(key) = key {
+            let value = self.current_function().add_local("$actual_key", WasmType::Anyref);
+            let index = self.current_function().add_local("$actual_index", WasmType::I32);
+            code.extend(self.oxc_expression(key));
+            code.extend([W::local_tee(&value), W::call("$fs_actual_integer"), W::local_tee(&index),
+                W::local_get("$arguments"), W::ArrayLen, W::I32LtU]);
+            fast.extend([W::local_get(index), W::ArrayGet("$JSArgs".into())]);
+            slow.extend([W::local_get(value), W::call("$get_property_or_array_value")]);
+        } else {
+            fast.extend([W::ArrayLen, W::F64ConvertI32U, W::call("$new_number")]);
+            let length = self.oxc_key("length");
+            slow.extend([self.module.data_address(length), W::call("$fs_read_named_property")]);
+        }
+        fast.push(W::local_set(&result));
+        slow.push(W::local_set(&result));
+        code.extend([W::local_get("$fs_actual_object"), W::ref_test(WasmType::NullRef)]);
+        if key.is_some() { code.push(W::I32And); }
+        code.extend([W::r#if(fast, Some(slow)), W::local_get(result)]);
+        code
+    }
+
     pub(crate) fn oxc_read(&mut self, name: &str, typeof_: bool) -> InstructionsList {
+        if name == "arguments" && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) {
+            return self.actual_object();
+        }
         let sym = self.interner.get_or_intern(name);
         if self.with_depth == 0 && self.undefined_reads == Some(sym) {
             return vec![W::ref_null_any()];
@@ -5548,6 +5739,10 @@ impl WasmTranslator {
                     W::call("$fs_get_property_with_receiver")]);
                 code
             }
+            Expression::StaticMemberExpression(e) if e.property.name == "length" && actual_identifier(&e.object)
+                && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(None),
+            Expression::ComputedMemberExpression(e) if actual_identifier(&e.object)
+                && self.current_function().locals.contains_key(tarnik_ast::NameText::new("$fs_actual_object")) => self.actual_read(Some(&e.expression)),
             Expression::StaticMemberExpression(e) => {
                 let mut c = self.oxc_expression(&e.object);
                 let key = self.oxc_key(e.property.name.as_str());

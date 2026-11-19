@@ -159,7 +159,7 @@ pub(crate) fn lower(
             continue;
         }
         let parameter = original.params[2].0.clone().unwrap();
-        let mut used = 0;
+        let mut used = crate::call_arguments::ArgumentUses::default();
         let eligible = {
             let mut cursor = module.cursor();
             cursor.set_current_function(name)?;
@@ -180,7 +180,7 @@ pub(crate) fn lower(
             W::local_get(original.params[1].0.as_ref().unwrap()),
         ];
         for slot in 0..WIDTH {
-            if used & (1 << slot) != 0 {
+            if used.slots & (1 << slot) != 0 {
                 body.extend([
                     W::local_get(&parameter),
                     W::i32_const(slot as i32),
@@ -204,7 +204,7 @@ pub(crate) fn lower(
         original.locals.clear();
         original.locals_counters.clear();
         module.add_function(wide);
-        let mut actual = 0;
+        let mut actual = crate::call_arguments::ArgumentUses::default();
         let mut cursor = module.cursor();
         cursor.set_current_function(&wide_name)?;
         ensure!(

@@ -146,7 +146,7 @@ impl ListEmitter {
             body_declarations: false, island_sites: FastMap::default(),
             name_indices: name_indices::NameIndices::Owned(std::mem::take(&mut self.names)),
             next: u16::from(self.script), strict: self.strict, private_name: None, failure: None,
-            last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0),
+            last_call: None, dynamic_bindings: false, completion_register: self.script.then_some(0), actual_register: None,
             eval_flags: u16::from(self.strict) | if self.script { 0 } else { 2 | if !catalog.functions[catalog.scopes[root.index()].function as usize].kind.eq(&crate::function_catalog::Kind::Arrow) { 32 } else { 0 } },
             scope_probe: super::scope_stats::enabled().then(|| super::scope_stats::Probe::scan(None, statements, None, scopes)),
             in_parameters: false, with_bindings: false, function_scope_id: Some(root), cached: false, static_own: false,

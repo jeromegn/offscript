@@ -718,7 +718,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         return Ok(stats);
     };
     let entries = table.functions.clone();
-    for (predicate, builtin) in [("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty"), ("fs_is_define_properties_callee", "$Object_defineProperties")] {
+    for (predicate, builtin) in [("fs_is_slice_callee", "$Array_slice"), ("fs_is_function_call", "$Function_call"), ("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty"), ("fs_is_define_properties_callee", "$Object_defineProperties")] {
         if module.get_function(predicate).is_some()
             && let Some(code) = entries.iter().position(|entry| entry == builtin) {
             crate::ecmascript::raw(module, predicate, &[("$func", T::Anyref)], Some(T::I32), &[],

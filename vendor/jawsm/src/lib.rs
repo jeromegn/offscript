@@ -2366,7 +2366,7 @@ impl WasmTranslator {
         code.extend([
             W::local_tee(&receiver),
             W::i32_const(offset),
-            W::call("$fs_get_call_property"),
+            W::call("$fs_read_named_property"),
             W::local_set(&method),
             W::local_get(&method),
             W::local_get(&receiver),

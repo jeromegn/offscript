@@ -39,6 +39,10 @@ impl Counted {
 }
 
 pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
+    instrument_selected(wasm, runtime, |_| true)
+}
+
+pub fn instrument_selected(wasm: &[u8], runtime: bool, select: impl Fn(&str) -> bool) -> Result<Counted> {
     let mut imports = 0;
     let mut globals = 0;
     let mut named = BTreeMap::new();
@@ -79,10 +83,10 @@ pub fn instrument(wasm: &[u8], runtime: bool) -> Result<Counted> {
                     if let wasmparser::Name::Function(functions) = subsection {
                         for entry in functions {
                             let entry = entry?;
-                            if runtime
+                            if select(entry.name) && (runtime
                                 || entry.name.starts_with("fs_")
                                     && !entry.name.starts_with("fs_scalar_body_")
-                                    && !entry.name.starts_with("fs_local_")
+                                    && !entry.name.starts_with("fs_local_"))
                             {
                                 named.insert(entry.index, entry.name.to_owned());
                             }
