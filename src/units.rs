@@ -7005,7 +7005,11 @@ pub(crate) mod testing {
     pub(crate) fn engine() -> &'static wasmtime::Engine {
         static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
         ENGINE.get_or_init(|| {
-            if std::env::var_os("FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE").is_some() {
+            if std::env::var_os("FERROSCRIPT_BRAND_RELEASE").is_some() {
+                let mut config = crate::host::runtime_config();
+                config.compiler_inlining(wasmtime::Inlining::Yes).consume_fuel(false);
+                wasmtime::Engine::new(&config).expect("release brand benchmark engine")
+            } else if std::env::var_os("FERROSCRIPT_RETIRE_PROBE_FULL_ENGINE").is_some() {
                 let mut config=crate::host::runtime_config();
                 config.compiler_inlining(wasmtime::Inlining::Yes).gc_heap_initial_size(1024*1024).consume_fuel(false);
                 wasmtime::Engine::new(&config).expect("release retirement probe engine")

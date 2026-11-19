@@ -78,11 +78,18 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             ("$number", T::F64),
         ],
         r#"
+      block $mix
+        block $other block $object (result (ref $Object))
+          local.get $key br_on_cast $object anyref (ref $Object) drop br $other
+        end struct.get $PropertyMap $identity i32.const 536870911 i32.and
+        local.tee $hash br_if $mix end
       local.get $key ref.is_null if i32.const 7 return end
       local.get $key ref.test (ref i31) if local.get $key ref.cast (ref i31) i31.get_s i32.const 11 i32.add return end
       local.get $key ref.test (ref $Number) if
         local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
-        f64.const 0 f64.eq if i32.const 0 return end
+        i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $number f64.eq if
+          local.get $i local.get $i i32.const 16 i32.shr_u i32.xor i32.const -1640531527 i32.mul return
+        end
         local.get $number local.get $number f64.ne if i32.const 2143289344 return end
         local.get $number i64.reinterpret_f64 local.tee $bits i32.wrap_i64
         local.get $bits i64.const 32 i64.shr_u i32.wrap_i64 i32.xor local.set $hash
@@ -134,6 +141,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
           end
         end
       end
+      end
       local.get $hash local.get $hash i32.const 16 i32.shr_u i32.xor i32.const -2048144789 i32.mul local.set $hash
       local.get $hash local.get $hash i32.const 13 i32.shr_u i32.xor
     "#,
@@ -172,6 +180,21 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       end
       local.get $a local.get $b call $strict_equal i31.get_s
     "#,
+    );
+    // Tiny maps have no index. A read of their first key only needs an
+    // identity comparison. On a miss, the scan still implements SameValueZero.
+    raw(
+        m,
+        "fs_collection_lookup",
+        &[("$table", T::r#ref("$CollectionTable")), ("$key", T::Anyref)],
+        T::I32, &[],
+        "local.get $table local.get $key local.get $table struct.get $CollectionTable $index array.len
+         if (result i32) local.get $key call $fs_collection_hash else
+           local.get $table struct.get $CollectionTable $used i32.eqz if i32.const -1 return end
+           local.get $table struct.get $CollectionTable $entries i32.const 0 array.get $AnyrefArray ref.cast (ref null eq)
+           local.get $key ref.cast (ref null eq) ref.eq if i32.const 0 return end
+           i32.const 0 end
+         return_call $fs_collection_find",
     );
     // The entry position whose key is SameValueZero to $key, or -1. The key
     // is classified once: numbers compare by value (any NaN equals any NaN,
@@ -240,6 +263,23 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         i32.const 1 local.set $class
         local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
         local.get $number f64.ne local.set $nan
+        local.get $index array.len if
+          local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
+          local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
+          block $absent loop $numbers
+            local.get $i i32.const 0 i32.lt_s br_if $absent
+            block $next
+              block $nkey (result (ref $Number))
+                local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray
+                br_on_cast $nkey anyref (ref $Number) drop br $next end
+              struct.get $Number $value local.tee $value local.get $number f64.eq
+              if local.get $i return end
+              local.get $nan local.get $value local.get $value f64.ne i32.and
+              if local.get $i return end
+            end
+            local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.set $i br $numbers
+          end end i32.const -1 return
+        end
       else
         local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
           i32.const 2 local.set $class

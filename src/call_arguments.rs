@@ -658,10 +658,17 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             table.push(format!("${INVOKE_ENTRY}"));
             continue;
         }
-        if base.is_none() && name == "$BoundFunction_scalar_invoke" {
-            stats.fallback += 1;
-            table.push(format!("${BOUND_ENTRY}"));
-            continue;
+        if base.is_none() {
+            let bound = match name.as_str() {
+                "$BoundFunction_scalar_invoke" => Some(BOUND_ENTRY),
+                "$BoundFunction_collection_invoke" => Some(BOUND_COLLECTION),
+                _ => None,
+            };
+            if let Some(bound) = bound {
+                stats.fallback += 1;
+                table.push(format!("${bound}"));
+                continue;
+            }
         }
         let Some(read_count) = eligible else {
             // A variadic native keeps its vector body for every call through
@@ -867,11 +874,20 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         entry.name = BOUND_ENTRY.into();
         counted_bound_entry(&mut entry, BOUND_FORWARD);
         module.add_function(entry);
+        let mut collection = forward.clone();
+        collection.name = BOUND_COLLECTION.into();
+        counted_bound_entry(&mut collection, BOUND_COLLECTION_FORWARD);
+        module.add_function(collection);
+        module.add_function(bound_collection_forward(&forward));
         module.add_function(forward);
         // The legacy JSArgs ABI takes the same one level as the scalar entry.
         // Its forwarding body still gives the actual target its own context.
         counted_bound_entry(
             module.get_function_mut("BoundFunction_scalar_invoke").unwrap(),
+            "BoundFunction_invoke",
+        );
+        counted_bound_entry(
+            module.get_function_mut("BoundFunction_collection_invoke").unwrap(),
             "BoundFunction_invoke",
         );
         if let Some(marker) = module.get_function_mut("fs_mark_bound_wrapper") {
@@ -1163,6 +1179,8 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
 /// implementation and overflow check.
 const BOUND_ENTRY: &str = "fs_scalar_bound_invoke";
 const BOUND_FORWARD: &str = "fs_scalar_bound_forward";
+const BOUND_COLLECTION: &str = "fs_scalar_collection_bound";
+const BOUND_COLLECTION_FORWARD: &str = "fs_scalar_collection_bound_forward";
 const BOUND_CONSTRUCT: &str = "fs_scalar_bound_construct";
 const BOUND_CONSTRUCT_REF: &str = "$fs_scalar_bound_construct_ref";
 
@@ -1179,6 +1197,32 @@ fn counted_bound_entry(function: &mut WatFunction, forward: &str) {
     body.extend(function.params.iter().map(|(name, _)| W::local_get(name.as_ref().unwrap())));
     body.extend([W::call(format!("${forward}")), W::local_get(LEVEL), W::call("$fs_call_leave")]);
     function.set_body(body);
+}
+
+/// Only no-prefix collection bindings select this entry at bind time. Normal
+/// source targets keep their existing scalar forwarding body and its cost.
+fn bound_collection_forward(signature: &WatFunction) -> WatFunction {
+    let mut f = signature.clone();
+    f.name = BOUND_COLLECTION_FORWARD.into();
+    f.locals.clear();
+    f.locals_counters.clear();
+    f.add_local_exact("$bound", T::r#ref("$BoundFunctionRecord"));
+    f.add_local_exact("$selector", T::I32);
+    let mut body = vec![W::Identifier(crate::allocator::flat_body(
+        "block $other
+           local.get $meta ref.is_null i32.eqz br_if $other
+           local.get $scope struct.get $Scope $entries i32.const 0 array.get $EntriesArray
+           ref.cast (ref $BoundFunctionRecord) local.tee $bound
+           struct.get $BoundFunctionRecord $bound_function struct.get $Function $source local.tee $selector
+           i32.const 3 i32.and local.get $fs_scalar_count i32.ne br_if $other
+           local.get $selector i32.const 2 i32.shr_u local.get $bound struct.get $BoundFunctionRecord $target
+           local.get $bound struct.get $BoundFunctionRecord $bound_this
+           local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 return_call $fs_collection_call_known end"
+    ))];
+    body.extend(f.params.iter().map(|(name, _)| W::local_get(name.as_ref().unwrap())));
+    body.push(W::return_call(format!("${BOUND_FORWARD}")));
+    f.set_body(body);
+    f
 }
 
 fn bound_entry() -> WatFunction {

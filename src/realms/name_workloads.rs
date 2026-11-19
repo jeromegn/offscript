@@ -867,3 +867,351 @@ fn wrapper_dispatch_cost() {
         }
     }
 }
+
+// Isolate page-thread work: prepare the keys outside the counter, and link
+// the measured call once. Both tiers run identical code in a Browser child.
+#[test]
+#[ignore = "linked Browser brand and method instruction measurements"]
+fn brand_call_costs() {
+    let mut f = PolicyFixture::new();
+    let promoted = std::env::var("FERROSCRIPT_TIER_THRESHOLD").as_deref() == Ok("2");
+    if promoted {
+        crate::dynamic::enable_background_tier_up_workers(&mut f.store, 64, 1, true, crate::units::script_module).unwrap();
+    }
+    let realm = f.child();
+    let object = f.get(realm, "Object");
+    f.call("func/fs_realm_enter_probe", &[object]);
+    f.call("func/bp_install", &[]);
+    let tests = [
+        ("control", "i"),
+        ("public", "sample._handle"),
+        ("symbol", "symObject[sym]"),
+        ("object-index", "objects[i]"),
+        ("map-method", "map.get"),
+        ("map-hit", "map.get(i)"),
+        ("map-miss", "misses.get(i)"),
+        ("map-has-miss", "misses.has(i)"),
+        ("map-has", "map.has(i)"),
+        ("map-object", "om.get(sample)"),
+        ("map-insert", "fresh.set(i,objects[i])"),
+        ("map-update", "map.set(i,sample)"),
+        ("weak-insert", "freshWeak.set(objects[i],metadata)"),
+        ("weak-update", "weak.set(sample,metadata)"),
+        ("weak-get-miss", "weak.get(noEntry)"),
+        ("weak-has-miss", "weak.has(noEntry)"),
+        ("weak-own-get", "weak.get(sample)"),
+        ("weak-own-has", "weak.has(sample)"),
+        ("apply-get", "apply(get,weak,[sample])"),
+        ("apply-has", "apply(has,weak,[sample])"),
+        ("bound-insert", "bound(objects[i],metadata)"),
+        ("apply-insert", "apply(set,freshWeak,[objects[i],metadata])"),
+        ("bound-update", "boundLive(sample,metadata)"),
+        ("apply-update", "apply(set,weak,[sample,metadata])"),
+        ("private-in", "Brand.has(priv)"),
+        ("private-get", "Brand.get(priv)"),
+        ("public-static", "Brand.publicGet(priv)"),
+        ("symbol-string-control", "symObject.fixed"),
+        ("key-only", "sample"),
+        ("symbol-only", "sym"),
+        ("array-two", "[sample,metadata]"),
+        ("call-update", "set.call(weak,sample,metadata)"),
+        ("function-apply", "set.apply(weak,[sample,metadata])"),
+        ("reflect-named", "Reflect.apply(set,weak,[sample,metadata])"),
+        ("js-direct", "second(sample,metadata)"),
+        ("js-bound", "boundSecond(sample,metadata)"),
+        ("js-call", "second.call(weak,sample,metadata)"),
+        ("js-reflect", "Reflect.apply(second,weak,[sample,metadata])"),
+        ("js-apply", "second.apply(weak,[sample,metadata])"),
+        ("symbol-later", "manySymbols[sym]"),
+    ];
+    let functions = tests
+        .iter()
+        .map(|(_, body)| format!("i=>{body}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(r#"
+        var bench=(function(){{
+            const n=8192, proto={{}}, sample=Object.create(proto), sym=Symbol("id"),
+                symObject={{[sym]:42,fixed:42}}, map=new Map(), misses=new Map(), noEntry={{}}, om=new Map(), weak=new WeakMap(),
+                get=WeakMap.prototype.get,has=WeakMap.prototype.has,set=WeakMap.prototype.set,
+                apply=Reflect.apply, metadata=[1,"LI","html",false,false,7,0],
+                boundLive=set.bind(weak), second=(x,y)=>y, boundSecond=second.bind(weak);
+            const manySymbols = {{}};
+            for (let j=0;j<7;j++) manySymbols[Symbol()] = j;
+            manySymbols[sym] = 42;
+            Object.defineProperty(sample,"_handle",{{value:42}});
+            for (const [name,value] of [["nodeType",1],["tagName","LI"],["localName","li"],["namespaceURI","http://www.w3.org/1999/xhtml"]])
+                Object.defineProperty(sample,name,{{value,configurable:true}});
+            Object.defineProperty(weak,"get",{{value:get}});
+            Object.defineProperty(weak,"has",{{value:has}});
+            class Brand {{ #handle=42; publicHandle=42;
+                static has(o){{return #handle in o}} static get(o){{return o.#handle}}
+                static publicGet(o){{return o.publicHandle}}
+            }}
+            const priv=new Brand(); weak.set(sample,42); om.set(sample,42);
+            for(let i=0;i<n;i++){{ map.set(i,sample); misses.set(-i-1,sample); }}
+            let fresh,freshWeak,bound,objects,op,sink;
+            const ops=[{functions}];
+            return {{ prep(k){{ op=ops[k]; weak.set(sample,42); fresh=new Map(); freshWeak=new WeakMap(); bound=set.bind(freshWeak);
+                objects=[]; for(let i=0;i<n;i++)objects.push(Object.create(proto)); }},
+                run(){{for(let i=0;i<n;i++)sink=op(i);return sink}} }};
+        }})();
+    "#);
+    let full = std::env::var_os("FERROSCRIPT_BRAND_RELEASE").is_some();
+    if full && std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_none() {
+        let unit = js::compile_script_unit(&mut f.store, &source).unwrap();
+        let module = crate::units::script_module(f.store.engine(), &unit.wasm, true).unwrap();
+        let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+        entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+    } else {
+        f.script(&source);
+    }
+    let unit = js::compile_script_unit(&mut f.store, "bench.run();void 0;").unwrap();
+    let module = crate::units::script_module(f.store.engine(), &unit.wasm, full).unwrap();
+    let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+    let mut perf = counter();
+    for (i, (name, _)) in tests.iter().enumerate() {
+        let mut samples = Vec::new();
+        let warmups = if promoted { 2 } else { 1 };
+        for rep in 0..warmups + 3 {
+            f.script(&format!("bench.prep({i});"));
+            f.store.gc(None).unwrap();
+            let before = count(&mut perf);
+            entry
+                .call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+                .unwrap();
+            let instructions = count(&mut perf) - before;
+            if promoted {
+                crate::dynamic::finish_tier_up(&mut f.store).unwrap();
+            }
+            if rep >= warmups {
+                samples.push(instructions / 8192);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("brand-calls {name} {}", samples[1]);
+    }
+    if promoted {
+        let installed = crate::dynamic::take_tier_up_totals(&mut f.store).installations;
+        eprintln!("installed {installed} background promotions");
+        assert!(installed > 0);
+    }
+}
+
+// Time the actual shared-runtime exports with stable operands. Import them
+// into a Wasm loop with the runtime's canonical recursive types. A single
+// host call surrounds 32K operations, including any allocation or collection.
+#[test]
+#[ignore = "intervals within the collection and receiver-brand operations"]
+fn brand_call_components() {
+    use wasm_encoder::{
+        CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection, ImportSection,
+        Instruction as I, Module, RawSection, ValType,
+    };
+    use wasmparser::{Parser, Payload, TypeRef};
+    use wasmtime::Val;
+    let rt = crate::units::runtime(crate::units::Variant::Browser, Default::default()).unwrap();
+    let mut functions = Vec::new();
+    let mut names = std::collections::HashMap::new();
+    let mut types = None;
+    for payload in Parser::new(0).parse_all(&rt.wasm) {
+        match payload.unwrap() {
+            Payload::TypeSection(section) => {
+                let r = section.range();
+                types = Some(&rt.wasm[r.start as usize..r.end as usize]);
+            }
+            Payload::ImportSection(imports) => {
+                for import in imports.into_imports() {
+                    if let TypeRef::Func(ty) = import.unwrap().ty {
+                        functions.push(ty);
+                    }
+                }
+            }
+            Payload::FunctionSection(section) => {
+                for ty in section {
+                    functions.push(ty.unwrap());
+                }
+            }
+            Payload::ExportSection(section) => {
+                for export in section {
+                    let export = export.unwrap();
+                    if export.kind == wasmparser::ExternalKind::Func {
+                        names.insert(export.name, functions[export.index as usize]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut f = PolicyFixture::new();
+    let parent = f.global();
+    f.script(r#"
+        var o = {}, symbol = Symbol(), m = new Map(), w = new WeakMap(), values = [o, 42];
+        o[symbol] = 42;
+        m.set(o, 42);
+        w.set(o, 42);
+        var numeric = new Map(), index = 321, absent = -1, plain = {};
+        for (let j = 0; j < 8192; j++) numeric.set(j, o);
+        w.set(plain, 42);
+        var boundGet = w.get.bind(w), boundKey = w.get.bind(w, plain);
+        class C { #x = 1; get() { return this.#x; } }
+        var priv = new C();
+    "#);
+    let key = f.get(parent, "o");
+    let m = f.get(parent, "m");
+    let w = f.get(parent, "w");
+    let symbol = f.get(parent, "symbol");
+    let array = f.get(parent, "values");
+    let priv_obj = f.get(parent, "priv");
+    let fn_scope = f
+        .get(priv_obj, "get")
+        .unwrap_anyref()
+        .unwrap()
+        .as_struct(&f.store)
+        .unwrap()
+        .unwrap()
+        .field(&mut f.store, 0)
+        .unwrap();
+    let env = f.call("func/fs_private_environment_at", &[fn_scope, Val::I32(0)])[0];
+    let table = f.call("func/fs_collection_receiver", &[m, Val::I32(0)])[0];
+    let owner = f.call("func/fs_weak_receiver", &[w, Val::I32(3)])[0];
+    let weak_table = f.call("func/fs_weak_table_of", &[key])[0];
+    let hash = f.call("func/fs_collection_hash", &[key])[0];
+    let get = f.get(w, "get");
+    let args = f.call("func/create_arguments_1", &[key])[0];
+    let empty = f.call("func/create_arguments_0", &[])[0];
+    let numeric = f.get(parent, "numeric");
+    let index = f.get(parent, "index");
+    let absent = f.get(parent, "absent");
+    let plain = f.get(parent, "plain");
+    let bound = f.get(parent, "boundGet");
+    let bound_key = f.get(parent, "boundKey");
+    let map_get = f.get(numeric, "get");
+    let numeric_table = f.call("func/fs_collection_receiver", &[numeric, Val::I32(0)])[0];
+    let hit_hash = f.call("func/fs_collection_hash", &[index])[0];
+    let miss_hash = f.call("func/fs_collection_hash", &[absent])[0];
+    let text = f.text("get");
+    let name = f.call("func/fs_string_key_offset", &[text])[0];
+    assert!(name.unwrap_i32() > 0);
+    let site = f.call("page_alloc", &[Val::I32(128)])[0];
+    let nil = Val::null_any_ref();
+    let i = Val::I32;
+    let rows: &[(&str, &[Val])] = &[
+        ("fs_read_method_at", &[w, name, site]),
+        ("first_argument_or_null/identity-control", &[args]),
+        ("first_argument_or_null", &[args]),
+        ("fs_collection_hash/number", &[index]),
+        ("fs_collection_find/number-hit", &[numeric_table, index, hit_hash]),
+        ("fs_collection_find/number-miss", &[numeric_table, absent, miss_hash]),
+        ("fs_intrinsic_get_1/number", &[map_get, numeric, index]),
+        ("fs_weak_table_of/plain", &[plain]),
+        ("fs_intrinsic_get_1/plain", &[get, w, plain]),
+        ("fs_weak_holdable", &[plain]),
+        ("fs_weak_bind", &[owner]),
+        ("fs_weak_table_for", &[plain]),
+        ("call_function/bound-no-prefix", &[bound, nil, args, nil]),
+        ("call_function/bound-prefix", &[bound_key, nil, empty, nil]),
+        ("fs_collection_receiver", &[m, i(0)]),
+        ("fs_collection_hash", &[key]),
+        ("fs_collection_find", &[table, key, hash]),
+        ("fs_weak_receiver", &[w, i(3)]),
+        ("fs_weak_table_of", &[key]),
+        ("fs_weak_find", &[weak_table, owner]),
+        ("fs_weak_lookup", &[owner, key, nil]),
+        ("fs_weak_put", &[weak_table, owner, key]),
+        ("create_arguments_1", &[key]),
+        ("create_arguments_2", &[key, key]),
+        ("call_function", &[get, w, args, nil]),
+        ("fs_intrinsic_get_1", &[get, w, key]),
+        ("fs_apply_get_index", &[array, i(0)]),
+        ("fs_create_list_from_array_like", &[array]),
+        ("fs_private_environment_at", &[fn_scope, i(0)]),
+        ("fs_private_brand", &[priv_obj, env, i(0)]),
+        ("fs_private_field_in", &[priv_obj, env, i(0)]),
+        ("fs_get_private_field", &[priv_obj, env, i(0)]),
+        ("propertymap_get_sym", &[key, symbol]),
+        ("get_property_or_array_value", &[key, symbol]),
+    ];
+    let mut perf = counter();
+    for &(name, args) in rows {
+        let operation = name.split('/').next().unwrap();
+        let export = format!("func/{operation}");
+        let ty = names[export.as_str()];
+        // Measure the same cross-instance call and loop with a callee
+        // that only returns its reference argument.
+        let function = if name.ends_with("/identity-control") {
+            let mut module = Module::new();
+            module.section(&RawSection { id: 1, data: types.unwrap() });
+            let mut functions = FunctionSection::new();
+            functions.function(ty);
+            module.section(&functions);
+            let mut exports = ExportSection::new();
+            exports.export("identity", ExportKind::Func, 0);
+            module.section(&exports);
+            let mut code = CodeSection::new();
+            let mut body = Function::new([]);
+            body.instruction(&I::LocalGet(0));
+            body.instruction(&I::End);
+            code.function(&body);
+            module.section(&code);
+            let module = wasmtime::Module::new(f.store.engine(), module.finish()).unwrap();
+            let instance = wasmtime::Instance::new(&mut f.store, &module, &[]).unwrap();
+            instance.get_func(&mut f.store, "identity").unwrap()
+        } else {
+            f.runtime.get_func(&mut f.store, &export).unwrap()
+        };
+        let results = function.ty(&f.store).results().len();
+        let mut module = Module::new();
+        module.section(&RawSection {
+            id: 1,
+            data: types.unwrap(),
+        });
+        let mut imports = ImportSection::new();
+        imports.import("r", "op", EntityType::Function(ty));
+        module.section(&imports);
+        let mut functions = FunctionSection::new();
+        functions.function(ty);
+        module.section(&functions);
+        let mut exports = ExportSection::new();
+        exports.export("run", ExportKind::Func, 1);
+        module.section(&exports);
+        let mut body = Function::new([(1, ValType::I32)]);
+        let index = args.len() as u32;
+        body.instruction(&I::I32Const(32768));
+        body.instruction(&I::LocalSet(index));
+        body.instruction(&I::Loop(wasm_encoder::BlockType::Empty));
+        for j in 0..index {
+            body.instruction(&I::LocalGet(j));
+        }
+        body.instruction(&I::Call(0));
+        for _ in 0..results {
+            body.instruction(&I::Drop);
+        }
+        body.instruction(&I::LocalGet(index));
+        body.instruction(&I::I32Const(1));
+        body.instruction(&I::I32Sub);
+        body.instruction(&I::LocalTee(index));
+        body.instruction(&I::BrIf(0));
+        body.instruction(&I::End);
+        for j in 0..index {
+            body.instruction(&I::LocalGet(j));
+        }
+        body.instruction(&I::Call(0));
+        body.instruction(&I::End);
+        let mut code = CodeSection::new();
+        code.function(&body);
+        module.section(&code);
+        let module = wasmtime::Module::new(f.store.engine(), module.finish()).unwrap();
+        let instance = wasmtime::Instance::new(&mut f.store, &module, &[function.into()]).unwrap();
+        let run = instance.get_func(&mut f.store, "run").unwrap();
+        let mut out = vec![nil; results];
+        let mut samples = Vec::new();
+        for _ in 0..3 {
+            let start = count(&mut perf);
+            run.call(&mut f.store, args, &mut out).unwrap();
+            samples.push((count(&mut perf) - start) / 32769);
+        }
+        samples.sort_unstable();
+        eprintln!("brand-components {name} {}", samples[1]);
+    }
+}

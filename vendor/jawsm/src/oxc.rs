@@ -5088,6 +5088,31 @@ impl WasmTranslator {
             }
             return c;
         }
+        // A dense literal has no observable indexed getters. Save its values
+        // in evaluation order. The helper constructs the ordinary JS Array
+        // only on a miss, after evaluating the already-resolved callee.
+        if self.optimize_scalar_arguments && tail.is_none() && !self.oxc_suspends()
+            && (method_name == Some("apply") || matches!(e.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "apply"))
+            && matches!(e.arguments.len(), 2 | 3)
+        {
+            if let Some(list) = e.arguments.last().and_then(|a| a.as_expression()).and_then(|expr| match expr {
+                Expression::ArrayExpression(list) if matches!(list.elements.len(), 1 | 2)
+                    && list.elements.iter().all(|e| e.as_expression().is_some()) => Some(list),
+                _ => None,
+            }) {
+                let prefix = e.arguments.len() - 1;
+                c.extend([W::local_get(&callee), W::ref_null_any(), W::local_set(&callee), call_this.clone()]);
+                if let W::LocalGet(receiver) = &call_this {
+                    if receiver != "$this" { c.extend([W::ref_null_any(), W::local_set(receiver)]); }
+                }
+                for arg in &e.arguments[..prefix] { c.extend(self.oxc_expression(arg.as_expression().unwrap())); }
+                if prefix == 1 { c.push(W::ref_null_any()); }
+                for element in &list.elements { c.extend(self.oxc_expression(element.as_expression().unwrap())); }
+                if list.elements.len() == 1 { c.push(W::ref_null_any()); }
+                c.extend([W::i32_const(list.elements.len() as i32), W::i32_const(prefix as i32), W::call("$fs_apply_literal")]);
+                return c;
+            }
+        }
         let descriptor = (self.optimize_scalar_arguments
             && tail.is_none() && e.arguments.len() == 3)
             .then(|| crate::intrinsics::descriptor_literal(e.arguments[2].as_expression().unwrap())).flatten();

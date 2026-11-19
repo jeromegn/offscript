@@ -479,13 +479,17 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     if scalar {
         crate::ecmascript::raw(module, "fs_tier0_scalar_call", &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
             &[("$first", T::I32), ("$n", T::I32), ("$index", T::I32)],
-            &format!("{} local.tee $first local.get $pc i32.load8_u offset=7 local.tee $n i32.add
+            &format!("{} local.set $first local.get $pc i32.load8_u offset=7 local.tee $n i32.const 1 i32.sub i32.const 2 i32.lt_u
+                     if {} {} local.get $first table.get $fs_tier0_registers local.get $n i32.const 2 i32.eq
+                        if (result anyref) local.get $first i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
+                        local.get $n return_call $fs_brand_call end
+                     local.get $first local.get $n i32.add
                      ref.null any i32.const 4 local.get $n i32.sub table.fill $fs_tier0_registers
                      {} {} local.get $first table.get $fs_tier0_registers
                      local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 3 i32.add table.get $fs_tier0_registers
-                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), call_receiver));
+                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), call_receiver, get(1), call_receiver));
     }
     let scalar_call = "local.get $pc local.get $base call $fs_tier0_scalar_call local.set $acc";
     // Small calls can initialize the final GC array directly. Keep the copying
@@ -1945,6 +1949,33 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
         if local.get $acc ref.cast (ref i31) i31.get_u
            if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse as u8));
+    debug_assert_eq!(handlers.len(), super::Op::ApplyLiteral as usize);
+    // The following instruction is the original Call or TailCall, including
+    // its feedback cell. On a miss fill its last argument and let it run.
+    // A hit skips exactly that instruction. No element expression is repeated.
+    let prefix = "local.get $pc i32.load8_u offset=7";
+    let count = "local.get $pc i32.load8_u offset=8";
+    let element = format!("{} {prefix} i32.add", rd(5));
+    let target = format!("{prefix} i32.const 2 i32.eq if (result anyref)
+        {} table.get $fs_tier0_registers else {} end", rd(5), call_receiver);
+    handlers.push(format!(
+        "block $done block $original {} {prefix} call $fs_is_apply_adapter i32.eqz br_if $original
+           {} {target} {count} call $fs_apply_method local.tee $cid i32.eqz br_if $original
+           {entry} local.tee $site_entry local.get $pc i32.const 9 i32.add i32.store offset=12
+           local.get $cid {target} {} {prefix} i32.const 1 i32.sub i32.add table.get $fs_tier0_registers
+           {element} table.get $fs_tier0_registers
+           {count} i32.const 2 i32.eq if (result anyref)
+             {element} i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
+           {count} call $fs_apply_selected local.set $acc
+           local.get $site_entry i32.const 0 i32.store offset=12
+           local.get $pc i32.const 12 i32.add local.set $pc br $done end
+           {element} local.tee $cid local.get $cid table.get $fs_tier0_registers
+           {count} i32.const 2 i32.eq if (result anyref)
+             local.get $cid i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
+           {count} call $fs_literal_arguments table.set $fs_tier0_registers
+         end", get(1), get(1), rd(5)
+    ));
+    lengths.push(9);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next

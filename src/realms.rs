@@ -2219,6 +2219,60 @@ mod tests {
     }
 
     #[test]
+    fn borrowed_collection_methods_keep_their_error_realm() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let object = f.get(child, "Object");
+        let parent = f.call("func/fs_realm_enter_probe", &[object])[0];
+        f.script("globalThis.collectPair = function(x) { return [this,x] }");
+        f.call("func/fs_realm_restore", &[parent]);
+        f.expose("foreign", child);
+        f.script(r#"
+            const key = {}, local = new WeakMap(), apply = Reflect.apply;
+            const write = foreign.WeakMap.prototype.set, read = foreign.WeakMap.prototype.get;
+            const bound = write.bind(local);
+            if (bound(key, 39) !== local || apply(read, local, [key]) !== 39)
+                throw Error('cross-realm collection slots');
+            const factory = foreign.collectPair;
+            const ownCall = apply(factory, key, [7]);
+            const foreignCall = foreign.Reflect.apply(factory, key, [8]);
+            const localCall = foreign.Function.prototype.apply.call(function(x){return [x]}, key, [9]);
+            if (Object.getPrototypeOf(ownCall) !== foreign.Array.prototype || ownCall[0] !== key ||
+                Object.getPrototypeOf(foreignCall) !== foreign.Array.prototype || foreignCall[1] !== 8 ||
+                Object.getPrototypeOf(localCall) !== Array.prototype || localCall[0] !== 9)
+                throw Error('adapter or target realm');
+            const viaMethod = (fn, value) => fn.apply(key, [value]);
+            function own(x) { return x; }
+            for (let i=0; i<9; i++) {
+                if (viaMethod(own, i) !== i || viaMethod(factory, i)[1] !== i)
+                    throw Error('prototype lookup before replacement');
+            }
+            const desc = Object.getOwnPropertyDescriptor(Function.prototype, 'apply');
+            try {
+                Object.defineProperty(Function.prototype, 'apply', {configurable:true, get() {
+                    if (this !== own) throw Error('getter receiver');
+                    return function(self, args) { return 100 + args[0]; };
+                }});
+                if (viaMethod(own, 7) !== 107 || viaMethod(factory, 7)[1] !== 7)
+                    throw Error('prototype lookup after replacement');
+            } finally { Object.defineProperty(Function.prototype, 'apply', desc); }
+            for (const call of [
+                () => apply(read, new Map(), [key]),
+                () => write.call(local, 3, 4),
+                () => bound(3, 4)
+            ]) {
+                let failed = false;
+                try { call(); } catch (e) {
+                    if (Object.getPrototypeOf(e) !== foreign.TypeError.prototype)
+                        throw Error('wrong error realm');
+                    failed = true;
+                }
+                if (!failed) throw Error('missing brand check');
+            }
+        "#);
+    }
+
+    #[test]
     fn browser_linked_names_initial_index() {
         use crate::units::{Variant, testing};
         let source = include_str!("../tests/js/linked-name-index.js");

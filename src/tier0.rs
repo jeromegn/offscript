@@ -300,6 +300,7 @@ enum Op {
     ActualLength,
     ActualIndex,
     ForwardSliceChain,
+    ApplyLiteral,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -2045,7 +2046,34 @@ impl<'a> Emitter<'a, '_> {
         });
         let first = self.next;
         for _ in 0..c.arguments.len().max(4) { self.temp()?; }
+        let prefix = c.arguments.len().saturating_sub(1);
+        let apply = match name {
+            Expression::Identifier(id) => id.name == "apply",
+            Expression::StaticMemberExpression(m) => m.property.name == "apply",
+            _ => false,
+        };
+        let apply_list = if apply && (prefix == 1 || prefix == 2) {
+            c.arguments.last().and_then(|arg| match arg.as_expression()? {
+                Expression::ArrayExpression(list) if matches!(list.elements.len(), 1 | 2)
+                    && list.elements.iter().all(|e| e.as_expression().is_some()) => Some(list),
+                _ => None,
+            })
+        } else { None };
         for (index, argument) in c.arguments.iter().enumerate() {
+            if index == prefix {
+                if let Some(list) = apply_list {
+                    for (i,element) in list.elements.iter().enumerate() {
+                        self.expr(element.as_expression()?)?;
+                        self.reg_op(Op::Store, first + (index + i) as u16);
+                    }
+                    self.op(Op::ApplyLiteral);
+                    self.word(callee);
+                    self.word(receiver);
+                    self.word(first);
+                    self.body.code.extend([prefix as u8, list.elements.len() as u8]);
+                    break;
+                }
+            }
             if index == 1 && known.is_some() { continue; }
             let expr = if index == 2 { literal.map(|(v, _)| v) } else { None };
             self.expr(expr.unwrap_or(argument.as_expression()?))?;

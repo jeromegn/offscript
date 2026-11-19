@@ -535,7 +535,8 @@ pub fn generate_module() -> WatModule {
             // (fs_function_with_site, function_source.rs), when bit 4 of
             // `strict` is set. With that bit clear, engine-private native
             // functions may use it for dispatch metadata (negative Wasm fast
-            // adapter slots; positive hidden lazy-property keys).
+            // adapter slots, positive hidden lazy-property keys, or a bound
+            // collection method selector and arity on its dedicated entry).
             // The field fits in the object's
             // 8-byte alignment: a Function stays 48 bytes.
             source: mut i32,
@@ -3287,6 +3288,48 @@ pub fn generate_module() -> WatModule {
             initialize_instance_prototype(instance, prototype);
                let result: anyref = call_function(target, instance, list, fs_create_function_metadata(new_target, target));
             return constructor_result(result, instance);
+        }
+
+        // The scalar pass replaces this small-call adapter after function
+        // code indices are assigned. The generic runtime uses its usual ABI.
+        fn fs_brand_call(target: anyref, receiver: anyref, a: anyref, b: anyref, count: i32) -> anyref {
+            if count == 1 { return call_function(target, receiver, create_arguments_1(a), null); }
+            return call_function(target, receiver, create_arguments_2(a,b), null);
+        }
+
+        // The fallback materializes the fresh literal in the caller's realm,
+        // with ordinary array ownership, when the adapter has been replaced.
+        fn fs_is_apply_adapter(callee: anyref, prefix: i32) -> i32 { return 0; }
+
+        fn fs_brand_method(target: anyref, count: i32) -> i32 { return 0; }
+
+        // A nonzero choice belongs to this already-resolved adapter call.
+        // The scalar pass also recognizes ordinary source functions.
+        fn fs_apply_method(adapter: anyref, target: anyref, count: i32) -> i32 { return 0; }
+
+        fn fs_apply_selected(selector: i32, target: anyref, receiver: anyref, a: anyref, b: anyref, count: i32) -> anyref {
+            return null;
+        }
+
+        // Reached only with a selector produced by fs_brand_method.
+        fn fs_collection_call_known(selector: i32, target: anyref, receiver: anyref, a: anyref, b: anyref) -> anyref {
+            return null;
+        }
+
+        fn fs_literal_arguments(a: anyref, b: anyref, count: i32) -> Array {
+            let list: Array = create_array(count);
+            let cells: AnyrefArray = list.array;
+            cells[0] = a;
+            if count == 2 { cells[1] = b; }
+            return list;
+        }
+
+        fn fs_apply_literal(callee: anyref, receiver: anyref, first: anyref, second: anyref, a: anyref, b: anyref, count: i32, prefix: i32) -> anyref {
+            let list: Array = fs_literal_arguments(a,b,count);
+            if prefix == 1 {
+                return call_function(callee, receiver, create_arguments_2(first,list), null);
+            }
+            return call_function(callee, receiver, create_arguments_3(first,second,list), null);
         }
 
         fn Reflect_apply(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -21380,6 +21423,10 @@ pub fn generate_module() -> WatModule {
             return BoundFunction_invoke(scope, this, arguments, meta);
         }
 
+        fn BoundFunction_collection_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return BoundFunction_invoke(scope, this, arguments, meta);
+        }
+
         fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("bind target is not callable")));
@@ -21404,7 +21451,27 @@ pub fn generate_module() -> WatModule {
             // the incoming array without copying; scalar forwarding would
             // materialize it again through another dispatcher. Select once at
             // bind time, using the target's immutable protocol marker.
-            if bound_count > 4 || (bound_count == 0 && target.strict & 32 == 0) {
+            // A recognized collection method also has a guarded scalar
+            // entry, including when its general entry observes the context
+            // to throw a receiver error. The wrapper retains the real target.
+            let vector: i32 = bound_count > 4;
+            if bound_count == 0 {
+                vector = target.strict & 32 == 0;
+                if target.strict & 16 == 0 {
+                    let arity: i32 = 1;
+                    let selector: i32 = fs_brand_method(target, arity);
+                    if selector == 0 {
+                        arity = 2;
+                        selector = fs_brand_method(target, arity);
+                    }
+                    if selector != 0 {
+                        vector = 0;
+                        result.func = BoundFunction_collection_invoke;
+                        result.source = (selector << 2) | arity;
+                    }
+                }
+            }
+            if vector {
                 result.func = BoundFunction_invoke;
             } else {
                 // This selected wrapper forwards through the target's own
@@ -34141,15 +34208,23 @@ pub fn generate_module() -> WatModule {
 
         fn fs_existing_private_environment(scope: Nullable<Scope>) -> Nullable<PrivateEnvironment> {
             let mut current: Nullable<Scope> = scope;
-            let slot: i32;
-            let entries: EntriesArray;
             while !ref_test!(current, null) {
-                slot = variablemap_get(current as Scope, fs_private_environment_binding);
-                if slot >= 0 {
-                    entries = (current as Scope).entries;
-                    return entries[slot * 2 + 1] as PrivateEnvironment;
+                let frame: Scope = current as Scope;
+                let entries: EntriesArray = frame.entries;
+                if frame.size <= 4 {
+                    // Class environments are engine records. Author bindings
+                    // cannot contain one. Skip the name index on small frames.
+                    let mut i: i32 = 0;
+                    while i < frame.size {
+                        let binding: anyref = entries[i * 2 + 1];
+                        if ref_test!(binding, PrivateEnvironment) { return binding as PrivateEnvironment; }
+                        i += 1;
+                    }
+                } else {
+                    let slot: i32 = variablemap_get(frame, fs_private_environment_binding);
+                    if slot >= 0 { return entries[slot * 2 + 1] as PrivateEnvironment; }
                 }
-                current = (current as Scope).parent;
+                current = frame.parent;
             }
             return null;
         }
@@ -34490,17 +34565,11 @@ pub fn generate_module() -> WatModule {
         // The key's entries, or null. Primitives, registered symbols and keys
         // that were never inserted have none. GC removes dead entries.
         fn fs_weak_table_of(key: anyref) -> Nullable<WeakTable> {
-            let mut found: Nullable<WeakTable> = null;
-            if ref_test!(key, Symbol) {
-                found = (key as Symbol).weak;
-            } else {
-                let map: Nullable<PropertyMap> = fs_weak_existing_map(key);
-                if ref_test!(map, null) { return null; }
-                found = fs_weak_map_table(map as PropertyMap);
-            }
-            if ref_test!(found, null) { return null; }
-            let table: WeakTable = found as WeakTable;
-            return table;
+            if ref_test!(key, Object) { return fs_weak_map_table(key as Object); }
+            if ref_test!(key, Symbol) { return (key as Symbol).weak; }
+            let map: Nullable<PropertyMap> = fs_weak_existing_map(key);
+            if ref_test!(map, null) { return null; }
+            return fs_weak_map_table(map as PropertyMap);
         }
 
         // The key's entries, created on the first insertion.
@@ -34768,6 +34837,11 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collections are not installed")));
         }
 
+        // Runtime lowering skips the hash when the table has no index.
+        fn fs_collection_lookup(table: CollectionTable, key: anyref) -> i32 {
+            return fs_collection_find(table, key, fs_collection_hash(key));
+        }
+
         // The position of the entry whose key is SameValueZero to `key`
         // (whose hash is `hash`), or -1.
         fn fs_collection_find(table: CollectionTable, key: anyref, hash: i32) -> i32 {
@@ -34867,7 +34941,8 @@ pub fn generate_module() -> WatModule {
             return table;
         }
 
-        // Add or update an entry; `key` is canonical. Returns the table.
+        // SameValueZero treats both zeros alike. Canonicalize only a new key
+        // that will be observable through an iterator. Returns the table.
         fn fs_collection_put(owner: Object, table: CollectionTable, key: anyref, value: anyref) -> CollectionTable {
             let hash: i32 = fs_collection_hash(key);
             let found: i32 = fs_collection_find(table, key, hash);
@@ -34878,6 +34953,7 @@ pub fn generate_module() -> WatModule {
                 }
                 return table;
             }
+            key = fs_collection_key(key);
             let capacity: i32 = fs_collection_capacity(table);
             if table.used >= capacity {
                 // Compact in place when at least half the entries are
@@ -34910,7 +34986,7 @@ pub fn generate_module() -> WatModule {
 
         // Remove the entry for `key`. Returns whether there was one.
         fn fs_collection_remove(owner: Object, table: CollectionTable, key: anyref) -> i32 {
-            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            let found: i32 = fs_collection_lookup(table, key);
             if found < 0 { return 0; }
             let entries: AnyrefArray = table.entries;
             let empty: i31ref = 3 as i31ref;
@@ -35130,7 +35206,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let table: CollectionTable = fs_collection_receiver(this, 0);
             let key: anyref = first_argument_or_null(arguments);
-            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            let found: i32 = fs_collection_lookup(table, key);
             if found < 0 { return null; }
             let entries: AnyrefArray = table.entries;
             return entries[found * 2 + 1];
@@ -35139,14 +35215,14 @@ pub fn generate_module() -> WatModule {
         fn Map_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let table: CollectionTable = fs_collection_receiver(this, 0);
-            fs_collection_put(this as Object, table, fs_collection_key(first_argument_or_null(arguments)), second_argument_or_null(arguments));
+            fs_collection_put(this as Object, table, first_argument_or_null(arguments), second_argument_or_null(arguments));
             return this;
         }
 
         fn fs_collection_has(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, set: i32) -> anyref {
             let table: CollectionTable = fs_collection_receiver(this, set);
             let key: anyref = arg0;
-            return new_boolean(fs_collection_find(table, key, fs_collection_hash(key)) >= 0);
+            return new_boolean(fs_collection_lookup(table, key) >= 0);
         }
 
         fn fs_collection_delete(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, set: i32) -> anyref {
@@ -35221,7 +35297,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("getOrInsertComputed callback must be callable")));
             }
             let key: anyref = fs_collection_key(first_argument_or_null(arguments));
-            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            let found: i32 = fs_collection_lookup(table, key);
             if found >= 0 {
                 let entries: AnyrefArray = table.entries;
                 return entries[found * 2 + 1];
@@ -35234,7 +35310,7 @@ pub fn generate_module() -> WatModule {
         fn Set_add(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let table: CollectionTable = fs_collection_receiver(this, 1);
-            fs_collection_put(this as Object, table, fs_collection_key(first_argument_or_null(arguments)), null);
+            fs_collection_put(this as Object, table, first_argument_or_null(arguments), null);
             return this;
         }
 
@@ -35605,7 +35681,7 @@ pub fn generate_module() -> WatModule {
                     while at < count {
                         let number: f64 = stored[at];
                         let item: anyref = null;
-                        if !fs_is_number_hole(number) { item = fs_collection_key(new_number(number)); }
+                        if !fs_is_number_hole(number) { item = new_number(number); }
                         current = fs_collection_put(owner as Object, current, item, null);
                         at += 1;
                     }
@@ -35614,7 +35690,7 @@ pub fn generate_module() -> WatModule {
                     while at < count {
                         let element: anyref = cells[at];
                         if is_empty(element) { element = null; }
-                        current = fs_collection_put(owner as Object, current, fs_collection_key(element), null);
+                        current = fs_collection_put(owner as Object, current, element, null);
                         at += 1;
                     }
                 }
@@ -35625,7 +35701,7 @@ pub fn generate_module() -> WatModule {
                 let item: anyref = fs_array_iterator_value(source, index as f64);
                 index += 1;
                 if set {
-                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 1), fs_collection_key(item), null);
+                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 1), item, null);
                 } else {
                     let key: anyref = null;
                     let value: anyref = null;
@@ -35642,7 +35718,7 @@ pub fn generate_module() -> WatModule {
                         fs_iterator_close(iterator, 1);
                         throw!(JSException, exception);
                     }
-                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 0), fs_collection_key(key), value);
+                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 0), key, value);
                 }
             }
             return new_boolean(1);
@@ -35830,7 +35906,31 @@ pub fn generate_module() -> WatModule {
             states[storage_slot] = 1;
         }
 
+        // Class evaluation assigns descriptor and instance storage indices in
+        // the same order when there are no static private elements. Accessors
+        // share one descriptor. The state distinguishes a field from a method
+        // or accessor, including while the constructor is still running.
+        fn fs_first_instance_brand(target: anyref, environment: PrivateEnvironment) -> Nullable<PrivateBrandRecord> {
+            if !ref_test!(target, Object) || environment.static_slot_count != 0 { return null; }
+            let state: anyref = (target as Object).interner;
+            if !ref_test!(state, Interner) { return null; }
+            let brands: PrivateBrandArray = (state as Interner).private_brands;
+            if len!(brands) == 0 || ref_test!(brands[0], null) { return null; }
+            let brand: PrivateBrandRecord = brands[0] as PrivateBrandRecord;
+            if brand.environment != environment || brand.is_static != 0 { return null; }
+            return brand;
+        }
+
         fn fs_get_private_field(target: anyref, environment: PrivateEnvironment, slot: i32) -> anyref {
+            let first: Nullable<PrivateBrandRecord> = fs_first_instance_brand(target, environment);
+            if !ref_test!(first, null) {
+                let fast: PrivateBrandRecord = first as PrivateBrandRecord;
+                let states: I32Array = fast.states;
+                if slot >= 0 && slot < len!(states) && states[slot] == 1 {
+                    let fields: PrivateValues = fast.values;
+                    return fields[slot];
+                }
+            }
             let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
             if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
             let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
@@ -35864,6 +35964,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_private_field_in(target: anyref, environment: PrivateEnvironment, slot: i32) -> i32 {
+            let first: Nullable<PrivateBrandRecord> = fs_first_instance_brand(target, environment);
+            if !ref_test!(first, null) {
+                let states: I32Array = (first as PrivateBrandRecord).states;
+                if slot >= 0 && slot < len!(states) { return states[slot] != 0; }
+            }
             if !is_object(target) { fs_private_type_error(); }
             let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
             if ref_test!(maybe_map, null) { return 0; }
@@ -39364,7 +39469,46 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            if ref_test!(prop_name, Symbol) { return fs_read_symbol_key(target, prop_name as Symbol); }
             return fs_get_property_or_array_value_general(target, prop_name);
+        }
+
+        // A symbol has no ToPropertyKey conversion. Preserve receiver
+        // identity for inherited getters and proxies on the miss path.
+        fn fs_read_symbol_key(target: anyref, key: Symbol) -> anyref {
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let state: anyref = object.interner;
+                    if ref_test!(state, Interner) {
+                        let cold: Interner = state as Interner;
+                        let slots: SymPropertyEntriesArray = cold.sym_entries;
+                        let mut index: i32 = 0;
+                        while index < cold.sym_size {
+                            let slot: SymPropertyMapEntry = slots[index] as SymPropertyMapEntry;
+                            if slot.key == key {
+                                let property: Property = slot.value;
+                                if ref_test!(property.value, AccessorMethod) { return get_value_of_property(property, target); }
+                                return property.value;
+                            }
+                            index += 1;
+                        }
+                    }
+                    return fs_read_symbol_chain(object.own_prototype, key, target);
+                }
+            }
+            if is_null_or_undefined(target) { return fs_get_property_or_array_value_general(target, key); }
+            return fs_read_symbol_chain(target, key, target);
+        }
+
+        fn fs_read_symbol_chain(holder: anyref, key: Symbol, receiver: anyref) -> anyref {
+            while !ref_test!(holder, null) {
+                if !ref_test!(fs_proxy_record(holder), null) { return fs_proxy_get(holder, key, receiver); }
+                let own: Nullable<Property> = get_own_property_sym(holder, key);
+                if !ref_test!(own, null) { return get_value_of_property(own, receiver); }
+                holder = get_own_prototype(holder);
+            }
+            return null;
         }
 
         // A map-local integer is valid only on this receiver. An own hit

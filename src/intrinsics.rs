@@ -457,70 +457,15 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
                 text: format!("{SUBJECT}{}{result}", string_argument(0)),
             }
         }
-        // Map and Set methods on an Object whose internal slot is the
-        // collection's table: a Map's (flag 0) for the Map built-ins, a
-        // Set's (flag 1) for the Set ones, as fs_collection_receiver
-        // requires; the lookup and update are the built-ins' own.
-        ("get" | "set" | "has" | "add" | "delete", _) => {
-            let set = match intrinsic.method {
-                "get" | "set" => "i32.const 0".to_owned(),
-                "add" => "i32.const 1".to_owned(),
-                // The Set built-in is the second.
-                _ => format!("local.get $function struct.get $Function $func i32.const {} i32.eq", emit.codes[1]),
-            };
-            let receiver = format!(
-                "(block $fs_object (result (ref $Object))
-                   local.get $this br_on_cast $fs_object anyref (ref $Object)
-                   drop br $fs_slow)
-                 local.tee $object struct.get $Object $value local.set $inner
-                 (block $fs_table (result (ref $CollectionTable))
-                   local.get $inner br_on_cast $fs_table anyref (ref $CollectionTable)
-                   drop br $fs_slow)
-                 local.tee $table struct.get $CollectionTable $flags i32.const 1 i32.and
-                 {set} i32.ne br_if $fs_slow "
-            );
-            let operation = match intrinsic.method {
-                "get" => "local.get $table ref.as_non_null local.get $a0 local.get $a0 call $fs_collection_hash call $fs_collection_find local.tee $found
-                          i32.const 0 i32.lt_s
-                          if ref.null any return end
-                          local.get $table struct.get $CollectionTable $entries
-                          local.get $found i32.const 1 i32.shl i32.const 1 i32.add array.get $AnyrefArray return",
-                "set" => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_key local.get $a1
-                          call $fs_collection_put drop local.get $this return",
-                "add" => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_key ref.null any
-                          call $fs_collection_put drop local.get $this return",
-                "has" => "local.get $table ref.as_non_null local.get $a0 local.get $a0 call $fs_collection_hash call $fs_collection_find
-                          i32.const 0 i32.ge_s ref.i31 return",
-                _ => "local.get $object ref.as_non_null local.get $table ref.as_non_null local.get $a0 call $fs_collection_remove ref.i31 return",
-            };
-            // "set" checks its callee itself (dispatches_itself): Map.prototype.set
-            // with one comparison, as when it was the only built-in, then
-            // TypedArray.prototype.set's direct case (fs_typedarray_set_direct).
-            let text = if dispatches_itself(intrinsic) {
-                format!(
-                    "(block $fs_not_map
-                       local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_not_map
-                       {receiver}{operation})
-                     local.get $function struct.get $Function $func i32.const {} i32.ne br_if $fs_slow
-                     local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
-                     i32.eqz br_if $fs_slow
-                     ref.null any return ",
-                    emit.codes[0],
-                    emit.codes[1]
-                )
-            } else {
-                format!("{receiver}{operation}")
-            };
-            Body {
-                locals: vec![
-                    ("$object", T::ref_null("$Object")),
-                    ("$inner", T::Anyref),
-                    ("$table", T::ref_null("$CollectionTable")),
-                    ("$found", T::I32),
-                ],
-                text,
-            }
-        }
+        ("call", argc) => Body {
+            locals: vec![("$selector", T::I32)],
+            text: format!(
+                "local.get $function local.get $this i32.const {} call $fs_apply_method local.tee $selector i32.eqz br_if $fs_slow
+                 local.get $selector local.get $this local.get $a0 local.get $a1 {} i32.const {} return_call $fs_apply_selected",
+                argc - 1, if argc == 3 { "local.get $a2" } else { "ref.null any" }, argc - 1,
+            ),
+        },
+        ("get" | "set" | "has" | "add" | "delete", _) => collection_method(intrinsic, emit),
         // ToUint16 of an integral Number in i32 range (truncation is
         // ToIntegerOrInfinity's, the same as ToInt32's for those); NaN and
         // larger values take the built-in.
@@ -674,15 +619,99 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     Some(body)
 }
 
-/// Whether the fast path compares the callee's code itself, per built-in,
-/// instead of the common check: "set", whose Map.prototype.set case then
-/// costs one comparison and TypedArray.prototype.set's comes after it.
-fn dispatches_itself(intrinsic: &Intrinsic) -> bool {
-    intrinsic.method == "set" && intrinsic.builtins.len() > 1
+/// Resolve the actual callee once. Methods with the same name share one
+/// receiver check and one probe for their table representation.
+fn collection_method(intrinsic: &Intrinsic, emit: &Emit) -> Body {
+    let mut choose = String::from("local.get $function struct.get $Function $func local.set $code
+                                   block $use_weak block $use_strong ");
+    for (name, code) in intrinsic.builtins.iter().zip(&emit.codes) {
+        choose.push_str(&format!("local.get $code i32.const {code} i32.eq if "));
+        if let Some((label, kind)) = [
+            ("$WeakMap_", ("$use_weak", 3)), ("$WeakSet_", ("$use_weak", 4)),
+            ("$Map_", ("$use_strong", 0)), ("$Set_", ("$use_strong", 1)),
+        ].into_iter().find_map(|(prefix, kind)| name.starts_with(prefix).then_some(kind)) {
+            choose.push_str(&format!("i32.const {kind} local.set $kind br {label} end "));
+        } else {
+            assert_eq!(name, &"$TypedArray_set");
+            choose.push_str("local.get $this local.get $a0 local.get $a1 call $fs_typedarray_set_direct
+                             i32.eqz br_if $fs_slow ref.null any return end ");
+        }
+    }
+    choose.push_str("br $fs_slow end ");
+    let object = "block $object_ok (result (ref $Object))
+                  local.get $this br_on_cast $object_ok anyref (ref $Object) drop br $fs_slow end";
+    let strong = match intrinsic.method {
+        "get" => "local.get $table local.get $a0 call $fs_collection_lookup local.tee $found
+                  i32.const 0 i32.lt_s if ref.null any return end
+                  local.get $table struct.get $CollectionTable $entries local.get $found i32.const 1 i32.shl
+                  i32.const 1 i32.add array.get $AnyrefArray return",
+        "set" => "local.get $object local.get $table local.get $a0 local.get $a1 call $fs_collection_put drop local.get $this return",
+        "add" => "local.get $object local.get $table local.get $a0 ref.null any call $fs_collection_put drop local.get $this return",
+        "has" => "local.get $table local.get $a0 call $fs_collection_lookup i32.const 0 i32.ge_s ref.i31 return",
+        _ => "local.get $object local.get $table local.get $a0 call $fs_collection_remove ref.i31 return",
+    };
+    let (hit, slow) = match intrinsic.method {
+        "get" => ("local.get $slots local.get $bucket i32.const 1 i32.add array.get $WeakSlots return",
+                  "local.get $weak local.get $a0 ref.null any call $fs_weak_lookup return"),
+        "has" => ("i32.const 1 ref.i31 return", "local.get $weak local.get $a0 call $fs_weak_has ref.i31 return"),
+        "set" => ("local.get $slots local.get $bucket i32.const 1 i32.add local.get $a1 array.set $WeakSlots local.get $this return",
+                  "local.get $a1"),
+        "add" => ("local.get $this return", "i32.const 1 ref.i31"),
+        _ => ("", "local.get $this i32.const 1 local.get $a0 ref.null any ref.null any local.get $kind call $fs_weak_delete return"),
+    };
+    // An occupied first bucket proves the key is holdable and the collection
+    // is bound. Overwriting its value uses the ordinary typed write barrier.
+    let mut probe = String::new();
+    if !hit.is_empty() {
+        let absent = match intrinsic.method {
+            "get" => "ref.null any return",
+            "has" => "i32.const 0 ref.i31 return",
+            _ => "br $miss",
+        };
+        probe = format!("block $miss
+            block $key (result (ref $Object)) local.get $a0 br_on_cast $key anyref (ref $Object) drop br $miss end
+            struct.get $Object $interner local.set $inner
+            block $backing (result (ref $WeakTable))
+              block $cold (result (ref $Interner))
+                local.get $inner br_on_cast $backing anyref (ref $WeakTable)
+                br_on_cast $cold anyref (ref $Interner) drop {absent} end
+              struct.get $Interner $weak br_on_non_null $backing {absent} end
+            struct.get $WeakTable $slots local.tee $slots array.len local.tee $width i32.eqz if {absent} end
+            local.get $weak struct.get $WeakCollection $slot call $fs_weak_hash
+            local.get $width i32.const 1 i32.shr_u i32.const 1 i32.sub i32.and i32.const 1 i32.shl local.set $bucket
+            local.get $slots local.get $bucket array.get $WeakSlots ref.cast (ref null eq)
+            local.get $weak ref.eq i32.eqz br_if $miss {hit} end");
+    }
+    let slow = if matches!(intrinsic.method, "set" | "add") {
+        format!("local.get $a0 call $fs_weak_holdable i32.eqz br_if $fs_slow
+            local.get $weak call $fs_weak_bind local.get $a0 call $fs_weak_table_for
+            local.get $weak {slow} call $fs_weak_put local.get $this return")
+    } else { slow.into() };
+    Body {
+        locals: vec![
+            ("$code", T::I32), ("$kind", T::I32), ("$object", T::r#ref("$Object")),
+            ("$table", T::r#ref("$CollectionTable")), ("$found", T::I32),
+            ("$weak", T::r#ref("$WeakCollection")), ("$inner", T::Anyref),
+            ("$slots", T::r#ref("$WeakSlots")), ("$width", T::I32), ("$bucket", T::I32),
+        ],
+        text: format!("{choose}
+            {object} local.set $object
+            block $strong (result (ref $CollectionTable)) local.get $object struct.get $Object $value
+              br_on_cast $strong anyref (ref $CollectionTable) drop br $fs_slow end
+            local.tee $table struct.get $CollectionTable $flags i32.const 1 i32.and local.get $kind i32.ne br_if $fs_slow
+            {strong} end
+            block $weak_ok (result (ref $WeakCollection)) {object} struct.get $Object $value
+              br_on_cast $weak_ok anyref (ref $WeakCollection) drop br $fs_slow end
+            local.tee $weak struct.get $WeakCollection $kind local.get $kind i32.ne br_if $fs_slow
+            {probe} {slow}"),
+    }
 }
 
-/// The runtime's DataView element code (fs_dataview_code_width) of an
-/// accessor's name.
+/// The collection entry checks each possible callee before using its table.
+fn dispatches_itself(intrinsic: &Intrinsic) -> bool {
+    matches!(intrinsic.method, "get" | "has" | "set" | "add" | "delete")
+}
+
 fn dataview_code(method: &str) -> Option<i32> {
     Some(match &method[3..] {
         "Int8" => 1,
@@ -697,6 +726,112 @@ fn dataview_code(method: &str) -> Option<i32> {
     })
 }
 
+/// Classify a captured intrinsic by its immutable code index and arity. A
+/// selector lasts for this call only. The named helper checks the receiver's
+/// internal slot and retains the original callee for its slow path.
+fn lower_small_calls(module: &mut WatModule, entries: &[tarnik_ast::Name]) {
+    if module.get_function("fs_call_scalar").is_none() {
+        return;
+    }
+    let code = |name: &str| entries.iter().position(|entry| entry == name);
+    let methods = INTRINSICS.iter().filter(|intrinsic| {
+        matches!(intrinsic.method, "get" | "has" | "set" | "add" | "delete")
+    });
+    let mut classify = String::from(
+        "block $miss block $function (result (ref $Function))
+         local.get $target br_on_cast $function anyref (ref $Function) drop br $miss end
+         struct.get $Function $func local.set $id ",
+    );
+    // Source-function entries lie beyond the runtime's intrinsic indices.
+    // Reject them before testing each possible collection method.
+    let last_method = methods.clone().flat_map(|m| m.builtins.iter()).filter_map(|name| code(name)).max().unwrap_or(0);
+    classify.push_str(&format!("local.get $id i32.const {last_method} i32.gt_u br_if $miss "));
+    let mut dispatch = String::new();
+    for (index, method) in methods.enumerate() {
+        let selector = index + 1;
+        let guards = method.builtins.iter()
+            .filter(|name| !name.contains("TypedArray"))
+            .filter_map(|name| code(name))
+            .map(|id| format!("local.get $id i32.const {id} i32.eq"))
+            .collect::<Vec<_>>();
+        if guards.is_empty() { continue; }
+        classify.push_str(&format!("{} {} if local.get $count i32.const {} i32.eq
+            if i32.const {selector} return end br $miss end ",
+            guards.join(" "), " i32.or ".repeat(guards.len() - 1), method.arity));
+        let second = if method.arity == 2 { "local.get $b" } else { "" };
+        dispatch.push_str(&format!("local.get $selector i32.const {selector} i32.eq if
+            local.get $target local.get $receiver local.get $a {second} return_call {} end ", method.helper));
+    }
+    if let Some(function) = module.get_function_mut("fs_brand_method") {
+        function.add_local_exact("$id", T::I32);
+        classify.push_str("end i32.const 0");
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(&classify))]);
+    }
+    if let Some(function) = module.get_function_mut("fs_collection_call_known") {
+        dispatch.push_str("unreachable");
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(&dispatch))]);
+    }
+    if let Some(function) = module.get_function_mut("fs_brand_call") {
+        function.add_local_exact("$selector", T::I32);
+        let body = "local.get $target local.get $count call $fs_brand_method local.tee $selector if
+            local.get $selector local.get $target local.get $receiver local.get $a local.get $b
+            return_call $fs_collection_call_known end
+            local.get $target local.get $receiver local.get $a local.get $b ref.null any ref.null any
+            local.get $count ref.null any return_call $fs_call_scalar";
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(body))]);
+    }
+    if let (Some(reflect), Some(apply), Some(function)) = (
+        code("$Reflect_apply"), code("$Function_apply"), module.get_function_mut("fs_is_apply_adapter"),
+    ) {
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "block $found (result (ref $Function)) local.get $callee br_on_cast $found anyref (ref $Function) drop i32.const 0 return end
+             struct.get $Function $func i32.const {reflect} i32.const {apply} local.get $prefix i32.const 2 i32.eq select i32.eq"
+        )))]);
+    }
+    // For a genuine adapter in the current realm, its fresh literal has
+    // ordinary data elements and its source target receives an explicit this.
+    // Keep one call-depth level while the target runs. The target's frontend
+    // handles its own realm, lexical this and strictness, and a landing pad
+    // restores the caller's level on an exceptional return.
+    if let Some(function) = module.get_function_mut("fs_apply_method") {
+        function.add_local_exact("$selector", T::I32);
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $target local.get $count call $fs_brand_method local.tee $selector if local.get $selector return end
+             block $miss block $function (result (ref $Function))
+               local.get $target br_on_cast $function anyref (ref $Function) drop br $miss end
+               struct.get $Function $strict i32.const 16 i32.and i32.eqz br_if $miss
+               local.get $adapter ref.cast (ref $Function) struct.get $Function $strict
+               global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $miss
+               i32.const -1 return end i32.const 0"
+        ))]);
+    }
+    if let Some(function) = module.get_function_mut("fs_apply_selected") {
+        function.add_local_exact("$level", T::I32);
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $selector i32.const 0 i32.lt_s if
+               call $fs_call_enter local.set $level
+               local.get $target local.get $receiver local.get $a local.get $b ref.null any ref.null any
+               local.get $count ref.null any call $fs_call_scalar_this
+               local.get $level call $fs_call_leave return end
+             local.get $selector local.get $target local.get $receiver local.get $a local.get $b
+             return_call $fs_collection_call_known"
+        ))]);
+    }
+    if let Some(function) = module.get_function_mut("fs_apply_literal") {
+        function.add_local_exact("$selector", T::I32);
+        function.add_local_exact("$target", T::Anyref);
+        function.add_local_exact("$this", T::Anyref);
+        let guard = "block $original
+            local.get $callee local.get $prefix call $fs_is_apply_adapter i32.eqz br_if $original
+            local.get $prefix i32.const 2 i32.eq
+            if local.get $first local.set $target local.get $second local.set $this
+            else local.get $receiver local.set $target local.get $first local.set $this end
+            local.get $callee local.get $target local.get $count call $fs_apply_method local.tee $selector i32.eqz br_if $original
+            local.get $selector local.get $target local.get $this local.get $a local.get $b local.get $count
+            return_call $fs_apply_selected end";
+        function.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(guard)));
+    }
+}
 mod descriptor_bags;
 
 const OBJECT_METHOD_ENTRY: &str = "(block $function (result (ref $Function)) local.get $target br_on_cast $function anyref (ref $Function) drop br $miss)
@@ -718,6 +853,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         return Ok(stats);
     };
     let entries = table.functions.clone();
+    lower_small_calls(module, &entries);
     for (predicate, builtin) in [("fs_is_slice_callee", "$Array_slice"), ("fs_is_function_call", "$Function_call"), ("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty"), ("fs_is_define_properties_callee", "$Object_defineProperties")] {
         if module.get_function(predicate).is_some()
             && let Some(code) = entries.iter().position(|entry| entry == builtin) {
