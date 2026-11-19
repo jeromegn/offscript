@@ -1,0 +1,55 @@
+a,c 2
+1,3,b,a a true
+c
+{"a":1,"b":2,"c":2,"d":3,"e":3,"f":4}
+null a,b,c,fn 3 fn
+7 v
+true
+0,-1,1.25,1e+25,NaN,Infinity,-Infinity
+true 273 55296 λ 3 "\ud800λ"
+a,b 99
+b,c 12
+one leading last other next
+green! green!? green
+greenλ greenλ? green
+greenÿ greenÿ? green
+green green? green
+greenworld greenworld? green
+0,1,2,3,3,3
+false,42,named
+{"original":7}/{}
+inner,inner,inner,inner,inner,inner
+ÿ0 0a ÿ0! λ0
+ÿ9 9a ÿ9! λ9
+ÿ10 10a ÿ10! λ10
+ÿ99 99a ÿ99! λ99
+ÿ100 100a ÿ100! λ100
+ÿ255 255a ÿ255! λ255
+ÿ999 999a ÿ999! λ999
+ÿ1000 1000a ÿ1000! λ1000
+ÿ-1 -1a ÿ-1! λ-1
+ÿ1.5 1.5a ÿ1.5! λ1.5
+ÿ9999! 9999xé ÿ9999 9999x
+ÿ-9999! -9999xé ÿ-9999 -9999x
+ÿ12345678! 12345678xé ÿ12345678 12345678x
+ÿ-12345678! -12345678xé ÿ-12345678 -12345678x
+éλλ ÿÿÿλ xab
+55296/1,65/1,55362/2,56320/1
+38 true false true 0
+38 true false true 0
+["ABCØ","abcø","abcØ"]
+["AŸ","aÿ","aÿ"]
+["AΜ","aµ","Aµ"]
+["ASS","aß","aß"]
+["ÉA","éa","ÉA"]
+["AΣ","aς","AΣ"]
+["A\ud800","a\ud800","A\ud800"]
+egin. egin.a egin.a. egin.!
+egin. egin.ÿb egin.ÿb. egin.!
+egin. egin.céd egin.céd. egin.!
+egin. egin.efgÿ egin.efgÿ. egin.!
+egin. egin.abλ egin.abλ. egin.!
+egin. egin.12345 egin.12345. egin.!
+"Aǿ\ud800￿" 65,511,55296,-1
+-11111111111111111111111111111111111111111111111111111,-33421042423033203202431,-1fffffffffffff,-2gosa7pa2gv
+["","","x","",""] true

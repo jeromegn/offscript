@@ -19,6 +19,8 @@ pub(crate) fn install(module: &mut WatModule) {
     equal.add_param("$arg2", &T::Anyref);
     equal.add_result(T::I31Ref);
     equal.add_local_exact("$left", T::Ref("eq".into(), tarnik_ast::Nullable::True));
+    equal.add_local_exact("$text", T::r#ref("$String"));
+    equal.add_local_exact("$other_text", T::r#ref("$String"));
     // Not flattened: the text keeps its comments and block types.
     equal.add_instruction(W::Identifier(
         r#"
@@ -68,31 +70,25 @@ pub(crate) fn install(module: &mut WatModule) {
         ref.i31
         return
       end
-      local.get $arg1
-      ref.test (ref $String)
-      if
-        local.get $arg2
-        ref.test (ref $String)
-        if
-          local.get $arg1 ref.cast (ref $String)
-          local.get $arg2 ref.cast (ref $String)
-          call $fs_string_equals
-          ref.i31
-          return
+      block $not_text (result anyref)
+        local.get $arg1 br_on_cast_fail $not_text anyref (ref $String)
+        local.set $text
+        block $not_pair (result anyref)
+          local.get $arg2 br_on_cast_fail $not_pair anyref (ref $String)
+          local.tee $other_text local.get $text ref.eq
+          if
+            i32.const 1 ref.i31 return
+          end
+          local.get $text local.get $other_text call $fs_string_equals ref.i31 return
         end
-        local.get $arg2
-        ref.test (ref $StaticString)
+        drop
+        local.get $arg2 ref.test (ref $StaticString)
         if
-          local.get $arg1 ref.cast (ref $String)
-          local.get $arg2 ref.cast (ref $StaticString)
-          call $compare_string_and_static_string
-          ref.i31
-          return
+          local.get $text local.get $arg2 ref.cast (ref $StaticString) call $compare_string_and_static_string ref.i31 return
         end
-        i32.const 0
-        ref.i31
-        return
+        i32.const 0 ref.i31 return
       end
+      drop
       local.get $arg1
       ref.test (ref $StaticString)
       if

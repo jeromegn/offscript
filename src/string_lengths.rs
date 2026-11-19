@@ -76,16 +76,32 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
         ("$hint", T::I32),
         ("$slot", T::I32),
     ] { function.add_local_exact(local, ty); }
+    for (name, ty) in [
+        ("$name", T::I32), ("$parent", T::r#ref("$Object")),
+        ("$proof", T::r#ref("$I32Array")), ("$i", T::I32),
+    ] { function.add_local_exact(name, ty); }
+    let miss = if store {
+        for (name, ty) in [
+            ("$child", T::r#ref("$PropertyShape")), ("$values", T::r#ref("$PropertyValuesArray")),
+            ("$size", T::I32), ("$identity", T::I32),
+        ] { function.add_local_exact(name, ty); }
+        enumerated_add_body()
+    } else {
+        format!("block $miss
+            local.get $shape struct.get $PropertyShape $filter i64.const 1 local.get $name
+            i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl i64.and
+            i64.eqz i32.eqz br_if $miss
+            {TERMINAL_PROOF} ref.null any return end")
+    };
     let (check_value, access, name_miss, slow) = if store {
         ("local.get $value ref.test (ref $AccessorMethod) br_if $slow",
          "local.get $value array.set $PropertyValuesArray return",
-         "local.get $object local.get $shape
-          local.get $hint i32.const 6 i32.shr_u local.get $value call $fs_append_enumerated if return end
-          local.get $object local.get $hint i32.const 6 i32.shr_u local.get $value return_call $set_property_value",
+         "local.get $object local.get $shape local.get $name local.get $value call $fs_append_enumerated if return end
+          local.get $object local.get $name local.get $value return_call $set_property_value",
          "local.get $value return_call $set_property_or_array_value")
     } else {
         ("", "array.get $PropertyValuesArray return",
-         "local.get $object local.get $hint i32.const 6 i32.shr_u return_call $fs_get_property_value_walk",
+         "local.get $object local.get $shape local.get $name return_call $fs_read_enumerated_other",
          "return_call $get_property_or_array_value")
     };
     function.body.borrow_mut().clear();
@@ -112,10 +128,123 @@ fn enumerated_access(module: &mut WatModule, store: bool) {
                 local.get $hint i32.const 6 i32.shr_u i32.ne br_if $own_miss
                 local.get $object struct.get $Object $values local.get $slot {access}
             end
+            local.get $hint i32.const 6 i32.shr_u local.set $name
+            {miss}
             {name_miss}
         end
         local.get $target local.get $key {slow}
     "#))));
+}
+
+// The recent child proves the name is absent. A recorded terminal miss
+// proves that assignment needs no inherited setter or descriptor check.
+// The slow operation records this proof and handles growth past four slots.
+fn enumerated_add_body() -> String {
+    format!("block $miss
+          local.get $object struct.get $Object $identity local.tee $identity i32.const 0 i32.lt_s br_if $miss
+          local.get $object struct.get $Object $size local.tee $size
+          local.get $shape struct.get $PropertyShape $count i32.const 127 i32.and i32.ne br_if $miss
+          local.get $shape struct.get $PropertyShape $transition br_on_null $miss local.tee $child
+          struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+          local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u i32.const 7 i32.ne br_if $miss
+          {proof}
+          local.get $name i32.load16_u i32.const 48 i32.sub i32.const 10 i32.lt_u br_if $miss
+          local.get $object struct.get $Object $values local.tee $values array.len local.get $size i32.le_u
+          if
+            local.get $size br_if $miss
+            local.get $object i32.const 4 array.new_default $PropertyValuesArray local.tee $values struct.set $Object $values
+          end
+          local.get $values local.get $size local.get $value array.set $PropertyValuesArray
+          local.get $object local.get $child struct.set $Object $shape
+          local.get $object local.get $size i32.const 1 i32.add struct.set $Object $size
+          local.get $identity i32.const 1073741824 i32.and if call $fs_watch_bump end
+          return
+        end", proof = TERMINAL_PROOF)
+}
+
+const TERMINAL_PROOF: &str = "block $allowed
+            block $plain (result (ref $Object))
+              local.get $object struct.get $Object $own_prototype br_on_null $allowed
+              br_on_cast $plain (ref any) (ref $Object) drop br $miss
+            end
+            local.set $parent
+            global.get $fs_terminal_misses br_on_null $miss local.tee $proof
+            local.get $name local.get $name i32.const 7 i32.shr_u i32.xor i32.const 63 i32.and i32.const 3 i32.mul local.tee $i
+            array.get $I32Array local.get $name i32.ne br_if $miss
+            local.get $proof local.get $i i32.const 1 i32.add array.get $I32Array
+            local.get $parent struct.get $Object $identity i32.const 536870911 i32.and i32.ne br_if $miss
+            local.get $proof local.get $i i32.const 2 i32.add array.get $I32Array global.get $fs_watch_epoch i32.ne br_if $miss
+          end";
+
+// Compare immutable flat storage directly. Once full equality has been
+// established, two non-owning views can share the smaller backing array.
+// The payload stays immutable and neither wrapper can retain a larger array.
+fn flat_string_equality(module: &mut WatModule) {
+    // Most probes compare the same primitive, different lengths or two
+    // already-hashed table keys. They need no backing-array temporaries.
+    crate::ecmascript::raw(module, "fs_string_equals",
+        &[("$first", T::r#ref("$String")), ("$second", T::r#ref("$String"))],
+        Some(T::I32), &[("$length", T::I32), ("$hash", T::I32), ("$other", T::I32)],
+        "local.get $first local.get $second ref.eq if i32.const 1 return end
+         local.get $first struct.get $String $length local.tee $length
+         local.get $second struct.get $String $length i32.ne if i32.const 0 return end
+         local.get $length i32.eqz if i32.const 1 return end
+         local.get $first struct.get $String $hash local.tee $hash
+         if local.get $second struct.get $String $hash local.tee $other
+            if local.get $hash local.get $other i32.ne if i32.const 0 return end end end
+         local.get $first local.get $second local.get $length return_call $fs_equal_flat_units");
+    let mut locals = vec![("$left_start", T::I32), ("$right_start", T::I32), ("$at", T::I32), ("$end", T::I32)];
+    let mut body = String::from("
+        local.get $first struct.get $String $info i32.const 536870911 i32.and local.set $left_start
+        local.get $second struct.get $String $info i32.const 536870911 i32.and local.set $right_start");
+    for (kind, ty) in [("bytes", "$StringBytes"), ("wide", "$StringChars")] {
+        let left = format!("$left_{kind}");
+        let right = format!("$right_{kind}");
+        let (a, b) = if kind == "bytes" { ("$left_bytes", "$right_bytes") } else { ("$left_wide", "$right_wide") };
+        locals.extend([(a, T::r#ref(ty)), (b, T::r#ref(ty))]);
+        body.push_str(&format!("
+        block $other_{kind}
+            block $a_{kind} (result (ref {ty}))
+                local.get $first struct.get $String $data br_on_cast $a_{kind} anyref (ref {ty}) drop br $other_{kind}
+            end local.set {left}
+            block $b_{kind} (result (ref {ty}))
+                local.get $second struct.get $String $data br_on_cast $b_{kind} anyref (ref {ty}) drop br $other_{kind}
+            end local.set {right}
+            local.get $left_start local.get $right_start i32.eq
+            if
+                local.get {left} local.get {right} ref.eq if i32.const 1 return end
+                local.get $left_start local.set $at
+                local.get $left_start local.get $length i32.add local.set $end
+                loop $same_{kind}
+                    local.get {left} local.get $at array.get_u {ty}
+                    local.get {right} local.get $at array.get_u {ty} i32.ne if i32.const 0 return end
+                    local.get $at i32.const 1 i32.add local.tee $at local.get $end i32.lt_u br_if $same_{kind}
+                end
+            else
+                local.get $left_start local.get $length i32.add local.set $end
+                loop $shifted_{kind}
+                    local.get {left} local.get $left_start array.get_u {ty}
+                    local.get {right} local.get $right_start array.get_u {ty} i32.ne if i32.const 0 return end
+                    local.get $right_start i32.const 1 i32.add local.set $right_start
+                    local.get $left_start i32.const 1 i32.add local.tee $left_start local.get $end i32.lt_u br_if $shifted_{kind}
+                end
+            end
+            local.get $length i32.const 4 i32.ge_u
+            local.get $first struct.get $String $info local.get $second struct.get $String $info i32.or i32.const 0 i32.ge_s i32.and
+            if
+                local.get {left} array.len local.get {right} array.len i32.le_u
+                if local.get $second local.get {left} struct.set $String $data
+                   local.get $second local.get $first struct.get $String $info struct.set $String $info
+                else local.get $first local.get {right} struct.set $String $data
+                   local.get $first local.get $second struct.get $String $info struct.set $String $info end
+            end
+            i32.const 1 return
+        end"));
+    }
+    body.push_str(" local.get $first local.get $second return_call $fs_string_equals_slow");
+    crate::ecmascript::raw(module, "fs_equal_flat_units",
+        &[("$first", T::r#ref("$String")), ("$second", T::r#ref("$String")), ("$length", T::I32)],
+        Some(T::I32), &locals, &body);
 }
 
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
@@ -222,7 +351,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             if
                 local.get $text ref.is_null i32.eqz
                 if
-                    local.get $text local.get $key i32.const 6 i32.shl local.get $slot i32.or
+                    local.get $key local.get $text ref.as_non_null call $fs_decimal_name local.tee $text
+                    local.get $key i32.const 6 i32.shl local.get $slot i32.or
                     ref.i31 struct.set $String $length_box
                 end
             end
@@ -235,6 +365,16 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 br_on_cast $tag anyref (ref i31) drop i32.const 0 return) i31.get_u")));
         enumerated_access(module, false);
         enumerated_access(module, true);
+        crate::ecmascript::raw(module, "fs_read_decimal_key",
+            &[("$target", T::r#ref("$Object")), ("$key", T::r#ref("$String"))], Some(T::Anyref),
+            &[("$name", T::I32), ("$slot", T::I32)],
+            "block $ready
+                local.get $key struct.get $String $length_box ref.test (ref i31) br_if $ready
+                local.get $target struct.get $Object $shape ref.is_null br_if $ready
+                local.get $key call $get_data_offset_str local.tee $name i32.const 1 i32.sub i32.const 33554431 i32.ge_u br_if $ready
+                local.get $target local.get $name call $fs_compact_slot local.tee $slot i32.const 64 i32.ge_u br_if $ready
+                local.get $key local.get $name i32.const 6 i32.shl local.get $slot i32.or ref.i31 struct.set $String $length_box
+             end local.get $target local.get $key return_call $fs_read_enumerated");
     }
     let function = module.get_function_mut("fs_primitive_string_length").unwrap();
     function.add_local_exact("$fs_string", T::ref_null("$String"));
@@ -267,6 +407,52 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // Hashing a key's units dominates repeated computed-key lookups of the
     // same String (keys of an earlier enumeration, a cached template used as
     // a key): compute once per string.
+    if !module.is_frozen("fs_string_equals") {
+        // Compare complete UTF-16 words and a final overlapping word.
+        // Unit counts stay signed-positive even for text above 1 GiB.
+        crate::ecmascript::raw(module, "fs_memory_equals",
+            &[("$first", T::I32), ("$second", T::I32), ("$length", T::I32)], Some(T::I32),
+            &[("$units", T::I32), ("$tail", T::I32)],
+            "local.get $first local.get $second i32.eq if i32.const 1 return end
+             local.get $length i32.const 4 i32.ge_s
+             if
+                 local.get $length i32.const 4 i32.sub local.set $tail
+                 block $last loop $full
+                     local.get $units local.get $tail i32.ge_u br_if $last
+                     local.get $first i64.load align=1 local.get $second i64.load align=1 i64.ne if i32.const 0 return end
+                     local.get $first i32.const 8 i32.add local.set $first local.get $second i32.const 8 i32.add local.set $second
+                     local.get $units i32.const 4 i32.add local.set $units br $full end end
+                 local.get $tail local.get $units i32.sub i32.const 1 i32.shl local.set $tail
+                 local.get $first local.get $tail i32.add i64.load align=1
+                 local.get $second local.get $tail i32.add i64.load align=1 i64.eq return
+             end
+             local.get $length i32.const 2 i32.ge_s
+             if local.get $first i32.load align=1 local.get $second i32.load align=1 i32.ne if i32.const 0 return end
+                 local.get $length i32.const 2 i32.eq if i32.const 1 return end
+                 local.get $first i32.load16_u offset=4 local.get $second i32.load16_u offset=4 i32.eq return end
+             local.get $length i32.const 0 i32.le_s if i32.const 1 return end
+             local.get $first i32.load16_u local.get $second i32.load16_u i32.eq");
+        flat_string_equality(module);
+        crate::ecmascript::raw(module, "fs_equal_literal",
+            &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::I32),
+            &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
+            "block $other (result anyref)
+                local.get $value br_on_cast_fail $other anyref (ref $String) local.tee $text
+                struct.get $String $length local.get $length i32.ne if i32.const 0 return end
+                block $fallback (result anyref)
+                    local.get $text struct.get $String $length_box br_on_cast_fail $fallback anyref (ref i31)
+                    i31.get_u i32.const 6 i32.shr_u local.get $offset i32.eq if i32.const 1 return end
+                    ref.null any
+                end drop local.get $text local.get $offset return_call $fs_string_equals_memory
+            end drop
+            block $not_string (result anyref)
+                local.get $value br_on_cast_fail $not_string anyref (ref $StaticString) local.tee $literal
+                struct.get $StaticString $length local.get $length i32.ne if i32.const 0 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset i32.eq
+                local.get $length i32.eqz i32.or if i32.const 1 return end
+                local.get $literal struct.get $StaticString $offset local.get $offset local.get $length return_call $fs_memory_equals
+            end drop i32.const 0");
+    }
     if !module.is_frozen("fs_string_hash") {
         let function = module.get_function_mut("fs_string_hash").unwrap();
         function.add_local_exact("$fs_hash", T::I32);

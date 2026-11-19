@@ -17,6 +17,13 @@ var jsxStudy = (() => {
     const klass = {contextType:null};
     const five = {red:1, green:2, blue:3, alpha:4, width:5};
     const empty = {};
+    const texts = {a:"green", b:"greed", part:"en", start:"gre"};
+    texts.copy = texts.start + texts.part;
+    texts.long = "x".repeat(64);
+    texts.longKey = texts.long + texts.a;
+    texts[texts.longKey] = 1;
+    const numericObject = {};
+    for (let i = 0; i < 100; ++i) numericObject[i] = i;
     const operations = [/* OPERATIONS */];
     let operation;
     return {

@@ -3140,7 +3140,12 @@ impl WasmTranslator {
             if let Some(test) = &case.test {
                 // Coroutine transforms require an empty operand stack while
                 // evaluating a test; ordinary switches need no extra local.
-                let (mut check, value) = if self.oxc_suspends() {
+                let literal = matches!(test.get_inner_expression(), Expression::StringLiteral(_));
+                let (mut check, value) = if let Expression::StringLiteral(text) = test.get_inner_expression() {
+                    let mut check = vec![W::local_get(&discriminant)];
+                    self.oxc_equal_literal(&mut check, text);
+                    (check, None)
+                } else if self.oxc_suspends() {
                     let value = self.current_function().add_local("$case_value", WasmType::Anyref);
                     let mut check = self.oxc_expression(test);
                     check.extend([W::local_set(&value), W::local_get(&discriminant), W::local_get(&value)]);
@@ -3150,8 +3155,8 @@ impl WasmTranslator {
                     check.extend(self.oxc_expression(test));
                     (check, None)
                 };
-                check.extend([W::call("$strict_equal"), W::call("$cast_ref_to_i32_bool"),
-                    W::r#if(vec![W::i32_const(index as i32), W::local_set(&selected)], None)]);
+                if !literal { check.extend([W::call("$strict_equal"), W::call("$cast_ref_to_i32_bool")]); }
+                check.push(W::r#if(vec![W::i32_const(index as i32), W::local_set(&selected)], None));
                 if let Some(value) = value { check.extend([W::ref_null_any(), W::local_set(value)]); }
                 body.extend([W::local_get(&selected), W::i32_const(-1), W::I32Eq, W::r#if(check, None)]);
             } else { default = Some(index); }
@@ -4548,9 +4553,27 @@ impl WasmTranslator {
             hash = (hash ^ 65_536).wrapping_mul(16_777_619);
         }
         let mut code = Vec::new();
-        let mut values = Vec::with_capacity(keys.len());
+        // Simple reads and constants produce exactly one stack value. Keep
+        // earlier fields on the operand stack while later fields execute.
+        // Suspending code and fields with inferred names still use GC locals.
+        let direct = !self.oxc_suspends() && o.properties.iter().all(|entry| {
+            let ObjectPropertyKind::ObjectProperty(p) = entry else { return false };
+            match p.value.get_inner_expression() {
+                Expression::Identifier(_) | Expression::ThisExpression(_) | Expression::NumericLiteral(_)
+                | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) | Expression::StringLiteral(_) => true,
+                Expression::StaticMemberExpression(m) => !m.optional && matches!(m.object.get_inner_expression(),
+                    Expression::Identifier(_) | Expression::ThisExpression(_)),
+                _ => false,
+            }
+        });
+        let mut values = Vec::new();
         for (index, property) in o.properties.iter().enumerate() {
             let ObjectPropertyKind::ObjectProperty(p) = property else { unreachable!() };
+            if direct {
+                let (selected, _) = value_code(self, index, p, None);
+                code.extend(selected);
+                continue;
+            }
             let value = self.current_function().add_local("$literal_value", WasmType::Anyref);
             let inferred = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
                 .then(|| crate::oxc_classes::InferredKey::Static(keys[index]));
@@ -4586,16 +4609,16 @@ impl WasmTranslator {
         // Expose the already-paid slot only where subsequent growth rejoins
         // the old capacity sequence (1 -> 2 -> 4, 3 -> 4 -> 6). Padding five
         // to six would later double to twelve instead of ten and retain more.
-        let capacity = match values.len() {
-            1 | 3 => values.len() + 1,
+        let capacity = match keys.len() {
+            1 | 3 => keys.len() + 1,
             count => count,
         };
-        if capacity != values.len() {
+        if capacity != keys.len() {
             code.push(W::ref_null_any());
         }
         code.push(W::ArrayNewFixed("$PropertyValuesArray".into(), capacity as u16));
         let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
-        code.push(W::i32_const((values.len() as u32 | (slot << 3)) as i32));
+        code.push(W::i32_const((keys.len() as u32 | (slot << 3)) as i32));
         for slot in 0..6 {
             code.push(match keys.get(slot) {
                 Some(key) => self.module.data_address(*key),
@@ -4608,6 +4631,12 @@ impl WasmTranslator {
         }
         Some(code)
     }
+    fn oxc_equal_literal(&mut self, code: &mut InstructionsList, text: &StringLiteral<'_>) {
+        let units = text.value.encode_utf16().collect::<Vec<_>>();
+        let (offset, length) = if units.is_empty() { (-1, 0) } else { self.insert_data(&units) };
+        code.extend([self.module.data_address(offset), W::i32_const(length), W::call("$fs_equal_literal")]);
+    }
+
     pub(crate) fn oxc_units(&mut self, units: impl Iterator<Item = u16>) -> InstructionsList {
         let units: Vec<u16> = units.collect();
         let (offset, length) = if units.is_empty() {
@@ -4622,6 +4651,11 @@ impl WasmTranslator {
         ]
     }
     fn oxc_template(&mut self, t: &TemplateLiteral<'_>) -> InstructionsList {
+        if t.expressions.len() == 1 && t.quasis.iter().all(|q| q.value.cooked.is_some_and(|s| s.is_empty())) {
+            let mut code = self.oxc_expression(&t.expressions[0]);
+            code.push(W::call("$fs_concat_string"));
+            return code;
+        }
         if t.expressions.is_empty() {
             return self.oxc_units(t.quasis[0].value.cooked.unwrap().encode_utf16());
         }
@@ -5773,6 +5807,13 @@ impl WasmTranslator {
                         return code;
                     }
                 }
+                if let Some((operand, text)) = strict_text_operands(e) {
+                    let mut code = self.oxc_expression(operand);
+                    self.oxc_equal_literal(&mut code, text);
+                    if e.operator == B::StrictInequality { code.push(W::I32Eqz); }
+                    code.push(W::ref_i31());
+                    return code;
+                }
                 let lhs = self.oxc_expression(&e.left);
                 let rhs = self.oxc_expression(&e.right);
                 if matches!(e.operator, B::Equality | B::Inequality | B::StrictEquality | B::StrictInequality) {
@@ -6173,8 +6214,17 @@ pub fn field_run(statements: &[Statement<'_>], params: &FormalParameters<'_>) ->
     (0, 0)
 }
 
-/// The other operand of literal empty-string addition. Its ToPrimitive hint
-/// is default even though the result of a successful addition is a string.
+/// A literal operand is pure and its UTF-16 data are already in the unit.
+pub fn strict_text_operands<'a, 'b>(expr: &'b BinaryExpression<'a>) -> Option<(&'b Expression<'a>, &'b StringLiteral<'a>)> {
+    if !matches!(expr.operator.as_str(), "===" | "!==") { return None; }
+    match (expr.left.get_inner_expression(), expr.right.get_inner_expression()) {
+        (_, Expression::StringLiteral(text)) => Some((&expr.left, text)),
+        (Expression::StringLiteral(text), _) => Some((&expr.right, text)),
+        _ => None,
+    }
+}
+
+/// The other operand of literal empty-string addition uses a default primitive hint.
 pub fn empty_string_addend<'b, 'a>(expr: &'b BinaryExpression<'a>) -> Option<&'b Expression<'a>> {
     if expr.operator != B::Addition { return None; }
     let empty = |value: &Expression<'a>| matches!(value.get_inner_expression(), Expression::StringLiteral(s) if s.value.encode_utf16().next().is_none());

@@ -15,6 +15,10 @@ use tarnik_ast::{Global, Nullable, TypeDefinition, WasmType as T, WatFunction, W
 /// keyed by structure rather than by realm, and host bookkeeping.
 const AGENT_GLOBALS: &[&str] = &[
     "$fs_realm",
+    // Decimal primitives contain only their Latin-1 storage and scalar metadata.
+    "$fs_decimal_strings",
+    // Canonical names, watched map identities and epochs, all integers.
+    "$fs_terminal_misses",
     // Cleared once, before a second realm exists. Holds pure Wasm setters.
     "$fs_template_first_caches",
     // A private per-store Trusted Types brand follows values across realms.
@@ -5505,6 +5509,62 @@ mod tests {
                 assert!(bytes[9..].iter().all(|n| *n == bytes[9]),"unbounded live heap: {threshold:?} {bytes:?}");
             }
         }
+    }
+
+    #[test]
+    fn literal_words_at_end_of_runtime_memory() {
+        let mut f = PolicyFixture::new();
+        let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+        memory.grow(&mut f.store, 1).unwrap();
+        let end = memory.data_size(&f.store);
+        let compare = f.runtime.get_typed_func::<(i32, i32, i32), i32>(
+            &mut f.store, "func/fs_memory_equals",
+        ).unwrap();
+        for units in 0..=17 {
+            let left = end - 2 * units;
+            let right = end - 121;
+            let bytes: Vec<u8> = (0..2 * units).map(|i| (i * 23) as u8).collect();
+            memory.write(&mut f.store, left, &bytes).unwrap();
+            memory.write(&mut f.store, right, &bytes).unwrap();
+            let args = (left as i32, right as i32, units as i32);
+            assert_eq!(compare.call(&mut f.store, args).unwrap(), 1, "{units} units");
+            for (offset, &byte) in bytes.iter().enumerate() {
+                memory.write(&mut f.store, right + offset, &[byte ^ 0x80]).unwrap();
+                assert_eq!(compare.call(&mut f.store, args).unwrap(), 0, "{units} units at byte {offset}");
+                memory.write(&mut f.store, right + offset, &[byte]).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn cached_decimal_strings_survive_collection_without_their_creating_realm() {
+        use wasmtime::{RootScope, Val};
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        let realm = runtime.get_global(&mut f.store, "global/fs_realm").unwrap();
+        let realm_type = realm.ty(&f.store);
+        let realm_id = f.store.gc_heap_type_id(realm_type.content().as_ref().unwrap().heap_type()).unwrap();
+        let object_key = f.text("Object");
+        {
+            let mut scope = RootScope::new(&mut f.store);
+            let child = crate::embedding::create_realm(&mut scope, runtime, 222).unwrap();
+            let mut object = [Val::null_any_ref()];
+            runtime.get_func(&mut scope, "func/get_property_value_str").unwrap()
+                .call(&mut scope, &[Val::AnyRef(child), object_key], &mut object).unwrap();
+            let mut previous = [Val::null_any_ref()];
+            runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap()
+                .call(&mut scope, &object, &mut previous).unwrap();
+            let decimal = runtime.get_func(&mut scope, "func/fs_integer_string").unwrap();
+            for i in 0..256 {
+                decimal.call(&mut scope, &[Val::I32(i)], &mut [Val::null_any_ref()]).unwrap();
+            }
+            runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap()
+                .call(&mut scope, &previous, &mut []).unwrap();
+        }
+        f.store.gc(None).unwrap();
+        let rows = f.store.gc_heap_object_statistics().unwrap();
+        assert_eq!(rows.iter().find(|r| r.0 == realm_id).map_or(0, |r| r.1), 1);
+        f.script("if (String(255) !== '255') throw Error('cached decimal after GC')");
     }
 
     #[test]

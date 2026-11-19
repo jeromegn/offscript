@@ -258,29 +258,35 @@ fn empty_template_results(module: &WatModule, list: &InstructionsListWrapped) {
 }
 
 /// Scan complete groups of four UTF-16 units with one linear-memory load.
-/// This creates no wrappers or decoded representation. The scalar tail keeps
-/// short strings and the last memory page safe without an over-read.
+/// The last word ends at the literal boundary. Its units may overlap the
+/// previous word because the width is a bitwise union. Shorter literals use
+/// individual loads, including at the end of memory.
 fn memory_kind(module: &mut WatModule) {
     if module.is_frozen("fs_memory_kind") { return; }
     let Some(helper) = module.get_function_mut("fs_memory_kind") else { return; };
     helper.add_local_exact("$fs_chunk", T::I64);
     helper.add_local_exact("$fs_units", T::I64);
+    helper.add_local_exact("$fs_last", T::I32);
     helper.set_body(vec![W::Identifier(crate::allocator::flat_body(r#"
         local.get $length i32.const 4 i32.ge_s
         if
-            loop $fs_chunks
-                local.get $offset local.get $i i32.const 1 i32.shl i32.add
-                i64.load align=2 local.tee $fs_chunk
-                i64.const -71777214294589696 i64.and i64.eqz
-                i32.eqz if i32.const 2 return end
-                local.get $fs_units local.get $fs_chunk i64.or local.set $fs_units
-                local.get $i i32.const 4 i32.add local.tee $i
-                local.get $length i32.const 4 i32.sub i32.le_s br_if $fs_chunks
+            local.get $length i32.const 4 i32.sub local.set $fs_last
+            block $fs_last_chunk
+                loop $fs_chunks
+                    local.get $i local.get $fs_last i32.ge_u br_if $fs_last_chunk
+                    local.get $offset local.get $i i32.const 1 i32.shl i32.add
+                    i64.load align=2 local.tee $fs_chunk
+                    i64.const 0xff00ff00ff00ff00 i64.and i64.eqz
+                    i32.eqz if i32.const 2 return end
+                    local.get $fs_units local.get $fs_chunk i64.or local.set $fs_units
+                    local.get $i i32.const 4 i32.add local.set $i br $fs_chunks
+                end
             end
-            local.get $fs_units local.get $fs_units i64.const 32 i64.shr_u i64.or
-            i32.wrap_i64 local.tee $bits
-            local.get $bits i32.const 16 i32.shr_u i32.or i32.const 128 i32.and
-            local.set $bits
+            local.get $offset local.get $fs_last i32.const 1 i32.shl i32.add
+            i64.load align=2 local.get $fs_units i64.or local.tee $fs_units
+            i64.const 0xff00ff00ff00ff00 i64.and i64.eqz
+            i32.eqz if i32.const 2 return end
+            local.get $fs_units i64.const 0x0080008000800080 i64.and i64.eqz i32.eqz return
         end
         block $fs_done
             loop $fs_tail

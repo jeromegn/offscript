@@ -1101,7 +1101,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         else
           local.get $scope local.get $this local.get $original_arguments local.get $meta local.get $creator {creator_call}
         end local.set $acc"));
-    handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $new_static_string call $fs_set_function_name local.set $acc".into());
+    crate::ecmascript::raw(module, "fs_tier0_apply_string_literal",
+        &[("$value", T::Anyref), ("$offset", T::I32), ("$length", T::I32)], Some(T::Anyref), &[],
+        "local.get $value local.get $offset local.get $length i32.const 0 i32.lt_s
+         if (param anyref i32) (result anyref)
+            local.get $length i32.const 0x7fffffff i32.and call $fs_equal_literal ref.i31
+         else local.get $length call $new_static_string call $fs_set_function_name end");
+    handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.load offset=5 call $fs_tier0_apply_string_literal local.set $acc".into());
     handlers.push(format!("local.get $acc ref.cast (ref $Function) {} i32.const 0 call $fs_literal_function_name", get(1)));
     handlers.push(format!("local.get $scope local.get $pc i32.load offset=1 call $fs_tier0_enter_scope local.set $scope {save_scope}"));
     handlers.push(format!("local.get $pc i32.load16_u offset=1 local.set $count block $done loop $pop local.get $count i32.eqz br_if $done local.get $scope call $fs_tier0_leave_scope local.set $scope local.get $count i32.const 1 i32.sub local.set $count br $pop end end {save_scope}"));
@@ -1839,21 +1845,39 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     lengths.push(2);
     handlers.push(format!("local.get $acc {} call $get_property_or_array_value local.set $acc", get(1)));
     lengths.push(3);
-    // The staging registers belong to this expression. Transfer the references
-    // into the bag's values array before releasing them.
-    crate::ecmascript::raw(module, "fs_tier0_descriptor_bag",
+    // The same 31-byte instruction can materialize an ordinary object or
+    // a descriptor bag. The two high bits are disjoint from shape identity
+    // and the descriptor flags. Construction stays outside the hot VM frame.
+    let fetch = |offset: String| format!("local.get $first {offset} i32.add table.get $fs_tier0_registers");
+    let staged = |n: usize| (0..n).map(|i| fetch(format!("i32.const {i}"))).collect::<Vec<_>>().join(" ");
+    let register_values = (0..6).map(|i| fetch(format!("local.get $layout i32.const {} i32.shr_u i32.const 7 i32.and", 11+3*i))).collect::<Vec<_>>().join(" ");
+    let keys = (0..6).map(|i| format!("local.get $pc i32.load offset={}",7+4*i)).collect::<Vec<_>>().join(" ");
+    crate::ecmascript::raw(module, "fs_tier0_literal",
         &[("$first", T::I32), ("$pc", T::I32)], Some(T::r#ref("$Object")),
         &[("$values", T::r#ref("$PropertyValuesArray")), ("$layout", T::I32), ("$i", T::I32), ("$n", T::I32)],
-        "local.get $pc i32.load offset=3 local.tee $layout i32.const 7 i32.and local.tee $n
-         array.new_default $PropertyValuesArray local.set $values
+        &format!("local.get $pc i32.load offset=3 local.tee $layout i32.const 7 i32.and local.set $n
+         local.get $layout i32.const 0 i32.lt_s
+         if {register_values} array.new_fixed $PropertyValuesArray 6
+             local.get $layout i32.const 2047 i32.and {keys} return_call $fs_new_literal end
+         local.get $layout i32.const 0x40000000 i32.and
+         if
+            local.get $n i32.const 3 i32.eq if (result (ref $PropertyValuesArray))
+                {} ref.null any array.new_fixed $PropertyValuesArray 4
+            else local.get $n i32.const 4 i32.eq if (result (ref $PropertyValuesArray))
+                {} array.new_fixed $PropertyValuesArray 4
+            else local.get $n i32.const 5 i32.eq if (result (ref $PropertyValuesArray))
+                {} array.new_fixed $PropertyValuesArray 5
+            else {} array.new_fixed $PropertyValuesArray 6 end end end
+            local.get $first ref.null any local.get $n table.fill $fs_tier0_registers
+            local.get $layout i32.const 2047 i32.and {keys} return_call $fs_new_literal end
+         local.get $n array.new_default $PropertyValuesArray local.set $values
          loop $copy
            local.get $values local.get $i local.get $first local.get $i i32.add table.get $fs_tier0_registers array.set $PropertyValuesArray
            local.get $i i32.const 1 i32.add local.tee $i local.get $n i32.lt_u br_if $copy end
          local.get $first ref.null any local.get $n table.fill $fs_tier0_registers
-         local.get $values local.get $layout local.get $pc i32.load offset=7 local.get $pc i32.load offset=11
-         local.get $pc i32.load offset=15 local.get $pc i32.load offset=19 local.get $pc i32.load offset=23
-         local.get $pc i32.load offset=27 return_call $fs_new_descriptor_bag");
-    handlers.push(format!("{} local.get $pc call $fs_tier0_descriptor_bag local.set $acc", rd(1)));
+         local.get $values local.get $layout {keys} return_call $fs_new_descriptor_bag",
+            staged(3), staged(4), staged(5), staged(6)));
+    handlers.push(format!("{} local.get $pc call $fs_tier0_literal local.set $acc", rd(1)));
     lengths.push(31);
     for op in [super::Op::Load, super::Op::ReadCached, super::Op::ReadCached, super::Op::ReadCached, super::Op::ReadCached] {
         handlers.push("unreachable".into());

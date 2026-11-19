@@ -324,7 +324,7 @@ fn boolean_i32(w: &W) -> bool {
         W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge => true,
         W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU => true,
         W::I64Eqz | W::I64Eq | W::I64Ne => true,
-        W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_is_immediate" | "$fs_loose_nullish"),
+        W::Call(name) => matches!(name.as_str(), "$fs_typeof_is" | "$fs_equal_literal" | "$fs_is_immediate" | "$fs_loose_nullish"),
         _ => false,
     }
 }
@@ -458,6 +458,12 @@ fn cleanup_calls(list: &mut InstructionsList, scalar: bool, split: bool, functio
     let mut counts = (0,0);
     let mut output = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
+        // The runtime implements !== as === followed by boolean negation.
+        // Keeping the negation here also shares one comparison import.
+        if matches!(&instruction, W::Call(name) if name == "$strict_not_equal") {
+            output.extend([W::call("$strict_equal"), W::I31GetU, W::I32Eqz, W::ref_i31()]);
+            continue;
+        }
         let split_call = matches!(&instruction, W::Call(name) if name == crate::numeric_returns::CALL);
         if (scalar && matches!(&instruction, W::Call(name) if name == "$fs_call_scalar"))
             || (split && split_call) {

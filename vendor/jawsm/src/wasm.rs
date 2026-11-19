@@ -5195,17 +5195,11 @@ pub fn generate_module() -> WatModule {
 
         fn String_toUpperCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toUpperCase called on null or undefined")));
-            }
             return fs_string_case(scope, this, 1);
         }
 
         fn String_toLowerCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toLowerCase called on null or undefined")));
-            }
             return fs_string_case(scope, this, 0);
         }
 
@@ -5215,7 +5209,15 @@ pub fn generate_module() -> WatModule {
         // string as its receiver, so ToString runs once.
         fn fs_string_case(scope: Scope, this: anyref, upper: i32) -> anyref {
             let input: anyref = this;
-            if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(this); }
+            if !ref_test!(input, StaticString) && !ref_test!(input, String) {
+                if is_null_or_undefined(this) {
+                    if upper {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toUpperCase called on null or undefined")));
+                    }
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.toLowerCase called on null or undefined")));
+                }
+                input = ToString(this);
+            }
             let mapped: anyref = fs_string_case_fast(input, upper);
             if !ref_test!(mapped, null) { return mapped; }
             return fs_string_case_general(input, upper);
@@ -6790,13 +6792,79 @@ pub fn generate_module() -> WatModule {
             return ToString(first_argument_or_null(arguments));
         }
 
-        // The decimal digits of an integer above i32's minimum: one exact
-        // ASCII allocation (single digits come from the character pool).
+        // Only immutable primitive strings live in this Store-wide cache.
+        // Single digits already have entries in the character pool.
+        static mut fs_decimal_strings: Nullable<StringArray> = null;
         fn fs_integer_string(value: i32) -> String {
+            if value >= 0 && value < 256 {
+                if value < 10 { return fs_char_string(48 + value); }
+                let maybe: Nullable<StringArray> = fs_decimal_strings;
+                if ref_test!(maybe, null) {
+                    // The last cell anchors the first primitive's shared backing.
+                    let fresh: StringArray = [null; 247];
+                    maybe = fresh;
+                    fs_decimal_strings = maybe;
+                }
+                let strings: StringArray = maybe as StringArray;
+                let found: Nullable<String> = strings[value - 10];
+                if !ref_test!(found, null) { return found as String; }
+                return fs_decimal_string_fill(value, strings);
+            }
+            return fs_format_integer(value);
+        }
+
+        fn fs_decimal_string_fill(value: i32, strings: StringArray) -> String {
+            let anchor: Nullable<String> = strings[246];
+            let storage: Nullable<StringBytes> = null;
+            if ref_test!(anchor, null) { let digit_storage: StringBytes = [0; 648]; storage = digit_storage; }
+            else { storage = (anchor as String).data as StringBytes; }
+            let bytes: StringBytes = storage as StringBytes;
+            let pos: i32 = (value - 10) * 2;
+            let length: i32 = 2;
+            let remaining: i32 = value;
+            if value >= 100 {
+                pos = 180 + (value - 100) * 3;
+                length = 3;
+                bytes[pos] = 48 + value / 100;
+                remaining = value % 100;
+            }
+            bytes[pos + length - 2] = 48 + remaining / 10;
+            bytes[pos + length - 1] = 48 + remaining % 10;
+            // Each spelling owns a disjoint range. Once published its
+            // units never change. No primitive owns the array for append.
+            let text: String = String { data: bytes, info: FS_STRING_ASCII | pos, length: length };
+            if ref_test!(anchor, null) { strings[246] = text; }
+            strings[value - 10] = text;
+            return text;
+        }
+
+        // While producing a compact layout's enumeration snapshot, decimal
+        // names reuse the same immutable primitives as numeric conversion.
+        fn fs_decimal_name(key: i32, text: String) -> String {
+            let n: i32 = text.length;
+            if n < 1 || n > 3 { return text; }
+            let first: i32 = memory::<u16>[key] - 48;
+            if first < 0 || first > 9 || (n > 1 && first == 0) { return text; }
+            let number: i32 = first;
+            let i: i32 = 1;
+            while i < n {
+                let digit: i32 = memory::<u16>[key + i * 2] - 48;
+                if digit < 0 || digit > 9 { return text; }
+                number = number * 10 + digit;
+                i += 1;
+            }
+            if number < 256 { return fs_integer_string(number); }
+            return text;
+        }
+
+        fn fs_read_decimal_key(target: Object, key: String) -> anyref {
+            return get_property_or_array_value(target, key);
+        }
+
+        fn fs_format_integer(value: i32) -> String {
             let negative: i32 = 0;
             let magnitude: i32 = value;
             if value < 0 { negative = 1; magnitude = 0 - value; }
-            if negative == 0 && magnitude < 10 { return fs_char_string(48 + magnitude); }
             let length: i32 = negative + 1;
             if magnitude >= 10 { length += 1; }
             if magnitude >= 100 { length += 1; }
@@ -6817,6 +6885,30 @@ pub fn generate_module() -> WatModule {
             }
             bytes[at] = 48 + magnitude;
             return fs_string_wrap(bytes, length, 1);
+        }
+
+        fn fs_concat_digit_unit(unit: i32, value: i32, magnitude: i32, digits: i32, number_last: i32) -> String {
+            let count: i32 = digits + 1;
+            let capacity: i32 = count;
+            let flags: i32 = 0;
+            if !number_last || digits <= 4 {
+                capacity = (count + 7) & -8;
+                flags = FS_STRING_OWNER;
+            }
+            if unit < 128 { flags = flags | FS_STRING_ASCII; }
+            let bytes: StringBytes = [0; capacity];
+            let start: i32 = 0;
+            if number_last { bytes[0] = unit; start = 1; }
+            else { bytes[digits] = unit; }
+            let at: i32 = start + digits - 1;
+            if value < 0 { bytes[start] = 45; }
+            while magnitude >= 10 {
+                bytes[at] = 48 + magnitude % 10;
+                magnitude = magnitude / 10;
+                at -= 1;
+            }
+            bytes[at] = 48 + magnitude;
+            return String { data: bytes, info: flags, length: count };
         }
 
         // text + ToString(number) (number_last) or ToString(number) + text.
@@ -6840,6 +6932,15 @@ pub fn generate_module() -> WatModule {
                     if magnitude >= 1000000 { digits += 1; }
                     if magnitude >= 10000000 { digits += 1; }
                     if magnitude >= 100000000 { digits += 1; }
+                    // Sizes and spelling are established once. A Latin-1
+                    // literal next to an integer can write both into the
+                    // final byte backing, including four- and five-digit keys.
+                    if text_length == 1 && ref_test!(text, StaticString) {
+                        let unit: i32 = memory::<u16>[(text as StaticString).offset];
+                        if unit < 256 {
+                            return fs_concat_digit_unit(unit, value, magnitude, digits, number_last);
+                        }
+                    }
                     let total: i32 = text_length + digits;
                     if number_last && ref_test!(text, String) {
                         let owner: String = text as String;
@@ -6908,6 +7009,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, String) {
                 return target as String;
             } else if ref_test!(target, Number) {
+                if fs_is_small_integer(target) { return fs_integer_string(fs_small_integer_value(target)); }
                 return NumberToString(target as Number, 10);
             } else if ref_test!(target, StaticString) {
                 return convert_static_string_to_string(target as StaticString);
@@ -17658,13 +17760,20 @@ pub fn generate_module() -> WatModule {
                 return fs_iterator_result(null, 1);
             }
             let end: i32 = start + 1;
+            if length == 1 {
+                iterator.next_index = end;
+                return fs_iterator_result(text, 0);
+            }
             let first: i32 = fs_regex_string_code(text, start);
             if first >= 0xd800 && first <= 0xdbff && end < length {
                 let second: i32 = fs_regex_string_code(text, end);
-                if second >= 0xdc00 && second <= 0xdfff { end += 1; }
+                if second >= 0xdc00 && second <= 0xdfff {
+                    iterator.next_index = end + 1;
+                    return fs_iterator_result(fs_indexed_slice(text, start, end + 1, length), 0);
+                }
             }
             iterator.next_index = end;
-            return fs_iterator_result(fs_indexed_slice(text, start, end, length), 0);
+            return fs_iterator_result(fs_char_string(first), 0);
         }
 
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
@@ -18947,7 +19056,8 @@ pub fn generate_module() -> WatModule {
         // }
 
         fn fs_is_whitespace(c: i32) -> i32 {
-            return ((c >= 9) && (c <= 13)) || (c == 32) || (c == 160) ||
+            if c < 128 { return (c == 32) || ((c >= 9) && (c <= 13)); }
+            return (c == 160) ||
                 (c == 5760) || ((c >= 8192) && (c <= 8202)) ||
                 (c == 8232) || (c == 8233) || (c == 8239) ||
                 (c == 8287) || (c == 12288) || (c == 65279);
@@ -18986,11 +19096,7 @@ pub fn generate_module() -> WatModule {
         // representation. A changed result owns exactly one new code-unit
         // array, copied in bulk when the input is a GC String.
         fn fs_trim_string(this: anyref, direction: i32) -> anyref {
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
-            }
-            let value: anyref = this;
-            if !ref_test!(value, String) && !ref_test!(value, StaticString) { value = ToString(value); }
+            let value: anyref = fs_indexed_string_receiver(this);
             let length: i32;
             if ref_test!(value, StaticString) { length = (value as StaticString).length; }
             else { length = (value as String).length; }
@@ -25136,6 +25242,37 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
+            if checked >= length { return 1; }
+            // The first-unit scan has already placed the candidate within
+            // bounds. For a literal needle, select the haystack storage once
+            // and compare only the unverified suffix.
+            if ref_test!(search, StaticString) {
+                let needle: i32 = (search as StaticString).offset + checked * 2;
+                let remaining: i32 = length - checked;
+                if ref_test!(text, StaticString) {
+                    return fs_memory_equals((text as StaticString).offset + (start + checked) * 2, needle, remaining);
+                }
+                let string: String = text as String;
+                let from: i32 = (string.info & FS_STRING_START) + start + checked;
+                let data: anyref = string.data;
+                let j: i32 = 0;
+                if ref_test!(data, StringBytes) {
+                    let bytes: StringBytes = data as StringBytes;
+                    while j < remaining {
+                        if bytes[from + j] != memory::<u16>[needle + j * 2] { return 0; }
+                        j += 1;
+                    }
+                    return 1;
+                }
+                if ref_test!(data, StringChars) {
+                    let chars: StringChars = data as StringChars;
+                    while j < remaining {
+                        if chars[from + j] != memory::<u16>[needle + j * 2] { return 0; }
+                        j += 1;
+                    }
+                    return 1;
+                }
+            }
             let i: i32 = checked;
             while i < length {
                 if fs_regex_string_code(text, start + i) != fs_regex_string_code(search, i) { return 0; }
@@ -25148,16 +25285,14 @@ pub fn generate_module() -> WatModule {
         // @@match observation happen in specification order. Existing strings
         // remain in their original GC/static representation, avoiding copies.
         fn fs_string_predicate(this: anyref, count: i32, arg0: anyref, arg1: anyref, arg2: anyref, mode: i32) -> anyref {
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
-            }
-            let text: anyref = this;
-            if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+            let text: anyref = fs_indexed_string_receiver(this);
             let search: anyref = arg0;
-            if fs_search_is_regexp(search) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp search is not permitted")));
+            if !ref_test!(search, StaticString) && !ref_test!(search, String) {
+                if fs_search_is_regexp(search) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp search is not permitted")));
+                }
+                search = ToString(search);
             }
-            if !ref_test!(search, String) && !ref_test!(search, StaticString) { search = ToString(search); }
             let length: i32 = fs_regex_string_length(text);
             let search_length: i32 = fs_regex_string_length(search);
             let position: anyref = null;
@@ -25995,14 +26130,21 @@ pub fn generate_module() -> WatModule {
             if max_length >= 2147483648.0 { fs_generated_string_limit(); }
             let output_length: i32 = max_length as i32;
             let fill_length: i32 = output_length - length;
+            // A one-unit filler is both its width proof and its fill value.
+            // Keep the decoded unit so the fill need not read it again.
+            let unit: i32 = -1;
+            if default_filler { unit = 32; }
+            else if filler_length == 1 { unit = fs_regex_string_code(filler, 0); }
             let kind: i32 = fs_text_kind(text);
-            if !default_filler { kind = fs_max_kind(kind, filler); }
+            if unit < 0 { kind = fs_max_kind(kind, filler); }
+            else if unit > 255 { kind = 2; }
+            else if unit > 127 && kind == 0 { kind = 1; }
             let output: anyref = fs_string_alloc(output_length, kind == 2);
             let text_start: i32 = 0;
             let filler_start: i32 = length;
             if prepend { text_start = fill_length; filler_start = 0; }
             fs_string_copy_prefix(output, text_start, text, length);
-            if default_filler { fs_units_fill(output, filler_start, ' ', fill_length); }
+            if unit >= 0 { fs_units_fill(output, filler_start, unit, fill_length); }
             else { fs_string_write_repeated(output, filler_start, filler, filler_length, fill_length); }
             return fs_string_wrap(output, output_length, kind == 0);
         }
@@ -26072,7 +26214,8 @@ pub fn generate_module() -> WatModule {
             }
             let separator_arg: anyref = first_argument_or_null(arguments);
             let limit_arg: anyref = second_argument_or_null(arguments);
-            if is_object(separator_arg) {
+            let literal_separator: i32 = ref_test!(separator_arg, StaticString);
+            if !literal_separator && is_object(separator_arg) {
                 if fs_regexp_dispatches(separator_arg, 4) {
                     return fs_regexp_split_method(separator_arg, this, limit_arg);
                 }
@@ -26098,7 +26241,7 @@ pub fn generate_module() -> WatModule {
             let limit: i64 = uint32_modulus - (1 as i64);
             if !ref_test!(limit_arg, null) { limit = (ToInt32(limit_arg) as i64) & (uint32_modulus - (1 as i64)); }
             let separator: anyref = separator_arg;
-            if !ref_test!(separator, String) && !ref_test!(separator, StaticString) { separator = ToString(separator); }
+            if !literal_separator && !ref_test!(separator, String) { separator = ToString(separator); }
             if limit == (0 as i64) { return create_array(0); }
             if ref_test!(separator_arg, null) {
                 let result: Array = create_array(1);
@@ -26158,7 +26301,7 @@ pub fn generate_module() -> WatModule {
                     let p: i32 = 0;
                     while p < pieces {
                         let piece_end: i32 = stops[p];
-                        part_cells[p] = fs_indexed_slice(text, piece_start, piece_end, input_length);
+                        part_cells[p] = fs_string_substring(text, piece_start, piece_end);
                         piece_start = piece_end + 1;
                         p += 1;
                     }
@@ -26371,10 +26514,10 @@ pub fn generate_module() -> WatModule {
         // Keep literal strings in their static representation where possible;
         // only non-string receivers undergo observable ToString conversion.
         fn fs_indexed_string_receiver(this: anyref) -> anyref {
+            if ref_test!(this, String) || ref_test!(this, StaticString) { return this; }
             if is_null_or_undefined(this) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
             }
-            if ref_test!(this, String) || ref_test!(this, StaticString) { return this; }
             return ToString(this);
         }
 
@@ -26889,12 +27032,15 @@ pub fn generate_module() -> WatModule {
             if length == 0 { return new_static_string(data!(""), 0); }
             if length == 1 { return fs_char_string(ToInt32(arguments[0]) & 65535); }
             let data: I32Array = [0; length];
+            let bits: i32 = 0;
             let i: i32 = 0;
             while i < length {
-                data[i] = ToInt32(arguments[i]) & 65535;
+                let unit: i32 = ToInt32(arguments[i]) & 65535;
+                data[i] = unit;
+                bits = bits | unit;
                 i += 1;
             }
-            return fs_string_from_units(data);
+            return fs_string_from_classified_units(data, length, bits);
         }
 
         fn fs_code_point(argument: anyref) -> i32 {
@@ -27087,6 +27233,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_this_number_value(this: anyref) -> Number {
+            if ref_test!(this, Number) { return this as Number; }
             let value: anyref = this;
             if ref_test!(value, Object) { value = (value as Object).value; }
             if !ref_test!(value, Number) {
@@ -27096,8 +27243,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // Exact safe-integer conversion in radices 2..36. Work entirely in
-        // i64 and write into the existing scratch memory, then create the
-        // resulting String once. Nondecimal fractions and larger integers
+        // i64 and fill the exact-sized ASCII result. Nondecimal fractions and larger integers
         // need a shortest-round-trip algorithm and are not approximated here.
         fn fs_number_safe_integer_to_string(value: f64, radix: i32) -> String {
             let negative: i32 = value < 0.0;
@@ -27112,8 +27258,8 @@ pub fn generate_module() -> WatModule {
                 count += 1;
             }
             let length: i32 = count + negative;
-            let offset: i32 = free_memory_offset;
-            if negative { memory::<i8>[offset] = '-'; }
+            let bytes: StringBytes = [0; length];
+            if negative { bytes[0] = '-'; }
             remaining = number;
             let i: i32 = 0;
             while remaining > 0 {
@@ -27121,11 +27267,11 @@ pub fn generate_module() -> WatModule {
                 let digit: i32 = (remaining - quotient * base) as i32;
                 let code: i32 = '0' + digit;
                 if digit >= 10 { code = 'a' + digit - 10; }
-                memory::<i8>[offset + length - 1 - i] = code;
+                bytes[length - 1 - i] = code;
                 remaining = quotient;
                 i += 1;
             }
-            return memory_to_string(offset, length);
+            return fs_string_wrap(bytes, length, 1);
         }
 
         // Fixed-size, little-endian 24-bit limbs. A binary64 and its rounding
@@ -28375,7 +28521,7 @@ pub fn generate_module() -> WatModule {
                 let literal: StaticString = input as StaticString;
                 let units: StringBytes = fs_memory_bytes(literal.offset, literal.length);
                 if len!(units) != literal.length { return null; }
-                let mapped: anyref = fs_bytes_case_fast(units, 0, literal.length, upper);
+                let mapped: anyref = fs_bytes_case_fast(units, 0, literal.length, upper, 1);
                 if ref_test!(mapped, null) { return null; }
                 if ref_test!(mapped, String) { return mapped; }
                 return input;
@@ -28383,7 +28529,7 @@ pub fn generate_module() -> WatModule {
             let text: String = input as String;
             let data: anyref = fs_string_flat(text);
             if !ref_test!(data, StringBytes) { return null; }
-            let result: anyref = fs_bytes_case_fast(data as StringBytes, text.info & FS_STRING_START, text.length, upper);
+            let result: anyref = fs_bytes_case_fast(data as StringBytes, text.info & FS_STRING_START, text.length, upper, text.info & FS_STRING_ASCII);
             if ref_test!(result, String) || ref_test!(result, null) { return result; }
             return input;
         }
@@ -28391,21 +28537,16 @@ pub fn generate_module() -> WatModule {
         // The units of a literal as one-byte storage, or an empty array when
         // one is 0x100 or more.
         fn fs_memory_bytes(offset: i32, length: i32) -> StringBytes {
+            if fs_memory_kind(offset, length) == 2 { return fs_empty_case_bytes; }
             let units: StringBytes = [0; length];
-            let i: i32 = 0;
-            while i < length {
-                let code: i32 = memory::<u16>[offset + i * 2];
-                if code >= 256 { return fs_empty_case_bytes; }
-                units[i] = code;
-                i += 1;
-            }
+            fs_string_write_memory(units, 0, offset, length);
             return units;
         }
 
         // fs_string_case_fast over one-byte units: the mapped String, null
         // to take the general mapping, or a Number (fs_inherited_miss) when
         // no unit changes.
-        fn fs_bytes_case_fast(bytes: StringBytes, offset: i32, length: i32, upper: i32) -> anyref {
+        fn fs_bytes_case_fast(bytes: StringBytes, offset: i32, length: i32, upper: i32, storage: i32) -> anyref {
             // The units that change: [low, low + 26) and [high, high + 31)
             // but `skip` (× or ÷); each maps to itself xor 32.
             let low: i32 = 65;
@@ -28431,8 +28572,23 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             if i == length { return fs_inherited_miss; }
-            let output: StringBytes = [0; length];
-            if i > 0 { array_copy(StringBytes, StringBytes, output, 0, bytes, offset, i); }
+            // The literal decoder supplies a new, private zero-offset buffer.
+            // A heap string can be a shared view and needs independent output.
+            let output: StringBytes = bytes;
+            if storage != 1 {
+                let fresh: StringBytes = [0; length];
+                output = fresh;
+                if i > 0 { array_copy(StringBytes, StringBytes, output, 0, bytes, offset, i); }
+            }
+            if storage == FS_STRING_ASCII {
+                while i < length {
+                    code = bytes[offset + i];
+                    if code >= low && code < low_end { code = code ^ 32; }
+                    output[i] = code;
+                    i += 1;
+                }
+                return fs_string_wrap(output, length, 1);
+            }
             while i < length {
                 code = bytes[offset + i];
                 bits = bits | code;
@@ -28592,7 +28748,11 @@ pub fn generate_module() -> WatModule {
                 bits = bits | units[i];
                 i += 1;
             }
-            i = 0;
+            return fs_string_from_classified_units(units, length, bits);
+        }
+
+        fn fs_string_from_classified_units(units: I32Array, length: i32, bits: i32) -> String {
+            let i: i32 = 0;
             if bits < 256 {
                 let bytes: StringBytes = [0; length];
                 while i < length {
@@ -31120,15 +31280,28 @@ pub fn generate_module() -> WatModule {
                 let count: i32 = literal.length;
                 let end: i32 = length + count;
                 if count <= 0 || count > 4 || end <= length || end > len!(bytes) { return null; }
-                while i < count {
-                    units = units | memory::<u16>[literal.offset + i * 2];
-                    i += 1;
+                // Hold the at-most-four UTF-16 units until their combined
+                // width is known. A wide suffix leaves the owner untouched.
+                let c0: i32 = memory::<u16>[literal.offset];
+                let c1: i32 = 0;
+                let c2: i32 = 0;
+                let c3: i32 = 0;
+                if count >= 2 {
+                    c1 = memory::<u16>[literal.offset + 2];
+                    if count >= 3 {
+                        c2 = memory::<u16>[literal.offset + 4];
+                        if count == 4 { c3 = memory::<u16>[literal.offset + 6]; }
+                    }
                 }
+                units = c0 | c1 | c2 | c3;
                 if units >= 256 { return null; }
-                i = 0;
-                while i < count {
-                    bytes[length + i] = memory::<u16>[literal.offset + i * 2];
-                    i += 1;
+                bytes[length] = c0;
+                if count >= 2 {
+                    bytes[length + 1] = c1;
+                    if count >= 3 {
+                        bytes[length + 2] = c2;
+                        if count == 4 { bytes[length + 3] = c3; }
+                    }
                 }
                 let info: i32 = text.info & FS_STRING_ASCII;
                 text.info = info;
@@ -31157,13 +31330,15 @@ pub fn generate_module() -> WatModule {
         fn fs_string_concat(left: anyref, right: anyref) -> String {
             // `s += 'ab'`, `s += String.fromCharCode(c)`: an owner of spare
             // capacity appending a short piece (fs_string_append_short).
+            let left_length: i32 = 0;
             if ref_test!(left, String) {
-                if (left as String).info < 0 {
-                    let appended: Nullable<String> = fs_string_append_short(left as String, right);
+                let text: String = left as String;
+                if text.info < 0 {
+                    let appended: Nullable<String> = fs_string_append_short(text, right);
                     if !ref_test!(appended, null) { return appended as String; }
                 }
-            }
-            let left_length: i32 = fs_regex_string_length(left);
+                left_length = text.length;
+            } else { left_length = (left as StaticString).length; }
             let right_length: i32 = fs_regex_string_length(right);
             if right_length == 0 {
                 if ref_test!(left, String) { return left as String; }
@@ -32300,61 +32475,58 @@ pub fn generate_module() -> WatModule {
             return fs_new_literal(values, layout & 2047, k0, k1, k2, k3, k4, k5);
         }
 
+        // Only immutable shape metadata is reused. Check the relocated names
+        // themselves, including when two compilation units hash to one slot.
         fn fs_new_literal(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
             let count: i32 = layout & 7;
-            if fs_compact_properties_enabled {
-                if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
-                let at: i32 = layout >> 3;
-                let cached: Nullable<PropertyShape> = fs_literal_shapes[at];
-                let shape: Nullable<PropertyShape> = null;
+            if fs_compact_properties_enabled && len!(fs_literal_shapes) != 0 {
+                let cached: Nullable<PropertyShape> = fs_literal_shapes[layout >> 3];
                 if !ref_test!(cached, null) {
-                    let found: PropertyShape = cached as PropertyShape;
-                    if (found.count & 127) == count && ref_test!(found.attributes, null) {
-                        let keys: I32Array = found.keys;
-                        let same: i32 = keys[0] == k0;
-                        // A small literal has no later keys to validate. Nest
-                        // the count guards so one/two-field objects do not
-                        // execute all five guards on every cache hit.
+                    let shape: PropertyShape = cached as PropertyShape;
+                    if (shape.count & 127) == count && ref_test!(shape.attributes, null) {
+                        let keys: I32Array = shape.keys;
+                        let diff: i32 = keys[0] ^ k0;
                         if count > 1 {
-                            same = same && keys[1] == k1;
+                            diff = diff | (keys[1] ^ k1);
                             if count > 2 {
-                                same = same && keys[2] == k2;
+                                diff = diff | (keys[2] ^ k2);
                                 if count > 3 {
-                                    same = same && keys[3] == k3;
+                                    diff = diff | (keys[3] ^ k3);
                                     if count > 4 {
-                                        same = same && keys[4] == k4;
-                                        if count > 5 { same = same && keys[5] == k5; }
+                                        diff = diff | (keys[4] ^ k4);
+                                        if count > 5 { diff = diff | (keys[5] ^ k5); }
                                     }
                                 }
                             }
                         }
-                        if same { shape = found; }
+                        if diff == 0 { return fs_object_with_literal_values(values, shape, count); }
                     }
                 }
-                if ref_test!(shape, null) {
-                    let next: Nullable<PropertyShape> = fs_property_transition(fs_empty_property_shape as PropertyShape, k0);
-                    if count > 1 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k1); }
-                    if count > 2 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k2); }
-                    if count > 3 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k3); }
-                    if count > 4 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k4); }
-                    if count > 5 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k5); }
-                    if !ref_test!(next, null) {
-                        fs_literal_shapes[at] = next;
-                        shape = next;
-                    }
-                }
-                if !ref_test!(shape, null) {
-                    return Object {
-                        key_filter: 0,
-                        entries: fs_empty_property_entries,
-                        size: count,
-                        interner: null,
-                        identity: 0,
-                        shape: shape,
-                        values: values,
-                        own_prototype: global_object_prototype,
-                        value: null,
-                    };
+            }
+            return fs_new_literal_slow(values, layout, k0, k1, k2, k3, k4, k5);
+        }
+
+        fn fs_object_with_literal_values(values: PropertyValuesArray, shape: PropertyShape, count: i32) -> Object {
+            return Object {
+                key_filter: 0, entries: fs_empty_property_entries, size: count,
+                interner: null, identity: 0, shape: shape, values: values,
+                own_prototype: global_object_prototype, value: null,
+            };
+        }
+
+        fn fs_new_literal_slow(values: PropertyValuesArray, layout: i32, k0: i32, k1: i32, k2: i32, k3: i32, k4: i32, k5: i32) -> Object {
+            let count: i32 = layout & 7;
+            if fs_compact_properties_enabled {
+                if len!(fs_literal_shapes) == 0 { fs_literal_shapes = [null; 256]; }
+                let next: Nullable<PropertyShape> = fs_property_transition(fs_empty_property_shape as PropertyShape, k0);
+                if count > 1 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k1); }
+                if count > 2 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k2); }
+                if count > 3 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k3); }
+                if count > 4 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k4); }
+                if count > 5 && !ref_test!(next, null) { next = fs_property_transition(next as PropertyShape, k5); }
+                if !ref_test!(next, null) {
+                    fs_literal_shapes[layout >> 3] = next;
+                    return fs_object_with_literal_values(values, next as PropertyShape, count);
                 }
             }
             let object: Object = create_object_literal(count);
@@ -40065,6 +40237,40 @@ pub fn generate_module() -> WatModule {
             set_property_or_array_value(target, key, value);
         }
 
+        // Positive canonical names only. Each of the 64 entries records an
+        // exact absence on one ordinary terminal prototype. Epoch changes
+        // include adding a property or replacing a prototype link.
+        static mut fs_terminal_misses: Nullable<I32Array> = null;
+        fn fs_terminal_lacks(parent: anyref, name: i32) -> i32 {
+            if ref_test!(parent, null) { return 1; }
+            if !ref_test!(parent, Object) { return 0; }
+            let object: Object = parent as Object;
+            let index: i32 = ((name ^ (name >> 7)) & 63) * 3;
+            let epoch: i32 = fs_watch_epoch;
+            if epoch > 0 && !ref_test!(fs_terminal_misses, null) {
+                let entries: I32Array = fs_terminal_misses as I32Array;
+                if entries[index] == name && entries[index+1] == (object.identity & FS_MAP_ID_MASK) && entries[index+2] == epoch { return 1; }
+            }
+            if !ref_test!(object.value, null) || !ref_test!(object.own_prototype, null) || fs_json_map_has(object, name) { return 0; }
+            let id: i32 = fs_watch_map(object);
+            if id != 0 {
+                if ref_test!(fs_terminal_misses, null) {
+                    let fresh: I32Array = [0; 192];
+                    fs_terminal_misses = fresh;
+                }
+                let slots: I32Array = fs_terminal_misses as I32Array;
+                slots[index] = name;
+                slots[index+1] = id;
+                slots[index+2] = fs_watch_epoch;
+            }
+            return 1;
+        }
+
+        fn fs_read_enumerated_other(object: Object, shape: PropertyShape, name: i32) -> anyref {
+            if (shape.filter & fs_property_key_bit(name)) == (0 as i64) && fs_terminal_lacks(object.own_prototype, name) { return null; }
+            return fs_get_property_value_walk(object, name);
+        }
+
         fn fs_append_enumerated(object: Object, shape: PropertyShape, name: i32, value: anyref) -> i32 {
             if object.identity < 0 || object.size != (shape.count & 127) { return 0; }
             let child: Nullable<PropertyShape> = shape.transition;
@@ -40075,15 +40281,10 @@ pub fn generate_module() -> WatModule {
             // A different site may have used another child of the same
             // shape. A clear filter bit proves the receiver lacks the key.
             if ref_test!(child, null) && (shape.filter & fs_property_key_bit(name)) != (0 as i64) { return 0; }
-            let parent: anyref = object.own_prototype;
-            if !ref_test!(parent, null) {
-                if !ref_test!(parent, Object) { return 0; }
-                let p: Object = parent as Object;
-                if !ref_test!(p.own_prototype, null) || !ref_test!(p.value, null) || fs_json_map_has(p, name) { return 0; }
-            }
+            if !fs_terminal_lacks(object.own_prototype, name) { return 0; }
             if ref_test!(child, null) { child = fs_property_transition(shape, name); }
             if ref_test!(child, null) { return 0; }
-            fs_invalidate_array_indexed_prototype(object, name);
+            if !fs_name_not_array_index(name) { fs_invalidate_array_indexed_prototype(object, name); }
             fs_compact_append(object, child as PropertyShape, name, value);
             return 1;
         }
@@ -40296,6 +40497,12 @@ pub fn generate_module() -> WatModule {
             // numeric index is the key itself (-0 reads element 0): typed
             // arrays index directly, without building or parsing the string.
             if ref_test!(prop_name, Number) && ref_test!(target, Object) {
+                if ref_test!((target as Object).value, null) && fs_is_small_integer(prop_name) {
+                    let decimal_index: i32 = fs_small_integer_value(prop_name);
+                    if decimal_index >= 0 && decimal_index < 256 {
+                        return fs_read_decimal_key(target as Object, fs_integer_string(decimal_index));
+                    }
+                }
                 if fs_is_uint8array(target) { return fs_get_numeric_index(target, (prop_name as Number).value); }
             }
 
@@ -41354,6 +41561,21 @@ pub fn generate_module() -> WatModule {
 
         // Code-unit equality. Two flat one-byte strings, the common case,
         // are compared here; other kinds and ropes take fs_string_equals_slow.
+        fn fs_equal_literal(value: anyref, offset: i32, length: i32) -> i32 {
+            if ref_test!(value, String) {
+                let text: String = value as String;
+                if text.length != length { return 0; }
+                return fs_string_equals_memory(text, offset);
+            }
+            if ref_test!(value, StaticString) {
+                let literal: StaticString = value as StaticString;
+                if literal.length != length { return 0; }
+                if literal.offset == offset || length == 0 { return 1; }
+                return fs_memory_equals(literal.offset, offset, length);
+            }
+            return 0;
+        }
+
         fn fs_string_equals(first: String, second: String) -> i32 {
             if first == second { return 1; }
             let length: i32 = first.length;
@@ -43965,6 +44187,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_add_empty_string(value: anyref) -> anyref {
+            if fs_is_small_integer(value) { return fs_integer_string(fs_small_integer_value(value)); }
             if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
             if ref_test!(value, Number) { return ToString(value); }
             let primitive: anyref = ToPrimitive(value, 0);
@@ -45023,6 +45246,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_typeof_is(arg: anyref, kind: i32) -> i32 {
+            if kind == 4 { return ref_test!(arg, String) || ref_test!(arg, StaticString); }
             let actual: i32 = fs_typeof_kind(arg);
             if actual == 5 {
                 if type_of(arg).length != 8 { actual = 0; }

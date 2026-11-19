@@ -123,7 +123,7 @@ enum Op {
     TailCall,
     Construct,
     Closure,
-    FunctionName,
+    ApplyStringLiteral,
     FunctionKey,
     EnterScope,
     LeaveScope,
@@ -274,7 +274,7 @@ enum Op {
     ObjectMethod,
     DescriptorLiteral,
     GetRegisterKey,
-    DescriptorBag,
+    BuildLiteral,
     LeafParameterDescriptor,
     LeafBinding,
     // Binding-based leaf projections share their marker and use the next
@@ -1044,7 +1044,7 @@ impl<'a> Emitter<'a, '_> {
         self.body.code.extend([0; 8]);
     }
     fn function_name(&mut self, name: &'a str) {
-        self.op(Op::FunctionName);
+        self.op(Op::ApplyStringLiteral);
         // The same spelling also names its binding/property. Reuse that key
         // operand instead of allocating a second UTF-16 literal representation.
         let index = self.name_index(name);
@@ -1861,9 +1861,21 @@ impl<'a> Emitter<'a, '_> {
     }
     fn string(&mut self, units: Vec<u16>) {
         self.op(Op::String);
+        self.literal_units(units);
+    }
+    fn equal_literal(&mut self, units: Vec<u16>) {
+        // The same operand layout as setting an inferred function name.
+        // The tagged length never participates in address relocation.
+        self.op(Op::ApplyStringLiteral);
+        self.encode_literal(units, 1 << 31);
+    }
+    fn literal_units(&mut self, units: Vec<u16>) {
+        self.encode_literal(units, 0);
+    }
+    fn encode_literal(&mut self, units: Vec<u16>, tag: u32) {
         self.body.string_fixups.push(self.body.code.len() as u32);
         self.body.code.extend((self.body.strings.len() as u32).to_le_bytes());
-        self.body.code.extend((units.len() as u32).to_le_bytes());
+        self.body.code.extend((units.len() as u32 | tag).to_le_bytes());
         self.body.strings.push(units);
     }
     fn logical_jump(operator: &str) -> Op {
@@ -2040,6 +2052,13 @@ impl<'a> Emitter<'a, '_> {
             return Some(());
         }
         if self.is_enumerated_key(&m.expression) {
+            if !self.with_bindings && receiver.is_none() && !m.optional
+                && let Some(register) = self.stable_left(&m.object, &m.expression)
+            {
+                self.expr(&m.expression)?;
+                self.reg_op(Op::EnumeratedGet, register);
+                return Some(());
+            }
             let receiver = receiver.or_else(|| self.temp())?;
             self.chain_value(&m.object, None, shorts)?;
             if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
@@ -2460,6 +2479,71 @@ impl<'a> Emitter<'a, '_> {
         Some(())
     }
 
+    // An ordinary literal is not visible to its value expressions. Stage
+    // their results in evaluation order, then publish the compact object once.
+    fn shaped_literal(&mut self, object: &'a ObjectExpression<'a>) -> Option<bool> {
+        let count = object.properties.len();
+        if !(3..=6).contains(&count) { return Some(false); }
+        let mut keys = [""; 6];
+        let mut hash = 2_166_136_261u32;
+        for (i, property) in object.properties.iter().enumerate() {
+            let ObjectPropertyKind::ObjectProperty(p) = property else { return Some(false) };
+            let PropertyKey::StaticIdentifier(key) = &p.key else { return Some(false) };
+            let name = key.name.as_str();
+            if p.computed || p.method || p.kind != PropertyKind::Init
+                || name == "__proto__" || keys[..i].contains(&name)
+                || Self::anonymous(&p.value) { return Some(false); }
+            keys[i] = name;
+            for unit in name.encode_utf16().map(u32::from).chain([65_536]) {
+                hash = (hash ^ unit).wrapping_mul(16_777_619);
+            }
+        }
+        // No expression in an all-register literal can invoke user code,
+        // throw on a lexical read or modify an earlier operand.
+        if count == 6 && !self.with_bindings {
+            let mut regs = [0u16; 6];
+            let registers = object.properties.iter().zip(&mut regs).all(|(p, r)| {
+                let ObjectPropertyKind::ObjectProperty(p) = p else { return false };
+                if let Some(slot) = self.register_operand(&p.value) { *r = slot; true } else { false }
+            });
+            let first = *regs.iter().min().unwrap();
+            if registers && regs.iter().all(|&reg| reg - first < 8) {
+                let mut layout = ((hash ^ (hash >> 8) ^ (hash >> 16)) & 255) * 8 + 6;
+                layout |= 1 << 31;
+                for (i, reg) in regs.into_iter().enumerate() {
+                    layout |= u32::from(reg - first) << (11 + 3 * i);
+                }
+                self.reg_op(Op::BuildLiteral, first);
+                self.body.code.extend(layout.to_le_bytes());
+                for name in keys {
+                    self.body.fixups.push(self.body.code.len() as u32);
+                    let key = self.name_index(name);
+                    self.body.code.extend(key.to_le_bytes());
+                }
+                return Some(true);
+            }
+        }
+        let first = self.next;
+        for _ in 0..count { self.temp()?; }
+        for (i, property) in object.properties.iter().enumerate() {
+            let ObjectPropertyKind::ObjectProperty(p) = property else { unreachable!() };
+            self.expr(&p.value)?;
+            self.reg_op(Op::Store, first + i as u16);
+        }
+        self.reg_op(Op::BuildLiteral, first);
+        let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
+        self.body.code.extend(((1u32 << 30) | (slot << 3) | count as u32).to_le_bytes());
+        for (i, name) in keys.iter().enumerate() {
+            let key = if i < count {
+                self.body.fixups.push(self.body.code.len() as u32);
+                self.name_index(name)
+            } else { 0 };
+            self.body.code.extend(key.to_le_bytes());
+        }
+        self.next = first;
+        Some(true)
+    }
+
     fn expr(&mut self, expr: &'a Expression<'a>) -> Option<()> {
         let mark = self.next;
         if self.field_captures.direct {
@@ -2494,7 +2578,7 @@ impl<'a> Emitter<'a, '_> {
                 self.expr(value)?;
                 self.reg_op(Op::Store, first + i as u16);
             }
-            self.reg_op(Op::DescriptorBag, first);
+            self.reg_op(Op::BuildLiteral, first);
             self.body.code.extend(layout.to_le_bytes());
             for i in 0..6 {
                 let key = fields.get(i).map_or(0, |&(name, _)| {
@@ -2504,6 +2588,9 @@ impl<'a> Emitter<'a, '_> {
                 self.body.code.extend(key.to_le_bytes());
             }
             self.next = mark;
+            return Some(());
+        }
+        if let Expression::ObjectExpression(object) = expr && self.shaped_literal(object)? {
             return Some(());
         }
         let direct_object = self.field_captures.direct && matches!(expr, Expression::ObjectExpression(_));
@@ -2551,6 +2638,11 @@ impl<'a> Emitter<'a, '_> {
                 self.body.code.push((t.quasi.expressions.len() + 1) as u8); self.body.code.extend([0; 4]);
             }
             Expression::TemplateLiteral(t) => {
+                if t.expressions.len() == 1 && t.quasis.iter().all(|q| q.value.cooked.is_some_and(|s| s.is_empty())) {
+                    self.expr(&t.expressions[0])?;
+                    self.op(Op::ToString);
+                    return Some(());
+                }
                 self.string(t.quasis.first()?.value.cooked?.encode_utf16().collect());
                 if !t.expressions.is_empty() {
                     let text = self.temp()?;
@@ -2650,6 +2742,12 @@ impl<'a> Emitter<'a, '_> {
                     }
                 }
 
+                if let Some((operand, text)) = jawsm::oxc::strict_text_operands(b) {
+                    self.expr(operand)?;
+                    self.equal_literal(text.value.encode_utf16().collect());
+                    if b.operator.as_str() == "!==" { self.op(Op::Not); }
+                    return Some(());
+                }
                 let Some(op) = binary_op(b.operator.as_str()) else {
                     return self.unsupported("binary operator");
                 };
@@ -2788,6 +2886,22 @@ impl<'a> Emitter<'a, '_> {
                     self.put_named(member.property.name.as_str(), receiver);
                     self.next = mark;
                     return Some(());
+                }
+                // Both register operands are independent of a pure RHS.
+                // An unknown getter, assignment or computed key still saves
+                // the reference before evaluating the RHS.
+                if !self.with_bindings && a.operator.as_str() == "=" && self.pure_operand(&a.right)
+                    && let Some(SimpleAssignmentTarget::ComputedMemberExpression(member)) = a.left.as_simple_assignment_target()
+                    && !member.optional && self.is_enumerated_key(&member.expression)
+                    && let Some(receiver) = self.stable_left(&member.object, &member.expression)
+                {
+                    if let Some(key) = self.stable_left(&member.expression, &a.right) {
+                        self.expr(&a.right)?;
+                        self.reg_op(Op::EnumeratedPut, receiver);
+                        self.word(key);
+                        self.next = mark;
+                        return Some(());
+                    }
                 }
                 let compound = a.operator.as_str() != "=";
                 let op = if compound {
@@ -3286,8 +3400,13 @@ impl<'a> Emitter<'a, '_> {
                 let mut jumps = Vec::new();
                 for (index, case) in s.cases.iter().enumerate() {
                     if let Some(test) = &case.test {
-                        self.expr(test)?;
-                        self.reg_op(Op::Equal, value);
+                        if let Expression::StringLiteral(text) = test.get_inner_expression() {
+                            self.reg_op(Op::Load, value);
+                            self.equal_literal(text.value.encode_utf16().collect());
+                        } else {
+                            self.expr(test)?;
+                            self.reg_op(Op::Equal, value);
+                        }
                         jumps.push((index, self.jump(Op::JumpTrue)));
                     }
                 }
