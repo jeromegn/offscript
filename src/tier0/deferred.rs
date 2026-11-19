@@ -763,6 +763,8 @@ pub(crate) fn place(
         | (u32::from(body.arrow) << 2)
         | (u32::from(body.release_arguments) << 3)
         | (u32::from(body.release.iter().any(|&r| r)) << 4);
+    let flags = flags | body.register_inputs.flags(flags);
+    let flags = flags | super::return_flag(&code, flags, body.parameters);
     code[20..24].copy_from_slice(&flags.to_le_bytes());
     code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
     code[32..36].fill(255);
@@ -832,8 +834,7 @@ pub(crate) fn place(
         let (Ok(hops), Ok(slot)) = (u16::try_from(usize::from(hops) + depth), u16::try_from(slot)) else { continue };
         if hops == u16::MAX || write && binding.flags & 1 != 0 { continue; }
         let at = at as usize;
-        if code[at] == Op::Resolve as u8 {
-            debug_assert_eq!(code[at + 5], Op::Store as u8);
+        if code[at] == Op::ResolveSaved as u8 {
             code[at] = if code.get(at + 8) == Some(&(Op::ReadSlot as u8)) {
                 Op::SkipToReadSlot
             } else {

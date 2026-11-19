@@ -1486,6 +1486,9 @@ pub struct WatModule {
     /// index, name id). Only names of JS functions, for call sites whose
     /// callee is such a read; every use is guarded on the value read.
     pub slot_names: std::sync::Arc<HashMap<Name, Vec<(Name, i32, i32)>>>,
+    /// Static property and binding name operands from `{property: identifier}`.
+    /// Compilation hints only; they carry no runtime identity or roots.
+    pub literal_binding_aliases: Vec<(i32, i32)>,
 }
 
 // SlotMap uses odd nonzero generations. Reserve the high generation bit for
@@ -1581,6 +1584,7 @@ impl WatModule {
             data_hints_taken: Default::default(),
             unit_data_base: None, unit_table_base: None, unit_initializers: Vec::new(), unit_data_relocations: DataRelocations::default(), unit_lazy_sites: None, unit_name_uses: ferroscript_preparation_buffer::table(),
             slot_names: Default::default(),
+            literal_binding_aliases: Vec::new(),
             function_keys: Default::default(),
             function_names: HashMap::default(),
             frozen_functions: None,

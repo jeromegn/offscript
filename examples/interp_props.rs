@@ -1,4 +1,4 @@
-//! Measure paired .src and .driver files in a linked Browser child. Linux current-thread PMU.
+//! Measure paired .src and .driver files in a linked Browser child or Script runtime. Linux current-thread PMU.
 #[path = "tier0/support.rs"]
 mod support;
 use anyhow::{Result, ensure};
@@ -30,14 +30,16 @@ fn command(store: &mut Store<Host>, source: &str) -> Result<wasmtime::Func> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     ensure!(
-        args.len() >= 4 && args[1] == "child" && matches!(args[2].as_str(), "inf" | "native"),
-        "usage: interp_props child inf|native FIXTURE_DIR [ROW]"
+        args.len() >= 4 && matches!(args[1].as_str(), "child" | "script") && matches!(args[2].as_str(), "inf" | "native"),
+        "usage: interp_props child|script inf|native FIXTURE_DIR [ROW]"
     );
-    let realm = "child";
+    let realm = args[1].as_str();
     let mode = &args[2];
     let input = std::path::Path::new(&args[3]);
-    let engine = Engine::new(&ferroscript::runtime_config()).map_err(error)?;
-    let variant = Variant::Browser;
+    let mut config = ferroscript::runtime_config();
+    config.epoch_interruption(std::env::var_os("FERROSCRIPT_PROP_EPOCH").is_some());
+    let engine = Engine::new(&config).map_err(error)?;
+    let variant = if realm == "script" { Variant::Script } else { Variant::Browser };
     let (module, linker) = runtime(&engine, variant)?;
     let census = std::env::var_os("FERROSCRIPT_ARGUMENTS_CENSUS").is_some();
     let (module, counted_names) = if census {
@@ -72,18 +74,29 @@ fn main() -> Result<()> {
             .map_err(error)?
             .call(&mut store, ())
             .map_err(error)?;
-        rt.get_typed_func::<(), i32>(&mut store, "page_init")
-            .map_err(error)?
-            .call(&mut store, ())
-            .map_err(error)?;
-        enter_child(&mut store, rt)?;
-        rt.get_func(&mut store, "func/bp_install")
-            .unwrap()
-            .call(&mut store, &[], &mut [])
-            .map_err(error)?;
+        if variant == Variant::Browser {
+            rt.get_typed_func::<(), i32>(&mut store, "page_init")
+                .map_err(error)?
+                .call(&mut store, ())
+                .map_err(error)?;
+            enter_child(&mut store, rt)?;
+            rt.get_func(&mut store, "func/bp_install")
+                .unwrap()
+                .call(&mut store, &[], &mut [])
+                .map_err(error)?;
+        }
         let source = std::fs::read_to_string(&path)?;
         let setup = if mode == "native" {
-            command(&mut store, &source)?
+            if std::env::var_os("FERROSCRIPT_PROP_UNIT_COST").is_some() {
+                let snapshot = embedding::snapshot_independent_script_unit(&mut store, &source)?;
+                let unit = embedding::compile_script_snapshot(&snapshot)?;
+                let start = Instant::now();
+                let module = units::script_module(&engine, &unit.wasm, true)?;
+                eprintln!("unit,{row},{},{}", unit.wasm.len(), start.elapsed().as_nanos());
+                embedding::link_script_unit(&mut store, &unit, &module)?
+            } else {
+                command(&mut store, &source)?
+            }
         } else {
             let options = LazyOptions {
                 tier_threshold: Some(u32::MAX),
@@ -96,10 +109,15 @@ fn main() -> Result<()> {
         };
         let mut out = [Val::null_any_ref()];
         setup.call(&mut store, &[], &mut out).map_err(error)?;
-        let driver = command(
-            &mut store,
-            &std::fs::read_to_string(path.with_extension("driver"))?,
-        )?;
+        let driver_source = std::fs::read_to_string(path.with_extension("driver"))?;
+        let driver = if mode == "inf" && path.with_extension("top").exists() {
+            let options = LazyOptions { tier_threshold: Some(u32::MAX), batch_bytes: 1, ..Default::default() };
+            let unit = embedding::compile_lazy_script_unit(&mut store, &driver_source, 0, &options)?;
+            let module = units::quick_module(&engine, &unit.unit.wasm)?;
+            embedding::link_lazy_script_unit(&mut store, &unit, &module)?
+        } else {
+            command(&mut store, &driver_source)?
+        };
         let warm = command(
             &mut store,
             &std::fs::read_to_string(path.with_extension("warm")).unwrap_or_default(),

@@ -38,3 +38,18 @@ proto.work = function () {};
 console.log(inherited(child));
 delete proto.work;
 console.log(inherited(child));
+
+// A complete compact snapshot supplies slot-bearing strings. Keep a key
+// across queries on a different layout, a missing key and a dictionary.
+const flat = {x: 1, y: 2};
+const reversed = {y: 1, x: 2};
+console.log(inspect(flat, reversed));
+let picked;
+for (const key in flat) if (key === "y") picked = key;
+const changed = {x: 1, z: 3};
+console.log(has.call(changed, picked));
+Object.defineProperty(changed, "y", {value: 4, configurable: true});
+console.log(has.call(changed, picked), enumerable.call(changed, picked));
+changed["w".repeat(65)] = 5;
+delete changed.y;
+console.log(has.call(changed, picked));

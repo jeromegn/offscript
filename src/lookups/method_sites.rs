@@ -281,3 +281,67 @@ pub(crate) fn install_interpreter_leaf(module: &mut WatModule) {
           struct.get $PropertyMap $values local.get $plan i32.const 63 i32.and array.get $PropertyValuesArray return
           end ref.null any"));
 }
+
+/// Inline the compact-receiver arm at loop calls in independently linked
+/// units. The original method reader owns fills and every fallback. All
+/// three operands here are literals or Wasm locals already evaluated by JS.
+/// Restrict it to a following guarded same-unit call. Collection intrinsics
+/// and large argument expressions keep the shared method reader.
+pub(crate) fn inline_loop_calls(module: &mut WatModule) {
+    fn expand(list: &mut Vec<W>, in_loop: bool, remaining: &mut usize) {
+        let mut at = 0;
+        while at < list.len() {
+            if *remaining == 0 { return; }
+            if in_loop && at >= 3 && matches!(&list[at], W::Call(name) if name == super::LOCAL_METHOD)
+                && list[at + 1..].iter().take(16).any(|op|
+                    matches!(op, W::Block { label, .. } if label == "$fs_target_checked"))
+                && let [load @ (W::LocalGet(receiver) | W::LocalTee(receiver)), name, site] = &list[at-3..at]
+                && [name, site].iter().all(|op| matches!(op, W::I32Const(_) | W::GlobalGet(_)))
+            {
+                let save = matches!(load, W::LocalTee(_)).then(|| W::local_set(receiver));
+                let target = W::local_get(receiver);
+                let site = site.clone();
+                let name = name.clone();
+                let watched = watched_holder("$fs_method_holder", "local.get $fs_method_anchor",
+                    "local.get $fs_method_plan", "br $miss");
+                let proof = format!("(block $obj (result (ref $Object)) {target}
+                    br_on_cast $obj anyref (ref $Object) drop br $miss)
+                    local.tee $fs_method_holder struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                    local.get $fs_method_holder struct.get $PropertyMap $shape br_on_null $miss
+                    struct.get $PropertyShape $id i32.const 1 i32.add {site} i32.load16_u offset=24 i32.ne br_if $miss
+                    {site} i32.load offset=28 local.set $fs_method_plan
+                    (block $held (result (ref $Object)) local.get $fs_method_holder
+                        {site} i32.load16_s offset=26 local.tee $fs_method_anchor i32.eqz br_if $held
+                        struct.get $Object $own_prototype
+                        (block $anchor (param anyref) (result (ref $Object))
+                            br_on_cast $anchor anyref (ref $Object) drop br $miss)
+                        {watched})
+                    struct.get $PropertyMap $values local.get $fs_method_plan i32.const 63 i32.and
+                    array.get $PropertyValuesArray local.set $fs_method_value br $fs_method_result");
+                let replacement = W::block("$fs_method_result", Default::default(),
+                    vec![W::block("$miss", Default::default(),
+                        vec![W::Identifier(crate::allocator::flat_body(&proof))]),
+                        target, name, site, W::call(super::LOCAL_METHOD), W::local_set("$fs_method_value")]);
+                at -= 3;
+                let saved = save.is_some();
+                list.splice(at..at + 4, save.into_iter().chain([replacement, W::local_get("$fs_method_value")]));
+                at += usize::from(saved) + 1;
+                *remaining -= 1;
+            } else {
+                let nested = in_loop || matches!(list[at], W::Loop { .. });
+                crate::late_cleanup::for_each_list(&list[at], |body| expand(body, nested, remaining));
+            }
+            at += 1;
+        }
+    }
+    for f in module.functions_mut() {
+        let mut remaining = super::INLINE_LOOP_SITES;
+        expand(&mut f.body.borrow_mut(), false, &mut remaining);
+        if remaining < super::INLINE_LOOP_SITES {
+            f.add_local_exact("$fs_method_holder", T::r#ref("$Object"));
+            f.add_local_exact("$fs_method_value", T::Anyref);
+            f.add_local_exact("$fs_method_anchor", T::I32);
+            f.add_local_exact("$fs_method_plan", T::I32);
+        }
+    }
+}

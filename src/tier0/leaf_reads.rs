@@ -5,23 +5,19 @@
 use super::{Op, T, WatModule};
 
 pub(super) fn mark(code: &mut [u8]) {
-    if code.get(20..24) != Some(&4u32.to_le_bytes()) {
+    let Some(flags) = code.get(20..24) else { return };
+    if u32::from_le_bytes(flags.try_into().unwrap()) & !(super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) != 4 {
         return;
     }
     let ops = &mut code[36..];
     let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
     let kind = if is(0, Op::Load) && is(3, Op::DescriptorLiteral) && is(5, Op::Return) {
         Op::LeafParameterDescriptor
-    } else if !is(0, Op::ReadCached) {
-        return;
-    } else if is(9, Op::Return) {
+    } else if is(0, Op::ReadCached) && (is(9, Op::Return)
+        || is(9, Op::GetRegisterKey) && is(12, Op::Return)
+        || is(9, Op::DescriptorLiteral) && is(11, Op::Return)
+        || is(9, Op::Store) && create_return(ops)) {
         Op::LeafBinding
-    } else if is(9, Op::GetRegisterKey) && is(12, Op::Return) {
-        Op::LeafElement
-    } else if is(9, Op::DescriptorLiteral) && is(11, Op::Return) {
-        Op::LeafBindingDescriptor
-    } else if is(9, Op::Store) && create_return(ops) {
-        Op::LeafCreate
     } else {
         return;
     };
@@ -77,7 +73,9 @@ pub(super) fn install(module: &mut WatModule) {
         &[("$record", T::I32), ("$first", T::I32), ("$argc", T::I32)], Some(T::Anyref),
         &[("$kind", T::I32), ("$arg", T::Anyref), ("$v", T::Anyref), ("$index", T::I32), ("$o", T::r#ref("$Object")), ("$a", T::r#ref("$Array"))],
         &format!("block $miss
-           local.get $record i32.load8_u offset=36 local.tee $kind i32.const {param} i32.eq
+           local.get $record i32.load8_u offset=36 local.tee $kind i32.const {param} i32.ne
+           if local.get $record i32.load8_u offset=45 local.set $kind end
+           local.get $kind i32.const {param} i32.eq
            local.get $kind i32.const {element} i32.eq i32.or if
              local.get $kind i32.const {param} i32.eq
              if (result i32) local.get $record i32.load16_u offset=37 else local.get $record i32.load16_u offset=46 end local.tee $index
@@ -105,12 +103,13 @@ pub(super) fn install(module: &mut WatModule) {
              local.get $record local.get $index i32.add call $fs_tier0_peek_binding br_on_null $miss local.set $v
              local.get $v ref.test (ref $Object) i32.eqz if local.get $v call $is_null i32.eqz br_if $miss end
              local.get $v ref.null any call $fs_new_object return end
+           local.get $kind i32.const {element} i32.ne br_if $miss
            (block $array (result (ref $Array)) local.get $v br_on_cast $array anyref (ref $Array) drop br $miss)
            local.tee $a struct.get $Array $numbers ref.is_null i32.eqz br_if $miss
            local.get $arg call $fs_is_small_integer i32.eqz br_if $miss
            local.get $arg call $fs_small_integer_value local.tee $index local.get $a struct.get $Array $length i32.ge_u br_if $miss
            local.get $a struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v {hole} br_if $miss
            local.get $v return
-         end ref.null any", param=Op::LeafParameterDescriptor as u8, binding=Op::LeafBinding as u8, desc=Op::LeafBindingDescriptor as u8,
-            element=Op::LeafElement as u8, create=Op::LeafCreate as u8, read=Op::ReadCached as u8, get=Op::Get as u8, holder_arg=36+12+5+crate::lookups::SITE_BYTES+3, hole=crate::linear_buffers::BOXED_HOLE_TEST));
+         end ref.null any", param=Op::LeafParameterDescriptor as u8, binding=Op::Return as u8, desc=Op::DescriptorLiteral as u8,
+            element=Op::GetRegisterKey as u8, create=Op::Store as u8, read=Op::ReadCached as u8, get=Op::Get as u8, holder_arg=36+12+5+crate::lookups::SITE_BYTES+3, hole=crate::linear_buffers::BOXED_HOLE_TEST));
 }

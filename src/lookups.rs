@@ -1,5 +1,6 @@
 //! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
 mod method_sites;
+pub(crate) use method_sites::inline_loop_calls;
 pub(crate) use method_sites::{install_interpreter_leaf, interpreter_read};
 
 use anyhow::{Context, Result, ensure};

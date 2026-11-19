@@ -608,6 +608,7 @@ pub(crate) fn mark_with_feedback(
             .unwrap()
             .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
     }
+    let inferred = inferred_binding_targets(module, &graph, &entries, base, &marks);
     let methods = direct_method_targets(module, &graph, &entries, base, &marks);
     stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins, &agnostic));
     for body in receivers {
@@ -643,7 +644,7 @@ pub(crate) fn mark_with_feedback(
             stats.receivers += 1;
         }
     }
-    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names, &methods, &sites, feedback, native_wasm));
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, inferred, &sites, feedback, native_wasm));
     Ok(stats)
 }
 
@@ -850,6 +851,51 @@ fn direct_targets(
         }
     }
     targets
+}
+
+/// Anonymous expressions have no declaration name in the Wasm table. At a
+/// NamedEvaluation site the compiler both creates the closure and installs its
+/// inferred name. Use that site's binding as a hint for the existing guarded
+/// scalar call. An arrow observing lexical this still needs the value in the
+/// Function, which the ordinary call frontend supplies.
+fn inferred_binding_targets(
+    module: &WatModule, graph: &Graph, entries: &[Name], base: usize, marks: &BTreeMap<i32, i32>,
+) -> HashMap<i32, (i32, String)> {
+    let mut candidates = HashMap::<i32, Option<i32>>::new();
+    for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
+        let Some(index) = (site.code as usize).checked_sub(base) else { continue };
+        if !marks.contains_key(&site.code) || !entries.get(index).is_some_and(|e| e.trim_start_matches('$').starts_with("function-")) { continue; }
+        let list = site.list.borrow();
+        let rest = match &list[site.at + 4..] {
+            [address_op, W::Call(with), rest @ ..] if with == "$fs_function_with_site" && address(address_op) => rest,
+            [W::Call(with), rest @ ..] if with == "$fs_function_with_strict" => rest,
+            _ => continue,
+        };
+        let key = match list.get(..site.at) {
+            Some([.., W::LocalGet(_), key, W::LocalGet(_)]) => key.i32_identity(),
+            _ => None,
+        };
+        let Some(key) = key else { continue };
+        // NamedEvaluation for a const initializer, possibly after installing
+        // an arrow's lexical receiver. The binding operand above is the one
+        // consumed by this declaration. Ignore subsequent expressions.
+        let named = rest.iter().take(12).position(|op| matches!(op, W::Call(name) if name == "$fs_set_function_name"));
+        let Some(at) = named else { continue };
+        let declaration = &rest[at+1..];
+        let is_const = matches!(declaration, [W::I32Const(1), W::Call(declare), ..] if declare == "$declare_variable")
+            || matches!(declaration, [W::I32Const(1), W::GlobalGet(_), W::Call(declare), ..] if declare == "$fs_declare_binding");
+        if !is_const { continue; }
+        candidates.entry(key).and_modify(|old| {
+            if *old != Some(site.code) { *old = None; }
+        }).or_insert(Some(site.code));
+    }
+    candidates.into_iter().filter_map(|(key, code)| {
+        let code = code?;
+        let entry = entries.get((code as usize).checked_sub(base)?)?;
+        let body = format!("fs_scalar_body_{}", entry.trim_start_matches('$'));
+        if graph.own(&body)?.reads_receiver || module.get_function_exact(&body)?.params.len() > 8 { return None; }
+        Some((key, (code, body)))
+    }).collect()
 }
 
 /// Whether functions assigned to a named property or defined in an object
@@ -1092,7 +1138,8 @@ fn direct_calls(
     program: Option<&BTreeSet<String>>,
     scalar_functions: &[tarnik_ast::Name],
     slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
-    methods: &HashMap<i32, (i32, String)>,
+    mut methods: HashMap<i32, (i32, String)>,
+    inferred: HashMap<i32, (i32, String)>,
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
     feedback: Option<&crate::call_feedback::Bodies>,
     native_wasm: bool,
@@ -1106,7 +1153,25 @@ fn direct_calls(
     {
         return 0;
     }
-    let targets = direct_targets(module, entries, base, marks);
+    let mut targets = direct_targets(module, entries, base, marks);
+    let new_bindings: BTreeSet<_> = inferred.keys().filter(|key| !targets.contains_key(key)).copied().collect();
+    for (key, target) in inferred { targets.entry(key).or_insert(target); }
+    // A literal can publish an existing named function as a differently
+    // named method. Conflicting initializers have no useful static target.
+    let mut aliases = HashMap::<i32, Option<i32>>::new();
+    for &(key, binding) in &module.literal_binding_aliases {
+        aliases.entry(key).and_modify(|old| {
+            if *old != Some(binding) { *old = None; }
+        }).or_insert(Some(binding));
+    }
+    let mut new_methods = BTreeSet::new();
+    for (key, binding) in aliases {
+        if methods.contains_key(&key) { continue; }
+        if let Some(target) = binding.and_then(|binding| targets.get(&binding)) {
+            methods.insert(key, target.clone());
+            new_methods.insert(key);
+        }
+    }
     let construct_targets: BTreeSet<&str> = feedback.into_iter().flat_map(|table| table.values()).flat_map(|sites| sites.values())
         .filter(|target| target.construct && crate::call_feedback::constructs()).map(|target| target.body.as_str()).collect();
     let mut feedback_targets: HashMap<String, (i32, String)> = entries.iter().enumerate().filter(|_| feedback.is_some()).filter_map(|(index, name)| {
@@ -1190,7 +1255,7 @@ fn direct_calls(
         let mut sites = 0;
         let mut construct_state = false;
         let relocatable=module.unit_table_base.is_some();
-        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+        rewrite_call_sites(module, &body, false, &mut |rewriter, in_loop, instruction| {
             match &instruction {
                 W::LocalSet(local) | W::LocalTee(local) => {
                     let id = match rewriter.output() {
@@ -1269,13 +1334,12 @@ fn direct_calls(
                             match *func {
                                 [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|(id, method)| {
                                     if !method && *this != [W::ref_null_any()] { return None; }
-                                    // These creation patterns install the Function immediately
-                                    // after its source metadata. A lexical-this arrow installs
-                                    // its home object and bound receiver before publication.
-                                    if *method && let Some(target) = methods.get(id) {
-                                        return Some((target, true, false));
+                                    let binding = || (in_loop || !new_bindings.contains(id)).then(|| targets.get(id)).flatten();
+                                    if *method && (in_loop || !new_methods.contains(id))
+                                        && let Some(target) = methods.get(id) {
+                                        return Some((target, true, new_methods.contains(id)));
                                     }
-                                    targets.get(id).map(|target| (target, *method, *method))
+                                    binding().map(|target| (target, *method, *method))
                                 }),
                                 _ => None,
                             }
@@ -1324,7 +1388,10 @@ fn direct_calls(
                             (false, true) => "$fs_local_method_target",
                             (true, true) => "$fs_local_method_agnostic_target",
                         }};
-                        if agnostic || receiver_guard { local_guards.insert((guard, agnostic, receiver_guard)); }
+                        let inline = base != 0 && in_loop && !use_feedback && !protocol;
+                        if !inline && (agnostic || receiver_guard) {
+                            local_guards.insert((guard, agnostic, receiver_guard));
+                        }
                         // A numeric consumer's call to a body without a numeric
                         // return takes the ordinary body and splits its value,
                         // as `fs_call_scalar_split` would after the guard.
@@ -1413,15 +1480,31 @@ fn direct_calls(
                                 generic.splice(0..0, crate::call_feedback::increment("misses"));
                             }
                         }
-                        let mut code_list = arguments[0].to_vec();
-                        code_list.extend([
-                            if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
-                            else if relocatable {W::global_get(format!("$fs_unit_code_{code}"))}else{W::i32_const(*code)},
-                            W::call(guard),
-                            W::local_tee(DIRECT_CALLEE),
-                            W::ref_test(tarnik_ast::WasmType::NullRef),
-                            W::r#if(generic, Some(direct)),
-                        ]);
+                        let expected = if *code < 0 { W::global_get(format!("$fs_external_code_{}", -code - 1)) }
+                            else if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
+                        // A pure argument return cannot publish its frame. On
+                        // overflow the original call still constructs the error.
+                        let simple_operands = arguments[1..].iter().all(|operand| match *operand {
+                            [W::LocalGet(_) | W::GlobalGet(_) | W::RefNull(_) | W::I32Const(_)] => true,
+                            [W::LocalGet(_), W::Call(boxed)] => boxed == "$fs_box_number",
+                            [W::LocalGet(_), W::StructNew(boxed)] => boxed == "$Number",
+                            _ => false,
+                        });
+                        let projected = (inline && !split && agnostic && simple_operands).then(|| {
+                            returned_argument(rewriter.module().get_function(scalar)?)
+                        }).flatten();
+                        if let Some(slot) = projected {
+                            direct = arguments[2 + slot].to_vec();
+                            direct.push(W::local_set(DIRECT_RESULT));
+                        }
+                        let mut code_list = if inline {
+                            vec![inline_target(arguments[0], expected, agnostic, receiver_guard, projected.is_some(), direct, generic)]
+                        } else {
+                            let mut list = arguments[0].to_vec();
+                            list.extend([expected, W::call(guard), W::local_tee(DIRECT_CALLEE),
+                                W::ref_test(tarnik_ast::WasmType::NullRef), W::r#if(generic, Some(direct))]);
+                            list
+                        };
                         if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                         code_list.push(W::local_get(DIRECT_RESULT));
                         // Exactly the sliced operands: `call_arguments_start`
@@ -1813,6 +1896,10 @@ fn budget_helpers(enter_name: &str, exit_name: &str) -> (tarnik_ast::WatFunction
 /// it reads the runtime's realm and strictness globals, as the import does.
 /// Runs after `landing_pads`.
 pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
+    if counts && module.get_function("fs_unit_callback1").is_none() {
+        localize_callback_loops(module);
+        crate::lookups::inline_loop_calls(module);
+    }
     let mut renames: Vec<(&str, &str)> = Vec::with_capacity(3);
     if counts && module.get_function("fs_local_call_enter").is_none() {
         renames.extend([("$fs_call_enter", "$fs_local_call_enter"), ("$fs_call_leave", "$fs_local_call_leave")]);
@@ -1854,6 +1941,51 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
     }
 }
 
+/// A loop calling a callback cannot predict its code index. Put just the
+/// same-realm, context-independent scalar dispatch in the calling module.
+fn localize_callback_loops(module: &mut WatModule) {
+    const ENTRY: &str = "fs_unit_callback1";
+    fn rewrite(list: &mut Vec<W>, in_loop: bool, immediate_numbers: bool) -> bool {
+        let mut used = false;
+        for op in list {
+            if in_loop && matches!(op, W::Call(name) if name == "$fs_call_scalar1") {
+                *op = W::call("$fs_unit_callback1");
+                used = true;
+            } else if in_loop && immediate_numbers && matches!(op, W::Call(name) if name == "$fs_box_number") {
+                // The immediate-number backend lowers this instruction with
+                // the same exactness and negative-zero checks as the helper.
+                *op = W::StructNew("$Number".into());
+            } else {
+                let nested_loop = in_loop || matches!(op, W::Loop { .. });
+                crate::late_cleanup::for_each_list(op, |body| used |= rewrite(body, nested_loop, immediate_numbers));
+            }
+        }
+        used
+    }
+    let mut used = false;
+    let immediate_numbers = crate::constant_numbers::immediate_integers();
+    for f in module.functions_mut() {
+        used |= rewrite(&mut f.body.borrow_mut(), false, immediate_numbers);
+    }
+    if used {
+        use tarnik_ast::WasmType as T;
+        crate::ecmascript::raw(module, ENTRY,
+            &[("$func", T::Anyref), ("$this", T::Anyref), ("$a", T::Anyref)], Some(T::Anyref),
+            &[("$f", T::r#ref("$Function")), ("$code", T::I32)],
+            "block $miss
+                (block $typed (result (ref $Function)) local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
+                local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
+                i32.const -160 i32.and i32.const 96 i32.ne br_if $miss
+                local.get $f struct.get $Function $scope
+                local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
+                if (result anyref) local.get $f struct.get $Function $this else local.get $this end
+                local.get $a ref.null any ref.null any ref.null any i32.const 1 ref.null any
+                local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
+                local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
+             end local.get $func local.get $this local.get $a return_call $fs_call_scalar1");
+    }
+}
+
 const LOCAL_TARGET: &str = "fs_local_direct_target";
 
 /// The helpers `count` calls, defined by a runtime or a whole program (units
@@ -1886,6 +2018,93 @@ fn install_budget_helpers(module: &mut WatModule) {
     // ordinary call: a Function with the expected code, marked, of the
     // running realm and strictness (the frontend's fast-path test).
     module.add_function(direct_target("fs_direct_target", false, false));
+}
+
+fn contains_loop(list: &tarnik_ast::InstructionsListWrapped) -> bool {
+    list.borrow().iter().any(|instruction| {
+        if matches!(instruction, W::Loop { .. }) { return true; }
+        let mut found = false;
+        children(instruction, |nested| found |= contains_loop(nested));
+        found
+    })
+}
+
+/// New static predictions duplicate a cold fallback. Spend that code in
+/// loops; observed targets outside loops retain the existing feedback path.
+fn rewrite_call_sites(
+    module: &WatModule, list: &tarnik_ast::InstructionsListWrapped, in_loop: bool,
+    visit: &mut impl FnMut(&mut tarnik_ast::rewrite::Rewriter<'_>, bool, W) -> Option<W>,
+) {
+    tarnik_ast::rewrite::rewrite_list(module, list, &mut |rewriter, instruction| {
+        let instruction = visit(rewriter, in_loop, instruction)?;
+        // A call after a nested kernel executes once per outer iteration.
+        // Enlarging that caller can change spills on every inner iteration.
+        let nested_loop = match &instruction {
+            W::Loop { instructions, .. } => !contains_loop(instructions),
+            _ => in_loop,
+        };
+        children(&instruction, |child| rewrite_call_sites(module, child, nested_loop, visit));
+        Some(instruction)
+    });
+}
+
+/// Return the ABI argument a scalar leaf copies to its result. Follow only
+/// Wasm local moves before the first return. An initializer, coercion, scope
+/// allocation, or observable operation makes the body ineligible.
+fn returned_argument(function: &tarnik_ast::WatFunction) -> Option<usize> {
+    // The compiler can be rewriting this very body at a recursive site.
+    let body = function.body.try_borrow().ok()?;
+    let end = body.iter().take(48).position(|op| matches!(op, W::Return))?;
+    let core = match &body[..end] {
+        [W::Call(enter), W::LocalSet(level), ops @ .., W::LocalGet(saved), W::Call(leave)]
+            if matches!(enter.as_str(), "$fs_call_enter" | "$fs_local_call_enter")
+                && matches!(leave.as_str(), "$fs_call_leave" | "$fs_local_call_leave")
+                && level == LEVEL && saved == level => ops,
+        ops => ops,
+    };
+    let (W::LocalGet(returned), mut moves) = core.split_last()? else { return None; };
+    let mut result = returned;
+    while !moves.is_empty() {
+        match moves {
+            [prefix @ .., W::LocalGet(src), W::LocalSet(dst)] => {
+                if result == dst { result = src; }
+                moves = prefix;
+            }
+            [prefix @ .., W::I32Const(_), W::Drop] => moves = prefix,
+            [prefix @ .., W::Call(marker)] if marker == "$arguments_declared" => moves = prefix,
+            _ => return None,
+        }
+    }
+    (0..4).find(|i| function.params.get(i + 2).and_then(|(name, _)| name.as_ref()) == Some(result))
+}
+
+fn inline_target(operand: &[W], expected: W, agnostic: bool, receiver: bool, check_budget: bool, direct: Vec<W>, generic: Vec<W>) -> W {
+    use tarnik_ast::{Signature, WasmType as T};
+    let miss = "$fs_other_target";
+    let mut checks = operand.to_vec();
+    checks.extend([W::ref_test(T::r#ref("$Function")), W::I32Eqz, W::BrIf(miss.into())]);
+    checks.extend_from_slice(operand);
+    checks.extend([W::ref_cast(T::r#ref("$Function")), W::local_tee(DIRECT_CALLEE),
+        W::struct_get("$Function", "$func"), expected, W::I32Ne, W::BrIf(miss.into())]);
+    if receiver {
+        checks.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$builtin"), W::i32_const(0), W::I32LtS, W::BrIf(miss.into())]);
+    }
+    checks.extend([W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$strict"), W::global_get("$fs_realm_tag")]);
+    let required = if agnostic { PLAIN | AGNOSTIC } else {
+        checks.extend([W::global_get("$global_strict_mode"), W::I32Or]);
+        PLAIN
+    };
+    let checked_bits = if agnostic { required } else { required | 1 };
+    checks.extend([W::i32_const(required), W::I32Or, W::I32Xor, W::i32_const(!(255 ^ checked_bits)),
+        W::I32And, W::BrIf(miss.into())]);
+    if check_budget {
+        checks.extend([W::global_get(BUDGET), W::i32_const(0), W::I32LeS, W::BrIf(miss.into())]);
+    }
+    checks.extend(direct);
+    checks.push(W::br("$fs_target_checked"));
+    let mut body = vec![W::block(miss, Signature::default(), checks)];
+    body.extend(generic);
+    W::block("$fs_target_checked", Signature::default(), body)
 }
 
 fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFunction {

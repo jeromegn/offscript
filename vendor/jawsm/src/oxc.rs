@@ -107,6 +107,19 @@ pub fn actual_identifier(e: &Expression<'_>) -> bool {
     matches!(e.get_inner_expression(), Expression::Identifier(id) if id.name == "arguments")
 }
 
+/// A fresh rest array's own length before it can be observed or mutated.
+/// Keep the ordinary parameter path if initializing any formal can run code.
+pub fn returned_rest_length(params: &FormalParameters<'_>, statements: &[Statement<'_>]) -> Option<i32> {
+    let BindingPattern::BindingIdentifier(rest) = &params.rest.as_ref()?.rest.argument else { return None };
+    if params.items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_))) {
+        return None;
+    }
+    let [Statement::ReturnStatement(ret)] = statements else { return None };
+    let Expression::StaticMemberExpression(member) = ret.argument.as_ref()?.get_inner_expression() else { return None };
+    (member.property.name == "length" && matches!(member.object.get_inner_expression(),
+        Expression::Identifier(id) if id.name == rest.name)).then(|| params.items.len() as i32)
+}
+
 /// The entire body reads one property of its implicit arguments binding.
 pub fn returned_actual(statements: &[Statement<'_>]) -> Option<i32> {
     let [Statement::ReturnStatement(ret)] = statements else { return None };
@@ -1283,6 +1296,8 @@ impl WasmTranslator {
         let unmapped = f.params.items.is_empty() || env.strict;
         // A literal property return never references a formal. Even a missing
         // index can expose only the receiver, with no other observer of the alias.
+        let rest_length = f.body.filter(|_| f.suspension == 0 && !env.derived && !env.constructor_hooks && env.preparation.is_none())
+            .and_then(|body| returned_rest_length(f.params, &body.statements));
         let returned_actual = actual_body.and_then(returned_actual);
         let slice = actual_body.filter(|_| f.params.items.is_empty()).and_then(returned_actual_call).and_then(|call| match call {
             ActualCall::Slice(target, start) => Some((target, start)),
@@ -1292,7 +1307,7 @@ impl WasmTranslator {
             && actual_body.is_some_and(|body| returned_actual_call(body).is_none() && local_actuals(body, (!unmapped).then_some(f.params)));
         if local_actuals {
             self.current_function().add_local_exact("$fs_actual_object", WasmType::Anyref);
-        } else if env.own_arguments && returned_actual.is_none() && slice.is_none() {
+        } else if env.own_arguments && returned_actual.is_none() && rest_length.is_none() && slice.is_none() {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"),
                 W::local_get("$arguments"),
@@ -1336,7 +1351,7 @@ impl WasmTranslator {
             let code = self.oxc_pattern(&parameter.pattern, value, VarType::Param);
             self.current_function().add_instructions(code);
         }
-        if let Some(rest) = &f.params.rest {
+        if let Some(rest) = f.params.rest.as_ref().filter(|_| rest_length.is_none()) {
             let value = vec![
                 W::local_get("$arguments"),
                 W::i32_const(f.params.items.len() as i32),
@@ -1437,7 +1452,15 @@ impl WasmTranslator {
         } else {
             None
         };
-        if let Some(index) = returned_actual {
+        if let Some(start) = rest_length {
+            let count = self.current_function().add_local("$rest_count", WasmType::I32);
+            self.current_function().add_instructions(vec![
+                W::local_get("$arguments"), W::ArrayLen, W::local_tee(&count),
+                W::i32_const(start), W::I32LtU, W::r#if(vec![W::i32_const(start), W::local_set(&count)], None),
+                W::local_get(&count), W::i32_const(start), W::I32Sub, W::F64ConvertI32U,
+                W::call("$new_number"), W::Return,
+            ]);
+        } else if let Some(index) = returned_actual {
             let mut code = vec![W::local_get("$arguments"), W::ArrayLen];
             if index < 0 {
                 code.extend([W::F64ConvertI32U, W::call("$new_number")]);
@@ -4532,6 +4555,15 @@ impl WasmTranslator {
             let inferred = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())
                 .then(|| crate::oxc_classes::InferredKey::Static(keys[index]));
             let (selected, named_before_initialization) = value_code(self, index, p, inferred);
+            if matches!(p.value.get_inner_expression(), Expression::Identifier(_)) {
+                if let [.., key, W::Call(get)] = selected.as_slice() {
+                    if get == "$get_variable" || get == "$fs_global_get" {
+                        if let Some(binding) = key.i32_identity().filter(|id| *id != keys[index]) {
+                            self.module.literal_binding_aliases.push((keys[index], binding));
+                        }
+                    }
+                }
+            }
             code.extend(selected);
             code.push(W::local_set(&value));
             let anonymous = matches!(p.value.get_inner_expression(), Expression::ClassExpression(c) if c.id.is_none())

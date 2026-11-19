@@ -277,9 +277,11 @@ enum Op {
     DescriptorBag,
     LeafParameterDescriptor,
     LeafBinding,
-    LeafElement,
-    LeafBindingDescriptor,
-    LeafCreate,
+    // Binding-based leaf projections share their marker and use the next
+    // instruction to distinguish the four certified bodies.
+    ProbeLocal,
+    ReadGlobalData,
+    LoadForLess,
     TryCreateProperties,
     TryDefineProperties,
     DefinePropertiesMethod,
@@ -310,6 +312,10 @@ enum Op {
     TryOwnQuery,
     OwnView,
     QueryIn,
+    PrimeCallee,
+    ProbeCallee,
+    RepeatArgument,
+    ResolveSaved,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -358,6 +364,7 @@ pub(crate) struct Body {
     scope_keys: Vec<u32>,
     binding_flags: Vec<u32>,
     release: Vec<bool>,
+    register_inputs: RegisterInputs,
     release_arguments: bool,
     own_scope: bool,
     dynamic_bindings: bool,
@@ -380,6 +387,57 @@ pub(crate) struct Body {
     /// write). First-call placement makes them static from the function's
     /// free-name table (docs/variable-slots.md).
     pub(crate) capture_sites: Vec<(u32, u32, u16, bool)>,
+}
+
+// A placed, scope-free body with only register-input operations may receive
+// its parameter slots directly from another live interpreter window.
+const REGISTER_INPUTS: u32 = 1 << 13;
+
+const UNOBSERVED_RECEIVER: u32 = 1 << 16;
+
+// One serialized byte, like the previous bool. A previously serialized true
+// is a register window whose receiver still needs ordinary conversion.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+struct RegisterInputs(u8);
+
+impl RegisterInputs {
+    fn flags(self, scope_flags: u32) -> u32 {
+        if scope_flags & !4 != 0 { return 0; }
+        match self.0 {
+            1 => REGISTER_INPUTS,
+            2 => REGISTER_INPUTS | UNOBSERVED_RECEIVER,
+            _ => 0,
+        }
+    }
+}
+
+const SIMPLE_RETURN: u32 = 1 << 14;
+const DEFAULT_NUMBER_RETURN: u32 = 1 << 15;
+
+/// Certify the first instructions of a fully placed body. Deferred and eager
+/// placement use the same proof. Keep the original bytecode for ordinary entry.
+fn return_flag(code: &[u8], flags: u32, parameters: u32) -> u32 {
+    if flags & !(REGISTER_INPUTS | UNOBSERVED_RECEIVER | 4) != 0 { return 0; }
+    let Some(body) = code.get(36..) else { return 0 };
+    // Load a parameter, use a Number literal only for undefined, then
+    // return that same parameter. Jumps still have record-relative offsets
+    // here, in both eager and deferred placement.
+    if let [load, lo, hi, defined, target @ ..] = body
+        && *load == Op::Load as u8 && *defined == Op::JumpDefined as u8
+        && u32::from(u16::from_le_bytes([*lo, *hi])) < parameters
+        && target.starts_with(&56u32.to_le_bytes()) && body.get(8) == Some(&(Op::Number as u8))
+        && body.get(17..24) == Some(&[Op::Store as u8, *lo, *hi, *load, *lo, *hi, Op::Return as u8])
+    {
+        return SIMPLE_RETURN | DEFAULT_NUMBER_RETURN;
+    }
+    let length = match body {
+        [op, lo, hi, ..] if *op == Op::Load as u8
+            && u32::from(u16::from_le_bytes([*lo, *hi])) < parameters => 3,
+        [op, ..] if *op == Op::Number as u8 => 9,
+        [op, ..] if [Op::Undefined, Op::Null, Op::True, Op::False, Op::This].iter().any(|v| *v as u8 == *op) => 1,
+        _ => return 0,
+    };
+    if body.get(length) == Some(&(Op::Return as u8)) { SIMPLE_RETURN } else { 0 }
 }
 
 impl Body {
@@ -616,6 +674,28 @@ impl<'a> Emitter<'a, '_> {
         } else { op };
         if self.body.arrow && matches!(op, Op::This | Op::SuperBase | Op::NewTarget | Op::SuperConstructor | Op::SuperCall | Op::SuperCallSpread) {
             self.body.context_ops.push(self.body.code.len() as u32);
+        }
+        // Whitelist ordinary register operations. An opcode that can consume,
+        // capture or forward the original JSArgs must keep the vector entry.
+        let window_safe = matches!(op,
+            Op::Return | Op::Undefined | Op::Null | Op::True | Op::False | Op::Number | Op::String |
+            Op::Load | Op::Store | Op::This | Op::Read | Op::Write | Op::Get | Op::GetKey |
+            Op::Call | Op::ProbeLocal | Op::RepeatArgument | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Rem | Op::Equal | Op::Throw |
+            Op::Jump | Op::JumpFalse | Op::JumpTrue | Op::JumpDefined | Op::NotEqual | Op::LooseEqual |
+            Op::LooseNotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual |
+            Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::Ushr | Op::Neg |
+            Op::Plus | Op::Not | Op::BitNot | Op::Typeof | Op::Increment | Op::Decrement |
+            Op::Numeric | Op::Int32 | Op::Uint32 | Op::Clear | Op::WriteLocal | Op::ReadCached | Op::ReadSlot |
+            Op::IncrementLocal | Op::DecrementLocal | Op::LoadForLess | Op::LoadForGet | Op::LoadForGetKey |
+            Op::Object | Op::Array | Op::DefineNamed | Op::DefineKey | Op::Element | Op::Prototype |
+            Op::ReferenceKey | Op::PropertyKey | Op::PutNamed | Op::PutNamedSite | Op::PutKey |
+            Op::GetRegisterKey | Op::WriteSaved | Op::Resolve | Op::WriteCached |
+            Op::ReadFrame | Op::WriteFrame | Op::EnterFrame | Op::LeaveFrame |
+            Op::IncrementFrame | Op::DecrementFrame | Op::In | Op::Instanceof);
+        if !window_safe {
+            self.body.register_inputs.0 = 0;
+        } else if matches!(op, Op::This) && self.body.register_inputs.0 == 2 {
+            self.body.register_inputs.0 = 1;
         }
         self.body.code.push(op as u8);
     }
@@ -2117,11 +2197,17 @@ impl<'a> Emitter<'a, '_> {
             Expression::PrivateFieldExpression(member) => member.field.span.start,
             callee => oxc_span::GetSpan::span(callee).start,
         };
-        let callee = self.temp()?;
         let wide = c.arguments.len() > 64 || c.arguments.iter().any(|a| matches!(a, Argument::SpreadElement(_)));
         // A bare identifier supplies undefined as its receiver. A with
         // environment, direct eval and spread retain their reference protocols.
         let implicit = !self.with_bindings && !direct && !wide && matches!(name, Expression::Identifier(_));
+        // A local callee can remain in its register across argument evaluation
+        // only when all the operands are inert. A later argument can reassign it.
+        let local_callee = if implicit && !c.optional
+            && c.arguments.iter().all(|arg| arg.as_expression().is_some_and(|e| self.pure_operand(e))) {
+            self.register_operand(name)
+        } else { None };
+        let callee = match local_callee { Some(reg) => reg, None => self.temp()? };
         let stable = match name {
             Expression::StaticMemberExpression(m) if !m.optional
                 && !matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
@@ -2152,14 +2238,16 @@ impl<'a> Emitter<'a, '_> {
             }
             _ => None,
         };
+        let mut callee_store = None;
         if let Some((object, method)) = object_method {
             self.expr(object)?;
             self.reg_op(Op::ObjectCallee, receiver?);
             self.word(callee);
             self.body.code.push(method);
-        } else {
+        } else if local_callee.is_none() {
             self.chain_value(&c.callee, receiver.filter(|_| stable.is_none()), shorts)?;
             if c.optional { shorts.push(self.jump(Op::JumpNullish)); }
+            callee_store = Some(self.body.code.len());
             self.reg_op(Op::Store, callee);
         }
         let receiver = receiver.unwrap_or(u16::MAX);
@@ -2190,8 +2278,6 @@ impl<'a> Emitter<'a, '_> {
             _ => None,
         });
         let mut query_regs = [u16::MAX; 2];
-        let first = self.next;
-        for _ in 0..c.arguments.len().max(4) { self.temp()?; }
         let prefix = c.arguments.len().saturating_sub(1);
         let apply = match name {
             Expression::Identifier(id) => id.name == "apply",
@@ -2205,46 +2291,73 @@ impl<'a> Emitter<'a, '_> {
                 _ => None,
             })
         } else { None };
-        for (index, argument) in c.arguments.iter().enumerate() {
-            if index == prefix {
-                if let Some(list) = apply_list {
-                    for (i,element) in list.elements.iter().enumerate() {
-                        self.expr(element.as_expression()?)?;
-                        self.reg_op(Op::Store, first + (index + i) as u16);
-                    }
-                    self.op(Op::ApplyLiteral);
-                    self.word(callee);
-                    self.word(receiver);
-                    self.word(first);
-                    self.body.code.extend([prefix as u8, list.elements.len() as u8]);
-                    break;
-                }
-            }
-            if index == 1 && known.is_some() || index + 1 == c.arguments.len() && query_key.is_some() { continue; }
-            if query.is_some() {
-                let operand = argument.as_expression()?;
-                if c.arguments[index+1..].iter().all(|a| a.as_expression().is_some_and(|e| self.pure_operand(e))) {
-                    if let Some(reg) = self.register_operand(operand) {
-                        query_regs[index] = reg;
-                        continue;
-                    }
-                    if let Expression::Identifier(id) = operand.get_inner_expression()
-                        && let Some(binding) = self.frame_binding(id) {
-                        // The call borrows the live frame register. Perform
-                        // its TDZ check at the argument's original position.
-                        self.frame_op(Op::ReadFrame, binding);
-                        query_regs[index] = binding.register;
+        // Plain Call only reads its input window. Calls with descriptor/create
+        // prefixes own their scratch operands and may overwrite them on a miss.
+        let scratch = direct || query.is_some() || literal.is_some() || apply_list.is_some() || matches!(method, Some("create" | "defineProperty" | "defineProperties"));
+        let borrowed = (!scratch && !self.with_bindings).then(|| {
+            let first = self.register_operand(c.arguments.first()?.as_expression()?)?;
+            c.arguments.iter().enumerate().all(|(i, arg)| arg.as_expression()
+                .and_then(|e| self.register_operand(e)) == first.checked_add(i as u16)).then_some(first)
+        }).flatten();
+        let first = borrowed.unwrap_or(self.next);
+        if borrowed.is_none() {
+            let width = if scratch { c.arguments.len().max(4) } else { c.arguments.len() };
+            for _ in 0..width { self.temp()?; }
+            let mut filled = 0;
+            for (index, argument) in c.arguments.iter().enumerate() {
+                if index < filled { continue; }
+                if !scratch && !self.with_bindings && let Some(source) = self.register_operand(argument.as_expression()?) {
+                    let count = c.arguments[index..].iter().take_while(|arg|
+                        arg.as_expression().and_then(|expr| self.register_operand(expr)) == Some(source)
+                    ).count();
+                    if count >= 2 {
+                        self.reg_op(Op::RepeatArgument, source);
+                        self.word(first + index as u16);
+                        self.body.code.push(count as u8);
+                        filled = index + count;
                         continue;
                     }
                 }
-                query_regs[index] = first + index as u16;
-            }
-            let expr = if index == 2 { literal.map(|(v, _)| v) } else { None };
-            self.expr(expr.unwrap_or(argument.as_expression()?))?;
-            // The prefix consumes the last argument from the accumulator.
-            // Only its fallback needs that argument in the call registers.
-            if !(index == 2 && literal.is_some() || method == Some("create") && c.arguments.len() == 1) {
-                self.reg_op(Op::Store, first + index as u16);
+                if index == prefix {
+                    if let Some(list) = apply_list {
+                        for (i,element) in list.elements.iter().enumerate() {
+                            self.expr(element.as_expression()?)?;
+                            self.reg_op(Op::Store, first + (index + i) as u16);
+                        }
+                        self.op(Op::ApplyLiteral);
+                        self.word(callee);
+                        self.word(receiver);
+                        self.word(first);
+                        self.body.code.extend([prefix as u8, list.elements.len() as u8]);
+                        break;
+                    }
+                }
+                if index == 1 && known.is_some() || index + 1 == c.arguments.len() && query_key.is_some() { continue; }
+                if query.is_some() {
+                    let operand = argument.as_expression()?;
+                    if c.arguments[index+1..].iter().all(|a| a.as_expression().is_some_and(|e| self.pure_operand(e))) {
+                        if let Some(reg) = self.register_operand(operand) {
+                            query_regs[index] = reg;
+                            continue;
+                        }
+                        if let Expression::Identifier(id) = operand.get_inner_expression()
+                            && let Some(binding) = self.frame_binding(id) {
+                            // The call borrows the live frame register. Perform
+                            // its TDZ check at the argument's original position.
+                            self.frame_op(Op::ReadFrame, binding);
+                            query_regs[index] = binding.register;
+                            continue;
+                        }
+                    }
+                    query_regs[index] = first + index as u16;
+                }
+                let expr = if index == 2 { literal.map(|(v, _)| v) } else { None };
+                self.expr(expr.unwrap_or(argument.as_expression()?))?;
+                // The prefix consumes the last argument from the accumulator.
+                // Only its fallback needs that argument in the call registers.
+                if !(index == 2 && literal.is_some() || method == Some("create") && c.arguments.len() == 1) {
+                    self.reg_op(Op::Store, first + index as u16);
+                }
             }
         }
         if let Some((_, recipe)) = literal {
@@ -2272,7 +2385,15 @@ impl<'a> Emitter<'a, '_> {
             (Some("defineProperty"), 3, None) => self.op(Op::TryDefine),
             _ => {}
         }}
+        if local_callee.is_some() && !c.arguments.is_empty() && !scratch && !profiling::enabled() && !crate::call_feedback::full_recording() {
+            self.reg_op(Op::ProbeLocal, callee);
+        }
         let call = self.body.code.len();
+        if !direct && let Some(store) = callee_store && store + 3 == call {
+            // Same three bytes as Store. The next instruction owns the saved
+            // callee register and every argument is already in its window.
+            self.body.code[store] = Op::PrimeCallee as u8;
+        }
         if !direct { self.call_site(site); }
         self.op(if direct { Op::DirectEval } else { Op::Call });
         if !direct { self.last_call = Some(call); }
@@ -2542,7 +2663,11 @@ impl<'a> Emitter<'a, '_> {
                 } else if let Some(left) = self.stable_left(&b.left, &b.right) {
                     // The operator reads this register directly. Loading it into
                     // the accumulator here would immediately be undone by the RHS.
-                    self.expr(&b.right)?;
+                    if matches!(op, Op::Less) && let Some(right) = self.register_operand(&b.right) {
+                        self.reg_op(Op::LoadForLess, right);
+                    } else {
+                        self.expr(&b.right)?;
+                    }
                     self.reg_op(op, left);
                 } else {
                     self.expr(&b.left)?;
@@ -2674,6 +2799,7 @@ impl<'a> Emitter<'a, '_> {
                     None
                 };
                 let resolve = self.body.code.len();
+                let resolve_fixup = self.body.fixups.len();
                 let reference = self.reference(a.left.as_simple_assignment_target()?, compound)?;
                 if let Some(op) = op {
                     self.read_reference(&reference);
@@ -2698,7 +2824,17 @@ impl<'a> Emitter<'a, '_> {
                     && let Some(SimpleAssignmentTarget::AssignmentTargetIdentifier(id)) = a.left.as_simple_assignment_target()
                     && self.site_of(id) == Site::Capture
                     && let Ok(hops) = u16::try_from(self.heap_depth() + usize::from(self.body.own_scope))
+                    && let Ok(distance) = u16::try_from(self.body.code.len() - resolve)
                 {
+                    // Keep the eight-byte Resolve/Store footprint for static
+                    // capture placement. The paired write owns the name and register.
+                    self.body.code[resolve] = Op::ResolveSaved as u8;
+                    self.body.code[resolve + 1..resolve + 6].fill(0);
+                    self.body.code[resolve + 6..resolve + 8].copy_from_slice(&distance.to_le_bytes());
+                    // The paired write owns the name relocation. A fixup is
+                    // an independent absolute offset, including in streamed bodies.
+                    let removed = self.body.fixups.swap_remove(resolve_fixup);
+                    debug_assert_eq!(removed as usize, resolve + 1);
                     let at = self.body.code.len();
                     self.name(Op::WriteSaved, name);
                     self.word(register);
@@ -3811,6 +3947,23 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
                 fields.classes.get(class as usize).map_or(function.start.byte, |class| class.start),
             _ => function.start.byte,
         });
+    // With no observers of the parameter environment, literal initializers
+    // can fill the ordinary parameter registers. Restrict the body to one
+    // expression so there are no body declarations that copy a parameter.
+    let simple_leaf = non_simple && !plan && !script && !dynamic.0 && !with_bindings
+        && !arguments.observed && !parameter_closures && !island_plan.closures
+        && !has_islands && !island_plan.lexical && !initializer && constructor == 0 && suspension == 0
+        && scope_id.is_some_and(|id| scopes.binding_count(id) <= 512)
+        && (expression.is_some() || matches!(statements, Some([Statement::ReturnStatement(_)])));
+    let rest_length = statements.filter(|_| simple_leaf)
+        .and_then(|body| jawsm::oxc::returned_rest_length(params, body));
+    let register_defaults = simple_leaf && params.rest.is_none() && params.items.iter().all(|p| {
+        matches!(p.pattern, BindingPattern::BindingIdentifier(_))
+            && p.initializer.as_deref().is_none_or(|e| matches!(e.get_inner_expression(),
+                Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) | Expression::StringLiteral(_)))
+    });
+    let non_simple = non_simple && rest_length.is_none() && !register_defaults;
+    let returned_actual = returned_actual.or_else(|| rest_length.map(|n| !n));
     let needs_scope = script || dynamic.0 || non_simple || has_islands || island_plan.closures
         || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.binding_count(id) > 512);
     // A lexical declaration alone need not materialize an environment.
@@ -3841,6 +3994,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     let mut emitter = Emitter {
         frame_bindings: FastMap::default(),
         body: Body {
+            register_inputs: RegisterInputs(if !script && !non_simple && !dynamic.0 && !with_bindings { 2 } else { 0 }),
             deferred: None,
             flat_plan: false,
             slot_sites: Vec::new(),
@@ -3952,7 +4106,7 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         }
         if !non_simple { emitter.body.parameters += 1; }
     }
-    if let Some(rest) = &params.rest {
+    if let Some(rest) = &params.rest && rest_length.is_none() {
         for id in pattern_names(&rest.rest.argument) {
             if id.name == "arguments" { emitter.body.arguments = false; }
             emitter.binding(id)?;
@@ -3979,7 +4133,19 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
     // resolved by oxc to an outer binding must not see a body var environment.
     // The conservative overlap guard below protects the shared-scope subset.
     let parameter_start = emitter.body.code.len();
-    if non_simple {
+    if register_defaults {
+        for param in &params.items {
+            if let Some(initializer) = &param.initializer {
+                let BindingPattern::BindingIdentifier(id) = &param.pattern else { return None };
+                let register = emitter.bindings[&id.symbol_id.get()?];
+                emitter.reg_op(Op::Load, register);
+                let done = emitter.jump(Op::JumpDefined);
+                emitter.expr(initializer)?;
+                emitter.reg_op(Op::Store, register);
+                emitter.patch(done, emitter.body.code.len());
+            }
+        }
+    } else if non_simple {
         for (index, param) in params.items.iter().enumerate() {
             emitter.op(Op::Argument); emitter.body.code.extend((index as u32).to_le_bytes());
             let mut prepared = emitter.prepare_target(Target::Binding(&param.pattern, 8))?;
@@ -4753,7 +4919,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         body.code[16..20].copy_from_slice(&stub.candidate().to_le_bytes());
         let scope_flags = (u32::from(lexical) << 12) | (u32::from(body.suspension) << 8) | (u32::from(body.derived_super_cell) << 11) | (u32::from(body.constructor == 2) << 10) | (u32::from(body.constructor != 0) << 7) | (u32::from(body.non_simple) << 6) | (u32::from(body.layouts.iter().any(|layout| layout.frame.is_none())) << 5) | u32::from(body.own_scope) | (u32::from(body.arguments) << 1) | (u32::from(body.arrow) << 2)
             | (u32::from(body.release_arguments) << 3) | (u32::from(body.release.iter().any(|&release| release)) << 4);
+        let scope_flags = scope_flags | body.register_inputs.flags(scope_flags);
         let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
+        let scope_flags = scope_flags | return_flag(&body.code, scope_flags, body.parameters);
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         ensure!(

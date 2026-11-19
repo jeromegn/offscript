@@ -31,6 +31,7 @@ pub(super) fn run(
         selection,
         slots: BTreeMap::new(),
         loop_store: false,
+        loop_cells: BTreeMap::new(),
         uses: Uses::default(),
         stats: Stats::default(),
     };
@@ -106,6 +107,35 @@ pub(super) fn run(
             .unwrap()
             .add_result(cell.clone());
     }
+    // Loop helpers own the name's existing disposable root. Only a refill
+    // publishes it. A data hit neither returns nor writes a GC global.
+    for (root, uses) in &sites.loop_cells {
+        if uses.read {
+            let mut locals = lexical_locals.to_vec();
+            locals.push(("$cell", cell.clone()));
+            crate::ecmascript::raw(module, &format!("fs_loop_read_{}", &root[1..]),
+                &[("$name", T::I32)], Some(T::Anyref), &locals,
+                &format!("global.get {root} local.set $cell
+                   block $miss {HIT}
+                     block $object (result (ref $Property)) {RECORD} br_on_non_null $object
+                       {LEXICAL} local.get $held return
+                     end struct.get $Property $value return end
+                   local.get $name local.get $cell call $fs_binding_miss global.set {root}"));
+        }
+        if uses.write {
+            // The saved environment and the active epoch are tested after
+            // the RHS, which may have deleted or redefined this very binding.
+            crate::ecmascript::raw(module, &format!("fs_loop_put_{}", &root[1..]),
+                &[("$scope", scope.clone()), ("$name", T::I32), ("$value", T::Anyref)],
+                None, &[("$cell", cell.clone()), ("$record", T::r#ref("$Property"))],
+                &format!("global.get {root} local.set $cell
+                   block $miss local.get $scope global.get $global_scope ref.eq i32.eqz br_if $miss
+                   {HIT} {RECORD} br_on_null $miss local.tee $record struct.get $Property $flags
+                   i32.const 25 i32.and i32.const 1 i32.ne br_if $miss
+                   local.get $record local.get $value struct.set $Property $value return end
+                   local.get $scope local.get $name local.get $value local.get $cell call $fs_binding_put global.set {root}"));
+        }
+    }
     if sites.loop_store {
         let mut locals = lexical_locals.to_vec();
         locals.push(("$record", T::ref_null("$Property")));
@@ -142,10 +172,16 @@ fn count_reference_reads(list: &[W], uses: &mut BTreeMap<&str, u8>) {
     }
 }
 
+// Keep the generic reader for deferred batches and for large sets of names.
+// Promoted read/write loops amortize the extra code needed to avoid publishing
+// a disposable GC root on a hit. Eight names bound this code per unit.
+const LOOP_BINDING_NAMES: usize = 8;
+
 struct Sites<'a> {
     selection: Option<&'a Selection>,
     slots: BTreeMap<i32, Name>,
     loop_store: bool,
+    loop_cells: BTreeMap<Name, Uses>,
     uses: Uses,
     stats: Stats,
 }
@@ -225,7 +261,6 @@ impl Sites<'_> {
                     && let Some(name) = out.last().and_then(|k| self.selected(k, f == READ))
                 {
                     if f == READ {
-                        self.uses.read = true;
                         self.stats.sites += 1;
                         replacement = Some((name, "$fs_unit_binding_read"));
                     } else {
@@ -260,9 +295,21 @@ impl Sites<'_> {
             }
             if let Some((name, callee)) = replacement {
                 let cache = self.slot(name);
-                out.extend([W::global_get(&cache), W::call(callee)]);
-                if callee != "$fs_unit_binding_resolve" {
-                    out.push(W::global_set(&cache));
+                let specialize = in_loop
+                    && self.selection.is_none_or(|s| !s.reads.is_empty() && !s.writes.is_empty())
+                    && (self.loop_cells.len() < LOOP_BINDING_NAMES || self.loop_cells.contains_key(&cache));
+                if specialize && callee == "$fs_unit_binding_read" {
+                    self.loop_cells.entry(cache.clone()).or_default().read = true;
+                    out.push(W::call(format!("$fs_loop_read_{}", &cache[1..])));
+                } else if specialize && callee == "$fs_binding_put" {
+                    self.loop_cells.entry(cache.clone()).or_default().write = true;
+                    out.push(W::call(format!("$fs_loop_put_{}", &cache[1..])));
+                } else {
+                    self.uses.read |= callee == "$fs_unit_binding_read";
+                    out.extend([W::global_get(&cache), W::call(callee)]);
+                    if callee != "$fs_unit_binding_resolve" {
+                        out.push(W::global_set(&cache));
+                    }
                 }
             } else {
                 crate::late_cleanup::for_each_list(&ins, |nested| {

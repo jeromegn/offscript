@@ -243,7 +243,7 @@ pub(crate) fn reader_wasm_stats(wasm: &[u8]) -> anyhow::Result<(usize, usize)> {
                         if let Name::Function(names) = name? {
                             for name in names {
                                 let name = name?;
-                                if name.name == "fs_unit_binding_read" || name.name.strip_prefix("fs_global_read_").is_some_and(|suffix| suffix.parse::<i32>().is_ok_and(|key| key > 0)) {
+                                if name.name == "fs_unit_binding_read" || name.name.starts_with("fs_loop_read_gB") || name.name.strip_prefix("fs_global_read_").is_some_and(|suffix| suffix.parse::<i32>().is_ok_and(|key| key > 0)) {
                                     readers.insert(name.index);
                                 }
                             }
