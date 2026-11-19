@@ -6,6 +6,7 @@ use wasmtime::{Caller, Engine, Linker};
 pub struct Host {
     pub state: embedding::State,
     pub output: Vec<u8>,
+    pub disk_cache: bool,
 }
 impl embedding::Host for Host {
     fn ferroscript(&self) -> &embedding::State {
@@ -18,7 +19,7 @@ impl embedding::Host for Host {
         Ok(())
     }
     fn dynamic_disk_cache(&self) -> bool {
-        false
+        self.disk_cache
     }
 }
 pub fn error(e: wasmtime::Error) -> anyhow::Error {

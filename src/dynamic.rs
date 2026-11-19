@@ -2500,6 +2500,10 @@ fn compile<T: crate::embedding::Host>(
         (state.runtime, state.variant, state.options)
     };
     caller.data_mut().runtime_charge(0).map_err(|e| Failure::Trap(anyhow::anyhow!("{e:#}")))?;
+    if kind == -3 {
+        background::visit::checkpoint(caller)?;
+        return Ok(caller.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().context("background checkpoint")?.acknowledge());
+    }
     if kind == -2 {
         prepare_realm_gc_caches(caller,runtime)?;
         return runtime.get_cached_func(&mut *caller,export_key!("func/fs_realm_supported")).context("realm cache hook result").map_err(Failure::Trap);
@@ -2748,8 +2752,16 @@ fn compile<T: crate::embedding::Host>(
     }
     let below_floor = request.names_start.is_some() && kind != DynamicKind::DirectEval;
     let switched = reclaimable_kind && switch_to_free_region(caller, runtime, reserve, below_floor)?;
+    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+    let revisit = threshold.is_some().then(|| state.background.as_ref()).flatten()
+        .filter(|queue| queue.checkpoints()).map(|_| state.next_lazy_base());
     let placed = place_and_link(caller, runtime, memory, variant, options, kind, key, table_length, threshold, &mut request, reserve, module_realm);
     if switched { restore_arena(caller, runtime)?; }
+    // Replay only after the unit's ownership record exists and its temporary
+    // arena has been restored. At this point the dynamic entry has not run.
+    if placed.is_ok() && let Some(base) = revisit {
+        background::visit::linked(caller, base)?;
+    }
     if kind == DynamicKind::Module && placed.is_ok() {
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
     }
@@ -3221,6 +3233,7 @@ fn release_units<T: crate::embedding::Host>(
         crate::timings::size("dynamic units kept", kept.len());
         state.released += freed;
         restore(caller, kept);
+        background::retire_namespaces(caller, &retired);
         // After this pass's collection: free released data no live string uses.
         reclaim_regions(caller, runtime)?;
         Ok(clear_lazy_bodies(caller, runtime, &unpublished)?)
@@ -4687,7 +4700,9 @@ fn link_independent_script<T:crate::embedding::Host>(
             let value=if name=="fs_unit_record" || name=="fs_unit_policy_threshold" {
                 let record = crate::units::script_record::read(&unit.wasm)?.context("script entry record missing")?;
                 if name=="fs_unit_record" { address(record.root)? } else { record.threshold }
-            } else if name=="fs_unit_lazy_base" {lazy.context("lazy namespace missing")?.1}
+            } else if name=="fs_unit_lazy_base" {
+                match owner { InstanceOwner::Lazy(base) => base, _ => lazy.context("lazy namespace missing")?.1 }
+            }
             else if name=="fs_unit_table_base" {table_length}
             else if name=="fs_unit_key_table" {data_end}
             else if let Some(offset)=name.strip_prefix("fs_unit_data_") {address(offset.parse()?)?}

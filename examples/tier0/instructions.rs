@@ -6,10 +6,15 @@ pub struct Instructions(OwnedFd);
 
 impl Instructions {
     pub fn open() -> Result<Self> {
+        Self::open_with_children(false)
+    }
+
+    /// Include descendants created after opening, including compiler threads.
+    pub fn open_with_children(inherit: bool) -> Result<Self> {
         let mut attr = [0u64; 8];
         attr[0] = 64u64 << 32;
         attr[1] = 1; // PERF_COUNT_HW_INSTRUCTIONS
-        attr[5] = (1 << 5) | (1 << 6); // exclude kernel and hypervisor
+        attr[5] = (u64::from(inherit) << 1) | (1 << 5) | (1 << 6); // exclude kernel and hypervisor
         let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) };
         ensure!(
             fd >= 0,

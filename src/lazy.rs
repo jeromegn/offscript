@@ -1546,6 +1546,65 @@ pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize, fee
     Ok(())
 }
 
+/// A tagged template survives promotion through a namespace-local cache.
+pub(crate) fn relocate_template_namespaces(module: &mut WatModule) -> Result<()> {
+    fn rewrite(list: &mut tarnik_ast::InstructionsList) -> Result<()> {
+        for at in 0..list.len() {
+            let mut nested_result = Ok(());
+            crate::late_cleanup::for_each_list(&list[at], |nested| {
+                if nested_result.is_ok() { nested_result = rewrite(nested); }
+            });
+            nested_result?;
+            let before = match &list[at] {
+                W::Call(name) if name == "$fs_tier0_template_get" => 2,
+                W::Call(name) if name == "$fs_tier0_template_put" => 3,
+                _ => continue,
+            };
+            anyhow::ensure!(at >= before && matches!(list[at-before], W::I32Const(0)) && matches!(list[at-before+1], W::I64Const(_)), "template namespace operand changed");
+            list[at-before] = W::global_get("$fs_unit_lazy_base");
+        }
+        Ok(())
+    }
+    for function in module.functions_mut() { rewrite(&mut function.body.borrow_mut())?; }
+    module.globals.insert("$fs_unit_lazy_base".into(), tarnik_ast::Global {
+        name: "$fs_unit_lazy_base".into(), ty: T::I32, mutable: false, init: vec![W::i32_const(0)],
+    });
+    Ok(())
+}
+
+/// Compact installers take (id, code, flags, count). External scalar proofs
+/// also look up a namespace-relative id once at link time. Neither embeds a
+/// Store's base in reusable machine code.
+pub(crate) fn relocate_body_installs(module: &mut WatModule, expected: usize) -> Result<()> {
+    fn add_base(list: &mut tarnik_ast::InstructionsList, at: usize) -> Result<()> {
+        anyhow::ensure!(matches!(list.get(at), Some(W::I32Const(_))), "expected a relative lazy id");
+        list.splice(at + 1..at + 1, [W::global_get("$fs_unit_lazy_base"), W::I32Add]);
+        Ok(())
+    }
+    let mut installed = 0;
+    {
+        let init = module.get_function_mut("init").context("visit body installers without init")?;
+        let mut body = init.body.borrow_mut();
+        for at in (0..body.len()).rev() {
+            if body[at] == W::call("$fs_lazy_install_code") {
+                anyhow::ensure!(at >= 4, "short install sequence");
+                add_base(&mut body, at - 1)?;
+                add_base(&mut body, at - 4)?;
+                installed += 1;
+            }
+        }
+    }
+    anyhow::ensure!(installed == expected, "incomplete visit body installer relocation");
+    let init = &mut module.unit_initializers;
+    for at in (0..init.len()).rev() {
+        if matches!(&init[at], W::Call(name) if name == "$fs_lazy_scalar_code" || name == "$fs_lazy_construct_scalar_code") {
+            anyhow::ensure!(at != 0, "missing external lazy id");
+            add_base(init, at - 1)?;
+        }
+    }
+    Ok(())
+}
+
 /// Runtime support (installed in a separately compiled runtime): the lazy
 /// bodies by id, the stubs' entry and the host compile of a batch.
 pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<()> {

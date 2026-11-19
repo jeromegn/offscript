@@ -4836,18 +4836,23 @@ impl Runtime {
     }
 
     pub(crate) fn compile_background_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<DynamicUnit> {
-        Ok(compile_lazy_unit(self, request, false, Some(ids))?.unit)
+        Ok(compile_lazy_unit(self, request, false, Some(ids), false)?.unit)
     }
 
     /// As `compile_background_tier_up`, also recording the canonical names
     /// whose offsets the code embeds (for `tier_up_cache`).
     pub(crate) fn compile_background_tier_up_tracked(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
-        let compiled = compile_lazy_unit(self, request, true, Some(ids))?;
+        let compiled = compile_lazy_unit(self, request, true, Some(ids), false)?;
+        Ok((compiled.unit, compiled.dependencies))
+    }
+
+    pub(crate) fn compile_visit_tier_up(&self, request: &crate::lazy::LazyRequest, ids: &[u32]) -> Result<(DynamicUnit, Vec<(u32, Vec<u8>)>)> {
+        let compiled = compile_lazy_unit(self, request, true, Some(ids), true)?;
         Ok((compiled.unit, compiled.dependencies))
     }
 
     pub(crate) fn compile_lazy_for_cache(&self, request: &crate::lazy::LazyRequest, track: bool) -> std::result::Result<CompiledLazyUnit, DynamicError> {
-        compile_lazy_unit(self, request, track, None).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
+        compile_lazy_unit(self, request, track, None, false).map_err(|error| DynamicError::Unsupported(format!("{error:#}")))
     }
 }
 
@@ -4947,9 +4952,11 @@ fn neutralize_computed_method_key(text: &str, wrapped: &mut String, prefix: u32)
     Ok(())
 }
 
-fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>) -> Result<CompiledLazyUnit> {
+fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>, portable: bool) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
+    // Portable batches refer to the linking namespace via an immutable import.
+    let namespace = if portable { 0 } else { request.id_base };
     let batch_ids = program.batch(request.batch as usize).context("lazy batch")?;
     let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
     // Each function's text, wrapped to parse on its own, with the
@@ -4967,7 +4974,24 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         detach_runtime_bodies(module);
         let start = request.data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
-        module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+        if portable {
+            // Carry property names and strings in the relocatable unit. A
+            // previous visit may have registered them anywhere in the Store.
+            // Preserve the exact keys used by the compiler's outer-binding
+            // tables; the installer validates those positive dependencies.
+            let mut free = tarnik_ast::DataOffsets::default();
+            for id in ids.iter() {
+                for (key, _) in program.free(id).iter() {
+                    if let Ok(key) = u32::try_from(key)
+                        && let Ok(at) = request.names.binary_search_by_key(&key, |(at, _)| *at) {
+                        free.entry(request.names[at].1.clone()).or_insert(key as usize);
+                    }
+                }
+            }
+            if !free.is_empty() { module.shared_data_offsets.insert(0, std::sync::Arc::new(free)); }
+        } else {
+            module.shared_data_offsets.insert(0, store_names(request.names_key, &request.names));
+        }
         module.data_offset = start;
     }
     // A hint only: use the original program's source, not the isolated body.
@@ -5034,7 +5058,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             wrapped = contextual;
         }
         {
-            translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(request.id_base)));
+            translator.tier0_template_context = program.tiered.then_some((function.candidate.script, Some(namespace)));
             // Spell each free name from the request's linked names, then from
             // the names this thread already holds (the runtime's own, which
             // a program's names share: `s`, `DAY`). Only a key neither has
@@ -5091,6 +5115,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             installs.push((id, wat, function.strict, function.expected_arguments));
         }
     }
+    if portable { crate::lazy::relocate_template_namespaces(&mut translator.module)?; }
     drop(parsing);
     if crate::oxc_native::stats() {
         eprintln!("ferroscript-oxc-native: tierups={} oxc={} global-resolution complete={} linked-only={} partial={} none={}",
@@ -5099,11 +5124,11 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     // The unit's top level installs each body: a Function whose code it is,
     // created as a closure would be, so the call protocol pass marks it plain
     // when its body is (the stub's closures then take the mark too).
-    let count = i32::try_from(program.functions() + request.id_base as usize)?;
+    let count = i32::try_from(program.functions() + namespace as usize)?;
     let init = translator.function_stack.last_mut().context("lazy unit top level")?;
     for (id, wat, strict, length) in &installs {
         init.add_instructions(vec![
-            W::i32_const(i32::try_from(*id + request.id_base)?),
+            W::i32_const(i32::try_from(*id + namespace)?),
             W::local_get("$scope"),
             W::ref_func(format!("${wat}")),
             W::ref_null_any(),
@@ -5137,7 +5162,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
             // failed guard for these common callback sites.
             if program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow { return None; }
             let name = bodies.get(target).cloned().or_else(|| (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target))
-                .then(|| format!("fs_external_body_{}", request.id_base + target)))?;
+                .then(|| format!("fs_external_body_{}", namespace + target)))?;
             Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target) }))
         }).collect();
         Some((body, sites))
@@ -5151,6 +5176,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), request.table_length)?;
     }
+    if portable { crate::lazy::relocate_body_installs(&mut module, installs.len())?; }
     // After every pass that recognizes generic global reads, as finish_unit.
     // Promoted code optimizes straight-line reads across calls too. Other
     // Full batches use the static loop heuristic; Quick batches stay generic.

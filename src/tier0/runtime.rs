@@ -689,6 +689,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               end ref.null any local.set $call_this
            end end end
         global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+        global.get $fs_tier0_background i32.const 3 i32.eq
+        if global.get $fs_tier0_entries i32.const 255 i32.and i32.eqz
+           if i32.const -3 i32.const 0 i32.const 0 i32.const 0 global.get $fs_dynamic_compiler
+              ref.cast (ref $fs_dynamic_compile_type) call_ref $fs_dynamic_compile_type drop end end
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
         actual=super::Op::ActualProperty as u8, leaf=super::Op::LeafParameterDescriptor as u8, kinds=(super::Op::LeafCreate as u8 - super::Op::LeafParameterDescriptor as u8 + 1),
@@ -729,6 +733,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                i32.const 1 local.set $in_call
                block $direct_returned loop $direct_again
                  global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+        global.get $fs_tier0_background i32.const 3 i32.eq
+        if global.get $fs_tier0_entries i32.const 255 i32.and i32.eqz
+           if i32.const -3 i32.const 0 i32.const 0 i32.const 0 global.get $fs_dynamic_compiler
+              ref.cast (ref $fs_dynamic_compile_type) call_ref $fs_dynamic_compile_type drop end end
                  local.get $crecord local.get $callee ref.as_non_null struct.get $Function $scope
                  local.get $args ref.as_non_null local.get $cbase local.get $csize call $fs_tier0_init local.set $cscope
                  local.get $crecord i32.const 36 i32.add local.get $crecord local.get $cid local.get $callee
@@ -2235,6 +2243,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $record i32.load offset=20 i32.const 8 i32.shr_u i32.const 3 i32.and i32.const 2 i32.eq
          if local.get $meta call $is_new_target call $fs_async_start local.set $promise end
          global.get $fs_tier0_entries i32.const 1 i32.add global.set $fs_tier0_entries
+        global.get $fs_tier0_background i32.const 3 i32.eq
+        if global.get $fs_tier0_entries i32.const 255 i32.and i32.eqz
+           if i32.const -3 i32.const 0 i32.const 0 i32.const 0 global.get $fs_dynamic_compiler
+              ref.cast (ref $fs_dynamic_compile_type) call_ref $fs_dynamic_compile_type drop end end
          i32.const -1 local.set $descriptor
          local.get $function ref.test (ref $Function)
          if

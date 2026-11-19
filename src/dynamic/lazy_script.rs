@@ -469,6 +469,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     // Names are consumed only by linking, before any guest code or deferred
     // body compilation. Reject repaired bytes before either can run.
     unit.names_intact()?;
+    super::background::visit::linked(store, base)?;
     Ok(entry)
 }
 

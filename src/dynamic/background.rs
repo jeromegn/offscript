@@ -1,6 +1,8 @@
 //! Host-owned workers; no Store, GC reference or instance crosses threads.
 use super::*;
 use std::sync::Arc;
+pub(super) mod visit;
+pub use visit::{TierUpHistory, TierUpWake, enable_tier_up_checkpoints, take_cached_tier_ups};
 mod workers;
 pub use workers::{enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
 pub(crate) use workers::enable_from_env;
@@ -24,6 +26,7 @@ pub struct TierUpTotals {
 }
 
 struct Pending {
+    heat: u64,
     ticket: TierUpTicket,
     program: Arc<crate::lazy::Program>,
     base: u32,
@@ -44,6 +47,18 @@ struct CacheIndex {
     entries: Vec<crate::units::tier_up_cache::Entry>,
     /// Program batch number to the entries that contain it.
     by_batch: std::collections::HashMap<u32, Vec<usize>>,
+}
+
+impl CacheIndex {
+    fn new(identity: crate::units::tier_up_cache::Identity, engine: &wasmtime::Engine, program: &crate::lazy::Program) -> Self {
+        let mut entries = identity.index(engine);
+        entries.retain(|e| e.valid(program));
+        let mut by_batch = std::collections::HashMap::<u32, Vec<usize>>::new();
+        for (at, entry) in entries.iter().enumerate() {
+            for &batch in &entry.batches { by_batch.entry(batch).or_default().push(at); }
+        }
+        Self { identity: Arc::new(identity), entries, by_batch }
+    }
 }
 
 /// When an open batch is dispatched (docs/tier-up-batching.md). Requests that
@@ -96,6 +111,7 @@ impl Window {
 }
 
 pub(super) struct Queue {
+    manual: Option<Box<visit::Manual>>,
     limit: usize,
     serial: u64,
     /// Hot-entry crossings so far (new and pending functions alike).
@@ -117,8 +133,15 @@ pub(super) struct Queue {
     stable_names: Option<(Arc<Vec<(u32, Vec<u8>)>>, u64)>,
 }
 
+impl Queue {
+    pub(super) fn checkpoints(&self) -> bool { self.manual.is_some() }
+    pub(super) fn acknowledge(&self) -> wasmtime::Func { self.acknowledge } }
+
 /// Immutable compiler inputs. Drop after compilation to release source/name pins.
 pub struct TierUpRequest {
+    opened_at: Option<std::time::Instant>,
+    heat: u64,
+    portable: bool,
     ticket: TierUpTicket,
     variant: Variant,
     options: crate::JavascriptOptions,
@@ -132,14 +155,21 @@ pub struct TierUpRequest {
 /// Native code prepared on a worker, ready to install on the Store thread.
 pub struct CompiledTierUp {
     ticket: TierUpTicket,
-    unit: ScriptUnit,
+    unit: Arc<ScriptUnit>,
     module: wasmtime::Module,
     /// Loaded from the tier-up cache: its name dependencies are checked
     /// against the store before linking.
     cached: bool,
 }
 
+impl CompiledTierUp {
+    pub fn ticket(&self) -> TierUpTicket { self.ticket }
+}
+
 impl TierUpRequest {
+    /// Monotonic opening time when FERROSCRIPT_TIER_STATS is enabled.
+    pub fn opened_at(&self) -> Option<std::time::Instant> { self.opened_at }
+
     pub fn ticket(&self) -> TierUpTicket {
         self.ticket
     }
@@ -167,7 +197,8 @@ impl TierUpRequest {
     /// A previous run's batch: its relocatable unit and mapped native code.
     fn load_cached(&self, engine: &wasmtime::Engine) -> Option<CompiledTierUp> {
         let cache = self.cache.as_ref().filter(|_| self.cached)?;
-        let (unit, module) = cache.load(engine, &self.ids, self.full_tier())?;
+        let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat };
+        let (unit, module) = cache.load(engine, &entry, self.full_tier())?;
         if tier_stats() {
             eprintln!("ferroscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "data": unit.data.len(), "text": module.text().len()}));
@@ -176,7 +207,9 @@ impl TierUpRequest {
     }
 
     fn frontend(&self, runtime: &crate::units::Runtime) -> Result<(crate::units::DynamicUnit, Vec<(u32, Vec<u8>)>)> {
-        if self.cache.is_some() {
+        if self.portable {
+            runtime.compile_visit_tier_up(&self.request, &self.ids)
+        } else if self.cache.is_some() {
             runtime.compile_background_tier_up_tracked(&self.request, &self.ids)
         } else {
             Ok((runtime.compile_background_tier_up(&self.request, &self.ids)?, Vec::new()))
@@ -220,7 +253,8 @@ impl TierUpRequest {
         native: impl FnOnce(&wasmtime::Engine, &[u8], bool) -> Result<wasmtime::Module>,
     ) -> Result<CompiledTierUp> {
         let module = native(engine, &unit.wasm, true)?;
-        let unit = ScriptUnit {
+        ensure!(wasmtime::Engine::same(module.engine(), engine), "tier-up compiler returned a module for a different Engine");
+        let unit = Arc::new(ScriptUnit {
             cache_ownership: None,
             position_independent: true,
             wasm: unit.wasm,
@@ -230,9 +264,9 @@ impl TierUpRequest {
             table_length: self.request.table_length as u32,
             names_digest: [0; 32],
             dependencies,
-        };
+        });
         if let Some(cache) = &self.cache {
-            let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone() };
+            let entry = crate::units::tier_up_cache::Entry { heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone() };
             cache.store(&entry, self.full_tier(), &unit, &module);
         }
         Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
@@ -301,6 +335,7 @@ pub fn enable_background_tier_up<T: crate::embedding::Host>(
         pending: Vec::new(),
         totals: TierUpTotals::default(),
         workers: None,
+        manual: None,
     });
     Ok(())
 }
@@ -376,10 +411,11 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .iter()
         .position(|pending| pending.base == base && pending.batches.contains(&batch));
     if let Some(index) = duplicate {
-        let _ = index; // The header below suppresses subsequent crossings.
+        queue.pending[index].heat = queue.pending[index].heat.saturating_add(256);
     } else if let Some(batches) = replay.filter(|batches| total + batches.len() <= queue.limit) {
         queue.serial += 1;
         queue.pending.push(Pending {
+            heat: u64::from(threshold),
             ticket: TierUpTicket { store: store_id, serial: queue.serial },
             program: program.clone(),
             base,
@@ -387,20 +423,22 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
             dispatched: false,
             opened: queue.crossings,
             bytes: 0,
-            opened_at: tier_stats().then(std::time::Instant::now),
+            opened_at: tier_stats().then_some(entered),
             cached: true,
         });
     } else if total < queue.limit {
         if let Some(pending) = queue
             .pending
             .iter_mut()
-            .find(|pending| pending.base == base && !pending.dispatched && !window.full(pending))
+            .find(|pending| pending.base == base && !pending.cached && !pending.dispatched && !window.full(pending))
         {
+            pending.heat = pending.heat.saturating_add(u64::from(threshold));
             pending.batches.push(batch);
             pending.bytes += bytes;
         } else {
             queue.serial += 1;
             queue.pending.push(Pending {
+                heat: u64::from(threshold),
                 ticket: TierUpTicket {
                     store: store_id,
                     serial: queue.serial,
@@ -411,7 +449,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
                 dispatched: false,
                 opened: queue.crossings,
                 bytes,
-                opened_at: tier_stats().then(std::time::Instant::now),
+                opened_at: tier_stats().then_some(entered),
                 cached: false,
             });
         }
@@ -423,7 +461,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
     // Managed workers need another entry crossing to install mid-turn. Reuse
     // the heat counter: no new per-entry import or back-edge host crossing.
     // Manual between-turn dispatch retains the infinity fast path.
-    let threshold = if queue.workers.is_some() { 256 } else { u32::MAX };
+    let threshold = if queue.workers.is_some() || queue.manual.is_some() { 256 } else { u32::MAX };
     memory.write(&mut *caller, record as usize + 8, &0u32.to_le_bytes())?;
     memory.write(&mut *caller, record as usize + 12, &threshold.to_le_bytes())?;
     if let Some(started) = started {
@@ -440,6 +478,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         totals.requests += u64::from(duplicate.is_none());
         totals.enqueue_ms += started.elapsed().as_secs_f64() * 1e3;
     }
+    if caller.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().manual.is_some() { visit::checkpoint(caller)?; }
     workers::dispatch(caller)?;
     Ok(Some(acknowledge))
 }
@@ -459,17 +498,13 @@ fn cached_batch<T: crate::embedding::Host>(
         .background.as_ref().unwrap().caches.contains_key(&base);
     if !known {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-        let identity = (caller.data().dynamic_disk_cache() && state.eval_key(base).is_none())
-            .then(|| crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base))
-            .flatten();
-        let index = identity.map(|identity| {
-            let entries = identity.index();
-            let mut by_batch = std::collections::HashMap::<u32, Vec<usize>>::new();
-            for (at, entry) in entries.iter().enumerate() {
-                for &batch in &entry.batches { by_batch.entry(batch).or_default().push(at); }
-            }
-            CacheIndex { identity: Arc::new(identity), entries, by_batch }
-        });
+        let dynamic = state.eval_key(base);
+        let identity = if let Some(manual) = &state.background.as_ref().unwrap().manual {
+                crate::units::tier_up_cache::Identity::for_visit(manual.history.clone(), caller.data().dynamic_disk_cache(), caller.engine(), state.variant, state.options, program, dynamic)
+            } else if dynamic.is_none() && caller.data().dynamic_disk_cache() {
+                crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base)
+            } else { None };
+        let index = identity.map(|identity| CacheIndex::new(identity, caller.engine(), program));
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap()
             .background.as_mut().unwrap().caches.insert(base, index);
     }
@@ -496,12 +531,18 @@ fn cached_batch<T: crate::embedding::Host>(
 }
 
 /// Drain queued batches, grouped by namespace into one frontend/native module.
-/// Call between turns; move returned requests to a bounded worker queue. Inputs
+/// Call between turns or from a manual checkpoint. Move requests to a bounded worker queue. Inputs
 /// share immutable program/name storage and reserve no guest memory or tables.
 pub fn take_tier_up_requests<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
 ) -> Result<Vec<TierUpRequest>> {
-    take_requests(store, usize::MAX, true)
+    take_tier_up_requests_limited(store, usize::MAX)
+}
+
+/// Snapshot at most as many batches as the host has compiler slots.
+pub fn take_tier_up_requests_limited<T: crate::embedding::Host>(store: &mut impl wasmtime::AsContextMut<Data = T>, capacity: usize) -> Result<Vec<TierUpRequest>> {
+    if capacity == 0 { return Ok(Vec::new()); }
+    take_requests(store, capacity, true)
 }
 
 /// Whether a batch waiting in the coalescing window should be dispatched:
@@ -538,8 +579,8 @@ fn take_requests<T: crate::embedding::Host>(
     let memory = runtime
         .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
-    let stable = store.data().ferroscript().dynamic.as_ref().unwrap()
-        .background.as_ref().unwrap().stable_names.clone();
+    let queue = store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let stable = queue.manual.is_none().then(|| queue.stable_names.clone()).flatten();
     let (names, names_generation) = match stable {
         Some(stable) => stable,
         None => {
@@ -556,9 +597,11 @@ fn take_requests<T: crate::embedding::Host>(
     let state = host.ferroscript_mut().dynamic.as_mut().unwrap();
     let mut requests = Vec::new();
     let queue = state.background.as_mut().unwrap();
-    let ready: Vec<bool> = queue.pending.iter().map(dispatchable(queue, finish)).collect();
+    let mut ready: Vec<_> = queue.pending.iter().enumerate().filter(|(_, p)| dispatchable(queue, finish)(p)).map(|(at, _)| at).collect();
+    if queue.manual.is_some() { ready.sort_by_key(|at| std::cmp::Reverse(queue.pending[*at].heat)); }
     let queue_caches = &queue.caches;
-    for (pending, _) in queue.pending.iter_mut().zip(ready).filter(|(_, ready)| *ready).take(limit) {
+    for at in ready.into_iter().take(limit) {
+        let pending = &mut queue.pending[at];
         let mut ids: Vec<u32> = pending
             .batches
             .iter()
@@ -594,6 +637,9 @@ fn take_requests<T: crate::embedding::Host>(
             .map(|site| site.target).filter(installed).collect();
         requests.push(TierUpRequest {
             ticket: pending.ticket,
+            opened_at: pending.opened_at,
+            heat: pending.heat,
+            portable: queue.manual.is_some() && queue_caches.get(&pending.base).is_some_and(Option::is_some),
             variant: state.variant,
             options: state.options,
             ids,
@@ -713,6 +759,7 @@ pub fn cancel_tier_up<T: crate::embedding::Host>(
     let Some(index) = queue.pending.iter().position(|p| p.ticket == ticket) else {
         return false;
     };
+    if let Some(manual) = &mut queue.manual { manual.cancel(ticket); }
     let pending = queue.pending.remove(index);
     let runtime = state.runtime;
     // Managed requests use a finite polling threshold. Cancellation must
@@ -802,7 +849,7 @@ pub fn install_tier_up<T: crate::embedding::Host>(
             return Ok(false);
         }
     }
-    if store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap().stable_names.is_none() {
+    if store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().is_some_and(|q| q.manual.is_none() && q.stable_names.is_none()) {
         let memory = runtime.get_cached_memory(&mut store, export_key!("memory")).context("runtime memory")?;
         let names = link_names(&mut store, runtime, memory)?;
         let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
@@ -844,7 +891,13 @@ pub fn install_tier_up<T: crate::embedding::Host>(
                 directory + (pending.base + id) as usize * 4,
             )?;
             if record != 0 {
-                memory.write(&mut store, record as usize + 12, &0u32.to_le_bytes())?;
+                if read_u32(memory.data(&store), record as usize + 20)? & crate::tier0::deferred::FLAG != 0 {
+                    // A prewarmed closure can enter its native body on its very
+                    // first call. Leave any sibling's deferred header intact.
+                    memory.write(&mut store, directory + (pending.base + id) as usize * 4, &0u32.to_le_bytes())?;
+                } else {
+                    memory.write(&mut store, record as usize + 12, &0u32.to_le_bytes())?;
+                }
             }
         }
         store.data_mut().ferroscript_mut().record_linked_lazy_batch(
@@ -960,6 +1013,123 @@ mod tests {
             assert_eq!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top).unwrap(), 0);
             assert_eq!(store.data().stdout, b"cold\nmid-turn tier-up ok\n");
         }
+    }
+
+    #[test]
+    fn manual_completion_is_seen_from_unrelated_interpreted_entries() {
+        let (mut store, runtime) = setup(Default::default(), 16);
+        let queue = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let results = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let requests = queue.clone();
+        let completions = results.clone();
+        let observed = seen.clone();
+        let entries = runtime.get_global(&mut store, "global/fs_tier0_entries").unwrap();
+        let wake = enable_tier_up_checkpoints(&mut store, TierUpHistory::default(), move |mut store| {
+            let ready = std::mem::take(&mut *completions.lock().unwrap());
+            for compiled in ready {
+                assert!(global_i32(&mut store, runtime, RuntimeGlobal::Tier0Top)? > 0);
+                assert!(install_tier_up(&mut store, compiled)?);
+                *observed.lock().unwrap() = entries.get(&mut store).i32();
+            }
+            let batch = take_tier_up_requests(&mut store)?;
+            requests.lock().unwrap().extend(batch);
+            Ok(())
+        }).unwrap();
+        let mut link = |source, threshold| {
+            let options = crate::lazy::LazyOptions { tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default() };
+            let unit = compile_lazy_script_unit(&mut store, source, 0, &options).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            link_lazy_script_unit(&mut store, &unit, &module).unwrap()
+        };
+        let first = link(
+            "function pendingVisit(n){return n+1} for(let i=0;i<32;i++)pendingVisit(i);", 2
+        );
+        // Only infinite-threshold entries occur between waking the Store and
+        // the last call. A recross of the hot function cannot deliver this result.
+        let second = link(
+            "function unrelatedVisit(n){return n} function visitTurn(){let n=0; for(let i=0;i<700;i++)n+=unrelatedVisit(1); return pendingVisit(n)} console.log(visitTurn());",
+            u32::MAX
+        );
+        let mut out = [wasmtime::Val::AnyRef(None)];
+        first.call(&mut store, &[], &mut out).unwrap();
+        let jobs = std::mem::take(&mut *queue.lock().unwrap());
+        assert!(!jobs.is_empty());
+        for job in jobs {
+            let compiled = job.compile(testing::engine(), crate::units::script_module).unwrap();
+            results.lock().unwrap().push(compiled);
+        }
+        let before = entries.get(&mut store).i32().unwrap();
+        wake.notify();
+        second.call(&mut store, &[], &mut out).unwrap();
+        let observed = seen.lock().unwrap().expect("owner hook installed during the turn");
+        assert!((1..=256).contains(&(observed - before)));
+        assert!(store.data().stdout.ends_with(b"701\n"));
+    }
+
+    #[test]
+    fn completed_after_cancel_replays_before_entry_in_another_namespace() {
+        let directory = cache_directory("visit");
+        crate::units::tier_up_cache::TEST_STORE.with(|cache| *cache.borrow_mut() = Some((directory.clone(), "visit".into())));
+        let history = TierUpHistory::default();
+        let (mut store, rt) = setup(Default::default(), 64);
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let queued = requests.clone();
+        let wake = enable_tier_up_checkpoints(&mut store, history.clone(), move |mut store| {
+            for result in take_cached_tier_ups(&mut store, usize::MAX) { assert!(install_tier_up(&mut store, result)?); }
+            queued.lock().unwrap().extend(take_tier_up_requests_limited(&mut store, 8)?);
+            Ok(())
+        }).unwrap();
+        let source = include_str!("../../tests/js/tier0-visit.js");
+        let options = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.into(), 0, options);
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let first = std::mem::take(&mut *requests.lock().unwrap());
+        assert!(!first.is_empty(), "request hook during script");
+        let mut hot = Vec::new();
+        for request in first {
+            hot.extend_from_slice(&request.ids);
+            assert!(cancel_tier_up(&mut store, request.ticket()));
+            let result = request.compile(testing::engine(), crate::units::script_module).unwrap();
+            wake.notify();
+            assert!(!install_tier_up(&mut store, result).unwrap());
+        }
+        assert!(history.usage().1 > 0);
+        for _ in 0..2 {
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            let base = store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.last().unwrap().base;
+            let dir = global_i32(&mut store, rt, RuntimeGlobal::Tier0Directory).unwrap() as usize;
+            let memory = rt.get_memory(&mut store, "memory").unwrap();
+            for &id in &hot {
+                let header = read_u32(memory.data(&store), dir + (base + id) as usize * 4).unwrap() as usize;
+                assert!(header == 0 || read_u32(memory.data(&store), header + 12).unwrap() == 0, "id {id} still cold before entry");
+            }
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert!(requests.lock().unwrap().is_empty(), "replay needed another compile");
+        }
+        assert_eq!(store.data().stdout, b"visit ok\nvisit ok\nvisit ok\n");
+
+        // Discard the process history. The same link records must be offered
+        // from disk even though their first worker tickets were cancelled.
+        let (mut next, _) = setup(Default::default(), 64);
+        let restored = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = restored.clone();
+        enable_tier_up_checkpoints(&mut next, TierUpHistory::default(), move |mut store| {
+            for result in take_cached_tier_ups(&mut store, usize::MAX) {
+                assert!(install_tier_up(&mut store, result)?);
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        }).unwrap();
+        let entry = link_lazy_script_unit(&mut next, &unit, &module).unwrap();
+        assert_eq!(restored.load(std::sync::atomic::Ordering::Relaxed), history.usage().1);
+        entry.call(&mut next, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert!(take_tier_up_requests(&mut next).unwrap().is_empty());
+        crate::units::tier_up_cache::TEST_STORE.with(|cache| *cache.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     /// Run `source` as a linked script with deterministic managed tier-up at

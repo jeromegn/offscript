@@ -48,7 +48,11 @@ pub fn runtime(engine: &Engine, variant: Variant) -> Result<(Module, Linker<Host
 }
 
 pub fn enter_child(store: &mut Store<Host>, runtime: Instance) -> Result<()> {
-    let child = embedding::create_realm(&mut *store, runtime, 7)?;
+    enter_child_id(store, runtime, 7)
+}
+
+pub fn enter_child_id(store: &mut Store<Host>, runtime: Instance, id: embedding::RealmId) -> Result<()> {
+    let child = embedding::create_realm(&mut *store, runtime, id)?;
     let alloc = runtime
         .get_typed_func::<i32, i32>(&mut *store, "page_alloc")
         .map_err(error)?;
@@ -75,6 +79,6 @@ pub fn enter_child(store: &mut Store<Host>, runtime: Instance) -> Result<()> {
         .unwrap()
         .call(&mut *store, &object, &mut key)
         .map_err(error)?;
-    ensure!(embedding::current_realm_id(&mut *store, runtime)? == 7);
+    ensure!(embedding::current_realm_id(&mut *store, runtime)? == id);
     Ok(())
 }

@@ -16,8 +16,11 @@
 //! Bounds. Records and native files share the private cache's 512 MiB
 //! budget and its eviction (`runtime_cache::FileStore`). One index per
 //! program lists at most `INDEX_ENTRIES` batches; a record is at most
-//! `RECORD_LIMIT` bytes. Nothing is retained in the process beyond one
-//! store's decoded index, which lives with its tier-up queue.
+//! `RECORD_LIMIT` bytes. Manual checkpoints optionally retain native modules
+//! and records in a bounded TierUpHistory shared by the host's Stores.
+mod history;
+pub use history::TierUpHistory;
+use std::sync::Arc;
 use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
@@ -43,14 +46,26 @@ thread_local! {
 /// One program namespace's cache identity.
 pub(crate) struct Identity {
     stem: String,
-    files: FileStore,
+    source: (u64, u32),
+    files: Option<FileStore>,
+    history: Option<TierUpHistory>,
 }
 
 /// A batch the index lists: its function ids (sorted) and program batches.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Entry {
+    pub heat: u64,
     pub ids: Vec<u32>,
     pub batches: Vec<u32>,
+}
+
+impl Entry {
+    pub(crate) fn valid(&self, program: &crate::lazy::Program) -> bool {
+        !self.batches.is_empty() && !self.ids.is_empty() && self.ids.is_sorted()
+            && self.ids.last().is_some_and(|&id| (id as usize) < program.functions())
+            && self.batches.iter().all(|&b| program.batch(b as usize).is_some_and(|ids|
+                ids.iter().all(|id| self.ids.binary_search(&id).is_ok())))
+    }
 }
 
 impl Identity {
@@ -86,51 +101,104 @@ impl Identity {
         program: &crate::lazy::Program,
         id_base: u32,
     ) -> Option<Self> {
+        Self::identity(Some(files), None, build, engine, variant, options, program, Some(id_base), None)
+    }
+
+    pub(crate) fn for_visit(history: TierUpHistory, disk: bool, engine: &wasmtime::Engine, variant: Variant,
+        options: crate::JavascriptOptions, program: &crate::lazy::Program, dynamic: Option<[u8; 32]>) -> Option<Self> {
+        if !enabled() { return None; }
+        let (_, build) = super::unit_tokens()?;
+        #[cfg(test)]
+        let files = disk.then(|| TEST_STORE.with(|test| test.borrow().as_ref().and_then(|(dir, _)| FileStore::for_test(dir).ok()))).flatten();
+        #[cfg(not(test))]
+        let files = disk.then(FileStore::open).flatten();
+        Self::identity(files, Some(history), &build, engine, variant, options, program, None, dynamic)
+    }
+
+    fn identity(files: Option<FileStore>, history: Option<TierUpHistory>, build: &str, engine: &wasmtime::Engine,
+        variant: Variant, options: crate::JavascriptOptions, program: &crate::lazy::Program, id_base: Option<u32>, dynamic: Option<[u8; 32]>) -> Option<Self> {
         let mut digest = Sha256::new();
         digest.update(b"ferroscript tier-up batch v1\0");
         digest.update(build.as_bytes());
-        digest.update(program.native_digest());
+        if let Some(base) = id_base {
+            digest.update(b"fixed");
+            digest.update(program.native_digest());
+            digest.update(base.to_le_bytes());
+        } else {
+            digest.update(b"visit");
+            digest.update(env!("FERROSCRIPT_RUNTIME_BUILD_ID").as_bytes());
+            if let Some(key) = dynamic {
+                // Exact parameters, body, dynamic kind and caller flags.
+                digest.update(b"generated");
+                digest.update(key);
+            } else {
+                digest.update(b"script");
+            }
+            if let crate::lazy::Tables::Bound { original, free, .. } = &program.tables {
+                digest.update(original.native_digest());
+                for (key, _) in free { digest.update(key.to_le_bytes()); }
+            } else {
+                digest.update(program.native_digest());
+            }
+        }
         digest.update(variant.name().as_bytes());
         digest.update(crate::browser::typed::cache_key(variant));
         digest.update(super::option_bits(options).to_le_bytes());
         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
         digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline())]);
-        digest.update(id_base.to_le_bytes());
-        digest.update(super::engine_hash(engine).to_le_bytes());
+        digest.update(super::engine_content_hash(engine).as_bytes());
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
-        let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest[..16]));
-        Some(Self { stem, files })
+        let stem = format!("unit-v{}{build}-T{}", super::VERSION, hex(&digest));
+        Some(Self { stem, source: program.scripts.first()?.identity, files, history })
     }
 
     fn record_name(&self, ids: &[u32], full: bool) -> String {
         let mut digest = Sha256::new();
         digest.update([u8::from(full)]);
         for id in ids { digest.update(id.to_le_bytes()); }
-        format!("{}-{}.tier", self.stem, hex(&digest.finalize()[..16]))
+        format!("{}-{}.tier", self.stem, hex(&digest.finalize()))
     }
 
     fn index_name(&self) -> String { format!("{}.tierindex", self.stem) }
 
     /// The batches stored for this program, newest last.
-    pub(crate) fn index(&self) -> Vec<Entry> {
-        let Some(bytes) = self.files.read(&self.index_name(), INDEX_LIMIT) else { return Vec::new() };
+    pub(crate) fn index(&self, engine: &wasmtime::Engine) -> Vec<Entry> {
+        let mut entries = self.disk_index();
+        if let Some(history) = &self.history {
+            for entry in history.index(&self.stem, engine) {
+                entries.retain(|e| e.ids != entry.ids);
+                entries.push(entry);
+            }
+        }
+        entries
+    }
+
+    fn disk_index(&self) -> Vec<Entry> {
+        let Some(bytes) = self.files.as_ref().and_then(|f| f.read(&self.index_name(), INDEX_LIMIT)) else { return Vec::new() };
         decode_index(&bytes).unwrap_or_default()
     }
 
     /// The batch's link record and native code, if stored and loadable.
-    pub(crate) fn load(&self, engine: &wasmtime::Engine, ids: &[u32], full: bool) -> Option<(crate::dynamic::ScriptUnit, wasmtime::Module)> {
-        let bytes = self.files.read(&self.record_name(ids, full), RECORD_LIMIT)?;
+    pub(crate) fn load(&self, engine: &wasmtime::Engine, entry: &Entry, full: bool) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
+        let ids = entry.ids.as_slice();
+        if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, engine)) { return Some(hit); }
+        let files = self.files.as_ref()?;
+        let bytes = files.read(&self.record_name(ids, full), RECORD_LIMIT)?;
         let (native, stored_ids, metadata, wasm) = decode_record(&bytes)?;
         if stored_ids != ids { return None; }
         let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
         if !unit.position_independent { return None; }
-        let module = super::map_native(engine, &self.files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
+        let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
+        let unit = Arc::new(unit);
+        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, &unit, &module); }
         Some((unit, module))
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
-    pub(crate) fn store(&self, entry: &Entry, full: bool, unit: &crate::dynamic::ScriptUnit, module: &wasmtime::Module) {
+    pub(crate) fn store(&self, entry: &Entry, full: bool, unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module) {
+        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, unit, module); }
+        let Some(files) = &self.files else { return };
         let Ok(native) = module.serialize() else { return };
         if native.len() as u64 > super::NATIVE_LIMIT { return; }
         let Ok(metadata) = unit.link_metadata() else { return };
@@ -139,15 +207,17 @@ impl Identity {
         if record.len() as u64 > RECORD_LIMIT { return; }
         // The record names immutable native content: concurrent writers
         // cannot pair one compile's code with another's link metadata.
-        if self.files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
-        if self.files.write(&self.record_name(&entry.ids, full), &record).is_err() { return; }
-        // Read-modify-write: a concurrent writer can drop an entry, which only
-        // costs a later miss.
-        let mut index = self.index();
+        if files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
+        if files.write(&self.record_name(&entry.ids, full), &record).is_err() { return; }
+        // Independent workers in this process must publish both index entries.
+        // Writers in different processes can still race, costing a later miss.
+        static INDEX_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _writer = INDEX_WRITE.lock().unwrap();
+        let mut index = self.disk_index();
         index.retain(|stored| stored.ids != entry.ids);
         index.push(entry.clone());
         if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
-        let _ = self.files.write(&self.index_name(), &encode_index(&index));
+        let _ = files.write(&self.index_name(), &encode_index(&index));
     }
 }
 
@@ -220,6 +290,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_history_evicts_old_scripts_and_shares_only_with_the_same_engine() {
+        let engine = crate::units::testing::engine();
+        let module = wasmtime::Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
+        let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
+            wasm: vec![], data: vec![], names: vec![], data_start: 0, table_length: 0,
+            names_digest: [0; 32], dependencies: vec![] });
+        let entry = Entry { heat: 32, ids: vec![0], batches: vec![0] };
+        let history = TierUpHistory::default();
+        for id in 0..2048u64 { history.insert(&id.to_string(), (id, 1), &entry, true, &unit, &module); }
+        assert_eq!(history.usage().1, 128);
+        assert!(!history.may_contain((0, 1)));
+        assert!(history.load("0", &[0], true, engine).is_none());
+        let (shared, code) = history.load("2047", &[0], true, engine).unwrap();
+        assert!(Arc::ptr_eq(&shared, &unit) && wasmtime::Module::same(&code, &module));
+        assert!(history.load("2047", &[0], true, &wasmtime::Engine::default()).is_none());
+    }
+
+    #[test]
     fn records_and_index_round_trip_and_reject_corruption() {
         let record = encode_record(&[7; 32], &[3, 5, 9], b"meta", b"\0asm");
         let (native, ids, metadata, wasm) = decode_record(&record).unwrap();
@@ -230,9 +318,9 @@ mod tests {
             assert!(decode_record(&corrupt).is_none(), "corruption at {at}");
         }
         assert!(decode_record(&record[..record.len() - 1]).is_none());
-        let entries = vec![Entry { ids: vec![1, 2], batches: vec![1, 2] }, Entry { ids: vec![4], batches: vec![4] }];
+        let entries = vec![Entry { heat: 1, ids: vec![1, 2], batches: vec![1, 2] }, Entry { heat: 1, ids: vec![4], batches: vec![4] }];
         assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
-        let unsorted = vec![Entry { ids: vec![2, 1], batches: vec![2, 1] }];
+        let unsorted = vec![Entry { heat: 1, ids: vec![2, 1], batches: vec![2, 1] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());
     }
 }

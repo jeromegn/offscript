@@ -415,8 +415,9 @@ pub trait Host: 'static {
     /// Reject source compilation before any source or module path is read.
     fn allow_dynamic(&self, _realm: RealmId, _kind: crate::units::DynamicKind) -> bool { true }
     /// Embedders can keep origin-specific native code off the CLI disk cache.
-    /// It governs eval and `Function` code only; module units have
-    /// `module_cache`.
+    /// This includes dynamic compilation and persistent background tier-up
+    /// records. Checkpoint-enabled hosts can share an in-memory TierUpHistory
+    /// independently of this policy. Module units use `module_cache`.
     fn dynamic_disk_cache(&self) -> bool { true }
     /// Whether module units are cached (units::module_cache): compiled
     /// native code and link records derived from fetched module source,
@@ -829,6 +830,7 @@ mod lazy_promotion_tests {
 
 /// Host-owned background compilation of hot interpreted functions.
 pub use crate::dynamic::{enable_background_tier_up, take_tier_up_requests, install_tier_up, cancel_tier_up,
+    enable_tier_up_checkpoints, TierUpHistory, TierUpWake, take_cached_tier_ups, take_tier_up_requests_limited,
     TierUpRequest, TierUpTicket, CompiledTierUp, TierUpTotals, take_tier_up_totals,
     enable_background_tier_up_workers, poll_tier_up, finish_tier_up, settle_tier_up_compiles};
 
