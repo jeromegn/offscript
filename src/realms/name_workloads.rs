@@ -442,7 +442,9 @@ pub(super) fn trace_define_mark(id: i32) {
     });
 }
 
-fn report_define_marks(name: &str, events: &[(i32, u64)]) {
+fn report_define_marks(name: &str, events: &[(i32, u64)]) { report_marks(name, events, 8192.) }
+
+fn report_marks(name: &str, events: &[(i32, u64)], iterations: f64) {
     let mut totals = std::collections::BTreeMap::new();
     let mut stack = Vec::new();
     for (index, &(id, at)) in events.iter().enumerate() {
@@ -463,8 +465,8 @@ fn report_define_marks(name: &str, events: &[(i32, u64)]) {
         for (id, (cycles, markers, calls)) in totals {
             eprintln!(
                 "STAGE {name} {id}: {:.1} instructions/op, {:.2} calls/op",
-                (cycles as f64 - crossing * markers as f64) / 8192.,
-                calls as f64 / 8192.
+                (cycles as f64 - crossing * markers as f64) / iterations,
+                calls as f64 / iterations
             );
         }
     }
@@ -865,6 +867,94 @@ fn wrapper_dispatch_cost() {
                 samples[2] as f64 / 8192.
             );
         }
+    }
+}
+
+// Keep the query operands and callback boundary identical across rows. Set
+// FS_OWN_TRACE for call-boundary PMU markers in a separate diagnostic build.
+#[test]
+#[ignore = "child-realm own-property query instruction and retention study"]
+fn own_query_cost() {
+    let mut f = wrapper_page();
+    let mut perf = counter();
+    let trace = std::env::var_os("FS_OWN_TRACE").is_some();
+    let n = if trace { 256 } else { 8192 };
+    let mut source = String::from(r#"
+        const ap=Array.prototype, readDescriptor=Object.getOwnPropertyDescriptor,
+            expected=ap.indexOf, hasOwn=Object.hasOwn, has=Object.prototype.hasOwnProperty;
+        const compact={a:0,k:7}, dict={a:0,k:7}, array=[7];
+        dict['x'.repeat(65)]=1;
+        function callable(){}
+        const cases=[], objects=[compact,dict,array,ap,callable];
+        let sink, row, subject, key;
+        function batch(fn,o,k,n){for(let i=0;i<n;++i)sink=fn(o,k)}
+        function check(){const d=readDescriptor(ap,'indexOf');return d!==undefined && hasOwn(d,'value') && d.value===expected}
+    "#);
+    let mut rows = Vec::new();
+    for (kind, hit, miss) in [
+        ("compact", "k","absent"), ("dict","k","absent"), ("array","0","5"),
+        ("prototype","indexOf","absent"), ("function","name","absent"),
+    ] {
+        for (outcome, key) in [("hit",hit),("miss",miss)] {
+            for (form, operand) in [("constant",format!("'{key}'")),("variable","k".to_string())] {
+                for (op, expression) in [
+                    ("control", "return true"),
+                    ("static", "return Object.hasOwn(o,KEY)"),
+                    ("method", "return o.hasOwnProperty(KEY)"),
+                    ("call", "return Object.prototype.hasOwnProperty.call(o,KEY)"),
+                    ("capturedCall", "return has.call(o,KEY)"),
+                    ("in", "return KEY in o"),
+                    ("enum", "return o.propertyIsEnumerable(KEY)"),
+                    ("descriptor", "return readDescriptor(o,KEY)"),
+                    ("value", "const d=readDescriptor(o,KEY);return d===undefined?undefined:d.value"),
+                    ("get", "const d=readDescriptor(o,KEY);return d===undefined?undefined:d.get"),
+                ] {
+                    source.push_str(&format!("cases.push(function(o,k){{{}}});\n",expression.replace("KEY",&operand)));
+                    rows.push((kind,key,format!("{kind}/{outcome}/{form}/{op}")));
+                }
+            }
+        }
+    }
+    for (op,body) in [("control","function(){return true}"),("descriptor","function(){return readDescriptor(ap,'indexOf')}"),("check","check")] {
+        source.push_str(&format!("cases.push({body});\n"));
+        rows.push(("prototype","indexOf",format!("embedder/{op}")));
+    }
+    source.push_str(&format!("function runPage(){{for(let i=0;i<{n};++i)sink=row()}}"));
+    f.script(&source);
+    let compile = |f: &mut PolicyFixture, text: &str| {
+        let unit = js::compile_script_unit(&mut f.store,text).unwrap();
+        let module = crate::units::quick_module(crate::units::testing::engine(),&unit.wasm).unwrap();
+        js::link_script_unit(&mut f.store,&unit,&module).unwrap()
+    };
+    let run = compile(&mut f,&format!("batch(row,subject,key,{n});"));
+    let page = compile(&mut f,"runPage();");
+    for (i,(kind,key,label)) in rows.into_iter().enumerate() {
+        if trace && !label.contains("/constant/") && !label.starts_with("embedder") { continue }
+        let index = ["compact","dict","array","prototype","function"].iter().position(|o| *o==kind).unwrap();
+        f.script(&format!("row=cases[{i}];subject=objects[{index}];key=['{key}',''].join('');"));
+        let entry = if label.starts_with("embedder") { &page } else { &run };
+        let mut samples = Vec::new();
+        for pass in 0..if trace {2} else {4} {
+            if trace && pass==1 { DEFINE_MARKS.with_borrow_mut(|m| *m=Some((counter(),Vec::with_capacity(1<<16)))); }
+            let before=count(&mut perf);
+            entry.call(&mut f.store,&[],&mut [wasmtime::Val::null_any_ref()]).unwrap();
+            if pass!=0 { samples.push((count(&mut perf)-before) as f64/n as f64); }
+            if trace && pass==1 { DEFINE_MARKS.with_borrow_mut(|m| report_marks(&label,&m.take().unwrap().1,n as f64)); }
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("OWN {label} {:.1}", samples[samples.len()/2]);
+    }
+    let live=|f:&mut PolicyFixture| {
+        f.store.gc(None).unwrap();
+        f.store.gc_heap_object_statistics().unwrap().into_iter().map(|r|r.2).sum::<u64>()
+    };
+    f.script("const accessor={get k(){return 1}}, retained=Array(10000).fill(null); function fill(o){for(let i=0;i<10000;++i)retained[i]=readDescriptor(o,'k')}");
+    for (kind,o) in [("data","compact"),("accessor","accessor")] {
+        f.script(&format!("fill({o});retained.fill(null);"));
+        let fill=compile(&mut f,&format!("fill({o})"));
+        let before=live(&mut f);
+        fill.call(&mut f.store,&[],&mut [wasmtime::Val::null_any_ref()]).unwrap();
+        eprintln!("OWN_HEAP {kind} {:.2}",(live(&mut f)-before) as f64/10000.);
     }
 }
 

@@ -307,6 +307,9 @@ enum Op {
     EnumeratedGet,
     EnumeratedPut,
     TestNamedFunction,
+    TryOwnQuery,
+    OwnView,
+    QueryIn,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1806,6 +1809,67 @@ impl<'a> Emitter<'a, '_> {
     }
     // Raw member/call nodes belong to the current chain. A parenthesized
     // expression or nested ChainExpression ends its short-circuit region.
+    fn own_projection(&mut self, view: jawsm::intrinsics::own_queries::Projection<'a, 'a>) -> Option<()> {
+        use jawsm::intrinsics::own_queries::Tail;
+        let base = self.next;
+        for _ in 0..6 { self.temp()?; }
+        let emit = |emitter: &mut Self, action: u8| {
+            if let Expression::StringLiteral(k) = view.key
+                && let Some(name) = k.value.as_str().filter(|s| !s.is_empty())
+                && action & 127 == 0
+            {
+                emitter.name(Op::OwnView, name);
+            } else {
+                emitter.op(Op::OwnView);
+                emitter.body.code.extend(0u32.to_le_bytes());
+            }
+            emitter.body.code.push(action);
+            emitter.word(base);
+            emitter.body.code.push(view.getter as u8);
+        };
+        let implicit = !self.with_bindings && matches!(view.call.callee, Expression::Identifier(_));
+        self.chain_value(&view.call.callee, (!implicit).then_some(base + 1), &mut Vec::new())?;
+        self.reg_op(Op::Store, base);
+        self.expr(view.target)?;
+        self.reg_op(Op::Store, base + 2);
+        if matches!(view.key, Expression::StringLiteral(k) if k.value.as_str().is_some_and(|s| !s.is_empty())) {
+            // The runtime reconstructs this literal only on fallback.
+        } else {
+            self.expr(view.key)?;
+            self.reg_op(Op::Store, base + 3);
+        }
+        emit(self, if implicit {128} else {0});
+        let test = match &view.tail {
+            Tail::Field => None,
+            Tail::Conditional { test, .. } | Tail::Guard { test, .. } => Some(*test),
+        };
+        if let Some(test) = test {
+            self.expr(test)?;
+            emit(self, 1);
+            let present = self.jump(Op::JumpTrue);
+            if let Tail::Conditional { absent, .. } = &view.tail { self.expr(absent)?; }
+            else { self.op(Op::False); }
+            self.op(Op::Return);
+            self.patch(present, self.body.code.len());
+        }
+        if let Tail::Guard { has, expected, .. } = view.tail {
+            let implicit = !self.with_bindings;
+            self.chain_value(has, (!implicit).then_some(base + 1), &mut Vec::new())?;
+            emit(self, if implicit {131} else {3});
+            let compare = self.jump(Op::JumpTrue);
+            self.reg_op(Op::Load, base + 4);
+            self.op(Op::Return);
+            self.patch(compare, self.body.code.len());
+            self.expr(expected)?;
+            emit(self, 4);
+        } else {
+            emit(self, 2);
+        }
+        self.op(Op::Return);
+        self.next = base;
+        Some(())
+    }
+
     fn chain_value(&mut self, expression: &'a Expression<'a>, receiver: Option<u16>, shorts: &mut Vec<usize>) -> Option<()> {
         let mark = self.next;
         match expression {
@@ -2081,6 +2145,8 @@ impl<'a> Emitter<'a, '_> {
                     ("defineProperty", 3) => Some((&m.object, 1)),
                     ("defineProperties", 2) => Some((&m.object, 2)),
                     ("create", 2) => Some((&m.object, 0)),
+                    ("hasOwn", 2) => Some((&m.object, 3)),
+                    ("getOwnPropertyDescriptor", 2) => Some((&m.object, 4)),
                     _ => None,
                 }
             }
@@ -2118,6 +2184,12 @@ impl<'a> Emitter<'a, '_> {
             Expression::StringLiteral(text) => text.value.as_str().filter(|key| !key.is_empty()),
             _ => None,
         });
+        let query = method.and_then(|name| jawsm::intrinsics::own_query(name, c.arguments.len()));
+        let query_key = query.and_then(|_| c.arguments.last()?.as_expression()).and_then(|expr| match expr {
+            Expression::StringLiteral(k) => k.value.as_str().filter(|s| !s.is_empty()),
+            _ => None,
+        });
+        let mut query_regs = [u16::MAX; 2];
         let first = self.next;
         for _ in 0..c.arguments.len().max(4) { self.temp()?; }
         let prefix = c.arguments.len().saturating_sub(1);
@@ -2148,7 +2220,25 @@ impl<'a> Emitter<'a, '_> {
                     break;
                 }
             }
-            if index == 1 && known.is_some() { continue; }
+            if index == 1 && known.is_some() || index + 1 == c.arguments.len() && query_key.is_some() { continue; }
+            if query.is_some() {
+                let operand = argument.as_expression()?;
+                if c.arguments[index+1..].iter().all(|a| a.as_expression().is_some_and(|e| self.pure_operand(e))) {
+                    if let Some(reg) = self.register_operand(operand) {
+                        query_regs[index] = reg;
+                        continue;
+                    }
+                    if let Expression::Identifier(id) = operand.get_inner_expression()
+                        && let Some(binding) = self.frame_binding(id) {
+                        // The call borrows the live frame register. Perform
+                        // its TDZ check at the argument's original position.
+                        self.frame_op(Op::ReadFrame, binding);
+                        query_regs[index] = binding.register;
+                        continue;
+                    }
+                }
+                query_regs[index] = first + index as u16;
+            }
             let expr = if index == 2 { literal.map(|(v, _)| v) } else { None };
             self.expr(expr.unwrap_or(argument.as_expression()?))?;
             // The prefix consumes the last argument from the accumulator.
@@ -2164,6 +2254,17 @@ impl<'a> Emitter<'a, '_> {
                 self.op(if recipe == 0 { Op::TryDefineFixed } else { Op::TryDefineConfigurable });
             }
             if recipe != 0 { self.body.code.extend(recipe.to_le_bytes()); }
+        } else if let Some(mode) = query {
+            if let Some(key) = query_key {
+                self.name(Op::TryOwnQuery, key);
+            } else {
+                self.op(Op::TryOwnQuery);
+                self.body.code.extend(0u32.to_le_bytes());
+            }
+            self.body.code.push(mode);
+            self.body.code.extend([0; 12]);
+            self.word(query_regs[0]);
+            self.word(query_regs[1]);
         } else { match (method, c.arguments.len(), literal) {
             (Some("create"), 1, _) => self.op(Op::TryCreate),
             (Some("create"), 2, _) => self.op(Op::TryCreateProperties),
@@ -2396,6 +2497,13 @@ impl<'a> Emitter<'a, '_> {
             Expression::PrivateInExpression(p) => {
                 self.expr(&p.right)?;
                 self.private_op(Op::PrivateIn, p.left.name.as_str(), None);
+            }
+            Expression::BinaryExpression(b) if b.operator.as_str()=="in" &&
+                matches!(b.left.get_inner_expression(), Expression::StringLiteral(s) if s.value.as_str().is_some_and(|s| !s.is_empty())) => {
+                let Expression::StringLiteral(s) = b.left.get_inner_expression() else { unreachable!() };
+                self.expr(&b.right)?;
+                self.name(Op::QueryIn, s.value.as_str()?);
+                self.body.code.extend([0; crate::lookups::SITE_BYTES]);
             }
             Expression::BinaryExpression(b) => {
                 if let Some(value) = jawsm::oxc::empty_string_addend(b) {
@@ -4066,8 +4174,14 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
             let (run_start, run_length) = if constructible && consumed.is_none() && !script && !arrow && suspension == 0 && !completion {
                 jawsm::oxc::field_run(statements, params)
             } else { (0, 0) };
+            let projected = if !script && suspension == 0 && !completion && consumed.is_none()
+                && let Some(view) = jawsm::intrinsics::own_queries::projection(statements) {
+                emitter.own_projection(view)?;
+                true
+            } else { false };
             let mut run = None;
             for (index, statement) in statements.iter().enumerate() {
+                if projected { break; }
                 if run_length > 0 && index == run_start {
                     run = emitter.field_run_begin(&statements[run_start..run_start + run_length]);
                     if run.is_none() {

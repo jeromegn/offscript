@@ -201,7 +201,8 @@ impl TierUpRequest {
         let (unit, module) = cache.load(engine, &entry, self.full_tier())?;
         if tier_stats() {
             eprintln!("ferroscript-tier-up-cached: {}", serde_json::json!({
-                "ticket": self.ticket.serial, "functions": self.ids.len(), "data": unit.data.len(), "text": module.text().len()}));
+                "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
+                "wasm": unit.wasm.len(), "data": unit.data.len(), "text": module.text().len()}));
         }
         Some(CompiledTierUp { ticket: self.ticket, unit, module, cached: true })
     }
@@ -274,7 +275,7 @@ impl TierUpRequest {
 }
 
 /// `FERROSCRIPT_TIER_STATS=1`: one line per tier-up compile and install.
-fn tier_stats() -> bool {
+pub(super) fn tier_stats() -> bool {
     static STATS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *STATS.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER_STATS").is_some())
 }
@@ -386,6 +387,7 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         return Ok(Some(caller.data().ferroscript().dynamic.as_ref().unwrap()
             .background.as_ref().unwrap().acknowledge));
     }
+    let heat = tier_stats().then(|| read_u32(memory.data(&*caller), record as usize + 8)).transpose()?;
     let replay = cached_batch(caller, memory, directory, base, program, batch)?;
     let state = caller
         .data_mut()
@@ -410,6 +412,12 @@ pub(super) fn enqueue<T: crate::embedding::Host>(
         .pending
         .iter()
         .position(|pending| pending.base == base && pending.batches.contains(&batch));
+    if duplicate.is_none() && tier_stats() {
+        eprintln!("ferroscript-tier-hot: {}", serde_json::json!({
+            "crossing":queue.crossings, "id":id-base, "batch":batch, "threshold":threshold,
+            "heat":heat,
+        }));
+    }
     if let Some(index) = duplicate {
         queue.pending[index].heat = queue.pending[index].heat.saturating_add(256);
     } else if let Some(batches) = replay.filter(|batches| total + batches.len() <= queue.limit) {
@@ -627,6 +635,13 @@ fn take_requests<T: crate::embedding::Host>(
             }
         }
         ids.sort_unstable();
+        if tier_stats() {
+            let spans: Vec<_> = ids.iter().map(|id| pending.program.function_span(*id as usize)).collect();
+            eprintln!("ferroscript-tier-dispatch: {}", serde_json::json!({
+                "ticket":pending.ticket.serial, "opened":pending.opened, "crossing":queue.crossings,
+                "base":pending.base, "ids":ids, "spans":spans, "cached":pending.cached, "finish":finish,
+            }));
+        }
         let call_feedback = crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids);
         let installed = |target: &u32| {
             if *target >= 0x8000_0000 {return false;}

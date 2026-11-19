@@ -455,7 +455,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         crate::ecmascript::raw(module, "fs_tier0_scalar_call", &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
             &[("$first", T::I32), ("$n", T::I32), ("$index", T::I32)],
             &format!("{} local.set $first local.get $pc i32.load8_u offset=7 local.tee $n i32.const 1 i32.sub i32.const 2 i32.lt_u
-                     if {} {} local.get $first table.get $fs_tier0_registers local.get $n i32.const 2 i32.eq
+                     if local.get $pc i32.load16_u offset=3 i32.const 65535 i32.eq
+                        if {} ref.null any local.get $first table.get $fs_tier0_registers
+                           local.get $n i32.const 2 i32.eq if (result anyref)
+                             local.get $first i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
+                           ref.null any ref.null any local.get $n ref.null any return_call $fs_call_scalar end
+                        {} {} local.get $first table.get $fs_tier0_registers local.get $n i32.const 2 i32.eq
                         if (result anyref) local.get $first i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
                         local.get $n return_call $fs_brand_call end
                      local.get $first local.get $n i32.add
@@ -464,7 +469,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                      local.get $first i32.const 1 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
                      local.get $first i32.const 3 i32.add table.get $fs_tier0_registers
-                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), call_receiver, get(1), call_receiver));
+                     local.get $n ref.null any return_call $fs_call_scalar", rd(5), get(1), get(1), call_receiver, get(1), call_receiver));
     }
     let scalar_call = "local.get $pc local.get $base call $fs_tier0_scalar_call local.set $acc";
     // Small calls can initialize the final GC array directly. Keep the copying
@@ -1809,8 +1814,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $pc i32.load16_u offset=1 local.get $base i32.add local.get $object table.set $fs_tier0_registers
          local.get $pc i32.load16_u offset=3 local.get $base i32.add
          local.get $pc i32.load8_u offset=5 i32.const 1 i32.eq if (result anyref) local.get $object call $fs_read_define_method
-         else local.get $pc i32.load8_u offset=5 if (result anyref) local.get $object call $fs_read_define_properties_method
-           else local.get $object call $fs_read_create_method end end
+         else local.get $pc i32.load8_u offset=5 i32.const 3 i32.ge_u if (result anyref)
+               local.get $object local.get $pc i32.load8_u offset=5 call $fs_read_query_method
+           else local.get $pc i32.load8_u offset=5 if (result anyref) local.get $object call $fs_read_define_properties_method
+           else local.get $object call $fs_read_create_method end end end
          local.tee $callee table.set $fs_tier0_registers local.get $callee");
     handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_object_callee local.set $acc".into());
     lengths.push(6);
@@ -1971,6 +1978,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc local.get $base local.get $record call $fs_tier0_apply_literal
         local.set $index local.set $acc local.get $pc local.get $index i32.add local.set $pc".into());
     lengths.push(9);
+    debug_assert_eq!(handlers.len(), super::Op::EmptyStringAdd as usize);
     handlers.push("local.get $acc call $fs_add_empty_string local.set $acc".into());
     lengths.push(1);
     handlers.push("local.get $acc local.get $pc i32.load8_u offset=1 local.tee $index
@@ -1986,6 +1994,52 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     lengths.push(5);
     handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add
         call $fs_typeof_named_function_at ref.i31 local.set $acc".into());
+    lengths.push(5 + crate::lookups::SITE_BYTES);
+    debug_assert_eq!(handlers.len(), super::Op::TryOwnQuery as usize);
+    let operand = |offset| format!("local.get $pc i32.load16_u offset={offset} local.tee $reg i32.const 65535 i32.eq
+                    if (result anyref) ref.null any else local.get $base local.get $reg i32.add table.get $fs_tier0_registers end");
+    crate::ecmascript::raw(module, "fs_tier0_own_query",
+        &[("$pc", T::I32), ("$base", T::I32)], Some(T::Anyref),
+        &[("$first", T::I32), ("$reg", T::I32), ("$result",T::Anyref), ("$a",T::Anyref), ("$b",T::Anyref)],
+        &format!("local.get $base local.get $pc i32.load16_u offset=23 i32.add table.get $fs_tier0_registers
+         {} {} local.set $a {} local.set $b local.get $a local.get $b
+         local.get $pc i32.load offset=1 local.get $pc i32.load8_u offset=5 local.get $pc i32.const 6 i32.add
+         call $fs_try_own_query local.tee $result call $is_empty
+         if local.get $pc i32.load offset=1 if
+            local.get $pc i32.load8_u offset=29 i32.const 1 i32.eq
+            if local.get $pc i32.load offset=1 call $offset_to_string local.set $a
+            else local.get $pc i32.load offset=1 call $offset_to_string local.set $b end end
+            local.get $base local.get $pc i32.load16_u offset=27 i32.add local.tee $first local.get $a table.set $fs_tier0_registers
+            local.get $pc i32.load8_u offset=29 i32.const 2 i32.eq if
+               local.get $first i32.const 1 i32.add local.get $b table.set $fs_tier0_registers end end
+         local.get $result", operand(25), operand(18), operand(20)));
+    handlers.push("local.get $pc local.get $base call $fs_tier0_own_query local.tee $acc call $is_empty
+                   i32.eqz if local.get $pc i32.const 12 i32.add local.set $pc end".into());
+    lengths.push(22);
+    let view_register = |i| format!("local.get $first i32.const {i} i32.add");
+    let view_get = |i| format!("{} table.get $fs_tier0_registers", view_register(i));
+    let receiver = format!("local.get $pc i32.load8_u offset=5 i32.const 128 i32.and
+        if (result anyref) ref.null any else {} end", view_get(1));
+    let view_key = format!("local.get $pc i32.load offset=1 if (result anyref) ref.null any else {} end", view_get(3));
+    let state = format!("{} ref.cast (ref i31) i31.get_s", view_get(5));
+    crate::ecmascript::raw(module, "fs_tier0_own_view",
+        &[("$pc", T::I32), ("$base", T::I32), ("$acc", T::Anyref)], Some(T::Anyref),
+        &[("$first", T::I32), ("$action", T::I32)],
+        &format!("local.get $base local.get $pc i32.load16_u offset=6 i32.add local.set $first
+         local.get $pc i32.load8_u offset=5 i32.const 127 i32.and local.tee $action i32.eqz
+         if {} {} {} {} {} local.get $pc i32.load offset=1 local.get $pc i32.load8_u offset=8 call $fs_own_view table.set $fs_tier0_registers
+            {} global.get $fs_own_view_state ref.i31 table.set $fs_tier0_registers ref.null any return end
+         local.get $action i32.const 1 i32.eq
+         if {} local.get $acc {state} call $fs_view_different ref.i31 return end
+         local.get $action i32.const 2 i32.eq
+         if {} {state} local.get $pc i32.load8_u offset=8 return_call $fs_view_field end
+         local.get $action i32.const 4 i32.eq if {} local.get $acc return_call $fs_view_equal end
+         {} {} {} {} {state} call $fs_view_has_value table.set $fs_tier0_registers global.get $fs_own_view_state ref.i31",
+         view_register(4), view_get(0), receiver, view_get(2), view_key, view_register(5),
+         view_get(4), view_get(4), view_get(4), view_register(4), "local.get $acc", receiver, view_get(4)));
+    handlers.push("local.get $pc local.get $base local.get $acc call $fs_tier0_own_view local.set $acc".into());
+    lengths.push(9);
+    handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_query_in_at local.set $acc".into());
     lengths.push(5 + crate::lookups::SITE_BYTES);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look

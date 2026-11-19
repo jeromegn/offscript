@@ -1478,6 +1478,12 @@ impl WasmTranslator {
                 let code = self.oxc_end_resources(code, resources);
                 self.current_function().add_instructions(code);
             } else {
+                if let Some(view) = (self.optimize_scalar_arguments && f.suspension == 0 && env.preparation.is_none())
+                    .then(|| crate::intrinsics::own_queries::projection(&body.statements)).flatten()
+                {
+                    let code = self.oxc_own_projection(view);
+                    self.current_function().add_instructions(code);
+                } else {
                 // A leading run of `this.name = value` (oxc_field_run).
                 let (start, run) = if !f.arrow && f.suspension == 0 { field_run(&body.statements, f.params) } else { (0, 0) };
                 let mut parts: Vec<InstructionsList> = Vec::with_capacity(body.statements.len());
@@ -1486,6 +1492,7 @@ impl WasmTranslator {
                 parts.extend(body.statements[start + run..].iter().map(|s| self.oxc_statement(s)));
                 let code = self.oxc_split_parts(parts);
                 self.current_function().add_instructions(code);
+                }
             }
         }
         if let Some(class_body) = class_body {
@@ -4091,6 +4098,46 @@ impl WasmTranslator {
             }
         }
     }
+    fn oxc_own_projection(&mut self, view: crate::intrinsics::own_queries::Projection<'_, '_>) -> InstructionsList {
+        use crate::intrinsics::own_queries::Tail;
+        let value = self.current_function().add_local("$query_value", WasmType::Anyref);
+        let state = self.current_function().add_local("$query_state", WasmType::I32);
+        let (mut c, func, receiver, _) = self.oxc_callee(&view.call.callee);
+        c.extend([W::local_get(func), receiver]);
+        c.extend(self.oxc_expression(view.target));
+        let key = if let Expression::StringLiteral(s) = view.key { s.value.as_str().filter(|k| !k.is_empty()) } else { None };
+        if key.is_some() { c.push(W::ref_null_any()); } else { c.extend(self.oxc_expression(view.key)); }
+        c.push(if let Some(key) = key { let name=self.oxc_key(key); self.module.data_address(name) } else { W::i32_const(0) });
+        c.extend([W::i32_const(view.getter as i32), W::call("$fs_own_view"), W::local_set(&value),
+            W::global_get("$fs_own_view_state"), W::local_set(&state)]);
+        let test = match &view.tail { Tail::Field => None, Tail::Conditional{test,..} | Tail::Guard{test,..} => Some(*test) };
+        if let Some(test) = test {
+            // Even a shadowed or accessor-backed "undefined" is evaluated in order.
+            c.push(W::local_get(&value));
+            c.extend(self.oxc_expression(test));
+            c.extend([W::local_get(&state), W::call("$fs_view_different"), W::I32Eqz]);
+            let mut absent = match &view.tail {
+                Tail::Conditional {absent,..} => self.oxc_expression(absent),
+                _ => vec![W::i32_const(0), W::RefI31],
+            };
+            absent.push(W::r#return());
+            c.push(W::r#if(absent,None));
+        }
+        if let Tail::Guard {has,expected,..} = view.tail {
+            let (read,callee,this,_) = self.oxc_callee(has);
+            c.extend(read);
+            c.extend([W::local_get(callee),this,W::local_get(&value),W::local_get(&state),
+                W::call("$fs_view_has_value"), W::local_set(&value), W::global_get("$fs_own_view_state"),
+                W::I32Eqz, W::r#if(vec![W::local_get(&value), W::r#return()],None), W::local_get(value)]);
+            c.extend(self.oxc_expression(expected));
+            c.push(W::call("$fs_view_equal"));
+        } else {
+            c.extend([W::local_get(value),W::local_get(state),W::i32_const(view.getter as i32),W::call("$fs_view_field")]);
+        }
+        c.push(W::r#return());
+        c
+    }
+
     fn oxc_return(&mut self, expression: &Expression<'_>) -> InstructionsList {
         if let Some(target) = (self.tail_call_barrier_depth == 0)
             .then(|| {
@@ -4860,16 +4907,20 @@ impl WasmTranslator {
                 c.push(W::local_tee(&receiver));
                 method_name = Some(m.property.name.as_str());
                 if matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
-                    && matches!(method_name, Some("create" | "defineProperty" | "defineProperties"))
+                    && matches!(method_name, Some("create" | "defineProperty" | "defineProperties" | "hasOwn" | "getOwnPropertyDescriptor"))
                 {
                     let key = self.oxc_key(m.property.name.as_str());
                     c.push(self.module.data_address(key));
-                    c.push(W::global_get(if method_name == Some("create") { "$fs_create_method_slot" } else { "$fs_define_method_slot" }));
-                    if method_name == Some("defineProperties") { c.extend([W::i32_const(1), W::I32Add]); }
+                    c.push(W::global_get(if matches!(method_name, Some("create" | "hasOwn")) { "$fs_create_method_slot" } else { "$fs_define_method_slot" }));
+                    let delta = match method_name { Some("hasOwn") => -1, Some("defineProperties") => 1, Some("getOwnPropertyDescriptor") => 9, _ => 0 };
+                    if delta != 0 { c.extend([W::i32_const(delta), W::I32Add]); }
                     c.push(W::call("$fs_read_object_method"));
                 } else {
                     let key = self.oxc_key(m.property.name.as_str());
-                    c.extend([self.module.data_address(key), W::call("$fs_get_call_property")]);
+                    let lookup = if self.optimize_scalar_arguments && matches!(method_name, Some("call" | "apply" | "hasOwnProperty" | "propertyIsEnumerable")) {
+                        "$fs_query_method"
+                    } else { "$fs_get_call_property" };
+                    c.extend([self.module.data_address(key), W::call(lookup)]);
                 }
                 c
             }
@@ -5152,15 +5203,6 @@ impl WasmTranslator {
             }
             return c;
         }
-        let mut args = Vec::with_capacity(e.arguments.len());
-        for arg in &e.arguments {
-            let local = self.current_function().add_local("$arg", WasmType::Anyref);
-            c.extend(self.oxc_expression(arg.as_expression().unwrap()));
-            c.push(W::local_set(&local));
-            args.push(local);
-        }
-        let width = if args.len() <= 4 { 4 } else { 6 };
-        let mut call = vec![W::local_get(&callee), call_this.clone()];
         let observed = if self.object_intrinsic_sites.is_empty() { None } else {
             let position = match e.callee.get_inner_expression() {
                 Expression::StaticMemberExpression(m) => m.property.span.start,
@@ -5171,10 +5213,30 @@ impl WasmTranslator {
             self.object_intrinsic_sites.binary_search_by_key(&position, |&(at,_)| at)
                 .ok().map(|index| self.object_intrinsic_sites[index].1)
         };
+        let query = observed.or(method_name).filter(|_| self.optimize_scalar_arguments)
+            .and_then(|method| crate::intrinsics::own_query(method, e.arguments.len()));
+        let literal_key = query.and_then(|_| e.arguments.last()?.as_expression()).and_then(|expr| {
+            if let Expression::StringLiteral(s) = expr { s.value.as_str().filter(|k| !k.is_empty()) } else { None }
+        });
+        let mut args = Vec::with_capacity(e.arguments.len());
+        for (i, arg) in e.arguments.iter().enumerate() {
+            let local = self.current_function().add_local("$arg", WasmType::Anyref);
+            if i + 1 == e.arguments.len() && literal_key.is_some() { c.push(W::ref_null_any()); }
+            else { c.extend(self.oxc_expression(arg.as_expression().unwrap())); }
+            c.push(W::local_set(&local));
+            args.push(local);
+        }
+        let width = if args.len() <= 4 { 4 } else { 6 };
+        let mut call = vec![W::local_get(&callee), call_this.clone()];
         let intrinsic = observed.or(method_name)
             .filter(|_| self.optimize_scalar_arguments && tail.is_none())
             .and_then(|method| crate::intrinsics::find(method, args.len()));
-        if let Some(intrinsic) = intrinsic {
+        if let Some(mode) = query {
+            call.extend(args.iter().map(W::local_get));
+            if args.len() == 1 { call.push(W::ref_null_any()); }
+            call.push(if let Some(key) = literal_key { let name = self.oxc_key(key); self.module.data_address(name) } else { W::i32_const(0) });
+            call.extend([W::i32_const(i32::from(mode)), W::call("$fs_call_own_query")]);
+        } else if let Some(intrinsic) = intrinsic {
             // Share the identity-guarded helper. It calls the already resolved
             // callee with the same receiver/arguments when the builtin changed.
             call.extend(args.iter().map(W::local_get));
@@ -5617,6 +5679,16 @@ impl WasmTranslator {
             Expression::Identifier(e) => self.oxc_read(e.name.as_str(), false),
             Expression::ParenthesizedExpression(e) => self.oxc_expression(&e.expression),
             original @ Expression::BinaryExpression(e) => {
+                if e.operator == B::In && self.optimize_scalar_arguments {
+                    if let Expression::StringLiteral(text) = e.left.get_inner_expression() {
+                        if let Some(key) = text.value.as_str().filter(|s| !s.is_empty()) {
+                            let name = self.oxc_key(key);
+                            let mut code = self.oxc_expression(&e.right);
+                            code.extend([self.module.data_address(name), W::call("$fs_query_in")]);
+                            return code;
+                        }
+                    }
+                }
                 if let Some(value) = empty_string_addend(e) {
                     let mut code = self.oxc_expression(value);
                     code.push(W::call("$fs_add_empty_string"));

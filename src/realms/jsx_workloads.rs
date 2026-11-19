@@ -151,6 +151,8 @@ fn jsx_loop_costs() {
             "write-named",
             "(i,j)=>{for(const k in five)five.red=j;return j}",
         ),
+        ("enum-own-control", "(i,j)=>{let n=0;const o=inputs[j];for(const k in o){if(k!==undefined)++n}return n}"),
+        ("enum-own-call", "(i,j)=>{let n=0;const o=inputs[j];for(const k in o){if(own.call(o,k))++n}return n}"),
         ("str-key", "(i,j)=>''+inputs[j].theme"),
         ("str-base", "(i,j)=>inputs[j].theme"),
         ("num-key", "(i,j)=>''+inputs[j].key"),

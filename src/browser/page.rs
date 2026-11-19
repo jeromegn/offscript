@@ -165,6 +165,29 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
         ]);
     }
     #[cfg(test)]
+    if std::env::var_os("FS_OWN_TRACE").is_some() {
+        for parent in ["Object_hasOwn", "Object_hasOwnProperty", "Object_propertyIsEnumerable",
+            "Object_getOwnPropertyDescriptor", "fs_get_own_property_descriptor", "fs_has_own_key",
+            "fs_has_ordinary_object_key", "fs_descriptor_object", "fs_operator_in_named", "fs_has_property_key"] {
+            let Some(f) = m.get_function(parent) else { continue };
+            tarnik_ast::rewrite::rewrite(m, &f.body, &mut |out, op| {
+                let W::Call(callee) = &op else { return Some(op) };
+                let id = match callee.as_str() {
+                    "$ToObject" => 1, "$ToPropertyKey" => 2, "$fs_get_own_property_descriptor" => 3,
+                    "$fs_has_own_key" | "$fs_has_named_property" => 4, "$fs_compact_slot" => 5,
+                    "$get_own_property_str" | "$fs_dictionary_index" | "$propertymap_peek" => 6,
+                    "$get_data_offset_str" | "$fs_string_key_offset" => 7, "$fs_descriptor_object" => 8,
+                    "$create_object" => 9, "$fs_define_literal_named" => 10, "$fs_proxy_record" => 11,
+                    "$fs_array_index_key" => 12, "$first_argument_or_null" | "$second_argument_or_null" => 13,
+                    _ => return Some(op),
+                };
+                let mark = |id| [W::i32_const(id), W::i32_const(0), W::call("$bp_host___bowserConsole")];
+                out.extend(mark(60)); out.extend(mark(-60)); out.extend(mark(id)); out.extend([op]); out.extend(mark(-id));
+                None
+            });
+        }
+    }
+    #[cfg(test)]
     if std::env::var_os("FS_DEFINE_TRACE").is_some() {
         // Measure the original implementation at actual call boundaries. Two
         // adjacent markers calibrate the round-trip cost of the Browser import.

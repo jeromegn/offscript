@@ -228,6 +228,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             end
             local.get $text
         "#)));
+        let hint = module.get_function_mut("fs_enumerated_hint").unwrap();
+        hint.body.borrow_mut().clear();
+        hint.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "(block $tag (result (ref i31)) local.get $text struct.get $String $length_box
+                br_on_cast $tag anyref (ref i31) drop i32.const 0 return) i31.get_u")));
         enumerated_access(module, false);
         enumerated_access(module, true);
     }

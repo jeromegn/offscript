@@ -1,0 +1,10 @@
+x/true/true y/true/true z/false/false
+x/true/true y/true/true z/true/false
+x/false/false y/true/true z/false/false
+x/true/true y/true/true z/false/false
+true 1
+ReferenceError
+undefined/false
+undefined/true
+function/true
+undefined/false

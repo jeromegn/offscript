@@ -243,3 +243,16 @@ pub fn descriptor_bag<'a, 'b>(
     let slot = (hash ^ (hash >> 8) ^ (hash >> 16)) & 255;
     Some(((flags << 11) | (slot << 3) | fields.len() as u32, fields))
 }
+
+
+/// Query call signature, used by both frontends. The runtime checks the
+/// function value; a matching spelling is only an emission hint.
+pub fn own_query(method: &str, arity: usize) -> Option<u8> {
+    Some(match (method, arity) {
+        ("hasOwn", 2) => 1, ("hasOwnProperty", 1) => 2,
+        ("propertyIsEnumerable", 1) => 3, ("getOwnPropertyDescriptor", 2) => 4,
+        ("call", 2) => 5,
+        _ => return None,
+    })
+}
+pub mod own_queries;

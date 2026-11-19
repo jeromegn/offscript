@@ -5090,7 +5090,9 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                 let entries = runtime.code_entries()?;
                 for site in sites.iter().filter(|site| !site.construct) {
                     let Some(code) = crate::call_feedback::native_code(site.target) else { continue };
-                    if let Some((_, method)) = [("$Object_create","create"), ("$Object_defineProperty","defineProperty"), ("$Object_defineProperties","defineProperties")]
+                    if let Some((_, method)) = [("$Object_create","create"), ("$Object_defineProperty","defineProperty"), ("$Object_defineProperties","defineProperties"),
+                        ("$Object_hasOwn","hasOwn"), ("$Object_getOwnPropertyDescriptor","getOwnPropertyDescriptor"),
+                        ("$Object_hasOwnProperty","hasOwnProperty"), ("$Object_propertyIsEnumerable","propertyIsEnumerable")]
                         .into_iter().find(|(name,_)| entries.get(name) == Some(code))
                     {
                         translator.object_intrinsic_sites.push((prefix + site.offset, method));

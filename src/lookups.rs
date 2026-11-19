@@ -410,6 +410,7 @@ pub(crate) fn place_read_sites_placed(
         cursor.set_current_function(name)?;
         let inline = inline_mode(&cursor);
         sites(&mut cursor, &mut address, false, &string_methods, &native_string_methods, length, &mut strings, &mut native_strings, &mut splits, inline)?;
+        debug_assert_eq!(address, blocks.last().unwrap().1 + count * SITE_BYTES);
     }
     if strings { module.add_function(string_method_path()); }
     if native_strings { module.add_function(crate::native_ops::string_method_entry()); }
@@ -422,7 +423,8 @@ fn count_sites(list: &[W]) -> usize {
     list.iter()
         .map(|instruction| {
             let own = usize::from(matches!(instruction, W::Call(name)
-                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value" | "$fs_typeof_named_function")
+                if matches!(name.as_str(), "$fs_read_named_property" | "$fs_get_call_property" | "$set_property_value"
+                    | "$fs_call_own_query" | "$fs_query_method" | "$fs_own_view" | "$fs_query_in" | "$fs_typeof_named_function")
                     || name == crate::element_reads::PROPERTY_SPLIT));
             own + match instruction {
                 W::Block { instructions, .. } | W::Loop { instructions, .. } => count_sites(&instructions.borrow()),
@@ -514,6 +516,10 @@ const LENGTH_TYPED_SPLIT: &str = "$fs_length_typed_split";
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool, string_methods: &std::collections::BTreeSet<i32>, native_string_methods: &std::collections::BTreeSet<i32>, length: Option<i32>, strings: &mut bool, native_strings: &mut bool, splits: &mut bool, inline: Option<bool>) -> Result<()> {
     while let Some((mut site, block, typed_copy)) = cursor.next_with(|instruction| {
         let site = match instruction {
+            W::Call(name) if name == "$fs_query_method" => Some("$fs_query_method_at"),
+            W::Call(name) if name == "$fs_own_view" => Some("$fs_own_view_at"),
+            W::Call(name) if name == "$fs_query_in" => Some("$fs_query_in_at"),
+            W::Call(name) if name == "$fs_call_own_query" => Some("$fs_call_own_query_at"),
             W::Call(name) if name == "$fs_read_named_property" => Some("$fs_read_named_property_at"),
             W::Call(name) if name == "$fs_get_call_property" => Some("$fs_read_method_at"),
             W::Call(name) if name == "$fs_typeof_named_function" => Some("$fs_typeof_named_function_at"),

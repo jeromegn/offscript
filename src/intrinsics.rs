@@ -833,6 +833,7 @@ fn lower_small_calls(module: &mut WatModule, entries: &[tarnik_ast::Name]) {
     }
 }
 mod descriptor_bags;
+mod own_queries;
 
 const OBJECT_METHOD_ENTRY: &str = "(block $function (result (ref $Function)) local.get $target br_on_cast $function anyref (ref $Function) drop br $miss)
                local.tee $f global.get $fs_object_constructor ref.eq i32.eqz br_if $miss
@@ -853,6 +854,49 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         return Ok(stats);
     };
     let entries = table.functions.clone();
+    if module.get_function("fs_own_query_kind").is_some() {
+        let mut body = String::from("local.get $func ref.test (ref $Function) i32.eqz if i32.const 0 return end
+            local.get $func ref.cast (ref $Function) struct.get $Function $func local.set $code ");
+        for (i, builtin) in ["$Object_hasOwn", "$Object_hasOwnProperty", "$Object_propertyIsEnumerable",
+            "$Object_getOwnPropertyDescriptor", "$Function_call"].iter().enumerate() {
+            if let Some(code) = entries.iter().position(|entry| entry == *builtin) {
+                body.push_str(&format!("local.get $code i32.const {code} i32.eq if i32.const {} return end ", i + 1));
+            }
+        }
+        body.push_str("i32.const 0");
+        crate::ecmascript::raw(module, "fs_own_query_kind", &[("$func", T::Anyref)], Some(T::I32), &[("$code", T::I32)], &body);
+    }
+    if module.get_function("fs_forwarded_query_kind").is_some() {
+        let code = |name: &str| entries.iter().position(|entry| entry == name);
+        if let (Some(call), Some(own), Some(enumerable)) =
+            (code("$Function_call"), code("$Object_hasOwnProperty"), code("$Object_propertyIsEnumerable")) {
+            crate::ecmascript::raw(module, "fs_forwarded_query_kind",
+                &[("$func", T::Anyref), ("$receiver", T::Anyref)], Some(T::I32), &[("$code", T::I32)],
+                &format!("block $miss
+                    (block $callable (result (ref $Function)) local.get $func br_on_cast $callable anyref (ref $Function) drop br $miss)
+                    struct.get $Function $func i32.const {call} i32.ne br_if $miss
+                    (block $method (result (ref $Function)) local.get $receiver br_on_cast $method anyref (ref $Function) drop br $miss)
+                    struct.get $Function $func local.tee $code i32.const {own} i32.eq if i32.const 2 return end
+                    local.get $code i32.const {enumerable} i32.eq if i32.const 3 return end end i32.const 0"));
+        }
+    }
+    if module.get_function("fs_call_scalar").is_some() && module.get_function("fs_call_own_query_at").is_some() {
+        let forward_call = if module.get_function("fs_intrinsic_call_2").is_some() {
+            "local.get $mode i32.const 5 i32.eq if local.get $func local.get $receiver local.get $a local.get $b return_call $fs_intrinsic_call_2 end"
+        } else { "" };
+        crate::ecmascript::raw(module, "fs_call_own_query_at",
+            &[("$func",T::Anyref),("$receiver",T::Anyref),("$a",T::Anyref),("$b",T::Anyref),
+              ("$name",T::I32),("$mode",T::I32),("$site",T::I32)], Some(T::Anyref),
+            &[("$result",T::Anyref),("$unary",T::I32)],
+            &format!("local.get $func local.get $receiver local.get $a local.get $b local.get $name local.get $mode local.get $site
+             call $fs_try_own_query local.tee $result call $is_empty i32.eqz if local.get $result return end
+             local.get $mode i32.const 2 i32.sub i32.const 1 i32.le_u local.set $unary
+             local.get $name if local.get $name call $offset_to_string local.set $result
+                local.get $unary if local.get $result local.set $a else local.get $result local.set $b end end
+             {forward_call}
+             local.get $func local.get $receiver local.get $a local.get $b ref.null any ref.null any
+             i32.const 2 local.get $unary i32.sub ref.null any return_call $fs_call_scalar"));
+    }
     lower_small_calls(module, &entries);
     for (predicate, builtin) in [("fs_is_slice_callee", "$Array_slice"), ("fs_is_function_call", "$Function_call"), ("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty"), ("fs_is_define_properties_callee", "$Object_defineProperties")] {
         if module.get_function(predicate).is_some()
@@ -1104,6 +1148,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
 /// generic helper owns replacement, primitive and other object-kind cases.
 pub(crate) fn localize_object_calls(module: &mut WatModule, entries: &crate::function_tables::RuntimeEntries) {
     let Some(code) = entries.get("$Object_create") else { return };
+    let mut queries = own_queries::QuerySites::new(entries);
     fn visit(list: &mut [W], used: &mut bool, methods: &mut bool, bags: &mut bool) {
         for op in list {
             if matches!(op, W::Call(n) if n == "$fs_intrinsic_create_1") {
@@ -1121,10 +1166,15 @@ pub(crate) fn localize_object_calls(module: &mut WatModule, entries: &crate::fun
     let mut methods = false;
     let mut bags = false;
     for f in module.functions_mut() {
-        if crate::global_records::instruction_count(&f.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE {
+        let size = match &mut queries {
+            Some(queries) => queries.select_and_count(&mut f.body.borrow_mut()),
+            None => crate::global_records::instruction_count(&f.body.borrow()),
+        };
+        if size < crate::global_records::INLINE_CALLER_SIZE {
             visit(&mut f.body.borrow_mut(), &mut used, &mut methods, &mut bags);
         }
     }
+    if let Some(queries) = queries { own_queries::emit(module, queries); }
     if methods {
         crate::ecmascript::raw(module, "fs_unit_object_method",
             &[("$target", T::Anyref), ("$name", T::I32), ("$slot", T::I32)], Some(T::Anyref),

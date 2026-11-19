@@ -2280,6 +2280,18 @@ pub fn generate_module() -> WatModule {
             return fs_read_object_method(target, data!("defineProperties"), fs_define_method_slot + 1);
         }
 
+        fn fs_query_method(target: anyref, name: i32) -> anyref {
+            return fs_get_call_property(target, name);
+        }
+        fn fs_query_method_at(target: anyref, name: i32, site: i32) -> anyref {
+            return fs_read_method_at(target, name, site);
+        }
+
+        fn fs_read_query_method(target: anyref, mode: i32) -> anyref {
+            if mode == 3 { return fs_read_object_method(target, data!("hasOwn"), fs_create_method_slot - 1); }
+            return fs_read_object_method(target, data!("getOwnPropertyDescriptor"), fs_define_method_slot + 9);
+        }
+
         fn setup_object_constructor(constructor: Function) {
             set_property(constructor, data!("assign"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_assign, null), data!("assign"), 2),
@@ -8237,17 +8249,47 @@ pub fn generate_module() -> WatModule {
             return groups;
         }
 
+        // Immutable layouts only. The result and its writable values are fresh
+        // for every reflection, and take their prototype from the active realm.
+        static mut fs_reflected_data_shape: Nullable<PropertyShape> = null;
+        static mut fs_reflected_accessor_shape: Nullable<PropertyShape> = null;
+
         fn fs_descriptor_object(value: anyref, flags: i32) -> Object {
-            let result: Object = create_object();
-            if ref_test!(value, AccessorMethod) {
-                fs_define_literal_named(result, data!("get"), (value as AccessorMethod).get);
-                fs_define_literal_named(result, data!("set"), (value as AccessorMethod).set);
-            } else {
-                fs_define_literal_named(result, data!("value"), value);
-                fs_define_literal_named(result, data!("writable"), new_boolean((flags & PROPERTY_WRITABLE) != 0));
+            return fs_reflect_fields(value, flags);
+        }
+
+        fn fs_reflect_fields(value: anyref, flags: i32) -> Object {
+            let first: anyref = value;
+            let second: anyref = new_boolean((flags & PROPERTY_WRITABLE) != 0);
+            let enumerable: anyref = new_boolean((flags & PROPERTY_ENUMERABLE) != 0);
+            let configurable: anyref = new_boolean((flags & PROPERTY_CONFIGURABLE) != 0);
+            let shape: Nullable<PropertyShape> = fs_reflected_data_shape;
+            let accessor: i32 = ref_test!(value, AccessorMethod);
+            if accessor {
+                first = (value as AccessorMethod).get;
+                second = (value as AccessorMethod).set;
+                shape = fs_reflected_accessor_shape;
             }
-            fs_define_literal_named(result, data!("enumerable"), new_boolean((flags & PROPERTY_ENUMERABLE) != 0));
-            fs_define_literal_named(result, data!("configurable"), new_boolean((flags & PROPERTY_CONFIGURABLE) != 0));
+            if fs_compact_properties_enabled && !ref_test!(shape, null) {
+                let values: PropertyValuesArray = [first, second, enumerable, configurable];
+                return Object {
+                    key_filter: 0, entries: fs_empty_property_entries, size: 4,
+                    interner: null, identity: 0, shape: shape, values: values,
+                    own_prototype: global_object_prototype, value: null,
+                };
+            }
+            let result: Object = create_object();
+            if accessor {
+                fs_define_literal_named(result, data!("get"), first);
+                fs_define_literal_named(result, data!("set"), second);
+            } else {
+                fs_define_literal_named(result, data!("value"), first);
+                fs_define_literal_named(result, data!("writable"), second);
+            }
+            fs_define_literal_named(result, data!("enumerable"), enumerable);
+            fs_define_literal_named(result, data!("configurable"), configurable);
+            if accessor { fs_reflected_accessor_shape = result.shape; }
+            else { fs_reflected_data_shape = result.shape; }
             return result;
         }
 
@@ -8416,8 +8458,20 @@ pub fn generate_module() -> WatModule {
 
         fn Object_getOwnPropertyDescriptor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let obj: anyref = ToObject(first_argument_or_null(arguments));
-            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let target: anyref = first_argument_or_null(arguments);
+            let argument: anyref = second_argument_or_null(arguments);
+            if ref_test!(target, Array) || ref_test!(target, Function) {
+                let indexed: anyref = fs_indexed_query_same_realm(target, argument, 0, 4);
+                if !is_empty(indexed) { return indexed; }
+            }
+            let slot: i32 = fs_query_slot_for(target, argument);
+            if slot >= 0 {
+                let object: Object = target as Object;
+                return fs_descriptor_object(fs_query_slot_value(object, slot), fs_query_slot_flags(object, slot));
+            }
+            if slot == -1 { return null; }
+            let obj: anyref = ToObject(target);
+            let key: anyref = ToPropertyKey(argument);
             return fs_get_own_property_descriptor(obj, key);
         }
 
@@ -8549,8 +8603,309 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // Shape ids are unique within the Store. A matching immutable shape and
+        // canonical key prove either the slot or absence, independent of values.
+        static mut fs_query_shape_id: i32 = -1;
+        static mut fs_query_key: i32 = 0;
+        static mut fs_query_slot: i32 = 0;
+
+        fn fs_query_named_slot(o: Object, name: i32) -> i32 {
+            if ref_test!(o.shape, null) { return fs_dictionary_index(o, name); }
+            let shape: PropertyShape = o.shape as PropertyShape;
+            if shape.id == fs_query_shape_id && name == fs_query_key { return fs_query_slot; }
+            if (shape.filter & fs_property_key_bit(name)) == (0 as i64) { return -1; }
+            let slot: i32 = fs_compact_slot(o, name);
+            fs_query_shape_id = shape.id;
+            fs_query_key = name;
+            fs_query_slot = slot;
+            return slot;
+        }
+
+        // -2 delegates coercions, exotic receivers and map-local text to the
+        // ordinary operation. No script has run on a declined probe.
+        fn fs_query_slot_for(target: anyref, key: anyref) -> i32 {
+            if !ref_test!(target, Object) { return -2; }
+            let o: Object = target as Object;
+            if !ref_test!(o.value, null) { return -2; }
+            return fs_query_operand_slot(o, key, 0, 0);
+        }
+
+        // A hint identifies immutable text. Its suggested ordinal may come
+        // from a different receiver or precede a layout change.
+        fn fs_query_operand_slot(o: Object, key: anyref, name: i32, site: i32) -> i32 {
+            if name == 0 {
+                if ref_test!(key, String) {
+                    let hint: i32 = fs_enumerated_hint(key as String);
+                    if hint != 0 {
+                        name = hint >> 6;
+                        let slot: i32 = hint & 63;
+                        if !ref_test!(o.shape, null) && slot < o.size {
+                            let keys: I32Array = (o.shape as PropertyShape).keys;
+                            if keys[slot] == name { return slot; }
+                        }
+                        return fs_query_slot_at(o, name, site);
+                    }
+                } else if !ref_test!(key, StaticString) { return -2; }
+                name = fs_define_string_name(key);
+                if name <= 0 { return -2; }
+            }
+            return fs_query_slot_at(o, name, site);
+        }
+
+        // Native functions and bytecode use the same site format. A zero shape
+        // word is cold. Only immutable compact layouts cache absence.
+        fn fs_query_slot_at(o: Object, name: i32, site: i32) -> i32 {
+            if site == 0 { return fs_query_named_slot(o, name); }
+            if ref_test!(o.shape, null) {
+                let entries: PropertyEntriesArray = o.entries;
+                let last: i32 = memory::<i32>[site + 8];
+                if last >= 0 && last < o.size {
+                    let entry: Nullable<Property> = entries[last];
+                    if !ref_test!(entry, null) && (entry as Property).key == name { return last; }
+                }
+                let index: i32 = fs_dictionary_index(o, name);
+                // Clear the compact word before overwriting its slot.
+                memory::<i32>[site] = 0;
+                memory::<i32>[site + 8] = index;
+                return index;
+            }
+            let shape: PropertyShape = o.shape as PropertyShape;
+            let tag: i32 = shape.id + 1;
+            if memory::<i32>[site] == tag && memory::<i32>[site + 4] == name {
+                return memory::<i32>[site + 8];
+            }
+            // A different key with a clear shape bit can be answered without
+            // displacing the last useful slot at this site.
+            if memory::<i32>[site] == tag && (shape.filter & fs_property_key_bit(name)) == (0 as i64) { return -1; }
+            let slot: i32 = fs_compact_slot(o, name);
+            memory::<i32>[site] = tag;
+            memory::<i32>[site + 4] = name;
+            memory::<i32>[site + 8] = slot;
+            return slot;
+        }
+
+        // Specialized after assigning function-table indices.
+        fn fs_own_query_kind(func: anyref) -> i32 { return 0; }
+        fn fs_forwarded_query_kind(func: anyref, receiver: anyref) -> i32 { return 0; }
+
+        // 1 Object.hasOwn, 2 hasOwnProperty, 3 propertyIsEnumerable, 4
+        // getOwnPropertyDescriptor, 5 Function.call with a query as receiver.
+        // A hole declines before any observable conversion or trap.
+        fn fs_try_own_query(func: anyref, receiver: anyref, a: anyref, b: anyref,
+                            name: i32, mode: i32, site: i32) -> anyref {
+            let hole: i31ref = 3 as i31ref;
+            let target: anyref = a;
+            let key: anyref = b;
+            if mode == 5 {
+                mode = fs_forwarded_query_kind(func, receiver);
+                if mode == 0 { return hole; }
+            } else {
+                if fs_own_query_kind(func) != mode { return hole; }
+                if mode == 2 || mode == 3 { target = receiver; key = a; }
+            }
+            return fs_own_query_result(func, target, key, name, mode, site);
+        }
+
+        fn fs_own_query_result(func: anyref, target: anyref, key: anyref,
+                               name: i32, mode: i32, site: i32) -> anyref {
+            let hole: i31ref = 3 as i31ref;
+            if !ref_test!(target, Object) {
+                if ref_test!(target, Array) || ref_test!(target, Function) {
+                    return fs_indexed_query(func, target, key, name, mode);
+                }
+                return hole;
+            }
+            let o: Object = target as Object;
+            if !ref_test!(o.value, null) { return hole; }
+            let slot: i32 = fs_query_operand_slot(o, key, name, site);
+            if slot == -2 { return hole; }
+            if mode == 4 {
+                if slot < 0 { return null; }
+                if (((func as Function).strict ^ fs_realm_tag) & -256) != 0 { return hole; }
+                return fs_descriptor_object(fs_query_slot_value(o, slot), fs_query_slot_flags(o, slot));
+            }
+            if slot < 0 { return new_boolean(0); }
+            if mode == 3 { return new_boolean((fs_query_slot_flags(o, slot) & PROPERTY_ENUMERABLE) != 0); }
+            return new_boolean(1);
+        }
+
+        // No named properties means there can be no index override. Read the
+        // dense cell only when the caller actually requested a descriptor.
+        fn fs_indexed_query(func: anyref, target: anyref, key: anyref, name: i32, mode: i32) -> anyref {
+            let hole: i31ref = 3 as i31ref;
+            if mode >= 4 && (((func as Function).strict ^ fs_realm_tag) & -256) != 0 { return hole; }
+            return fs_indexed_query_same_realm(target, key, name, mode);
+        }
+
+        fn fs_indexed_query_same_realm(target: anyref, key: anyref, name: i32, mode: i32) -> anyref {
+            let hole: i31ref = 3 as i31ref;
+            if name == 0 {
+                if !is_a_string(key) { return hole; }
+                name = fs_define_string_name(key);
+                if name <= 0 { return hole; }
+            }
+            if ref_test!(target, Function) {
+                if ref_test!((target as Function).home_object, ProxyRecord) { return hole; }
+                let property: Nullable<Property> = get_own_property(target, name);
+                if ref_test!(property, null) {
+                    if mode >= 4 { fs_own_view_state = 0; return null; }
+                    return new_boolean(0);
+                }
+                let present: Property = property as Property;
+                if mode >= 4 { return fs_reflect_query(present.value, present.flags, mode); }
+                if mode == 3 { return new_boolean((present.flags & PROPERTY_ENUMERABLE) != 0); }
+                return new_boolean(1);
+            }
+            let array: Array = target as Array;
+            if !ref_test!(array.properties, null) { return hole; }
+            if name == data!("length") {
+                if mode >= 4 { return fs_reflect_query(new_number(array.length as f64), array.length_writable & 1, mode); }
+                return new_boolean(mode != 3);
+            }
+            let index: i64 = -1 as i64;
+            if name == data!("0") { index = 0 as i64; }
+            else if !fs_name_not_array_index(name) {
+                index = fs_array_index_key(offset_to_string(name) as String);
+            }
+            if index < (0 as i64) || index >= (array.length as i64) || !is_array_element_available(array, index as i32) {
+                if mode >= 4 { fs_own_view_state = 0; return null; }
+                return new_boolean(0);
+            }
+            if mode < 4 { return new_boolean(1); }
+            let flags: i32 = PROPERTY_ENUMERABLE;
+            if (array.length_writable & 2) == 0 { flags = flags | PROPERTY_WRITABLE; }
+            if (array.length_writable & 6) == 0 { flags = flags | PROPERTY_CONFIGURABLE; }
+            return fs_reflect_query(fs_array_cell(array, index as i32), flags, mode);
+        }
+
+        // A short-lived second result. The caller moves it into its own
+        // activation before evaluating more JS. No GC reference escapes here.
+        static mut fs_own_view_state: i32 = 0;
+
+        fn fs_own_view(func: anyref, receiver: anyref, target: anyref, key: anyref, name: i32, getter: i32) -> anyref {
+            return fs_own_view_at(func, receiver, target, key, name, getter, 0);
+        }
+
+        fn fs_own_view_at(func: anyref, receiver: anyref, target: anyref, key: anyref, name: i32, getter: i32, site: i32) -> anyref {
+            if fs_own_query_kind(func) == 4 && ref_test!(target, Object) {
+                let o: Object = target as Object;
+                if ref_test!(o.value, null) && (((func as Function).strict ^ fs_realm_tag) & -256) == 0 {
+                    let slot: i32 = fs_query_operand_slot(o, key, name, site);
+                    if slot != -2 {
+                        if slot < 0 { fs_own_view_state = 0; return null; }
+                        let value: anyref = fs_query_slot_value(o, slot);
+                        let flags: i32 = fs_query_slot_flags(o, slot);
+                        return fs_reflect_query(value, flags, 6 + getter);
+                    }
+                }
+            }
+            if (ref_test!(target, Array) || ref_test!(target, Function)) && fs_own_query_kind(func) == 4 {
+                let indexed: anyref = fs_indexed_query(func, target, key, name, 6 + getter);
+                if !is_empty(indexed) { return indexed; }
+            }
+            if name > 0 && ref_test!(key, null) { key = offset_to_string(name); }
+            let actual: anyref = call_function(func, receiver, create_arguments_2(target, key), null);
+            fs_own_view_state = 0;
+            return actual;
+        }
+
+        // Mode 4 returns a real descriptor, 6 projects value, 7 projects get.
+        fn fs_reflect_query(value: anyref, flags: i32, mode: i32) -> anyref {
+            if mode == 4 { return fs_descriptor_object(value, flags); }
+            let getter: i32 = mode == 7;
+            if flags & 64 == 0 && getter == ref_test!(value, AccessorMethod) {
+                fs_own_view_state = flags + 1;
+                if getter { return (value as AccessorMethod).get; }
+                return value;
+            }
+            if getter && flags & 64 == 0 {
+                // The prototype can change while the caller evaluates its
+                // condition. Test it at the eventual field read.
+                fs_own_view_state = 0 - (flags + 1);
+                return value;
+            }
+            // The selected field is inherited or absent. Reading
+            // it can invoke a page getter with the fresh descriptor.
+            let descriptor: Object = fs_descriptor_object(value, flags);
+            fs_own_view_state = 0;
+            return descriptor;
+        }
+
+        fn fs_view_different(value: anyref, rhs: anyref, state: i32) -> i32 {
+            if state != 0 { return 1; }
+            if ref_test!(rhs, null) { return !ref_test!(value, null); }
+            return strict_not_equal(value, rhs) as i32;
+        }
+
+        fn fs_view_equal(value: anyref, expected: anyref) -> i31ref {
+            if ref_test!(value, Function) {
+                if !ref_test!(expected, Function) { return new_boolean(0); }
+                return new_boolean((value as Function) == (expected as Function));
+            }
+            return strict_equal(value, expected);
+        }
+
+        fn fs_view_field(value: anyref, state: i32, getter: i32) -> anyref {
+            if state > 0 { return value; }
+            if state < 0 {
+                if fs_descriptor_parent_clean(global_object_prototype) { return null; }
+                value = fs_descriptor_object(value, -1 - state);
+            }
+            if getter { return fs_read_named_property(value, data!("get")); }
+            return fs_read_named_property(value, data!("value"));
+        }
+
+        // The second result says whether && will evaluate the comparison.
+        // A replacement can mutate, retain, or return the exact descriptor.
+        fn fs_view_has_value(func: anyref, receiver: anyref, value: anyref, state: i32) -> anyref {
+            if state != 0 && fs_own_query_kind(func) == 1 {
+                fs_own_view_state = 1;
+                return value;
+            }
+            let descriptor: anyref = value;
+            if state != 0 { descriptor = fs_descriptor_object(value, state - 1); }
+            let passed: anyref = call_function(func, receiver, create_arguments_2(descriptor, offset_to_string(data!("value"))), null);
+            if !is_true(ToBoolean(passed)) { fs_own_view_state = 0; return passed; }
+            let field: anyref = fs_read_named_property(descriptor, data!("value"));
+            fs_own_view_state = 1;
+            return field;
+        }
+
+        fn fs_call_own_query(func: anyref, receiver: anyref, a: anyref, b: anyref, name: i32, mode: i32) -> anyref {
+            return fs_call_own_query_at(func, receiver, a, b, name, mode, 0);
+        }
+
+        fn fs_call_own_query_at(func: anyref, receiver: anyref, a: anyref, b: anyref, name: i32, mode: i32, site: i32) -> anyref {
+            let result: anyref = fs_try_own_query(func, receiver, a, b, name, mode, site);
+            if !is_empty(result) { return result; }
+            if mode == 2 || mode == 3 {
+                if name > 0 { a = offset_to_string(name); }
+                return call_function(func, receiver, create_arguments_1(a), null);
+            }
+            if name > 0 { b = offset_to_string(name); }
+            return call_function(func, receiver, create_arguments_2(a, b), null);
+        }
+
+        fn fs_query_slot_flags(o: Object, slot: i32) -> i32 {
+            if !ref_test!(o.shape, null) { return fs_shape_flags(o.shape as PropertyShape, slot); }
+            let entries: PropertyEntriesArray = o.entries;
+            return (entries[slot] as Property).flags;
+        }
+
+        fn fs_query_slot_value(o: Object, slot: i32) -> anyref {
+            if !ref_test!(o.shape, null) {
+                let values: PropertyValuesArray = o.values;
+                return values[slot];
+            }
+            let entries: PropertyEntriesArray = o.entries;
+            return (entries[slot] as Property).value;
+        }
+
         fn Object_propertyIsEnumerable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
+            let slot: i32 = fs_query_slot_for(this, first_argument_or_null(arguments));
+            if slot >= 0 { return new_boolean((fs_query_slot_flags(this as Object, slot) & PROPERTY_ENUMERABLE) != 0); }
+            if slot == -1 { return new_boolean(0); }
             let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
             let target: anyref = ToObject(this);
             if !ref_test!(fs_proxy_record(target), null) {
@@ -8626,6 +8981,69 @@ pub fn generate_module() -> WatModule {
         // numeric key, including invalid or out-of-bounds indices.
         // `'name' in target` for a literal name spelled like an identifier
         // (the compiler's named_in_key), by its data offset.
+        // A pure prefix can be walked by canonical name. Preserve the original
+        // operation for every exotic crossing (including typed-array indices).
+        fn fs_query_in(target: anyref, name: i32) -> i31ref {
+            return fs_query_in_at(target, name, 0);
+        }
+        fn fs_query_in_at(target: anyref, name: i32, site: i32) -> i31ref {
+            let current: anyref = target;
+            let receiver: Nullable<Object> = null;
+            let shape_word: i32 = 0;
+            let depth: i32 = 0;
+            while ref_test!(current, Object) {
+                let object: Object = current as Object;
+                if !ref_test!(object.value, null) { break; }
+                if depth == 0 && site != 0 && fs_lookup_cache_enabled && name > 0 {
+                    receiver = object;
+                    let shape: Nullable<PropertyShape> = object.shape;
+                    if !ref_test!(shape, null) {
+                        shape_word = (shape as PropertyShape).id + 1;
+                        if memory::<i32>[site + 24] == shape_word { return new_boolean(1); }
+                        if memory::<i32>[site + 20] >= 512 && memory::<i32>[site + 20] < 1024 && memory::<i32>[site + 8] == shape_word {
+                            if fs_watched_chain_holds(object, site) { return new_boolean(0); }
+                        }
+                    } else {
+                        // A mutable dictionary must prove its own absence on
+                        // each probe. Only its prototypes can be watched.
+                        shape_word = FS_DICTIONARY_RECEIVER;
+                        let hint: i32 = memory::<i32>[site];
+                        if hint >= 0 && hint < object.size {
+                            let entries: PropertyEntriesArray = object.entries;
+                            let property: Nullable<Property> = entries[hint];
+                            if !ref_test!(property, null) && (property as Property).key == name { return new_boolean(1); }
+                        }
+                        if memory::<i32>[site + 20] >= 512 && memory::<i32>[site + 20] < 1024 && memory::<i32>[site + 8] == FS_DICTIONARY_RECEIVER {
+                            if !fs_dictionary_may_hold(object, name) && fs_watched_chain_holds(object, site) { return new_boolean(0); }
+                        }
+                    }
+                }
+                let slot: i32 = fs_query_named_slot(object, name);
+                if slot >= 0 {
+                    if depth == 0 && !ref_test!(receiver, null) {
+                        if shape_word > 0 { fs_cache_own_shape(site, shape_word, slot); }
+                        else { memory::<i32>[site] = slot; }
+                    }
+                    return new_boolean(1);
+                }
+                current = object.own_prototype;
+                if is_null_or_undefined(current) {
+                    if shape_word != 0 && depth > 0 && depth <= 63 {
+                        memory::<i32>[site + 8] = shape_word;
+                        memory::<i32>[site + 20] = 0;
+                        fs_watch_chain(receiver as Object, depth, 512 + depth, name, site);
+                    }
+                    return new_boolean(0);
+                }
+                depth += 1;
+            }
+            // The pure prefix has already checked every ordinary receiver.
+            // This is the general HasProperty operation with an actual string
+            // key, including dense indices, callable Proxies and integer-indexed views.
+            if is_object(current) { return fs_has_property_key(current, offset_to_string(name)) as i31ref; }
+            return operator_in(offset_to_string(name), target);
+        }
+
         fn fs_operator_in_named(target: anyref, name: i32) -> i31ref {
             if !is_object(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Property membership requires an object")));
@@ -8657,19 +9075,8 @@ pub fn generate_module() -> WatModule {
             // A plain Object and a string key, which needs no ToPropertyKey:
             // the key's name in the receiver's own map.
             let argument: anyref = first_argument_or_null(arguments);
-            if ref_test!(this, Object) {
-                if ref_test!(argument, String) || ref_test!(argument, StaticString) {
-                    let object: Object = this as Object;
-                    if ref_test!(object.value, null) {
-                        let key_offset: i32 = fs_string_key_offset(argument);
-                        if key_offset > 0 {
-                            let map: PropertyMap = object;
-                            if !ref_test!(map.shape, null) { return new_boolean(fs_compact_slot(map, key_offset) >= 0); }
-                            return new_boolean(fs_dictionary_index(map, key_offset) >= 0);
-                        }
-                    }
-                }
-            }
+            let slot: i32 = fs_query_slot_for(this, argument);
+            if slot != -2 { return new_boolean(slot >= 0); }
             let key: anyref = ToPropertyKey(argument);
             let value: anyref = ToObject(this);
             return new_boolean(fs_has_own_key(value, key));
@@ -8678,6 +9085,8 @@ pub fn generate_module() -> WatModule {
         fn Object_hasOwn(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let value: anyref = first_argument_or_null(arguments);
+            let slot: i32 = fs_query_slot_for(value, second_argument_or_null(arguments));
+            if slot != -2 { return new_boolean(slot >= 0); }
             // ToObject has no observable effect for non-null primitives here:
             // their transient wrappers are never exposed to the property key.
             if is_null_or_undefined(value) { ToObject(value); }
@@ -8822,13 +9231,20 @@ pub fn generate_module() -> WatModule {
         static mut fs_define_key_text: Nullable<String> = null;
         static mut fs_define_key_static: Nullable<StaticString> = null;
         static mut fs_define_key_offset: i32 = 0;
+        // A second immutable literal can alternate with the first without
+        // hashing or retaining any user object or backing character array.
+        static mut fs_query_other_static: Nullable<StaticString> = null;
+        static mut fs_query_other_offset: i32 = 0;
 
         fn fs_define_string_name(key: anyref) -> i32 {
             if ref_test!(key, StaticString) {
                 let static_key: StaticString = key as StaticString;
                 if (static_key as Nullable<StaticString>) == fs_define_key_static { return fs_define_key_offset; }
+                if (static_key as Nullable<StaticString>) == fs_query_other_static { return fs_query_other_offset; }
                 let static_name: i32 = get_data_offset_static_str(static_key);
                 if static_name > 0 {
+                    fs_query_other_static = fs_define_key_static;
+                    fs_query_other_offset = fs_define_key_offset;
                     fs_define_key_static = static_key;
                     fs_define_key_text = null;
                     fs_define_key_offset = static_name;
@@ -41620,6 +42036,8 @@ pub fn generate_module() -> WatModule {
 
         // With optimized strings the decoded name also carries a compact slot
         // hint. Negative names belong to a dictionary and never get a hint.
+        fn fs_enumerated_hint(text: String) -> i32 { return 0; }
+
         fn fs_enumerated_name(map: PropertyMap, key: i32, slot: i32) -> Nullable<String> {
             return get_property_name(map, key);
         }
@@ -43777,7 +44195,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(target, Object) { return -1; }
             let object: Object = target as Object;
             if !ref_test!(object.value, null) { return -1; }
-            let offset: i32 = fs_string_key_offset(key);
+            let offset: i32 = fs_define_string_name(key);
             while 1 {
                 let map: PropertyMap = object;
                 if offset <= 0 {
@@ -43786,11 +44204,7 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(interner, null) {
                         if (interner as Interner).length != 0 { return -1; }
                     }
-                } else if fs_map_may_hold(map, offset) {
-                    if !ref_test!(map.shape, null) {
-                        if fs_compact_slot(map, offset) >= 0 { return 1; }
-                    } else if !ref_test!(propertymap_get(map, offset), null) { return 1; }
-                }
+                } else if fs_query_named_slot(object, offset) >= 0 { return 1; }
                 let next: anyref = object.own_prototype;
                 if ref_test!(next, null) { return 0; }
                 if !ref_test!(next, Object) { return -1; }
@@ -55103,17 +55517,7 @@ pub fn generate_module() -> WatModule {
         fn fs_lazy_data_patch_fs_descriptor_object(value: anyref, flags: i32) -> Object {
             let accessor:i32=ref_test!(value,AccessorMethod);
             if accessor {if flags & 64 != 0 {let data_flags:i32=5|(flags&2);if flags&128!=0 {data_flags=4|(flags&2);}return fs_descriptor_object(fs_call_getter((value as AccessorMethod).get as Function,global_this),data_flags);}}
-            let result: Object = create_object();
-            if accessor {
-                fs_define_literal_named(result, data!("get"), (value as AccessorMethod).get);
-                fs_define_literal_named(result, data!("set"), (value as AccessorMethod).set);
-            } else {
-                fs_define_literal_named(result, data!("value"), value);
-                fs_define_literal_named(result, data!("writable"), new_boolean((flags & PROPERTY_WRITABLE) != 0));
-            }
-            fs_define_literal_named(result, data!("enumerable"), new_boolean((flags & PROPERTY_ENUMERABLE) != 0));
-            fs_define_literal_named(result, data!("configurable"), new_boolean((flags & PROPERTY_CONFIGURABLE) != 0));
-            return result;
+            return fs_reflect_fields(value, flags);
         }
         fn fs_lazy_data_patch_fs_apply_property_descriptor(
             target: anyref, key: anyref,

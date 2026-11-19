@@ -2508,7 +2508,10 @@ fn compile<T: crate::embedding::Host>(
         prepare_realm_gc_caches(caller,runtime)?;
         return runtime.get_cached_func(&mut *caller,export_key!("func/fs_realm_supported")).context("realm cache hook result").map_err(Failure::Trap);
     }
-    background::poll_tier_up(caller)?;
+    let installed = background::poll_tier_up(caller)?;
+    if installed != 0 && background::tier_stats() {
+        eprintln!("ferroscript-tier-poll: {}", serde_json::json!({"kind":kind, "at":at, "installed":installed}));
+    }
     let kind_and_flags = kind;
     let flags = kind >> 8;
     if kind & 0xff == crate::lazy::LAZY_KIND {
