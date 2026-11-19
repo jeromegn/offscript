@@ -1,4 +1,7 @@
 //! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
+mod method_sites;
+pub(crate) use method_sites::{install_interpreter_leaf, interpreter_read};
+
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 pub(crate) const SITE_BYTES: usize = 32;
@@ -614,7 +617,7 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
         }
         if small && local_reads {
             local_dense_calls(&mut function.body.borrow_mut(), &mut dense_key, &mut dense_number);
-            let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits);
+            let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits, true);
             local_entry |= reads;
             local_store |= stores;
             local_split |= split;
@@ -782,7 +785,7 @@ const LOCAL_METHOD: &str = "$fs_unit_method_at";
 /// own (`local_read_entry`, `local_store_entry`) instead, and with
 /// `splits`, its split reads (`local_split_entry`; `o.length` sites call
 /// their own entry, LENGTH_SPLIT_AT). Whether any did, per entry.
-fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (bool, bool, bool, bool) {
+fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool, stores_enabled: bool) -> (bool, bool, bool, bool) {
     let (mut reads, mut stores, mut split, mut methods) = (false, false, false, false);
     for instruction in list.iter_mut() {
         match instruction {
@@ -794,7 +797,7 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (b
                 *instruction = W::call(LOCAL_METHOD);
                 methods = true;
             }
-            W::Call(callee) if callee == "$set_property_value_at" => {
+            W::Call(callee) if stores_enabled && callee == "$set_property_value_at" => {
                 *instruction = W::call(LOCAL_STORE);
                 stores = true;
             }
@@ -806,7 +809,7 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool) -> (b
             // already failed the local entry's test.
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             _ => crate::late_cleanup::for_each_list(instruction, |nested| {
-                let (r, s, p, m) = local_site_calls(nested, splits);
+                let (r, s, p, m) = local_site_calls(nested, splits, stores_enabled);
                 reads |= r;
                 stores |= s;
                 split |= p;
@@ -907,6 +910,19 @@ fn local_read_entry(method: bool) -> tarnik_ast::WatFunction {
         f.add_instruction(instruction);
     }
     f
+}
+
+/// Eager embedder units do not go through the loop-splitting pass. Emit at
+/// most one read and one method entry in a unit that actually calls them.
+pub(crate) fn localize_linked_reads(module: &mut WatModule) {
+    let (mut reads, mut methods) = (false, false);
+    for f in module.functions_mut() {
+        let (r, _, _, m) = local_site_calls(&mut f.body.borrow_mut(), false, false);
+        reads |= r;
+        methods |= m;
+    }
+    if reads { module.add_function(method_sites::entry(&LOCAL_READ[1..], "$fs_read_named_property_at")); }
+    if methods { module.add_function(method_sites::entry(&LOCAL_METHOD[1..], "$fs_read_method_at")); }
 }
 
 const LOCAL_SPLIT: &str = "$fs_unit_split_at";
@@ -1465,9 +1481,10 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
            local.get $property struct.get $Property $value return)
          local.set $shape";
-    let inherited = format!("local.get $site i32.load offset=8
-        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $miss
-        {} return", compact_holder_load("local.get $site", "$object", "$entry", "$key"));
+    let different_shape = "local.get $site i32.load offset=8
+        local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne";
+    let holder_slot = format!("{} return", compact_holder_load("local.get $site", "$object", "$entry", "$key"));
+    let inherited = format!("{different_shape} br_if $miss {holder_slot}");
     // A store that adds `name` as the site recorded for this shape
     // (set_property_value_miss): an extensible receiver whose watched chain
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it
@@ -1558,10 +1575,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     );
     // A direct compact data holder is cheaper than a validity-table probe:
     // the receiver shape proves absence and the holder shape fixes slot/flags.
-    let direct_holder = "(block $direct_miss
-         local.get $site i32.load offset=8
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $direct_miss
-         local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
+    let direct_slot = "local.get $site i32.load offset=20 i32.const 1 i32.ne br_if $direct_miss
          (block $direct_object (result (ref $Object))
            local.get $object struct.get $Object $own_prototype
            br_on_cast $direct_object anyref (ref $Object)
@@ -1598,14 +1612,13 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            local.get $holder local.get $hint local.get $target return_call $fs_compact_value
          end
          local.get $site local.get $held_shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=16
-         local.get $compact_value return)";
+         local.get $compact_value return";
+    let direct_holder = format!("(block $direct_miss {different_shape} br_if $direct_miss {direct_slot})");
     // A name the site found missing on this receiver shape's whole chain
     // (mode 512 + levels, fs_read_inherited_fill): undefined while the
     // watched chain holds (fs_watched_chain_holds), without the general
     // miss's frame and its walk through fs_read_inherited_at.
     let lacking = "(block $lack_miss
-         local.get $site i32.load offset=8
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne br_if $lack_miss
          local.get $site i32.load offset=20 local.tee $slot i32.const 512 i32.lt_s br_if $lack_miss
          local.get $slot i32.const 1024 i32.ge_s br_if $lack_miss
          local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $lack_miss
@@ -1628,7 +1641,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
          local.get $name i32.ne br_if $hint_miss
          local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
-         local.get $site i32.load offset=24 i32.eqz
+         local.get $site i32.load offset=24 i32.const 1 i32.sub i32.const 65535 i32.ge_u
          if
            local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
            local.get $site local.get $slot i32.store offset=28
@@ -1682,6 +1695,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         module.add_function(length_typed_entry(LENGTH_TYPED_READ, false));
         module.add_function(length_typed_entry(LENGTH_TYPED_SPLIT, true));
     }
+    let primary = crate::allocator::flat_body(&method_sites::compact_primary());
     if (inline_own || split_read) && module.get_function("fs_read_other_shape_at").is_none() {
         let mut f = WatFunction::new("fs_read_other_shape_at");
         f.add_param("$object", &reference("$Object"));
@@ -1698,10 +1712,22 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         ] { f.add_local_exact(name, ty); }
         // The holder cache first: sites that read through it pay nothing
         // for the missing-name fragment, which runs only when it fails.
-        let holder = inherited.replace("br_if $miss", "br_if $holder_miss").replace("br $miss", "br $holder_miss").replace("br_on_null $miss", "br_on_null $holder_miss");
+        let holder = holder_slot.replace("br_if $miss", "br_if $holder_miss").replace("br $miss", "br $holder_miss").replace("br_on_null $miss", "br_on_null $holder_miss");
+        // An absent prototype chain is shared even by different receiver
+        // layouts. A negative bit in the immutable shape filter proves the
+        // receiver has no own key. A positive bit can be a collision.
+        let other_layout = crate::allocator::flat_body(
+            "local.get $site i32.load offset=8 i32.const 0 i32.le_s br_if $miss
+             local.get $site i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $miss
+             local.get $shape struct.get $PropertyShape $filter local.get $name call $fs_property_key_bit
+             i64.and i64.const 0 i64.ne br_if $miss br $negative",
+        );
         f.add_instruction(W::Identifier(format!("local.get $object local.set $target
 local.get $object local.set $map
-(block $miss {dictionary} {own_hint} {direct_holder} (block $holder_miss {holder}) {lacking})
+(block $miss {dictionary} {own_hint}
+  (block $negative {different_shape} (if (then {other_layout}))
+    {primary} (block $direct_miss {direct_slot}) (block $holder_miss {holder}))
+  {lacking})
 local.get $object local.get $name local.get $site return_call $fs_read_named_property_miss")));
         module.add_function(f);
     }
@@ -1738,6 +1764,13 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
     // descriptor payload, installed through set_property/propertymap_set;
     // it cannot escape an ordinary JS read. Test it in the generic runtime
     // stores, rather than on every lowered assignment and constructor field.
+    // The whole-program own reader and its typed shape continuation fit
+    // the existing Cranelift inlining budgets. Its untyped miss can also
+    // consume the shared runtime's packed record for a built-in receiver.
+    if module.get_function("fs_whole_read_miss").is_none() {
+        module.add_function(method_sites::whole_miss());
+    }
+    let read_miss = "$fs_whole_read_miss";
     let read_entry = if inline_own || split_read {
         format!(
                 "(block $miss
@@ -1750,7 +1783,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    return_call $fs_read_other_shape_at
                  )
                  local.get $target local.get $name local.get $site
-                 return_call $fs_read_named_property_miss",
+                 return_call {read_miss}",
                 // Functions (`f.call`, class statics) go to
                 // fs_read_function_at without the general miss's frame and
                 // its tests of other receivers; Arrays and primitives take
@@ -1789,10 +1822,11 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                    {direct_holder}
                    {inherited}
                  )
-                 local.get $target local.get $name local.get $site return_call $fs_read_named_property_miss",
+                 local.get $target local.get $name local.get $site return_call {read_miss}",
             own("local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return")
                 .replace("br_if $miss", "br_if $inherited"))
     };
+    let primary = if inline_own { "" } else { primary.as_str() };
     let functions = [
         (
             "fs_read_named_property_at",
@@ -1847,6 +1881,7 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
                      i32.eqz br_if $miss
                    end
                    {dictionary}
+                   {primary}
                    {direct_holder}
                    (block $inherited
                      {}
@@ -2042,7 +2077,11 @@ local.get $object local.get $name local.get $site return_call $fs_read_named_pro
         function.add_instruction(W::Identifier(body));
         let stub = module.get_function_mut(name).context("property site stub")?;
         ensure!(stub.params.len() == function.params.len(), "property site signature changed");
-        stub.replace(function);
+        if store || inline_own {
+            stub.replace(function);
+        } else {
+            method_sites::install(module, function);
+        }
     }
     Ok(())
 }

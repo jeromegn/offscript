@@ -1,0 +1,53 @@
+two t1 first
+own shadow t2 second
+unshadow t1 first
+middle shadow t2 second
+replace t2 second
+getter t1 first
+deleted undefined
+new holder t2 second
+new parent t1 first
+middle proxy t2 second
+traps 26
+revoked TypeError
+dictionary d2 second
+dictionary own d1 first
+dictionary delete d2 second
+dictionary holder d1 first
+holder slots moved d1 first
+dictionary getter d2 second
+layout0 02 second
+layout1 11 first
+layout2 22 second
+layout3 31 first
+layout4 42 second
+layout5 51 first
+layout6 62 second
+layout7 71 first
+map true
+map shadow true
+array true
+array shadow true
+ordinary method actual1 first
+lexical replacement lexical
+order 23 get,argument,call
+noncallable TypeError
+watched dictionary shadow D2
+watched dictionary delete true
+watched dictionary relink D2
+same layout different prototype true
+different holder slot true
+recursive getter true true
+array dictionary true
+array getter true
+array inherited true
+indices second b different
+nonextensible prototype true
+deleted from nonextensible prototype undefined
+undefined inherited leaf undefined
+leaf getter once 1 1
+leaf own shadow null 1
+optional own 17 undefined
+optional anchor 23 undefined
+optional descriptor 31 17
+optional unshadowed 37

@@ -37048,12 +37048,15 @@ pub fn generate_module() -> WatModule {
         // use the validated hint before general lookup; secondary tables cost
         // more on real parsers than the lookups they avoided.
         fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
-            if memory::<i32>[site + 24] != 0 { return; }
+            // Once the site observes own data, keep that layout. Polymorphic
+            // inherited receivers still have the lower six words of the cell.
+            let saved: i32 = memory::<i32>[site + 24];
+            if saved > 0 && saved <= 65535 { return; }
             memory::<i32>[site + 24] = shape_word;
             memory::<i32>[site + 28] = slot;
         }
 
-        // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
+        // The first 24 bytes of a read cell (lookups::read_sites): the receiver's
         // own compact slot hint (fs_read_named_property_at); then, for names a
         // plain Object inherits, the holder's slot hint, the receiver shape
         // id + 1, the shape ids + 1 of up to two prototypes in between, and
@@ -37165,7 +37168,11 @@ pub fn generate_module() -> WatModule {
                                 if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(target, name); }
                                 // Another prototype: another site may have
                                 // recorded its chain.
-                                if fs_chain_lookup(object, shape.id + 1, name, site) > 0 {
+                                let mode: i32 = fs_chain_lookup(object, shape.id + 1, name, site);
+                                if mode > 0 {
+                                    if memory::<i32>[site + 24] == 0 && (mode == 257 || mode == 258) {
+                                        fs_record_read_layout(object, name, site);
+                                    }
                                     let shared: anyref = fs_read_inherited_at(object, name, site);
                                     if !ref_test!(shared, Number) { return shared; }
                                     if !((shared as Number) == fs_inherited_miss) { return shared; }
@@ -37175,7 +37182,8 @@ pub fn generate_module() -> WatModule {
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
                                     if ref_test!(shape.attributes, null) {
-                                        if memory::<i32>[site + 24] == 0 {
+                                        let saved: i32 = memory::<i32>[site + 24];
+                                        if saved <= 0 || saved > 65535 {
                                             memory::<i32>[site + 24] = shape.id + 1;
                                             memory::<i32>[site + 28] = slot;
                                         }
@@ -37196,7 +37204,11 @@ pub fn generate_module() -> WatModule {
                                 let direct: anyref = fs_read_chain_direct(object, shape.id + 1, name, site);
                                 if !ref_test!(direct, Number) { return direct; }
                                 if !((direct as Number) == fs_inherited_miss) { return direct; }
-                                if fs_chain_lookup(object, shape.id + 1, name, site) > 0 {
+                                let mode: i32 = fs_chain_lookup(object, shape.id + 1, name, site);
+                                if mode > 0 {
+                                    if memory::<i32>[site + 24] == 0 && (mode == 257 || mode == 258) {
+                                        fs_record_read_layout(object, name, site);
+                                    }
                                     let shared: anyref = fs_read_inherited_at(object, name, site);
                                     if !ref_test!(shared, Number) { return shared; }
                                     if !((shared as Number) == fs_inherited_miss) { return shared; }
@@ -37405,6 +37417,7 @@ pub fn generate_module() -> WatModule {
             // A direct prototype's holder needs no chain: the site's
             // cheapest record (mode 1) validates it on every read.
             if mode == 257 { memory::<i32>[site + 20] = 1; } else { memory::<i32>[site + 20] = mode; }
+            if memory::<i32>[site + 24] == 0 && (mode == 257 || mode == 258) { fs_record_read_layout(object, name, site); }
             return value;
         }
 
@@ -37459,6 +37472,7 @@ pub fn generate_module() -> WatModule {
                 if memory::<i32>[site + 20] < 0 { return fs_read_named_property_slow(object, name); }
             }
             if fs_chain_lookup(object, FS_DICTIONARY_RECEIVER, name, site) > 0 {
+                if memory::<i32>[site + 24] == 0 { fs_record_read_layout(object, name, site); }
                 let shared: anyref = fs_read_inherited_at(object, name, site);
                 if !ref_test!(shared, Number) { return shared; }
                 if !((shared as Number) == fs_inherited_miss) { return shared; }
@@ -37979,6 +37993,30 @@ pub fn generate_module() -> WatModule {
         // fs_primitive_holder) when the direct prototype holds `name` as a
         // data property; any other read takes the complete lookup.
         fn fs_read_primitive_holder_fill(target: anyref, name: i32, site: i32) -> anyref {
+            if ref_test!(target, Array) && memory::<i32>[site + 24] == 0 {
+                let props: Nullable<PropertyMap> = (target as Array).properties;
+                if !ref_test!(props, null) && name > 0 && name != data!("length") && fs_name_not_array_index(name) {
+                    let map: PropertyMap = props as PropertyMap;
+                    let shape: Nullable<PropertyShape> = map.shape;
+                    let slot: i32 = -1;
+                    let layout: i32 = 65535;
+                    if !ref_test!(shape, null) {
+                        layout = (shape as PropertyShape).id;
+                        slot = fs_compact_slot(map, name);
+                        if slot >= 0 && (fs_shape_flags(shape as PropertyShape, slot) & 24) != 0 { slot = -1; }
+                    } else {
+                        slot = fs_dictionary_index(map, name);
+                        if slot >= 0 {
+                            let entries: PropertyEntriesArray = map.entries;
+                            if (fs_live_entry(entries[slot]).flags & 24) != 0 { slot = -1; }
+                        }
+                    }
+                    if slot >= 0 && slot < 65536 {
+                        memory::<i32>[site + 28] = (layout << 16) | slot;
+                        memory::<i32>[site + 24] = 131067;
+                    }
+                }
+            }
             let mark: i32 = -3;
             if ref_test!(target, Array) { mark = -2; }
             if ref_test!(target, Number) { mark = -4; }
@@ -38029,6 +38067,7 @@ pub fn generate_module() -> WatModule {
                                 memory::<i32>[site + 12] = 0;
                                 if !ref_test!(kind_shape, null) { memory::<i32>[site + 12] = (kind_shape as PropertyShape).id + 1; }
                             }
+                            fs_record_read_layout(target, name, site);
                             let found: anyref = fs_read_holder_at(holder, name, site);
                             if !ref_test!(found, Number) { return found; }
                             if !((found as Number) == fs_inherited_miss) { return found; }
@@ -38132,6 +38171,76 @@ pub fn generate_module() -> WatModule {
             } else if !fs_watch_chain(object, level, 256 + level, name, site) {
                 memory::<i32>[site + 20] = -1;
             }
+            if memory::<i32>[site + 24] == 0 { fs_record_read_layout(object, name, site); }
+        }
+
+        // Wire format shared with lookups/method_sites.rs. Positive shape
+        // words are id + 1 (the engine caps shapes at 32768). A watched
+        // record packs the anchor ID above the receiver in word 24; word 28
+        // is epoch:25 | second link:1 | data slot:6. Receiver 0xfffc means
+        // a dictionary. The primitive/Array records instead store 0x1fffb
+        // (own Array map), 0x1fffe (Array prototype) or 0x1fffd (String
+        // prototype), with holder shape:16 | slot:16 in word 28.
+        // The first compact own or inherited data layout owns the last two
+        // words of the cell. Save independent hints: mixed receiver kinds
+        // may reuse the older polymorphic lookup's slot at site + 4.
+        fn fs_record_read_layout(target: anyref, name: i32, site: i32) {
+            if memory::<i32>[site + 24] != 0 { return; }
+            let receiver: i32 = memory::<i32>[site + 8];
+            let parent: anyref = null;
+            let anchor: Nullable<Object> = null;
+            let another: i32 = 0;
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let depth: i32 = memory::<i32>[site + 20] & -257;
+                if depth != 1 && depth != 2 { return; }
+                if fs_watch_epoch <= 0 || fs_watch_epoch >= 33554432 { return; }
+                if receiver == FS_DICTIONARY_RECEIVER {
+                    if depth != 1 || !ref_test!(object.shape, null) || !fs_plain_object_value(object.value) { return; }
+                    receiver = 65532;
+                    anchor = object;
+                    another = 1;
+                } else {
+                    if receiver <= 0 || receiver >= 65532 || ref_test!(object.shape, null) { return; }
+                    if (object.shape as PropertyShape).id + 1 != receiver { return; }
+                    if !ref_test!(object.own_prototype, Object) { return; }
+                    anchor = object.own_prototype as Object;
+                    another = depth - 1;
+                }
+                parent = anchor;
+                if another { parent = (anchor as Object).own_prototype; }
+            } else {
+                if receiver != -2 && receiver != -3 { return; }
+                parent = fs_primitive_holder(target, receiver);
+                receiver = receiver & 65535;
+            }
+            if !ref_test!(parent, Object) { return; }
+            let holder: Object = parent as Object;
+            if !ref_test!(holder.value, null) && receiver != 65533 { return; }
+            if ref_test!(holder.shape, null) { return; }
+            let shape: PropertyShape = holder.shape as PropertyShape;
+            let slot: i32 = memory::<i32>[site + 4];
+            if slot < 0 || slot >= holder.size || slot >= 64 { return; }
+            let keys: I32Array = shape.keys;
+            if keys[slot] != name || (fs_shape_flags(shape, slot) & 24) != 0 { return; }
+            if ref_test!(anchor, null) {
+                if shape.id >= 65535 { return; }
+                memory::<i32>[site + 28] = (shape.id << 16) | slot;
+                memory::<i32>[site + 24] = 65536 | receiver;
+                return;
+            }
+            if (holder.identity & FS_MAP_WATCHED) == 0 { return; }
+            let watched: Object = anchor as Object;
+            let id: i32 = watched.identity & FS_MAP_ID_MASK;
+            if receiver == 65532 {
+                // A dictionary needs its own watch. Only register it when its
+                // current (or next) identity will fit the record.
+                if id >= 32768 || (id == 0 && fs_collection_identity >= 32767) { return; }
+                id = fs_watch_map(watched);
+            }
+            if (watched.identity & FS_MAP_WATCHED) == 0 || id <= 0 || id >= 32768 || fs_watch_epoch <= 0 { return; }
+            memory::<i32>[site + 28] = (fs_watch_epoch << 7) | (another << 6) | slot;
+            memory::<i32>[site + 24] = (id << 16) | receiver;
         }
 
         // A bounded direct-holder record, valid while the global prototype

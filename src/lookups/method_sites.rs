@@ -1,0 +1,283 @@
+//! A short inherited data read uses the same two scalar words as a compact
+//! own read. A compact receiver shape or a watched dictionary proves
+//! absence on the receiver. Prototype identity and the mutation epoch
+//! guard a live slot one or two links away. Sites keep no GC references.
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
+
+fn reader(name: &str) -> WatFunction {
+    let mut f = WatFunction::new(name);
+    for (arg, ty) in [("$target", T::Anyref), ("$name", T::I32), ("$site", T::I32)] {
+        f.add_param(arg, &ty);
+    }
+    f.add_result(T::Anyref);
+    f
+}
+
+fn tail(entry: &str) -> [W; 4] {
+    [
+        W::local_get("$target"),
+        W::local_get("$name"),
+        W::local_get("$site"),
+        W::return_call(entry),
+    ]
+}
+
+fn set(module: &mut WatModule, f: WatFunction) {
+    if let Some(old) = module.get_function_mut(f.name.as_str()) {
+        old.replace(f);
+    } else {
+        module.add_function(f);
+    }
+}
+
+// Names without an inherited primary retain the original miss. Splitting
+// this test keeps whole-program own-slot hits small enough to inline.
+pub(super) fn whole_miss() -> WatFunction {
+    let mut f = reader("fs_whole_read_miss");
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $site i32.load offset=24 i32.const 65535 i32.gt_s
+         if local.get $target local.get $name local.get $site return_call $fs_read_prototype_site end",
+    )));
+    for op in tail("$fs_read_named_property_miss") {
+        f.add_instruction(op);
+    }
+    f
+}
+
+// The anchor is the first prototype for a compact receiver, or the watched
+// receiver for a dictionary. Both the register interpreter and native readers
+// guard its identity, the epoch, and the optional next link with this proof.
+// An epoch miss must resume lookup at the original receiver.
+pub(super) fn watched_holder(holder: &str, anchor: &str, plan: &str, stale: &str) -> String {
+    format!("local.tee {holder} struct.get $PropertyMap $identity i32.const 536870911 i32.and {anchor} i32.ne br_if $miss
+        {plan} i32.const 7 i32.shr_u global.get $fs_watch_epoch i32.ne
+        if {stale} end
+        local.get {holder} ref.as_non_null {plan} i32.const 64 i32.and i32.eqz br_if $held
+        struct.get $Object $own_prototype br_on_cast $held anyref (ref $Object) drop br $miss")
+}
+
+fn data_slot() -> &'static str {
+    "local.get $holder struct.get $PropertyMap $shape br_on_null $miss
+     struct.get $PropertyShape $id
+     local.get $site i32.load offset=28 local.tee $plan i32.const 16 i32.shr_u i32.ne br_if $miss
+     local.get $holder struct.get $PropertyMap $values local.get $plan i32.const 65535 i32.and
+     array.get $PropertyValuesArray return"
+}
+
+fn own_dictionary(slot_load: &str) -> String {
+    format!("local.get $object struct.get $PropertyMap $size
+     local.get $site {slot_load} local.tee $slot i32.le_u br_if $miss
+     local.get $object struct.get $PropertyMap $entries local.get $slot array.get $PropertyEntriesArray
+     br_on_null $miss local.tee $property struct.get $Property $key local.get $name i32.ne br_if $miss
+     local.get $property struct.get $Property $flags i32.const 24 i32.and br_if $miss
+     local.get $property struct.get $Property $value return")
+}
+
+// The compact leaf is emitted once per kind of reader in the unit. Put the
+// other receiver types out of line to preserve inlining in small JS bodies.
+pub(super) fn entry(name: &str, general: &str) -> WatFunction {
+    let mut f = reader(name);
+    for (local, ty) in [
+        ("$object", T::r#ref("$Object")),
+        ("$holder", T::r#ref("$Object")),
+        ("$slot_word", T::I32),
+        ("$anchor_id", T::I32),
+        ("$slot", T::I32),
+        ("$property", T::ref_null("$Property")),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    // Read the two halves of the primary word directly. The high half
+    // is the anchor ID, zero for an own layout and -1 for an accessor.
+    // Identity excludes the three PropertyMap flag bits. Accessor slots
+    // have epoch zero, which cannot match a watch epoch. On a stale
+    // record the full miss rechecks the receiver before following links.
+    let watched = watched_holder("$holder", "local.get $anchor_id", "local.get $slot_word",
+        "local.get $target local.get $name local.get $site return_call $fs_read_stale_site");
+    let own_dictionary = own_dictionary("i32.load");
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $special
+           (block $miss
+             (block $obj (result (ref $Object))
+               local.get $target br_on_cast $obj anyref (ref $Object) drop br $special)
+             local.tee $object struct.get $Object $value
+             (block $ordinary (param anyref)
+               br_on_null $ordinary
+               ref.test (ref $CollectionTable) br_if $ordinary
+               local.get $object struct.get $Object $value ref.test (ref $WeakCollection) i32.eqz br_if $miss)
+             local.get $site i32.load16_s offset=26 local.set $anchor_id
+             local.get $site i32.load offset=28 local.set $slot_word
+             (block $held (result (ref $Object))
+               (block $anchor (result (ref $Object))
+                 (block $dictionary
+                   local.get $object struct.get $PropertyMap $shape br_on_null $dictionary
+                   struct.get $PropertyShape $id i32.const 1 i32.add
+                   local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+                   local.get $object local.get $anchor_id i32.eqz br_if $held
+                   struct.get $Object $own_prototype
+                   br_on_cast $anchor anyref (ref $Object) drop br $miss)
+                 local.get $site i32.load16_u offset=24 i32.const 65532 i32.ne
+                 if {own_dictionary} end
+                 local.get $object)
+               {watched})
+             struct.get $PropertyMap $values local.get $slot_word i32.const 63 i32.and
+             array.get $PropertyValuesArray return)
+           local.get $target local.get $name local.get $site return_call {general})"
+    ))));
+    for op in tail("$fs_other_read_site") {
+        f.add_instruction(op);
+    }
+    f
+}
+
+// Arrays with named own properties already have a PropertyMap. A recorded
+// non-index, non-length name can go straight to it. Dictionaries validate
+// their live key/flags. Compact holders validate the immutable shape.
+fn other_entry(length: Option<i32>) -> WatFunction {
+    let length_case = |body: &str| {
+        length.map_or_else(String::new, |key| {
+            format!("local.get $name i32.const {key} i32.eq if {body} end")
+        })
+    };
+    let mut f = reader("fs_other_read_site");
+    for (local, ty) in [
+        ("$object", T::r#ref("$Object")),
+        ("$holder", T::r#ref("$Object")),
+        ("$array", T::r#ref("$Array")),
+        ("$property", T::ref_null("$Property")),
+        ("$slot", T::I32),
+        ("$plan", T::I32),
+    ] {
+        f.add_local_exact(local, ty);
+    }
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $miss
+           (block $held (result (ref $Object))
+             (block $dict (result (ref $Object))
+               local.get $target br_on_cast $dict anyref (ref $Object) drop
+               (block $function (result (ref $Function))
+                 local.get $target br_on_cast $function anyref (ref $Function) drop
+                 (block $array_case (result (ref $Array))
+                   local.get $target br_on_cast $array_case anyref (ref $Array) drop
+                   local.get $target ref.test (ref $String)
+                   local.get $target ref.test (ref $StaticString) i32.or i32.eqz br_if $miss
+                   {string_length}
+                   local.get $site i32.load offset=24 i32.const 131069 i32.ne br_if $miss
+                   global.get $global_string_prototype br_on_cast $held anyref (ref $Object) drop br $miss)
+                 local.set $array
+                 {array_length}
+                 local.get $site i32.load offset=24 local.tee $plan i32.const 131067 i32.eq
+                 if
+                   local.get $array struct.get $Array $properties br_on_null $miss local.set $object
+                   (block $array_dict
+                     local.get $object struct.get $PropertyMap $shape br_on_null $array_dict
+                     drop local.get $object br $held)
+                   {array_dictionary}
+                 end
+                 local.get $plan i32.const 131070 i32.ne br_if $miss
+                 local.get $array struct.get $Array $properties ref.is_null i32.eqz br_if $miss
+                 local.get $array struct.get $Array $own_prototype
+                 (block $proto (param anyref) (result (ref $Object))
+                   br_on_cast $proto anyref (ref $Object) drop br $miss)
+                 local.tee $holder struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                 local.get $holder br $held)
+               global.get $fs_lookup_cache_enabled i32.eqz br_if $miss
+               local.get $name i32.const 0 i32.le_s br_if $miss
+               local.get $name local.get $site return_call $fs_read_function_at)
+             local.set $object {dictionary})
+           local.set $holder {slot})",
+        dictionary = own_dictionary("i32.load"), slot = data_slot(),
+        string_length = length_case("local.get $target return_call $fs_primitive_string_length"),
+        array_length = length_case("local.get $array struct.get $Array $length f64.convert_i32_s return_call $new_number"),
+        array_dictionary = own_dictionary("i32.load16_u offset=28"),
+    ))));
+    for op in tail("$fs_read_named_property_miss") {
+        f.add_instruction(op);
+    }
+    f
+}
+
+// The host-independent entry is also used by units whose own and
+// method hints have already missed. Preserve the typed receiver and the
+// decoded shape across a primary miss in the shared reader.
+pub(super) fn compact_primary() -> String {
+    // A compact receiver keeps its immutable shape across invalidation. After
+    // clearing the hints, each secondary still checks the actual holder slot
+    // or its own epoch and anchor. A dictionary restarts at the receiver.
+    let watched = watched_holder("$holder", "local.get $hint", "local.get $entry",
+        "local.get $site i32.const 0 i32.store offset=24 local.get $site i32.const 0 i32.store offset=8 br $miss");
+    format!("(block $miss
+      local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+      local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+      local.get $site i32.load offset=28 local.set $entry
+      (block $held (result (ref $Object))
+        local.get $object local.get $site i32.load16_s offset=26 local.tee $hint i32.eqz br_if $held
+        struct.get $Object $own_prototype
+        (block $anchor (param anyref) (result (ref $Object))
+          br_on_cast $anchor anyref (ref $Object) drop br $miss)
+        {watched})
+      struct.get $PropertyMap $values local.get $entry i32.const 63 i32.and array.get $PropertyValuesArray return)")
+}
+
+pub(super) fn install(module: &mut WatModule, original: WatFunction) {
+    if module.get_function("fs_other_read_site").is_none() {
+        set(module, other_entry(super::length_name(module)));
+        set(module, entry("fs_read_prototype_site", "$fs_read_named_property_miss"));
+        let mut stale = reader("fs_read_stale_site");
+        stale.add_instruction(W::Identifier(crate::allocator::flat_body(
+            "local.get $site i32.const 0 i32.store offset=24 local.get $site i32.const 0 i32.store offset=8",
+        )));
+        for op in tail("$fs_read_named_property_miss") {
+            stale.add_instruction(op);
+        }
+        set(module, stale);
+    }
+    set(module, original);
+}
+
+// Keep the own data hit in the interpreter frame. `pc + 5` addresses the
+// same 32-byte cell used by the shared miss and by both native readers.
+pub(crate) fn interpreter_read(fallback: &str) -> String {
+    let watched = watched_holder("$prop_object", "local.get $count", "local.get $index",
+        "local.get $pc i32.const 0 i32.store offset=29
+         local.get $pc i32.const 0 i32.store offset=13 br $miss");
+    format!("block $property_done block $miss
+        (block $plain (result (ref $Object)) local.get $acc br_on_cast $plain anyref (ref $Object) drop br $miss)
+        local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
+        local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
+        struct.get $PropertyShape $id i32.const 1 i32.add
+        local.get $pc i32.load16_u offset=29 i32.ne br_if $miss
+        local.get $pc i32.load16_s offset=31 local.tee $count i32.eqz
+        if
+          local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=33
+          array.get $PropertyValuesArray local.set $acc br $property_done
+        end
+        local.get $pc i32.load offset=33 local.set $index
+        (block $held (result (ref $Object))
+          (block $anchor (result (ref $Object))
+            local.get $prop_object struct.get $Object $own_prototype br_on_cast $anchor anyref (ref $Object) drop br $miss)
+          {watched})
+        struct.get $PropertyMap $values local.get $index i32.const 63 i32.and array.get $PropertyValuesArray
+        local.set $acc br $property_done end
+        ref.null $Object local.set $prop_object {fallback} end ref.null $Object local.set $prop_object")
+}
+
+// A leaf callback can use the caller's register window until it observes
+// JavaScript. Only a non-null data hit can complete here. Null, invalidation
+// and an accessor all resume the normal call and its named Get instruction.
+pub(crate) fn install_interpreter_leaf(module: &mut WatModule) {
+    let watched = watched_holder("$holder", "local.get $pc i32.load16_s offset=31", "local.get $plan", "br $miss");
+    crate::ecmascript::raw(module, "fs_tier0_peek_inherited",
+        &[("$object", T::r#ref("$Object")), ("$pc", T::I32)], Some(T::Anyref),
+        &[("$holder", T::r#ref("$Object")), ("$plan", T::I32)],
+        &format!("block $miss
+          local.get $object struct.get $PropertyMap $shape br_on_null $miss struct.get $PropertyShape $id i32.const 1 i32.add
+          local.get $pc i32.load16_u offset=29 i32.ne br_if $miss
+          local.get $pc i32.load offset=33 local.set $plan
+          (block $held (result (ref $Object))
+            (block $anchor (result (ref $Object))
+              local.get $object struct.get $Object $own_prototype br_on_cast $anchor anyref (ref $Object) drop br $miss)
+            {watched})
+          struct.get $PropertyMap $values local.get $plan i32.const 63 i32.and array.get $PropertyValuesArray return
+          end ref.null any"));
+}

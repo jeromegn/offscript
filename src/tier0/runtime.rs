@@ -442,36 +442,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "local.get $this local.set $acc".into(),
         "local.get $scope local.get $pc i32.load offset=1 call $get_variable local.set $acc".into(),
         format!("{} ref.cast (ref null $Scope) local.get $pc i32.load offset=1 local.get $acc call $fs_tier0_write_reference", get(5)),
-        "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_read_named_property_at local.set $acc".into(),
+        "local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add local.get $pc i32.load offset=29 i32.const 65535 i32.gt_s
+         if (param anyref i32 i32) (result anyref) call $fs_read_prototype_site else call $fs_read_named_property_at end local.set $acc".into(),
         String::new(),
     ];
-    // The native miss path owns the cache, including invalidation. Both
-    // tiers consume its positive shape word for an own data property.
-    let holder = crate::lookups::compact_holder_load("local.get $pc i32.const 5 i32.add", "$prop_object", "$index", "$creator");
-    handlers[11] = format!("block $property_done block $miss
-        (block $plain (result (ref $Object)) local.get $acc br_on_cast $plain anyref (ref $Object) drop br $miss)
-        local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-        local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
-        struct.get $PropertyShape $id i32.const 1 i32.add local.tee $count
-        local.get $pc i32.load offset=13 i32.ne
-        if
-          local.get $count local.get $pc i32.load offset=29 i32.ne br_if $miss
-          local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=33
-          array.get $PropertyValuesArray local.set $acc br $property_done
-        end
-        local.get $pc i32.load offset=25 i32.const 1 i32.eq
-        if
-          (block $first (result (ref $Object))
-            local.get $prop_object struct.get $Object $own_prototype br_on_cast $first anyref (ref $Object)
-            drop br $miss)
-          local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $miss
-          local.get $prop_object struct.get $PropertyMap $shape br_on_null $miss
-          struct.get $PropertyShape $id i32.const 1 i32.add local.get $pc i32.load offset=21 i32.ne br_if $miss
-          local.get $prop_object struct.get $PropertyMap $values local.get $pc i32.load offset=9
-          array.get $PropertyValuesArray local.set $acc br $property_done
-        end
-        {holder} local.set $acc br $property_done
-        end ref.null $Object local.set $prop_object {} end ref.null $Object local.set $prop_object ", handlers[11]);
+    handlers[11] = crate::lookups::interpreter_read(&handlers[11]);
     let call_receiver = "local.get $pc i32.load16_u offset=3 local.tee $index i32.const 65535 i32.eq
         if (result anyref) ref.null any else local.get $base local.get $index i32.add table.get $fs_tier0_registers end";
     // Keep scalar marshalling out of the recursive dispatcher frame.
@@ -648,11 +623,12 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // precede this check. Receiver conversion can allocate or throw, so keep
     // it before returning. None of the admitted bytecodes can call out.
     super::leaf_reads::install(module);
+    crate::lookups::install_interpreter_leaf(module);
     let register_return = format!("block $normal_entry block $returned
-        local.get $crecord i32.load8_u offset=36 local.tee $count i32.const {load} i32.ne
-        local.get $count i32.const {load_get} i32.ne i32.and
-        local.get $count i32.const {capture} i32.ne i32.and
-        if
+        block $simple
+          local.get $crecord i32.load8_u offset=36 local.tee $count i32.const {load} i32.eq br_if $simple
+          local.get $count i32.const {load_get} i32.eq br_if $simple
+          local.get $count i32.const {capture} i32.eq br_if $simple
           local.get $count i32.const {actual} i32.eq
           if
             global.get $fs_tier0_top local.get $crecord i32.load i32.add table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
@@ -667,7 +643,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           local.get $crecord {first} local.get $pc i32.load8_u offset=7 call $fs_tier0_leaf_read local.tee $acc ref.is_null br_if $normal_entry
           br $returned
         end
-        local.get $crecord i32.load offset=20 i32.const -5 i32.and br_if $normal_entry
+        local.get $creator i32.const -5 i32.and br_if $normal_entry
         global.get $fs_tier0_top local.get $crecord i32.load i32.add
         table.size $fs_tier0_registers i32.gt_u br_if $normal_entry
         local.get $count i32.const {capture} i32.ne
@@ -694,12 +670,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             drop br $normal_entry)
           local.tee $prop_object struct.get $Object $value ref.is_null i32.eqz br_if $normal_entry
           local.get $prop_object struct.get $PropertyMap $shape br_on_null $normal_entry
-          struct.get $PropertyShape $id i32.const 1 i32.add local.get $creator i32.load offset=29 i32.ne br_if $normal_entry
-          local.get $prop_object struct.get $PropertyMap $values local.get $creator i32.load offset=33
-          array.get $PropertyValuesArray local.set $acc ref.null $Object local.set $prop_object
+          struct.get $PropertyShape $id i32.const 1 i32.add local.get $creator i32.load offset=29 i32.ne
+          if local.get $prop_object ref.as_non_null local.get $creator call $fs_tier0_peek_inherited
+             br_on_null $normal_entry local.set $acc
+          else local.get $prop_object struct.get $PropertyMap $values local.get $creator i32.load offset=33
+             array.get $PropertyValuesArray local.set $acc end
+          ref.null $Object local.set $prop_object
         end
         local.get $callee ref.as_non_null struct.get $Function $builtin i32.const -2147483647 i32.and i32.eqz
-        if local.get $callee ref.as_non_null struct.get $Function $strict i32.const 1 i32.and i32.eqz
+        if local.get $csize i32.const 1 i32.and i32.eqz
            if
               block $converted
                 {this} local.tee $call_this ref.is_null
@@ -723,16 +702,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                {wasm_call}
                local.get $callee ref.as_non_null struct.get $Function $func
                global.get $fs_tier0_trampoline_code i32.ne br_if $ordinary_call
-               global.get $fs_tier0_directory i32.eqz br_if $ordinary_call
+               global.get $fs_tier0_directory local.tee $cbase i32.eqz br_if $ordinary_call
+               local.get $callee ref.as_non_null struct.get $Function $strict local.tee $csize i32.const 32 i32.and br_if $ordinary_call
                global.get $fs_realm_count
-               if local.get $callee ref.as_non_null struct.get $Function $strict global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $ordinary_call end
-               local.get $callee ref.as_non_null struct.get $Function $strict i32.const 32 i32.and br_if $ordinary_call
+               if local.get $csize global.get $fs_realm_tag i32.xor i32.const -256 i32.and br_if $ordinary_call end
                global.get $fs_call_budget i32.const 0 i32.le_s br_if $ordinary_call
                local.get $callee ref.as_non_null struct.get $Function $source local.tee $csource i32.load offset=16 local.tee $cid
                global.get $fs_tier0_count i32.ge_u br_if $ordinary_call
-               global.get $fs_tier0_directory local.get $cid i32.const 2 i32.shl i32.add i32.load local.tee $crecord
+               local.get $cbase local.get $cid i32.const 2 i32.shl i32.add i32.load local.tee $crecord
                i32.eqz br_if $ordinary_call
-               local.get $crecord i32.load offset=20 i32.const 128 i32.ge_u br_if $ordinary_call
+               local.get $crecord i32.load offset=20 local.tee $creator i32.const 128 i32.ge_u br_if $ordinary_call
                local.get $crecord i32.load offset=12 i32.const -1 i32.ne
                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
                {register_return}
@@ -1958,8 +1937,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     let element = format!("{} {prefix} i32.add", rd(5));
     let target = format!("{prefix} i32.const 2 i32.eq if (result anyref)
         {} table.get $fs_tier0_registers else {} end", rd(5), call_receiver);
-    handlers.push(format!(
-        "block $done block $original {} {prefix} call $fs_is_apply_adapter i32.eqz br_if $original
+    // Keep adapter marshalling and temporary GC values out of the recursive
+    // dispatch frame. Return the accumulator and the length of the skipped call.
+    crate::ecmascript::raw(module, "fs_tier0_apply_literal",
+        &[("$pc", T::I32), ("$base", T::I32), ("$record", T::I32)], Some(T::Anyref),
+        &[("$index", T::I32), ("$cid", T::I32), ("$site_entry", T::I32), ("$acc", T::Anyref)],
+        &format!(
+        "block $original {} {prefix} call $fs_is_apply_adapter i32.eqz br_if $original
            {} {target} {count} call $fs_apply_method local.tee $cid i32.eqz br_if $original
            {entry} local.tee $site_entry local.get $pc i32.const 9 i32.add i32.store offset=12
            local.get $cid {target} {} {prefix} i32.const 1 i32.sub i32.add table.get $fs_tier0_registers
@@ -1968,13 +1952,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              {element} i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
            {count} call $fs_apply_selected local.set $acc
            local.get $site_entry i32.const 0 i32.store offset=12
-           local.get $pc i32.const 12 i32.add local.set $pc br $done end
+           local.get $acc i32.const 12 return end
            {element} local.tee $cid local.get $cid table.get $fs_tier0_registers
            {count} i32.const 2 i32.eq if (result anyref)
              local.get $cid i32.const 1 i32.add table.get $fs_tier0_registers else ref.null any end
            {count} call $fs_literal_arguments table.set $fs_tier0_registers
-         end", get(1), get(1), rd(5)
+         ref.null any i32.const 0", get(1), get(1), rd(5)
     ));
+    module.get_function_mut("fs_tier0_apply_literal").unwrap().results = vec![T::Anyref, T::I32];
+    handlers.push("local.get $pc local.get $base local.get $record call $fs_tier0_apply_literal
+        local.set $index local.set $acc local.get $pc local.get $index i32.add local.set $pc".into());
     lengths.push(9);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look

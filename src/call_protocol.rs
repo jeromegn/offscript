@@ -1269,8 +1269,13 @@ fn direct_calls(
                             match *func {
                                 [W::LocalGet(local)] => callees.get(local.as_str()).and_then(|(id, method)| {
                                     if !method && *this != [W::ref_null_any()] { return None; }
-                                    (if *method { methods.get(id).or_else(|| targets.get(id)) } else { targets.get(id) })
-                                        .map(|target| (target, *method))
+                                    // These creation patterns install the Function immediately
+                                    // after its source metadata. A lexical-this arrow installs
+                                    // its home object and bound receiver before publication.
+                                    if *method && let Some(target) = methods.get(id) {
+                                        return Some((target, true, false));
+                                    }
+                                    targets.get(id).map(|target| (target, *method, *method))
                                 }),
                                 _ => None,
                             }
@@ -1282,12 +1287,12 @@ fn direct_calls(
                     // must not add receiver checks or count old guards as new.
                     let eligible = matches!(arguments.as_slice(), [func, this, rest @ ..]
                         if matches!(*func, [W::LocalGet(_)]) && duplicable(this) && rest.iter().all(|a| duplicable(a)));
-                    if eligible && observed.is_some_and(|observed| hinted.is_some_and(|(hinted, _)| hinted.0 == observed.0)) { static_sites += 1; }
+                    if eligible && observed.is_some_and(|observed| hinted.is_some_and(|(hinted, ..)| hinted.0 == observed.0)) { static_sites += 1; }
                     let use_feedback = eligible && observed.is_some_and(|observed|
-                        hinted.is_none_or(|(hinted, _)| hinted.0 != observed.0));
-                    let target = if use_feedback { observed.map(|target| (target, true)) } else { hinted };
+                        hinted.is_none_or(|(hinted, ..)| hinted.0 != observed.0));
+                    let target = if use_feedback { observed.map(|target| (target, true, false)) } else { hinted };
                     let split = call == crate::numeric_returns::CALL;
-                    if let Some(((code, scalar), method)) = target {
+                    if let Some(((code, scalar), method, receiver_guard)) = target {
                         // The closure still has to carry both protocol marks:
                         // code identity alone does not prove its realm/flags.
                         // Select once during compilation rather than taxing
@@ -1308,11 +1313,8 @@ fn direct_calls(
                                 return Some(instruction);
                             }
                         }
-                        // Feedback names only non-arrow JS bodies (the worker
-                        // filters Arrow descriptors). Their unique code index
-                        // proves the receiver is not lexical; do not load and
-                        // test Function.builtin again on this path.
-                        let receiver_guard = method && !use_feedback;
+                        // Only name-based method hints without a proven creation
+                        // kind need the lexical-this check. Feedback excludes arrows.
                         let guard = if protocol {
                             construct_guard = true;
                             "$fs_local_construct_target"

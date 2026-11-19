@@ -2219,6 +2219,39 @@ mod tests {
     }
 
     #[test]
+    fn inherited_method_site_follows_foreign_prototypes() {
+        let mut f = PolicyFixture::new();
+        let child = f.child();
+        let object = f.get(child, "Object");
+        let parent = f.call("func/fs_realm_enter_probe", &[object])[0];
+        f.script(r#"
+            const proto = {method() { return 'child' }};
+            globalThis.instance = Object.create(proto);
+            globalThis.childMap = new Map();
+            globalThis.readString = x => x.method;
+            String.prototype.method = proto.method;
+        "#);
+        f.call("func/fs_realm_restore", &[parent]);
+        f.expose("foreign", child);
+        f.script(r#"
+            const proto = {method() { return 'parent' }};
+            const local = Object.create(proto), localMap = new Map();
+            const method = r => r.method, mapMethod = r => r.get;
+            String.prototype.method = proto.method;
+            for (let i = 0; i < 32; ++i) {
+                if (method(local)() !== 'parent' || method(foreign.instance)() !== 'child' ||
+                    method('s') !== proto.method || foreign.readString('s') !== foreign.instance.method ||
+                    mapMethod(localMap) !== Map.prototype.get || mapMethod(foreign.childMap) !== foreign.Map.prototype.get)
+                    throw Error('wrong prototype at polymorphic read site');
+            }
+            const newPrototype = {get method() { return this === foreign.instance ? proto.method : null }};
+            Object.setPrototypeOf(foreign.instance, newPrototype);
+            if (method(foreign.instance)() !== 'parent' || method(local) !== proto.method)
+                throw Error('foreign receiver after prototype change');
+        "#);
+    }
+
+    #[test]
     fn borrowed_collection_methods_keep_their_error_realm() {
         let mut f = PolicyFixture::new();
         let child = f.child();

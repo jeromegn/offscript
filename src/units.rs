@@ -4649,6 +4649,8 @@ fn compile_dynamic_unit(
     }
     if request.kind == DynamicKind::Module {
         time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true, true));
+    } else if request.kind == DynamicKind::Script && lazy.is_none() && site_bytes != 0 && options.optimize_lookups {
+        time("unit read entries", || crate::lookups::localize_linked_reads(&mut module));
     }
     let tier_policy = lazy.as_ref().and_then(|lazy| lazy.options.tier_threshold);
     let has_stubs = request.kind == DynamicKind::Script || !stubs.is_empty();

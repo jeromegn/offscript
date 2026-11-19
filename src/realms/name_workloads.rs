@@ -957,14 +957,26 @@ fn brand_call_costs() {
                 run(){{for(let i=0;i<n;i++)sink=op(i);return sink}} }};
         }})();
     "#);
+    measure_linked_reads(&mut f, &source, &tests, promoted, "brand-calls");
+}
+
+fn measure_linked_reads(
+    f: &mut PolicyFixture,
+    source: &str,
+    tests: &[(&str, &str)],
+    promoted: bool,
+    label: &str,
+) {
     let full = std::env::var_os("FERROSCRIPT_BRAND_RELEASE").is_some();
     if full && std::env::var_os("FERROSCRIPT_TIER_THRESHOLD").is_none() {
-        let unit = js::compile_script_unit(&mut f.store, &source).unwrap();
+        let unit = js::compile_script_unit(&mut f.store, source).unwrap();
         let module = crate::units::script_module(f.store.engine(), &unit.wasm, true).unwrap();
         let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
-        entry.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()]).unwrap();
+        entry
+            .call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+            .unwrap();
     } else {
-        f.script(&source);
+        f.script(source);
     }
     let unit = js::compile_script_unit(&mut f.store, "bench.run();void 0;").unwrap();
     let module = crate::units::script_module(f.store.engine(), &unit.wasm, full).unwrap();
@@ -989,7 +1001,7 @@ fn brand_call_costs() {
             }
         }
         samples.sort_unstable();
-        eprintln!("brand-calls {name} {}", samples[1]);
+        eprintln!("{label} {name} {}", samples[1]);
     }
     if promoted {
         let installed = crate::dynamic::take_tier_up_totals(&mut f.store).installations;
@@ -998,12 +1010,106 @@ fn brand_call_costs() {
     }
 }
 
+// The paired reads use the same receiver variable, callback and driver. The
+// value in each own/holder slot is the same callable. Keep host setup, sink
+// validation and all prototype changes outside the instruction interval.
+#[test]
+#[ignore = "linked Browser own and inherited read instruction measurements"]
+fn method_read_costs() {
+    let mut f = PolicyFixture::new();
+    let child = f.child();
+    let object = f.get(child, "Object");
+    f.call("func/fs_realm_enter_probe", &[object]);
+    f.call("func/bp_install", &[]);
+    let cases = [
+        ("control", "r"),
+        ("plain-call", "known()"),
+        ("map-own", "r.ownMethod"),
+        ("map-read", "r.get"),
+        ("map-call", "r.get(0)"),
+        ("array-own", "r.ownMethod"),
+        ("array-read", "r.at"),
+        ("array-call", "r.at(0)"),
+        ("string-length", "r.length"),
+        ("string-read", "r.charAt"),
+        ("string-call", "r.charAt(0)"),
+        ("class-own", "r.ownMethod"),
+        ("class-read", "r.classMethod"),
+        ("class-call", "r.classMethod()"),
+        ("subclass-own", "r.ownMethod"),
+        ("subclass-read", "r.classMethod"),
+        ("subclass-call", "r.classMethod()"),
+        ("assigned-own", "r.ownMethod"),
+        ("assigned-read", "r.assigned"),
+        ("assigned-call", "r.assigned()"),
+        ("dict-own", "r.ownMethod"),
+        ("dict-read", "r.assigned"),
+        ("dict-call", "r.assigned()"),
+        ("class-call-own", "r.ownMethod()"),
+        ("subclass-call-own", "r.ownMethod()"),
+        ("assigned-call-own", "r.ownMethod()"),
+        ("dict-call-own", "r.ownMethod()"),
+    ];
+    let operations = cases
+        .iter()
+        .map(|(_, expr)| format!("r=>{expr}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let receivers = cases
+        .iter()
+        .map(|(label, _)| match *label {
+            "map-own" => "ownMap",
+            "array-own" => "ownArray",
+            name => name.split('-').next().unwrap(),
+        })
+        .collect::<Vec<_>>();
+    let receivers = serde_json::to_string(&receivers).unwrap();
+    let source = format!(
+        r#"
+        var bench=(function(){{
+          function known(){{return 17}}
+          class Parent {{ classMethod(){{return 17}} }}
+          class Child extends Parent {{}}
+          const proto={{}}; proto.assigned=function assigned(){{return 17}};
+          const m=new Map([[0,17]]), arr=[17];
+          const inputs={{control:17,plain:17,map:m,array:arr,string:'s',class:new Parent(),
+                         subclass:new Child(),assigned:Object.create(proto),dict:Object.create(proto)}};
+          for(let i=0;i<90;i++)inputs.dict['k'+i]=i;
+          inputs.class.ownMethod=inputs.subclass.ownMethod=Parent.prototype.classMethod;
+          inputs.assigned.ownMethod=inputs.dict.ownMethod=proto.assigned;
+          m.ownMethod=Map.prototype.get;
+          arr.ownMethod=Array.prototype.at;
+          // Reads of inherited built-ins see their normal receiver layout.
+          // The own Array case needs a materialized own map, so use a twin.
+          inputs.ownArray=arr; inputs.ownMap=m;
+          inputs.array=[17]; inputs.map=new Map([[0,17]]);
+          let op,receiver,sink;
+          const ops=[{operations}], names={receivers};
+          return {{prep(k){{op=ops[k];receiver=inputs[names[k]]}},
+            run(){{for(let i=0;i<8192;i++)sink=op(receiver);return sink}}
+          }};
+        }})();
+    "#
+    );
+    measure_linked_reads(&mut f, &source, &cases, false, "method-read");
+}
+
 // Time the actual shared-runtime exports with stable operands. Import them
 // into a Wasm loop with the runtime's canonical recursive types. A single
 // host call surrounds 32K operations, including any allocation or collection.
 #[test]
 #[ignore = "intervals within the collection and receiver-brand operations"]
 fn brand_call_components() {
+    measured_components(false);
+}
+
+#[test]
+#[ignore = "method lookup components and installed site records"]
+fn method_read_components() {
+    measured_components(true);
+}
+
+fn measured_components(methods: bool) {
     use wasm_encoder::{
         CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection, ImportSection,
         Instruction as I, Module, RawSection, ValType,
@@ -1132,8 +1238,144 @@ fn brand_call_components() {
         ("propertymap_get_sym", &[key, symbol]),
         ("get_property_or_array_value", &[key, symbol]),
     ];
+    let mut intervals: Vec<(String, Vec<Val>)> = Vec::new();
+    if methods {
+        f.script(
+            r#"
+            class ReadParent { classMethod() {return 17} }
+            class ReadChild extends ReadParent {}
+            var cr = new ReadParent(), sr = new ReadChild(), ar = [17], str = 's';
+            var assignedProto = {assigned(){return 17}};
+            var assigned = Object.create(assignedProto), dict = Object.create(assignedProto);
+            for (let j=0;j<90;j++) dict['k'+j]=j;
+            cr.ownMethod = sr.ownMethod = ReadParent.prototype.classMethod;
+            assigned.ownMethod = dict.ownMethod = assignedProto.assigned;
+        "#,
+        );
+        let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+        // page_alloc returns a reusable inbound buffer. The fixture's name
+        // conversions use its beginning. Give each site its own aligned
+        // cell in the reserved tail for the entire measurement.
+        let mut next_cell = f.call("page_alloc", &[i(4096)])[0].unwrap_i32() + 2048;
+        for (receiver, prop, depth) in [
+            ("m", "get", 1),
+            ("ar", "at", 1),
+            ("str", "charAt", 1),
+            ("cr", "ownMethod", 0),
+            ("cr", "classMethod", 1),
+            ("sr", "classMethod", 2),
+            ("assigned", "assigned", 1),
+            ("dict", "assigned", 1),
+        ] {
+            let object = f.get(parent, receiver);
+            let text = f.text(prop);
+            let key = f.call("func/fs_string_key_offset", &[text])[0];
+            assert!(key.unwrap_i32() > 0, "unregistered property name {prop}");
+            let mut holder = object;
+            for _ in 0..depth {
+                holder = f.call("func/get_own_prototype", &[holder])[0];
+            }
+            if receiver != "str" && receiver != "ar" {
+                let map = object
+                    .unwrap_anyref()
+                    .unwrap()
+                    .as_struct(&f.store)
+                    .unwrap()
+                    .unwrap();
+                let compact = map
+                    .field(&mut f.store, 5)
+                    .unwrap()
+                    .unwrap_anyref()
+                    .is_some();
+                let size = map.field(&mut f.store, 2).unwrap().unwrap_i32();
+                let lookup = if compact {
+                    "fs_compact_slot"
+                } else {
+                    "fs_dictionary_index"
+                };
+                eprintln!("method-receiver {receiver}.{prop} keys={size} compact={compact}");
+                intervals.push((format!("{lookup}/{receiver}.{prop}"), vec![object, key]));
+            }
+            let callable = f.get(object, prop);
+            let function = callable
+                .unwrap_anyref()
+                .unwrap()
+                .as_struct(&f.store)
+                .unwrap()
+                .unwrap();
+            let code = function.field(&mut f.store, 1).unwrap();
+            let args = vec![callable, code];
+            let accepted = f.call("func/fs_direct_target", &args)[0]
+                .unwrap_anyref()
+                .is_some();
+            intervals.push((
+                format!("fs_direct_target/{receiver}.{prop}/accepted={accepted}"),
+                args,
+            ));
+            if depth != 0 {
+                // All holders here are Objects, which embed PropertyMap.
+                let map = holder
+                    .unwrap_anyref()
+                    .unwrap()
+                    .as_struct(&f.store)
+                    .unwrap()
+                    .unwrap();
+                let size = map.field(&mut f.store, 2).unwrap().unwrap_i32();
+                let compact = map.field(&mut f.store, 5).unwrap().unwrap_anyref().is_some();
+                let values = map
+                    .field(&mut f.store, 6)
+                    .unwrap()
+                    .unwrap_anyref()
+                    .unwrap()
+                    .as_array(&f.store)
+                    .unwrap()
+                    .unwrap();
+                eprintln!(
+                    "method-holder {receiver}.{prop} keys={size} compact={} backing={}",
+                    compact,
+                    values.len(&f.store).unwrap()
+                );
+            }
+            for entry in ["fs_read_named_property_at", "fs_read_method_at"] {
+                let cell = i(next_cell);
+                next_cell += crate::lookups::SITE_BYTES as i32;
+                memory
+                    .write(&mut f.store, cell.unwrap_i32() as usize, &[0; 32])
+                    .unwrap();
+                f.call(&format!("func/{entry}"), &[object, key, cell]);
+                f.call(&format!("func/{entry}"), &[object, key, cell]);
+                let mut bytes = [0; 32];
+                memory
+                    .read(&f.store, cell.unwrap_i32() as usize, &mut bytes)
+                    .unwrap();
+                let words = bytes
+                    .chunks_exact(4)
+                    .map(|w| i32::from_le_bytes(w.try_into().unwrap()))
+                    .collect::<Vec<_>>();
+                eprintln!("method-cell {receiver}.{prop} {entry} {words:?}");
+                intervals.push((
+                    format!("{entry}/{receiver}.{prop}"),
+                    vec![object, key, cell],
+                ));
+                if entry == "fs_read_method_at" && depth != 0 {
+                    // fs_read_holder_at consumes the already-resolved holder
+                    // and the slot at cell + 4, including its descriptor check.
+                    intervals.push((
+                        format!("fs_read_holder_at/{receiver}.{prop}"),
+                        vec![holder, key, cell],
+                    ));
+                    intervals.push((format!("get_own_prototype/{receiver}.{prop}"), vec![object]));
+                }
+            }
+        }
+    } else {
+        intervals.extend(
+            rows.iter()
+                .map(|(name, args)| (name.to_string(), args.to_vec())),
+        );
+    }
     let mut perf = counter();
-    for &(name, args) in rows {
+    for (name, args) in &intervals {
         let operation = name.split('/').next().unwrap();
         let export = format!("func/{operation}");
         let ty = names[export.as_str()];
@@ -1212,6 +1454,6 @@ fn brand_call_components() {
             samples.push((count(&mut perf) - start) / 32769);
         }
         samples.sort_unstable();
-        eprintln!("brand-components {name} {}", samples[1]);
+        eprintln!("{} {name} {}", if methods { "method-component" } else { "brand-components" }, samples[1]);
     }
 }
