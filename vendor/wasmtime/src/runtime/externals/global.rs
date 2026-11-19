@@ -1,7 +1,7 @@
 use crate::prelude::*;
 use crate::runtime::vm::{self, VMGlobalDefinition, VMGlobalKind, VMOpaqueContext};
 use crate::{
-    AnyRef, AsContext, AsContextMut, ExnRef, ExternRef, Func, GlobalType, HeapType, Mutability,
+    AnyRef, AsContext, AsContextMut, ExnRef, ExternRef, Func, GlobalType, Mutability,
     Ref, Val, ValType,
     store::{AutoAssertNoGc, InstanceId, StoreId, StoreInstanceId, StoreOpaque},
     trampoline::generate_global_export,
@@ -146,40 +146,47 @@ impl Global {
     ///
     /// Panics if `store` does not own this global.
     pub fn get(&self, mut store: impl AsContextMut) -> Val {
-        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        self._get(&mut store)
+        let store = store.as_context_mut().0;
+        let ty = self.wasmtime_ty(store).wasm_ty;
+        self.read_value(&mut AutoAssertNoGc::for_typed_lanes(store, ty.is_vmgcref_type()), ty)
     }
 
     pub(crate) fn _get(&self, store: &mut AutoAssertNoGc<'_>) -> Val {
+        let ty = self.wasmtime_ty(store).wasm_ty;
+        self.read_value(store, ty)
+    }
+
+    fn read_value(&self, store: &mut AutoAssertNoGc<'_>, ty: wasmtime_environ::WasmValType) -> Val {
+        use wasmtime_environ::{WasmHeapType as H, WasmValType as T};
         unsafe {
             let definition = self.definition(store).as_ref();
-            match self._ty(&store).content() {
-                ValType::I32 => Val::from(*definition.as_i32()),
-                ValType::I64 => Val::from(*definition.as_i64()),
-                ValType::F32 => Val::F32(*definition.as_u32()),
-                ValType::F64 => Val::F64(*definition.as_u64()),
-                ValType::V128 => Val::V128(definition.get_u128().into()),
-                ValType::Ref(ref_ty) => {
-                    let reference: Ref = match ref_ty.heap_type() {
-                        HeapType::Func | HeapType::ConcreteFunc(_) => {
+            match ty {
+                T::I32 => Val::from(*definition.as_i32()),
+                T::I64 => Val::from(*definition.as_i64()),
+                T::F32 => Val::F32(*definition.as_u32()),
+                T::F64 => Val::F64(*definition.as_u64()),
+                T::V128 => Val::V128(definition.get_u128().into()),
+                T::Ref(ref_ty) => {
+                    let reference: Ref = match ref_ty.heap_type {
+                        H::Func | H::ConcreteFunc(_) => {
                             Func::_from_raw(store, definition.as_func_ref().cast()).into()
                         }
 
-                        HeapType::NoFunc => Ref::Func(None),
+                        H::NoFunc => Ref::Func(None),
 
-                        HeapType::Extern => Ref::Extern(definition.as_gc_ref().map(|r| {
+                        H::Extern => Ref::Extern(definition.as_gc_ref().map(|r| {
                             let r = store.clone_gc_ref(r);
                             ExternRef::from_cloned_gc_ref(store, r)
                         })),
 
-                        HeapType::NoCont | HeapType::ConcreteCont(_) | HeapType::Cont => {
+                        H::NoCont | H::ConcreteCont(_) | H::Cont => {
                             // TODO(#10248) Required to support stack switching in the embedder API.
                             unimplemented!()
                         }
 
-                        HeapType::NoExtern => Ref::Extern(None),
+                        H::NoExtern => Ref::Extern(None),
 
-                        HeapType::Exn | HeapType::ConcreteExn(_) => definition
+                        H::Exn | H::ConcreteExn(_) => definition
                             .as_gc_ref()
                             .map(|r| {
                                 let r = store.clone_gc_ref(r);
@@ -187,13 +194,13 @@ impl Global {
                             })
                             .into(),
 
-                        HeapType::Any
-                        | HeapType::Eq
-                        | HeapType::I31
-                        | HeapType::Struct
-                        | HeapType::ConcreteStruct(_)
-                        | HeapType::Array
-                        | HeapType::ConcreteArray(_) => definition
+                        H::Any
+                        | H::Eq
+                        | H::I31
+                        | H::Struct
+                        | H::ConcreteStruct(_)
+                        | H::Array
+                        | H::ConcreteArray(_) => definition
                             .as_gc_ref()
                             .map(|r| {
                                 let r = store.clone_gc_ref(r);
@@ -201,12 +208,12 @@ impl Global {
                             })
                             .into(),
 
-                        HeapType::NoExn => Ref::Exn(None),
+                        H::NoExn => Ref::Exn(None),
 
-                        HeapType::None => Ref::Any(None),
+                        H::None => Ref::Any(None),
                     };
                     debug_assert!(
-                        ref_ty.is_nullable() || !reference.is_null(),
+                        ref_ty.nullable || !reference.is_null(),
                         "if the type is non-nullable, we better have a non-null reference"
                     );
                     reference.into()

@@ -121,6 +121,7 @@ mod transport_tests {
 pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
     super::install_boundary(translator, "bowser_console_v1")?;
     let m = &mut translator.module;
+    super::entry::install(m);
     // The browser may use several host entries for one task and then drain
     // microtasks separately. Keep targets through the page_jobs boundary.
     m.globals.get_mut("$fs_weak_checkpoint_mode").unwrap().init = vec![W::i32_const(3)];

@@ -145,6 +145,10 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
     /// failures such as panics or incorrect results.
     fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef;
 
+    /// These collectors trace host roots and Wasm stack maps directly. They
+    /// implement clone, drop and exposure of a host root as bit copies.
+    fn traces_host_roots_without_barriers(&self) -> bool { false }
+
     /// Write barrier called whenever the runtime is nulling out a GC reference.
     ///
     /// Default implemented in terms of the `write_gc_ref` barrier.
@@ -424,6 +428,11 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
     /// `object` (`write_val`). Compiled code marks the card itself; the
     /// generational collector's host writes come through here.
     fn reference_stored(&mut self, _object: &VMGcRef, _offset: u32) {}
+
+    /// Prepare a validated range of four-byte fields for a bulk write from
+    /// host roots. Return false for collectors requiring per-value barriers.
+    fn prepare_host_root_range(&mut self, _start: u32, _end: u32) -> bool { false }
+
 
     /// Ferroscript: collector-specific event counters for diagnostics
     /// (`Store::gc_heap_diagnostics`).

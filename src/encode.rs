@@ -901,9 +901,7 @@ fn declarations(module: &tarnik_ast::WatModule) -> String {
     for (name, (initial, maximum)) in &module.reference_tables {
         let _ = writeln!(f, "  (table {name} {initial} {maximum} anyref)");
     }
-    let mut globals: Vec<_> = module.globals.iter().collect();
-    globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-    for (name, global) in globals {
+    for (name, global) in module.globals_in_definition_order() {
         let ty = &global.ty;
         let init = global.init.iter().map(|i| i.to_string()).collect::<Vec<String>>().join(" ");
         let ty = if global.mutable { format!("(mut {ty})") } else { format!("{ty}") };

@@ -424,7 +424,11 @@ fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
                 cursor.replace_current(code);
             }
             W::Call(name) if name == "$fs_call_explicit" => {
-                cursor.replace_current(vec![W::call("$fs_call_scalar_explicit")]);
+                // The cross-realm helper has entered the target (or adopted
+                // the current tag for a detached function). Recheck the
+                // protocol-free guard there, preserving its resolved receiver.
+                let target = if explicit { "$fs_call_scalar_explicit" } else { "$fs_call_scalar_this" };
+                cursor.replace_current(vec![W::call(target)]);
             }
             W::Call(name) if name == "$fs_call_in_function_realm" => {
                 cursor.replace_current(vec![W::call("$fs_call_scalar_in_function_realm")]);

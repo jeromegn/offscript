@@ -1842,7 +1842,117 @@
      /// Obtain a frame-table parser on this module's frame state slot
 --- a/src/runtime/externals/global.rs
 +++ b/src/runtime/externals/global.rs
-@@ -306,18 +306,72 @@
+@@ -1,7 +1,7 @@
+ use crate::prelude::*;
+ use crate::runtime::vm::{self, VMGlobalDefinition, VMGlobalKind, VMOpaqueContext};
+ use crate::{
+-    AnyRef, AsContext, AsContextMut, ExnRef, ExternRef, Func, GlobalType, HeapType, Mutability,
++    AnyRef, AsContext, AsContextMut, ExnRef, ExternRef, Func, GlobalType, Mutability,
+     Ref, Val, ValType,
+     store::{AutoAssertNoGc, InstanceId, StoreId, StoreInstanceId, StoreOpaque},
+     trampoline::generate_global_export,
+@@ -146,40 +146,47 @@
+     ///
+     /// Panics if `store` does not own this global.
+     pub fn get(&self, mut store: impl AsContextMut) -> Val {
+-        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+-        self._get(&mut store)
++        let store = store.as_context_mut().0;
++        let ty = self.wasmtime_ty(store).wasm_ty;
++        self.read_value(&mut AutoAssertNoGc::for_typed_lanes(store, ty.is_vmgcref_type()), ty)
+     }
+ 
+     pub(crate) fn _get(&self, store: &mut AutoAssertNoGc<'_>) -> Val {
++        let ty = self.wasmtime_ty(store).wasm_ty;
++        self.read_value(store, ty)
++    }
++
++    fn read_value(&self, store: &mut AutoAssertNoGc<'_>, ty: wasmtime_environ::WasmValType) -> Val {
++        use wasmtime_environ::{WasmHeapType as H, WasmValType as T};
+         unsafe {
+             let definition = self.definition(store).as_ref();
+-            match self._ty(&store).content() {
+-                ValType::I32 => Val::from(*definition.as_i32()),
+-                ValType::I64 => Val::from(*definition.as_i64()),
+-                ValType::F32 => Val::F32(*definition.as_u32()),
+-                ValType::F64 => Val::F64(*definition.as_u64()),
+-                ValType::V128 => Val::V128(definition.get_u128().into()),
+-                ValType::Ref(ref_ty) => {
+-                    let reference: Ref = match ref_ty.heap_type() {
+-                        HeapType::Func | HeapType::ConcreteFunc(_) => {
++            match ty {
++                T::I32 => Val::from(*definition.as_i32()),
++                T::I64 => Val::from(*definition.as_i64()),
++                T::F32 => Val::F32(*definition.as_u32()),
++                T::F64 => Val::F64(*definition.as_u64()),
++                T::V128 => Val::V128(definition.get_u128().into()),
++                T::Ref(ref_ty) => {
++                    let reference: Ref = match ref_ty.heap_type {
++                        H::Func | H::ConcreteFunc(_) => {
+                             Func::_from_raw(store, definition.as_func_ref().cast()).into()
+                         }
+ 
+-                        HeapType::NoFunc => Ref::Func(None),
++                        H::NoFunc => Ref::Func(None),
+ 
+-                        HeapType::Extern => Ref::Extern(definition.as_gc_ref().map(|r| {
++                        H::Extern => Ref::Extern(definition.as_gc_ref().map(|r| {
+                             let r = store.clone_gc_ref(r);
+                             ExternRef::from_cloned_gc_ref(store, r)
+                         })),
+ 
+-                        HeapType::NoCont | HeapType::ConcreteCont(_) | HeapType::Cont => {
++                        H::NoCont | H::ConcreteCont(_) | H::Cont => {
+                             // TODO(#10248) Required to support stack switching in the embedder API.
+                             unimplemented!()
+                         }
+ 
+-                        HeapType::NoExtern => Ref::Extern(None),
++                        H::NoExtern => Ref::Extern(None),
+ 
+-                        HeapType::Exn | HeapType::ConcreteExn(_) => definition
++                        H::Exn | H::ConcreteExn(_) => definition
+                             .as_gc_ref()
+                             .map(|r| {
+                                 let r = store.clone_gc_ref(r);
+@@ -187,13 +194,13 @@
+                             })
+                             .into(),
+ 
+-                        HeapType::Any
+-                        | HeapType::Eq
+-                        | HeapType::I31
+-                        | HeapType::Struct
+-                        | HeapType::ConcreteStruct(_)
+-                        | HeapType::Array
+-                        | HeapType::ConcreteArray(_) => definition
++                        H::Any
++                        | H::Eq
++                        | H::I31
++                        | H::Struct
++                        | H::ConcreteStruct(_)
++                        | H::Array
++                        | H::ConcreteArray(_) => definition
+                             .as_gc_ref()
+                             .map(|r| {
+                                 let r = store.clone_gc_ref(r);
+@@ -201,12 +208,12 @@
+                             })
+                             .into(),
+ 
+-                        HeapType::NoExn => Ref::Exn(None),
++                        H::NoExn => Ref::Exn(None),
+ 
+-                        HeapType::None => Ref::Any(None),
++                        H::None => Ref::Any(None),
+                     };
+                     debug_assert!(
+-                        ref_ty.is_nullable() || !reference.is_null(),
++                        ref_ty.nullable || !reference.is_null(),
+                         "if the type is non-nullable, we better have a non-null reference"
+                     );
+                     reference.into()
+@@ -306,18 +313,72 @@
          Ok(())
      }
  
@@ -1872,7 +1982,11 @@
              }
 +        }
 +    }
-+
+ 
+-            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
+-                unsafe {
+-                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
+-                }
 +    #[cfg(feature="gc")]
 +    pub(crate) fn ferroscript_clear_cache_array(&self, store:&mut StoreOpaque,
 +        layout:&wasmtime_environ::GcArrayLayout)->Result<()> {
@@ -1898,11 +2012,7 @@
 +            if *word==0 {*word=1;} // zero is the native readers' invalid stamp
 +        }
 +    }
- 
--            if let Some(gc_ref) = unsafe { self.definition(store).as_mut().as_gc_ref_mut() } {
--                unsafe {
--                    gc_roots_list.add_vmgcref_root(gc_ref.into(), "Wasm global");
--                }
++
 +    /// Ferroscript: the address of the `VMFuncRef` a function-reference
 +    /// global holds, or `None` for a null or non-function global.
 +    pub(crate) fn ferroscript_func_ref_address(&self, store: &StoreOpaque) -> Option<usize> {
@@ -1923,7 +2033,7 @@
          }
      }
  
-@@ -359,6 +413,8 @@
+@@ -359,6 +420,8 @@
                  &module.globals[index]
              }
              VMGlobalKind::Host(index) => unsafe { &store.host_globals()[index].get().as_ref().ty },
@@ -1932,7 +2042,7 @@
              #[cfg(feature = "component-model")]
              VMGlobalKind::ComponentFlags(_) => {
                  const TY: wasmtime_environ::Global = wasmtime_environ::Global {
-@@ -377,6 +433,8 @@
+@@ -377,6 +440,8 @@
                  Some(VMOpaqueContext::from_vmcontext(store.instance(instance).vmctx()).into())
              }
              VMGlobalKind::Host(_) => None,
@@ -1941,7 +2051,7 @@
              #[cfg(feature = "component-model")]
              VMGlobalKind::ComponentFlags(_) => {
                  let instance = crate::component::ComponentInstanceId::from_u32(self.instance);
-@@ -397,6 +455,49 @@
+@@ -397,6 +462,49 @@
          store.id() == self.store
      }
  
@@ -1991,7 +2101,7 @@
      /// Returns a stable identifier for this global within its store.
      ///
      /// This allows distinguishing globals when introspecting them
-@@ -406,6 +507,8 @@
+@@ -406,6 +514,8 @@
          match self.kind {
              VMGlobalKind::Instance(idx) => u64::from(self.instance) << 32 | u64::from(idx.as_u32()),
              VMGlobalKind::Host(idx) => u64::from(u32::MAX) << 32 | u64::from(idx.as_u32()),
@@ -2000,7 +2110,7 @@
              #[cfg(feature = "component-model")]
              VMGlobalKind::ComponentFlags(idx) => {
                  u64::from(self.instance) << 32 | u64::from(idx.as_u32())
-@@ -432,7 +535,9 @@
+@@ -432,7 +542,9 @@
              }
              VMGlobalKind::Host(index) => unsafe {
                  NonNull::from(&mut store.host_globals()[index].get().as_mut().global)
@@ -2108,7 +2218,7 @@
      }
 --- /dev/null
 +++ b/src/runtime/ferroscript.rs
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,481 @@
 +//! Ferroscript additions to the embedding API: a census of the GC heap and
 +//! releasing instances before their store is dropped (`store/release.rs`).
 +
@@ -2574,6 +2684,22 @@
 +    let tables = gc.ephemerons.as_mut().unwrap();
 +    tables.publish(&mut *gc.gc_heap, at.as_raw_u32(), array.as_raw_u32())
 +}
++
++#[cfg(feature = "gc-copying")]
++mod page_idle;
++#[cfg(feature = "gc-copying")]
++pub use page_idle::PageIdle;
++
++#[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
++mod realm_bank;
++/// Install the optional bulk realm transfer when this Store and CPU support it.
++/// Other configurations retain the compiler's portable, typed Wasm transfers.
++pub fn prepare_realm_transfers(mut store: impl AsContextMut, instance: Instance) -> Result<()> {
++    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
++    realm_bank::install(store.as_context_mut(), instance)?;
++    let _ = (&mut store, instance);
++    Ok(())
++}
 --- /dev/null
 +++ b/src/runtime/ferroscript_quota.rs
 @@ -0,0 +1,159 @@
@@ -2738,6 +2864,62 @@
 +}
 --- a/src/runtime/func.rs
 +++ b/src/runtime/func.rs
+@@ -968,9 +968,9 @@
+         let mut store = store.as_context_mut();
+         store.0.validate_sync_call()?;
+ 
+-        self.call_impl_check_args(&mut store, params, results)?;
++        let ty = self.call_impl_check_args(&mut store, params, results)?;
+ 
+-        unsafe { self.call_impl_do_call(&mut store, params, results) }
++        unsafe { self.call_impl_do_call(&mut store, &ty, params, results) }
+     }
+ 
+     /// Invokes this function in an "unchecked" fashion, reading parameters and
+@@ -1120,10 +1120,10 @@
+     ) -> Result<()> {
+         let mut store = store.as_context_mut();
+ 
+-        self.call_impl_check_args(&mut store, params, results)?;
++        let ty = self.call_impl_check_args(&mut store, params, results)?;
+ 
+         let result = store
+-            .on_fiber(|store| unsafe { self.call_impl_do_call(store, params, results) })
++            .on_fiber(|store| unsafe { self.call_impl_do_call(store, &ty, params, results) })
+             .await??;
+         Ok(result)
+     }
+@@ -1141,7 +1141,7 @@
+         store: &mut StoreContextMut<'_, T>,
+         params: &[Val],
+         results: &mut [Val],
+-    ) -> Result<()> {
++    ) -> Result<FuncType> {
+         let ty = self.load_ty(store.0);
+         if ty.params().len() != params.len() {
+             bail!(
+@@ -1166,7 +1166,7 @@
+             }
+         }
+ 
+-        Ok(())
++        Ok(ty)
+     }
+ 
+     /// Do the actual call into Wasm.
+@@ -1179,11 +1179,11 @@
+     unsafe fn call_impl_do_call<T>(
+         &self,
+         store: &mut StoreContextMut<'_, T>,
++        ty: &FuncType,
+         params: &[Val],
+         results: &mut [Val],
+     ) -> Result<()> {
+         // Store the argument values into `values_vec`.
+-        let ty = self.load_ty(store.0);
+         let values_vec_size = params.len().max(ty.results().len());
+         let mut values_vec = store.0.take_wasm_val_raw_storage();
+         debug_assert!(values_vec.is_empty());
 @@ -1214,6 +1214,23 @@
          self.unsafe_func_ref.as_non_null()
      }
@@ -2762,7 +2944,24 @@
      pub(crate) fn vmimport(&self, store: &StoreOpaque) -> VMFunctionImport {
          // Safety: it should be fine to dereference the funcref pointer while we
          // borrow the store.
-@@ -1479,7 +1496,16 @@
+@@ -1431,7 +1448,7 @@
+ 
+         // and then we can construct the typed version of this function
+         // (unsafely), which should be safe since we just did the type check above.
+-        unsafe { Ok(TypedFunc::_new_unchecked(store, *self)) }
++        Ok(TypedFunc::from_checked_type(*self, ty))
+     }
+ 
+     /// Get a stable hash key for this function.
+@@ -1456,6 +1473,7 @@
+ ///
+ /// The `closure` provided receives a default "caller" `VMContext` parameter it
+ /// can pass to the called wasm function, if desired.
++#[inline]
+ pub(crate) fn invoke_wasm_and_catch_traps<T>(
+     store: &mut StoreContextMut<'_, T>,
+     closure: impl FnMut(NonNull<VMContext>, Option<InterpreterRef<'_>>) -> bool,
+@@ -1479,7 +1497,16 @@
      if result.is_err() {
          store.0.set_trapped();
      }
@@ -2779,7 +2978,15 @@
      store.0.call_hook(CallHook::ReturningFromWasm)?;
      result
  }
-@@ -2015,6 +2041,16 @@
+@@ -1516,6 +1543,7 @@
+     ///   pointer that called into wasm.
+     ///
+     /// It also saves the different last_wasm_* values in the `VMStoreContext`.
++#[inline]
+     pub fn enter_wasm<T>(
+         store: &mut StoreContextMut<'_, T>,
+         initial_stack_information: *mut VMCommonStackInformation,
+@@ -2015,6 +2043,16 @@
  }
  
  impl<T> Caller<'_, T> {
@@ -2796,7 +3003,7 @@
      fn sub_caller(&mut self) -> Caller<'_, T> {
          Caller {
              store: self.store.as_context_mut(),
-@@ -2054,6 +2090,12 @@
+@@ -2054,6 +2092,12 @@
          self.caller.get_export(&mut self.store, name)
      }
  
@@ -2809,7 +3016,7 @@
      /// Looks up an exported [`Extern`] value by a [`ModuleExport`] value.
      ///
      /// This is similar to [`Self::get_export`] but uses a [`ModuleExport`]
-@@ -2260,7 +2302,115 @@
+@@ -2260,7 +2304,115 @@
      }
  }
  
@@ -2830,7 +3037,7 @@
 +    ) -> Result<Self, OutOfMemory>
 +    where
 +        T: 'static,
-+        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
++        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
 +        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
 +    {
 +        let index = ty.type_index();
@@ -2854,7 +3061,7 @@
 +    ) -> bool
 +    where
 +        T: 'static,
-+        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
++        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
 +        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
 +    {
 +        // SAFETY: scalar_import pairs this entry with the exact (F,S) state.
@@ -2871,7 +3078,7 @@
 +        let fallback = if hooked {
 +            ScalarFallback::Hooked
 +        } else {
-+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(args.as_ptr()))) {
++            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(Some(caller), args.as_ptr()))) {
 +                Ok(true) => return true,
 +                Ok(false) => ScalarFallback::NeedsCaller,
 +                Err(panic) => ScalarFallback::Panic(panic),
@@ -2891,7 +3098,7 @@
 +    ) -> bool
 +    where
 +        T: 'static,
-+        F: Fn(*mut ValRaw) -> bool,
++        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool,
 +        S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()>,
 +    {
 +        // SAFETY: same Store, calling instance and value slot as the array
@@ -2900,7 +3107,7 @@
 +            vm::Instance::enter_host_from_wasm(caller, |store, id| -> Result<()> {
 +                match fallback {
 +                    ScalarFallback::Hooked => {
-+                        if (state.func.0)(args.as_ptr()) {
++                        if (state.func.0)(None, args.as_ptr()) {
 +                            return Ok(());
 +                        }
 +                    }
@@ -2925,6 +3132,15 @@
      /// Requires that the signature in `ctx` is already registered
      /// within `Engine`, which is done by [`Self::vmctx_sync`] and
      /// [`Self::vmctx_async`].
+@@ -2755,7 +2907,7 @@
+     }
+ 
+     /// Same as [`HostFunc::to_func`], different ownership.
+-    unsafe fn into_func(self, store: &mut StoreOpaque) -> Result<Func, OutOfMemory> {
++    pub(crate) unsafe fn into_func(self, store: &mut StoreOpaque) -> Result<Func, OutOfMemory> {
+         self.validate_store(store);
+ 
+         // This function could be called by a guest at any time, and it requires
 --- a/src/runtime/gc/enabled/arrayref.rs
 +++ b/src/runtime/gc/enabled/arrayref.rs
 @@ -266,6 +266,41 @@
@@ -7070,12 +7286,26 @@
  /// Self-pointer to `StoreInner<T>` from within a `StoreOpaque` which is chiefly
  /// used to copy into instances during instantiation.
  ///
-@@ -676,6 +704,12 @@
+@@ -620,6 +648,13 @@
+         AutoAssertNoGc { store, entered }
+     }
+ 
++    // The numeric WasmTy implementations only copy primitive bits. No
++    // collector or Store root is involved in lowering or lifting those lanes.
++    #[inline]
++    pub(crate) fn for_typed_lanes(store: &'a mut StoreOpaque, has_refs: bool) -> Self {
++        if has_refs { Self::new(store) } else { Self { store, entered: false } }
++    }
++
+     /// Creates an `AutoAssertNoGc` value which is forcibly "not entered" and
+     /// disables checks for no GC happening for the duration of this value.
+     ///
+@@ -676,6 +711,12 @@
  struct StoreInstance {
      handle: InstanceHandle,
      kind: StoreInstanceKind,
 +    /// Fixed host entry points, populated only by explicit cached lookups.
-+    entry_exports: Option<Box<TryHashMap<ExportKey, Option<Extern>>>>,
++    entry_exports: Option<Box<TryHashMap<ExportKey, Option<Extern>, foldhash::fast::RandomState>>>,
 +    /// Stable backing definitions for immutable i32 imports that this
 +    /// instance cannot export. Drop them only after deallocating its VMContext.
 +    #[cfg(feature = "gc")]
@@ -7083,7 +7313,7 @@
  }
  
  enum StoreInstanceKind {
-@@ -693,6 +727,40 @@
+@@ -693,6 +734,40 @@
      /// Regardless of the configured instance allocator for the engine, dummy
      /// instances always use the on-demand allocator to deallocate the instance.
      Dummy,
@@ -7113,7 +7343,7 @@
 +    ) {
 +        let exports = &mut self.instances[id.instance()].entry_exports;
 +        if exports.is_none() {
-+            *exports = try_new::<Box<_>>(TryHashMap::new()).ok();
++            *exports = try_new::<Box<_>>(TryHashMap::default()).ok();
 +        }
 +        // Static host call sites are finite. Bound retention even when an
 +        // embedder uses this API for entries outside the runtime interface.
@@ -7124,7 +7354,7 @@
  }
  
  impl<T> Store<T> {
-@@ -730,7 +798,12 @@
+@@ -730,7 +805,12 @@
              vm_store_context: Default::default(),
              #[cfg(feature = "stack-switching")]
              continuations: Vec::new(),
@@ -7137,7 +7367,7 @@
              signal_handler: None,
              gc_store: None,
              #[cfg(feature = "gc")]
-@@ -738,6 +811,8 @@
+@@ -738,6 +818,8 @@
              modules: ModuleRegistry::default(),
              func_refs: FuncRefs::default(),
              host_globals: TryPrimaryMap::new(),
@@ -7146,7 +7376,7 @@
              instance_count: 0,
              instance_limit: crate::DEFAULT_INSTANCE_LIMIT,
              memory_count: 0,
-@@ -1285,6 +1360,17 @@
+@@ -1285,6 +1367,17 @@
  }
  
  impl<'a, T> StoreContextMut<'a, T> {
@@ -7164,7 +7394,7 @@
      /// Access the underlying data owned by this `Store`.
      ///
      /// Same as [`Store::data`].
-@@ -1399,8 +1485,13 @@
+@@ -1399,8 +1492,13 @@
      }
  
      #[inline]
@@ -7179,7 +7409,7 @@
              Ok(())
          } else {
              self.call_hook_slow_path(s)
-@@ -1522,6 +1613,49 @@
+@@ -1522,6 +1620,49 @@
          self.store_data.id()
      }
  
@@ -7229,7 +7459,7 @@
      pub fn bump_resource_counts(&mut self, module: &Module) -> Result<()> {
          fn bump(slot: &mut usize, max: usize, amt: usize, desc: &str) -> Result<()> {
              let new = slot.saturating_add(amt);
-@@ -1613,16 +1747,26 @@
+@@ -1613,16 +1754,26 @@
          &self.host_globals
      }
  
@@ -7260,7 +7490,7 @@
              StoreInstanceKind::Real { module_id } => {
                  let module = self
                      .modules()
-@@ -1730,7 +1874,7 @@
+@@ -1730,7 +1881,7 @@
              .instances
              .iter()
              .filter_map(|(id, inst)| {
@@ -7269,7 +7499,7 @@
                      None
                  } else {
                      Some(id)
-@@ -1768,6 +1912,7 @@
+@@ -1768,6 +1919,7 @@
      }
  
      /// Iterate over all globals (host- or Wasm-defined) within this store.
@@ -7277,7 +7507,7 @@
      pub fn for_each_global(&mut self, mut f: impl FnMut(&mut Self, Global)) {
          // First enumerate all the host-created globals.
          for global in self.host_globals.keys() {
-@@ -1785,6 +1930,37 @@
+@@ -1785,6 +1937,37 @@
          }
      }
  
@@ -7315,7 +7545,7 @@
      #[cfg(all(feature = "std", any(unix, windows)))]
      pub fn set_signal_handler(&mut self, handler: Option<SignalHandler>) {
          self.signal_handler = handler;
-@@ -2147,6 +2323,12 @@
+@@ -2147,6 +2330,12 @@
      /// throughout the store's lifetime.
      #[cfg(feature = "stack-switching")]
      pub fn allocate_continuation(&mut self) -> Result<*mut VMContRef> {
@@ -7328,7 +7558,7 @@
          // FIXME(frank-emrich) Do we need to pin this?
          let mut continuation = Box::new(VMContRef::empty());
          let stack_size = self.engine.config().async_stack_size;
-@@ -2196,7 +2378,10 @@
+@@ -2196,7 +2385,10 @@
      ) -> Result<InstanceId> {
          self.instances.reserve(1)?;
  
@@ -7340,7 +7570,7 @@
  
          let allocator = match kind {
              AllocateInstanceKind::Module(_) => self.engine().allocator(),
-@@ -2216,31 +2401,53 @@
+@@ -2216,31 +2408,53 @@
                  .await?
          };
  
@@ -7407,7 +7637,7 @@
          };
  
          // double-check we didn't accidentally allocate two instances and our
-@@ -2250,6 +2457,45 @@
+@@ -2250,6 +2464,45 @@
          Ok(id)
      }
  
@@ -7453,7 +7683,7 @@
      #[cfg(target_has_atomic = "64")]
      pub(crate) fn set_epoch_deadline(&mut self, delta: u64) {
          // Set a new deadline based on the "epoch deadline delta".
-@@ -2456,6 +2702,12 @@
+@@ -2456,6 +2709,12 @@
  
  impl Drop for StoreOpaque {
      fn drop(&mut self) {
@@ -7466,7 +7696,7 @@
          // NB it's important that this destructor does not access `self.data`.
          // That is deallocated by `Drop for Store<T>` above.
  
-@@ -2478,7 +2730,7 @@
+@@ -2478,7 +2737,7 @@
              for (id, instance) in self.instances.iter_mut() {
                  log::trace!("store {store_id:?} is deallocating {id:?}");
                  let allocator = match instance.kind {
@@ -8218,10 +8448,10 @@
 +    GcArrayLayout, GcStructLayout, GcTypeLayouts, POISON, VM_GC_HEADER_KIND_OFFSET,
 +    VM_GC_HEADER_SIZE, VM_GC_HEADER_TYPE_INDEX_OFFSET, VMGcKind, VMSharedTypeIndex, gc_assert,
  };
-
+ 
  #[expect(clippy::cast_possible_truncation, reason = "known to not overflow")]
  const GC_REF_ARRAY_ELEMS_OFFSET: u32 = ARRAY_LENGTH_OFFSET + (mem::size_of::<u32>() as u32);
-
+ 
 +/// Offsets within a `VMCopyingHeader` that the collection loops read directly.
 +pub(super) const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
 +pub(super) const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
@@ -8259,8 +8489,8 @@
 -    fn inline_trace_info(&self) -> InlineTraceInfo {
 -        InlineTraceInfo::decode(self.header.reserved_u26())
 -    }
- }
-
+-}
+-
 -/// A copying collector header together with a forwarding reference.
 -///
 -/// During collection, after an object has been copied to the new semi-space,
@@ -8309,8 +8539,8 @@
 -        self.header.set_copied();
 -        self.forwarding_ref = Some(forwarding_ref);
 -    }
--}
--
+ }
+ 
 -/// The header for an array in the copying collector.
 +/// The header for an array in the copying collector. The length is the
 +/// `u32` at `ARRAY_LENGTH_OFFSET`, which can be inside the Rust struct's
@@ -8320,12 +8550,12 @@
      header: VMCopyingHeader,
 -    length: u32,
  }
-
+ 
  unsafe impl GcHeapObject for VMCopyingArrayHeader {
 @@ -148,19 +105,27 @@
      }
  }
-
+ 
 +/// The `u32` slots, after the Rust header struct, that the forwarding
 +/// reference at `FORWARDING_REF_OFFSET` needs: none when it falls in the
 +/// struct's padding (a 12-byte header), one with upstream's 16-byte header.
@@ -8342,22 +8572,22 @@
      /// fields aren't overwritten after copying to the new semi-space.
 -    header: VMCopyingHeaderAndForwardingRef,
 +    pub(super) forwarding_ref: [u32; EXTERNREF_FORWARDING_SLOTS],
-
+ 
      /// The raw encoding of this ref's `ExternRefHostDataId`; the ID type does
      /// not accept every bit pattern, and heap bytes are untrusted.
 -    host_data: u32,
 +    pub(super) host_data: u32,
-
+ 
      /// Link to the next `externref` in this semi-space.
 -    next_extern_ref: Option<VMExternRef>,
 +    pub(super) next_extern_ref: Option<VMExternRef>,
  }
-
+ 
  unsafe impl GcHeapObject for VMCopyingExternRef {
 @@ -170,6 +135,10 @@
      }
  }
-
+ 
 +const _: () = assert!(
 +    mem::offset_of!(VMCopyingExternRef, host_data) >= FORWARDING_REF_OFFSET as usize + 4
 +);
@@ -8373,31 +8603,31 @@
 +pub(super) struct VMCopyingHeapDataCell {
      inner: SendSyncUnsafeCell<VMCopyingHeapData>,
  }
-
+ 
  impl VMCopyingHeapDataCell {
 -    fn bump_ptr(&self) -> u32 {
 +    pub(super) fn bump_ptr(&self) -> u32 {
          // Safety: `inner` is valid to read from.
          unsafe { (*self.inner.get()).bump_ptr }
      }
-
+ 
 -    fn set_bump_ptr(&mut self, val: u32) {
 +    pub(super) fn set_bump_ptr(&mut self, val: u32) {
          self.inner.get_mut().bump_ptr = val;
      }
-
+ 
 -    fn active_space_end(&self) -> u32 {
 +    pub(super) fn active_space_end(&self) -> u32 {
          // Safety: `inner` is valid to read from.
          unsafe { (*self.inner.get()).active_space_end }
      }
-
+ 
 -    fn set_active_space_end(&mut self, val: u32) {
 +    pub(super) fn set_active_space_end(&mut self, val: u32) {
          self.inner.get_mut().active_space_end = val;
      }
 -}
-
+ 
 -/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
 -fn copying_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeader> {
 -    debug_assert!(!gc_ref.is_i31());
@@ -8409,7 +8639,7 @@
 +        self.inner.get_mut().card_table_biased = biased;
 +    }
  }
-
+ 
 -/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
 -fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
 +/// Get a typed reference to a copying-collector object from a raw `VMGcRef`.
@@ -8417,7 +8647,7 @@
      debug_assert!(!gc_ref.is_i31());
      gc_ref.as_typed_unchecked()
  }
-
+ 
 -fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
 +pub(super) fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
      let gc_ref = externref.as_gc_ref();
@@ -8425,7 +8655,7 @@
      gc_ref.as_typed_unchecked()
 @@ -288,6 +258,55 @@
  }
-
+ 
  impl CopyingHeap {
 +    #[cold]
 +    fn alloc_author_struct_or_exn(
@@ -8482,7 +8712,7 @@
 @@ -412,11 +431,6 @@
          Some(result)
      }
-
+ 
 -    /// Check whether an index is within the active semi-space.
 -    fn is_in_active_space(&self, index: u32) -> bool {
 -        index >= self.active_space_start && index < self.active_space_end()
@@ -8494,7 +8724,7 @@
 @@ -446,229 +460,281 @@
          self.worklist_ptr = self.bump_ptr();
      }
-
+ 
 -    /// Pop the next item off the worklist, or return `None` if the worklist is
 -    /// empty.
 -    fn worklist_pop(&mut self) -> Result<Option<VMGcRef>> {
@@ -8539,7 +8769,7 @@
 -
 -        Ok(Some(result))
      }
-
+ 
 -    /// Insert `gc_ref`, which points to a grey object, into the worklist.
 -    fn worklist_insert(&self, gc_ref: &VMGcRef) -> Result<()> {
 -        // This is a no-op: insertion happens implicitly in `copy` when
@@ -8572,7 +8802,7 @@
 -        Ok(())
 +        self.copy_raw(spaces, bump, from, word)
      }
-
+ 
 -    /// Get-or-create the location of this idle-space ref in the new active
 -    /// semi-space.
 -    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
@@ -8681,7 +8911,7 @@
 +        *bump = end;
 +        spaces.write_u32(from, word | HEADER_COPIED_BIT)?;
 +        spaces.write_u32(from + FORWARDING_REF_OFFSET, to)?;
-
+ 
          // If this is an externref, insert it into the active externref list.
 -        if self
 -            .index(copying_ref(&to_ref))?
@@ -8699,27 +8929,23 @@
 -            self.active_extern_ref_set_head =
 -                Some(to_ref.unchecked_copy().into_externref_unchecked());
 +            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
-         }
++        }
 +        Ok(to)
 +    }
-
--        self.worklist_insert(&to_ref)?;
--        Ok(to_ref)
++
 +    /// Forward the reference stored at heap offset `field`, if it is one.
 +    #[inline(always)]
 +    fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
 +        let raw = spaces.read_u32(field)?;
 +        if raw == 0 || raw & VMGcRef::NOT_IN_HEAP_BITS != 0 {
 +            return Ok(());
-+        }
+         }
 +        let forwarded = self.forward_raw(spaces, bump, raw)?;
 +        spaces.write_u32(field, forwarded)
-     }
-
--    /// Trace a grey object's outgoing edges, copying their referents into the
--    /// new semi-space if necessary, and updating the object's references with
--    /// their forwarded locations in the new semi-space.
--    fn scan(
++    }
+ 
+-        self.worklist_insert(&to_ref)?;
+-        Ok(to_ref)
 +    /// Forward a root, which may be an `i31ref`.
 +    fn forward_root(&mut self, gc_ref: &VMGcRef) -> Result<VMGcRef> {
 +        let spaces = self.raw_spaces();
@@ -8730,8 +8956,12 @@
 +            Some(r) => Ok(r),
 +            None => bail_bug!("invalid forwarded root"),
 +        }
-+    }
-+
+     }
+ 
+-    /// Trace a grey object's outgoing edges, copying their referents into the
+-    /// new semi-space if necessary, and updating the object's references with
+-    /// their forwarded locations in the new semi-space.
+-    fn scan(
 +    /// Scan up to `budget` grey objects, the objects between `worklist_ptr`
 +    /// and the bump pointer, forwarding (copying) their referents. Returns
 +    /// whether grey objects remain.
@@ -8774,7 +9004,7 @@
 +        self.set_bump_ptr(bump);
 +        result
 +    }
-
+ 
 -        let inline_info = self.index(copying_ref(gc_ref))?.inline_trace_info();
 -        let object_start = usize::try_from(index)?;
 +    // Only author arrays have out-of-line trace metadata. Keep their loop
@@ -8790,7 +9020,7 @@
 +        }
 +        Ok(())
 +    }
-
+ 
 -        match inline_info {
 +    /// Scan the grey object at `at`; returns its size.
 +    #[inline(always)]
@@ -8879,7 +9109,7 @@
 +        Ok(size)
      }
 +}
-
+ 
 -    #[inline]
 -    fn scan_field(&mut self, object_start: usize, offset: u32) -> Result<()> {
 -        let offset = usize::try_from(offset)?;
@@ -8948,7 +9178,21 @@
          Ok(())
      }
  }
-@@ -779,6 +845,7 @@
+@@ -740,6 +806,13 @@
+         self.no_gc_count -= 1;
+     }
+ 
++    fn prepare_host_root_range(&mut self, start: u32, end: u32) -> bool {
++        let _ = (start, end);
++        true
++    }
++
++    fn traces_host_roots_without_barriers(&self) -> bool { true }
++
+     fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef {
+         // The copying collector doesn't use reference counting; cloning is a
+         // simple copy.
+@@ -779,6 +852,7 @@
          // Take the old list head before borrowing self mutably through index_mut.
          let old_head = self.active_extern_ref_set_head.take();
          let externref_obj = self.index_mut::<VMCopyingExternRef>(gc_ref.as_typed_unchecked())?;
@@ -8956,10 +9200,10 @@
          externref_obj.host_data = host_data.into_raw();
          externref_obj.next_extern_ref = old_head;
          let externref = gc_ref.into_externref_unchecked();
-@@ -869,11 +936,11 @@
+@@ -869,11 +943,11 @@
              );
          }
-
+ 
 -        let object_size = size;
 -        *self.index_mut(copying_ref(&gc_ref))? = VMCopyingHeader {
 -            header,
@@ -8972,8 +9216,8 @@
 +        object.object_size = size;
          Ok(Ok(gc_ref))
      }
-
-@@ -882,6 +949,7 @@
+ 
+@@ -882,6 +956,7 @@
          ty: VMSharedTypeIndex,
          layout: &GcStructLayout,
      ) -> Result<Result<VMGcRef, u64>> {
@@ -8981,7 +9225,7 @@
          let kind = if layout.is_exception {
              VMGcKind::ExnRef
          } else {
-@@ -909,6 +977,7 @@
+@@ -909,6 +984,7 @@
          length: u32,
          layout: &GcArrayLayout,
      ) -> Result<Result<VMArrayRef, u64>> {
@@ -8989,19 +9233,19 @@
          let mut header = VMGcHeader::from_kind_and_index(VMGcKind::ArrayRef, ty);
          header.set_reserved_u26(InlineTraceInfo::array(layout).encode());
          let layout = layout
-@@ -920,8 +989,8 @@
+@@ -920,8 +996,8 @@
              Ok(gc_ref) => gc_ref,
          };
-
+ 
 -        self.index_mut(gc_ref.as_typed_unchecked::<VMCopyingArrayHeader>())?
 -            .length = length;
 +        let at = gc_ref.heap_index()?.get() + ARRAY_LENGTH_OFFSET;
 +        self.raw_spaces().write_u32(at, length)?;
-
+ 
          Ok(Ok(gc_ref.into_arrayref_unchecked()))
      }
-@@ -934,15 +1003,117 @@
-
+@@ -934,15 +1010,117 @@
+ 
      fn array_len(&self, arrayref: &VMArrayRef) -> Result<u32> {
          debug_assert!(arrayref.as_gc_ref().is_typed::<VMCopyingArrayHeader>(self));
 -        Ok(self
@@ -9010,11 +9254,11 @@
 +        let at = arrayref.as_gc_ref().heap_index()?.get() + ARRAY_LENGTH_OFFSET;
 +        self.raw_spaces().read_u32(at)
      }
-
+ 
      fn allocated_bytes(&self) -> usize {
          usize::try_from(self.bump_ptr() - self.active_space_start).unwrap()
      }
-
+ 
 +    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
 +        Some([
 +            (
@@ -9121,9 +9365,9 @@
      fn gc<'a, 'b>(
          &'a mut self,
          roots: GcRootsIter<'a>,
-@@ -1003,9 +1174,11 @@
+@@ -1003,9 +1181,11 @@
      }
-
+ 
      #[inline]
 +    // `attach` and `replace_memory` check that the memory is not shared; with
 +    // the threads feature that check is a match on every heap access.
@@ -9134,7 +9378,7 @@
          let vmmemory = self.vmmemory.as_ref().unwrap();
          VMMemoryDefinition {
              base: vmmemory.base,
-@@ -1040,9 +1213,7 @@
+@@ -1040,9 +1220,7 @@
              if gc_ref.is_i31() {
                  continue;
              }
@@ -9145,7 +9389,7 @@
              root.set(new_ref);
          }
          log::trace!("End processing GC roots");
-@@ -1083,26 +1254,25 @@
+@@ -1083,26 +1261,25 @@
          // error would permanently empty the heap's table and leave the GC in
          // an inconsistent state.
          let mut trace_infos = mem::take(&mut self.heap.trace_infos);
@@ -9187,9 +9431,9 @@
              Ok(GcProgress::Continue)
          })();
          self.heap.trace_infos = trace_infos;
-@@ -1155,6 +1325,16 @@
+@@ -1155,6 +1332,16 @@
          );
-
+ 
          self.sweep_extern_refs()?;
 +        if let Some(weak_refs) = self.trace_state.weak_refs.as_deref_mut() {
 +            let spaces = self.heap.raw_spaces();
@@ -9202,10 +9446,10 @@
 +            })?;
 +        }
          self.heap.resize_semi_spaces();
-
+ 
          debug_assert_eq!(
-@@ -1218,9 +1398,13 @@
-
+@@ -1218,9 +1405,13 @@
+ 
      #[test]
      fn vm_copying_header_size_align() {
 -        assert_eq!(
@@ -9221,7 +9465,7 @@
          );
          // The struct's natural alignment must not exceed ALIGN, which is
          // enforced by the bump allocator.
-@@ -1233,7 +1417,7 @@
+@@ -1233,7 +1424,7 @@
      fn vm_copying_array_header_length_offset() {
          assert_eq!(
              wasmtime_environ::copying::ARRAY_LENGTH_OFFSET,
@@ -9229,8 +9473,8 @@
 +            wasmtime_environ::copying::HEADER_SIZE,
          );
      }
-
-@@ -1249,8 +1433,12 @@
+ 
+@@ -1249,8 +1440,12 @@
      #[test]
      fn vm_copying_forwarding_ref_offset() {
          assert_eq!(
@@ -9244,7 +9488,7 @@
 +                >= wasmtime_environ::copying::FORWARDING_REF_OFFSET as usize + 4
          );
      }
-
+ 
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/copying.rs.orig
 @@ -0,0 +1,1304 @@
@@ -10554,7 +10798,7 @@
 +}
 --- /dev/null
 +++ b/src/runtime/vm/gc/enabled/mark_compact.rs
-@@ -0,0 +1,4290 @@
+@@ -0,0 +1,4297 @@
 +//! The mark-compact collector (Ferroscript).
 +//!
 +//! The heap is one space. Objects are bump-allocated from `ALIGN` up to the
@@ -13322,6 +13566,13 @@
 +        self.no_gc_count -= 1;
 +    }
 +
++    fn prepare_host_root_range(&mut self, start: u32, end: u32) -> bool {
++        if let Some(n) = self.nursery.as_deref_mut() { n.cards.mark_range(start, end); }
++        true
++    }
++
++    fn traces_host_roots_without_barriers(&self) -> bool { true }
++
 +    fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef {
 +        gc_ref.unchecked_copy()
 +    }
@@ -14981,7 +15232,18 @@
              Val::FuncRef(f) => {
 --- a/src/runtime/vm/gc/gc_runtime.rs
 +++ b/src/runtime/vm/gc/gc_runtime.rs
-@@ -365,6 +365,77 @@
+@@ -145,6 +145,10 @@
+     /// failures such as panics or incorrect results.
+     fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef;
+ 
++    /// These collectors trace host roots and Wasm stack maps directly. They
++    /// implement clone, drop and exposure of a host root as bit copies.
++    fn traces_host_roots_without_barriers(&self) -> bool { false }
++
+     /// Write barrier called whenever the runtime is nulling out a GC reference.
+     ///
+     /// Default implemented in terms of the `write_gc_ref` barrier.
+@@ -365,6 +369,82 @@
      /// This is distinct from the heap capacity.
      fn allocated_bytes(&self) -> usize;
  
@@ -15045,6 +15307,11 @@
 +    /// generational collector's host writes come through here.
 +    fn reference_stored(&mut self, _object: &VMGcRef, _offset: u32) {}
 +
++    /// Prepare a validated range of four-byte fields for a bulk write from
++    /// host roots. Return false for collectors requiring per-value barriers.
++    fn prepare_host_root_range(&mut self, _start: u32, _end: u32) -> bool { false }
++
++
 +    /// Ferroscript: collector-specific event counters for diagnostics
 +    /// (`Store::gc_heap_diagnostics`).
 +    fn statistics(&self) -> Vec<(&'static str, u64)> {
@@ -15059,7 +15326,7 @@
      /// Whether a GC should be performed before the next heap growth.
      ///
      /// Some collectors (e.g. the copying collector) need to perform a GC before
-@@ -376,6 +447,16 @@
+@@ -376,6 +456,16 @@
          false
      }
  
@@ -15076,7 +15343,7 @@
      /// Start a new garbage collection process.
      ///
      /// The given `roots` are GC roots and should not be collected (nor anything
-@@ -669,6 +750,19 @@
+@@ -669,6 +759,19 @@
          }
      }
  
@@ -15096,7 +15363,7 @@
      /// Is this list empty?
      pub fn is_empty(&self) -> bool {
          self.0.is_empty()
-@@ -687,6 +781,16 @@
+@@ -687,6 +790,16 @@
      index: usize,
  }
  
@@ -15981,13 +16248,21 @@
 +pub(crate) mod ephemerons;
 +#[cfg(feature = "gc")]
 +pub(crate) use weak_refs::{WeakRefs, WeakTarget};
-
+ 
  #[cfg(feature = "stack-switching")]
  pub use cont_ref::*;
-@@ -56,13 +62,15 @@
+@@ -50,19 +56,23 @@
+     /// pooling allocator).
+     pub allocation_index: GcHeapAllocationIndex,
+ 
++    pub(crate) traces_host_roots_without_barriers: bool,
++
+     /// The actual GC heap.
+     pub gc_heap: Box<dyn GcHeap>,
+ 
      /// The `externref` host data table for this GC heap.
      pub host_data_table: ExternRefHostDataTable,
-
+ 
 +    /// Allocated only when the first WeakRef is created.
 +    #[cfg(feature = "gc")]
 +    pub(crate) weak_refs: Option<Box<WeakRefs>>,
@@ -15996,7 +16271,7 @@
 +
      /// The function-references table for this GC heap.
      pub func_ref_table: FuncRefTable,
-
+ 
 -    /// The continuation references table for this GC heap.
 -    #[cfg(feature = "stack-switching")]
 -    pub cont_ref_table: ContRefTable,
@@ -16004,7 +16279,7 @@
      /// The total allocated bytes recorded after the last GC collection.
      /// `None` if no collection has been performed yet. Used by the
      /// grow-or-collect heuristic.
-@@ -90,6 +98,10 @@
+@@ -90,6 +100,10 @@
      /// The backing data of `externref`s, deleted from when a GC reference is
      /// reclaimed, for example.
      pub host_data_table: &'a mut ExternRefHostDataTable,
@@ -16015,17 +16290,18 @@
      /// All known modules in this store.
      pub modules: &'a ModuleRegistry,
      /// All known host-registered types in this store.
-@@ -105,8 +117,6 @@
+@@ -105,18 +119,19 @@
      ) -> Self {
          let host_data_table = ExternRefHostDataTable::default();
          let func_ref_table = FuncRefTable::default();
 -        #[cfg(feature = "stack-switching")]
 -        let cont_ref_table = ContRefTable::default();
-
+ 
          let _ = &gc_zeal_alloc_counter;
-
-@@ -114,9 +124,11 @@
+ 
+         Self {
              allocation_index,
++            traces_host_roots_without_barriers: gc_heap.traces_host_roots_without_barriers(),
              gc_heap,
              host_data_table,
 +            #[cfg(feature = "gc")]
@@ -16038,10 +16314,10 @@
              last_post_gc_allocated_bytes: None,
              #[cfg(gc_zeal)]
              gc_zeal_alloc_counter,
-@@ -135,6 +147,18 @@
+@@ -135,6 +150,18 @@
          self.gc_heap.heap_slice().len()
      }
-
+ 
 +    /// Capacity needed by the last live set, including collector reserves.
 +    pub fn last_post_gc_capacity_required(&self) -> usize {
 +        self.gc_heap
@@ -16057,7 +16333,7 @@
      /// Asynchronously perform garbage collection within this heap.
      pub async fn gc(
          &mut self,
-@@ -144,15 +168,30 @@
+@@ -144,15 +171,30 @@
          gc_host_alloc_types: &StoreGcHostAllocTypes,
          yield_fn: impl AsyncFn(),
      ) -> Result<()> {
@@ -16089,7 +16365,7 @@
              log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
              size
          });
-@@ -444,6 +483,10 @@
+@@ -444,6 +486,10 @@
              allow(dead_code, reason = "easier not to cfg on/off")
          )]
          gc_ref_elems: bool,
@@ -16098,9 +16374,9 @@
 +        /// Trace the private author wrapper at offset 16.
 +        ferroscript_wrapper: bool,
      },
-
+ 
      /// How to trace a struct.
-@@ -459,6 +502,8 @@
+@@ -459,6 +505,8 @@
          match gc_layout {
              GcLayout::Array(l) => TraceInfo::Array {
                  gc_ref_elems: l.elems_are_gc_refs,
@@ -16594,10 +16870,24 @@
  use alloc::sync::Arc;
  use core::alloc::Layout;
  use core::marker;
-@@ -340,6 +341,20 @@
+@@ -340,6 +341,34 @@
          catch_unwind_and_record_trap(store, |store| f(store, instance))
      }
-
+ 
++    /// Borrow the Store in a private non-collecting leaf. No Rust reference
++    /// may escape the closure and it must not call guest code or the embedder.
++    /// The caller must satisfy the vmctx contract of enter_host_from_wasm.
++    #[cfg(all(feature="std",feature="gc-copying",target_arch="x86_64"))]
++    #[inline]
++    pub(crate) unsafe fn borrow_leaf_store<R>(vmctx: NonNull<VMContext>,
++        f: impl FnOnce(&mut crate::store::StoreOpaque, InstanceId) -> R) -> R {
++        let (store,id) = unsafe {
++            let instance = Self::from_vmctx(vmctx).as_ref();
++            (instance.store.unwrap().0,instance.id)
++        };
++        unsafe { f((*store.as_ptr()).store_opaque_mut(),id) }
++    }
++
 +    /// Inspect the same typed Store as an array entry without constructing a
 +    /// Caller. The borrow ends before a hook or embedder closure can run.
 +    ///
@@ -16615,7 +16905,7 @@
      /// Converts the provided `*mut VMContext` to an `Instance` pointer and
      /// returns it with the same lifetime as `self`.
      ///
-@@ -393,6 +408,14 @@
+@@ -393,6 +422,14 @@
          unsafe { Pin::new_unchecked(ptr.as_mut()) }
      }
  
@@ -16630,12 +16920,10 @@
      pub(crate) fn env_module(&self) -> &Arc<wasmtime_environ::Module> {
          self.runtime_info.env_module()
      }
-@@ -414,6 +437,17 @@
-     #[inline]
-     fn offsets(&self) -> &VMOffsets<HostPtr> {
+@@ -416,6 +453,17 @@
          self.runtime_info.offsets()
-+    }
-+
+     }
+ 
 +    /// Ferroscript: the addresses of this instance's `VMContext`, which holds
 +    /// the `VMFuncRef`s of its functions.
 +    pub(crate) fn vmctx_range(&self) -> core::ops::Range<usize> {
@@ -16645,13 +16933,15 @@
 +
 +    pub(crate) fn ferroscript_allocation_bytes(&self) -> usize {
 +        Self::alloc_layout(self.runtime_info.offsets()).size()
-     }
-
++    }
++
      /// Return the indexed `VMFunctionImport`.
-@@ -501,27 +535,57 @@
+     fn imported_function(&self, index: FuncIndex) -> &VMFunctionImport {
+         unsafe { self.vmctx_plus_offset(self.offsets().imported_functions().at(index)) }
+@@ -501,27 +549,57 @@
          }
      }
-
+ 
 +    /// Read the Browser's private i64 mirror in the calling instance. Only
 +    /// the layout offset is cached. A different Store or a recycled instance
 +    /// of the same compiled module always uses its own live VMContext.
@@ -16718,7 +17008,7 @@
      }
  
      /// Get the globals defined in this instance (not imported).
-@@ -529,10 +593,11 @@
+@@ -529,10 +607,11 @@
          &self,
          store: StoreId,
      ) -> impl ExactSizeIterator<Item = (DefinedGlobalIndex, crate::Global)> + '_ {
@@ -16734,7 +17024,7 @@
      }
  
      /// Return a pointer to the interrupts structure
-@@ -720,6 +785,8 @@
+@@ -720,6 +799,8 @@
          let import = self.imported_global(index);
          match import.kind {
              VMGlobalKind::Host(index) => crate::Global::from_host(store, index),
@@ -16743,7 +17033,7 @@
              VMGlobalKind::Instance(index) => {
                  // SAFETY: validity of this `&Instance` means validity of its
                  // imports meaning we can read the id of the vmctx within.
-@@ -946,15 +1013,24 @@
+@@ -946,15 +1027,24 @@
          // it's better for instantiation performance if we don't have to track
          // "is-initialized" state at all!
  
@@ -16771,7 +17061,7 @@
  
          let wasm_call = Some(VmPtr::from(
              NonNull::new(
-@@ -967,6 +1043,13 @@
+@@ -967,6 +1057,13 @@
              .unwrap(),
          ));
  
@@ -16785,7 +17075,7 @@
          let vmctx = VMOpaqueContext::from_vmcontext(self.vmctx()).into();
  
          // SAFETY: the offset calculated here should be correct with
-@@ -981,6 +1064,7 @@
+@@ -981,6 +1078,7 @@
                  wasm_call,
                  vmctx,
                  type_index,
@@ -16793,7 +17083,7 @@
              });
          }
  
-@@ -1887,3 +1971,18 @@
+@@ -1887,3 +1985,18 @@
          &mut self.elements
      }
  }
@@ -18068,7 +18358,15 @@
      /// Walk the current Wasm stack, calling `f` for each frame we walk.
 --- a/src/runtime/vm/traphandlers.rs
 +++ b/src/runtime/vm/traphandlers.rs
-@@ -463,6 +463,10 @@
+@@ -454,6 +454,7 @@
+ 
+ /// Catches any wasm traps that happen within the execution of `closure`,
+ /// returning them as a `Result`.
++#[inline]
+ pub fn catch_traps<T, F>(
+     store: &mut StoreContextMut<'_, T>,
+     old_state: &mut EntryStoreContext,
+@@ -463,6 +464,10 @@
      F: FnMut(NonNull<VMContext>, Option<InterpreterRef<'_>>) -> bool,
  {
      let caller = store.0.default_caller();
@@ -18076,19 +18374,19 @@
 +    // guard at the host boundary, including nested entries and panic unwinds.
 +    #[cfg(debug_assertions)]
 +    let non_collecting_depth = *store.0.vm_store_context_mut().non_collecting_depth.get_mut();
-
+ 
      let result = CallThreadState::new(store.0, old_state).with(|_cx| match store.0.executor() {
          ExecutorRef::Interpreter(r) => closure(caller, Some(r)),
-@@ -470,6 +474,8 @@
+@@ -470,6 +475,8 @@
          ExecutorRef::Native => closure(caller, None),
      });
-
+ 
 +    #[cfg(debug_assertions)]
 +    { *store.0.vm_store_context_mut().non_collecting_depth.get_mut() = non_collecting_depth; }
      match result {
          Ok(x) => Ok(x),
          Err(UnwindReason::Trap(reason)) => Err(crate::trap::from_runtime_box(store.0, reason?)),
-@@ -512,6 +518,7 @@
+@@ -512,6 +519,7 @@
          /// reached for host-code destinations and right when
          /// performing the jump for Wasm-code destinations).
          pub(super) unwind: Cell<Option<UnwindReason>>,
@@ -18096,7 +18394,16 @@
          #[cfg(all(has_native_signals))]
          pub(super) signal_handler: Option<*const SignalHandler>,
          pub(super) capture_backtrace: bool,
-@@ -550,6 +557,7 @@
+@@ -538,7 +546,7 @@
+         fn drop(&mut self) {
+             // Unwind information should not be present as it should have
+             // already been processed.
+-            debug_assert!(self.unwind.replace(None).is_none());
++            debug_assert!(self.unwind.get_mut().is_none());
+         }
+     }
+ 
+@@ -550,6 +558,7 @@
          ) -> CallThreadState {
              CallThreadState {
                  unwind: Cell::new(None),
@@ -18104,9 +18411,9 @@
                  unwinder: store.unwinder(),
                  #[cfg(all(has_native_signals))]
                  signal_handler: store.signal_handler(),
-@@ -711,6 +719,44 @@
+@@ -711,6 +720,44 @@
  }
-
+ 
  impl CallThreadState {
 +    /// Find only out-of-band-authorized, zero-payload private tag handlers.
 +    /// Ordinary Wasm exception handlers never match a language trap.
@@ -18149,9 +18456,9 @@
      #[inline]
      fn with(mut self, closure: impl FnOnce(&CallThreadState) -> bool) -> Result<(), UnwindReason> {
          let succeeded = tls::set(&mut self, |me| closure(me));
-@@ -852,6 +898,18 @@
+@@ -852,6 +899,18 @@
                  let mut has_backtrace = trap.backtrace.is_some();
-
+ 
                  if let TrapReason::User(err) = &trap.reason {
 +                    if let Some(code) = err.downcast_ref::<wasmtime_environ::Trap>() {
 +                        let cx = store.vm_store_context();
@@ -18168,8 +18475,8 @@
                      // If this trap indicates an exception is being thrown, aka
                      // `ThrownException`, and there's a stored exception within the
                      // store to lookup tag information for, then do so here. If
-@@ -1005,6 +1063,11 @@
-
+@@ -1005,6 +1064,11 @@
+ 
          // If all that passed then this is indeed a wasm trap, so return the
          // `Handler` setup in the original wasm frame.
 +        if let wasmtime_environ::CompiledTrap::Normal(t) = trap {
@@ -18180,7 +18487,23 @@
          self.set_jit_trap(regs, faulting_addr, trap);
          let entry_handler = self.entry_trap_handler();
          TrapTest::Trap(entry_handler)
-@@ -1456,3 +1519,15 @@
+@@ -1151,6 +1215,7 @@
+             assert!(core::mem::align_of::<CallThreadState>() > 1);
+         };
+ 
++        #[inline(always)]
+         fn tls_get() -> (Ptr, bool) {
+             let mut initialized = false;
+             let p = crate::runtime::vm::sys::tls_get().map_addr(|a| {
+@@ -1160,6 +1225,7 @@
+             (p.cast(), initialized)
+         }
+ 
++        #[inline(always)]
+         fn tls_set(ptr: Ptr, initialized: bool) {
+             let encoded = ptr.map_addr(|a| a | usize::from(initialized));
+             crate::runtime::vm::sys::tls_set(encoded.cast_mut().cast::<u8>());
+@@ -1456,3 +1522,15 @@
          unsafe { closure(if p.is_null() { None } else { Some(&*p) }) }
      }
  }
@@ -18326,7 +18649,7 @@
 @@ -335,6 +335,67 @@
          self.inner.expose_gc_ref_to_wasm(store).map(|r| r.get())
      }
-
+ 
 +    /// Allocate an opaque host value with a collector-traced JS-value edge.
 +    /// It is outside the eqref hierarchy and has no Rust-owned GC root/cycle.
 +    #[doc(hidden)]
@@ -18394,7 +18717,7 @@
 @@ -360,31 +421,21 @@
              None => bail_bug!("invalid `VMGcKind`"),
          };
-
+ 
 -        if kind.matches(VMGcKind::ExternRef) {
 -            return Ok(HeapType::Any);
 -        }
@@ -18431,7 +18754,59 @@
 +        if matches!(kind,VMGcKind::ExternRef|VMGcKind::AnyRef) {return Ok(HeapType::Any);}
          bail_bug!("no other kinds of `anyref`s")
      }
-
+ 
+@@ -707,10 +758,12 @@
+         self.ensure_matches_ty(store, ty)
+     }
+ 
++    #[inline(always)]
+     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
+         self.wasm_ty_store(store, ptr, ValRaw::anyref)
+     }
+ 
++    #[inline]
+     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+         Self::wasm_ty_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
+     }
+@@ -751,10 +804,12 @@
+         self.is_some()
+     }
+ 
++    #[inline(always)]
+     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
+         <Rooted<AnyRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
+     }
+ 
++    #[inline]
+     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+         <Rooted<AnyRef>>::wasm_ty_option_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
+     }
+@@ -781,10 +836,12 @@
+         self.ensure_matches_ty(store, ty)
+     }
+ 
++    #[inline(always)]
+     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
+         self.wasm_ty_store(store, ptr, ValRaw::anyref)
+     }
+ 
++    #[inline]
+     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+         Self::wasm_ty_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
+     }
+@@ -826,10 +883,12 @@
+         self.is_some()
+     }
+ 
++    #[inline(always)]
+     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
+         <OwnedRooted<AnyRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
+     }
+ 
++    #[inline]
+     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
+         <OwnedRooted<AnyRef>>::wasm_ty_option_load(
+             store,
 --- a/src/runtime/types.rs
 +++ b/src/runtime/types.rs
 @@ -2445,6 +2445,17 @@
@@ -19052,7 +19427,15 @@
  
 --- a/src/runtime/vm/stack_switching.rs
 +++ b/src/runtime/vm/stack_switching.rs
-@@ -242,10 +242,16 @@
+@@ -84,6 +84,7 @@
+ 
+ impl VMCommonStackInformation {
+     /// Default value with state set to `Running`
++    #[inline]
+     pub fn running_default() -> Self {
+         Self {
+             limits: VMStackLimits::default(),
+@@ -242,10 +243,16 @@
      let stack_pointer = contref.stack.control_context_stack_pointer();
      // Same caveat regarding stack_limit here as described in
      // `wasmtime::runtime::func::EntryStoreContext::enter_wasm`.
@@ -19203,9 +19586,24 @@
  ///
 --- a/src/runtime/gc/enabled/rooting.rs
 +++ b/src/runtime/gc/enabled/rooting.rs
-@@ -468,6 +468,16 @@
+@@ -327,10 +327,14 @@
+     }
+ 
+     /// Exposes this value's raw `VMGcRef` to wasm as a `u32`.
++    #[inline(always)]
+     pub(crate) fn expose_gc_ref_to_wasm(
+         &self,
+         store: &mut AutoAssertNoGc<'_>,
+     ) -> Result<NonZeroU32> {
++        if store.optional_gc_store_mut().is_none_or(|gc| gc.traces_host_roots_without_barriers) {
++            return Ok(self.try_gc_ref(store)?.as_raw_non_zero_u32());
++        }
+         let gc_ref = self.try_clone_gc_ref(store)?;
+ 
+         let raw = match store.optional_gc_store_mut() {
+@@ -468,6 +472,16 @@
  }
-
+ 
  impl RootSet {
 +    // Same slot order as trace_roots. Matching the registration, rather than
 +    // the target, distinguishes two owners rooting the same object.
@@ -19220,6 +19618,64 @@
      pub(crate) fn trace_roots(&mut self, gc_roots_list: &mut GcRootsList) {
          log::trace!("Begin trace user LIFO roots");
          for root in &mut self.lifo_roots {
+@@ -509,7 +523,12 @@
+ 
+         // If we actually have roots to unroot, call an out-of-line slow path.
+         if self.lifo_roots.len() > scope {
+-            self.exit_lifo_scope_slow(gc_store, scope);
++            if gc_store.as_ref().is_none_or(|gc| gc.traces_host_roots_without_barriers) {
++                self.lifo_generation += 1;
++                self.lifo_roots.truncate(scope);
++            } else {
++                self.exit_lifo_scope_slow(gc_store, scope);
++            }
+         }
+     }
+ 
+@@ -518,11 +537,6 @@
+     fn exit_lifo_scope_slow(&mut self, mut gc_store: Option<&mut GcStore>, scope: usize) {
+         self.lifo_generation += 1;
+ 
+-        // TODO: In the case where we have a tracing GC that doesn't need to
+-        // drop barriers, this should really be:
+-        //
+-        //     self.lifo_roots.truncate(scope);
+-
+         let mut lifo_roots = mem::take(&mut self.lifo_roots);
+         for root in lifo_roots.drain(scope..) {
+             // Only drop the GC reference if we actually have a GC store. How
+@@ -1224,6 +1238,7 @@
+ 
+     /// Common implementation of the `WasmTy::store` trait method for all
+     /// `Rooted<T>`s.
++    #[inline(always)]
+     pub(super) fn wasm_ty_store(
+         self,
+         store: &mut AutoAssertNoGc<'_>,
+@@ -1260,6 +1275,7 @@
+ 
+     /// Common implementation of the `WasmTy::store` trait method for all
+     /// `Option<Rooted<T>>`s.
++    #[inline]
+     pub(super) fn wasm_ty_option_store(
+         me: Option<Self>,
+         store: &mut AutoAssertNoGc<'_>,
+@@ -1837,6 +1853,7 @@
+ 
+     /// Common implementation of the `WasmTy::store` trait method for all
+     /// `OwnedRooted<T>`s.
++    #[inline(always)]
+     pub(super) fn wasm_ty_store(
+         self,
+         store: &mut AutoAssertNoGc<'_>,
+@@ -1866,6 +1883,7 @@
+ 
+     /// Common implementation of the `WasmTy::store` trait method for all
+     /// `Option<OwnedRooted<T>>`s.
++    #[inline]
+     pub(super) fn wasm_ty_option_store(
+         me: Option<Self>,
+         store: &mut AutoAssertNoGc<'_>,
 --- /dev/null
 +++ b/src/runtime/vm/gc/ephemerons.rs
 @@ -0,0 +1,395 @@
@@ -19623,7 +20079,7 @@
 @@ -549,6 +549,55 @@
          self.func_insert(module, name, func.into_func(&self.engine)?)
      }
-
+ 
 +    /// Ferroscript scalar import. A callerless fast path returns Some on
 +    /// success or delegates to the fully rooted Caller path by returning None.
 +    #[cfg(feature = "std")]
@@ -19669,10 +20125,694 @@
 +    ) -> Result<&mut Self>
 +    where T: 'static,
 +    {
-+        let func = unsafe { HostFunc::scalar_import(&self.engine, ty, fast, slow)? };
++        let func = unsafe { HostFunc::scalar_import(&self.engine, ty, move |_, args| fast(args), slow)? };
 +        self.func_insert(module, name, func)
 +    }
 +
      /// Asynchronous analog of [`Linker::func_wrap`].
      #[cfg(feature = "async")]
      pub fn func_wrap_async<F, Params: crate::WasmTyList, Args: crate::WasmRet>(
+--- /dev/null
++++ b/src/runtime/ferroscript/page_idle.rs
+@@ -0,0 +1,163 @@
++use crate::{AsContextMut, Instance};
++
++/// A read-only checkpoint predicate for a Ferroscript Browser instance. It
++/// caches layout indices, never addresses into a Store or its moving GC heap.
++pub struct PageIdle {
++    instance: Instance,
++    words: [usize; 8],
++    serial: usize,
++    serial_is_f64: bool,
++    mask: usize,
++    thenables: usize,
++    elements: usize,
++}
++
++impl PageIdle {
++    /// Resolve the compiler's checkpoint operands. Unsupported layouts use Wasm.
++    pub fn new(mut store: impl AsContextMut, instance: Instance) -> Option<Self> {
++        use wasmtime_environ::{EntityIndex, GcLayout, WasmValType as T};
++        let mut store = store.as_context_mut();
++        let config = store.engine();
++        if config.get_epoch_interruption()
++            || config.get_consume_fuel()
++            || config.get_guest_debug()
++            || !matches!(
++                store.engine().get_collector(),
++                Some(
++                    crate::Collector::Copying
++                        | crate::Collector::MarkCompact
++                        | crate::Collector::Generational
++                )
++            )
++        {
++            return None;
++        }
++        let module = store.0[instance.id].env_module().clone();
++        let global = |name: &str| {
++            let EntityIndex::Global(i) = *module.exports.get(&module.strings.get_atom(name)?)?
++            else {
++                return None;
++            };
++            Some((module.defined_global_index(i)?, module.globals[i].wasm_ty))
++        };
++        let offset = |idx| {
++            store.0[instance.id].global_ptr(idx).addr().get()
++                - store.0[instance.id].vmctx().addr().get()
++        };
++        let mut words = [0; 8];
++        for (word, name) in words.iter_mut().zip([
++            "global/fs_jobs_count",
++            "global/fs_jobs_head",
++            "global/fs_finalization_poll",
++            "global/fs_atomics_waiters",
++            "global/fs_weak_kept",
++            "page_idle_abort",
++            "page_idle_task",
++            "page_idle_rejections",
++        ]) {
++            // The Browser compiler exports an i32 zero for an omitted Web feature.
++            let (idx, ty) = global(name)?;
++            if ty != T::I32 && !ty.is_vmgcref_type() {
++                return None;
++            }
++            *word = offset(idx);
++        }
++        let (mask, T::I32) = global("global/fs_jobs_mask")? else {
++            return None;
++        };
++        let (serial, serial_is_f64) = match global("page_idle_fetch")? {
++            (idx, T::F64) => (offset(idx), true),
++            (idx, T::I32) => (offset(idx), false),
++            _ => return None,
++        };
++        let (thenables, _) = global("global/thenables")?;
++        let mask = offset(mask);
++        let thenables = offset(thenables);
++        let ty = instance
++            .get_global(&mut store, "global/thenables")?
++            .ty(&store);
++        let crate::HeapType::ConcreteArray(arr) = ty.content().as_ref()?.heap_type() else {
++            return None;
++        };
++        let GcLayout::Array(layout) = store.engine().signatures().layout(arr.type_index())? else {
++            return None;
++        };
++        if !arr.finality().is_final()
++            || !layout.elems_are_gc_refs
++            || layout.elem_size != 4
++            || layout.ferroscript_wrapper
++        {
++            return None;
++        }
++        Some(Self {
++            instance,
++            words,
++            mask,
++            serial,
++            serial_is_f64,
++            thenables,
++            elements: layout.base_size as usize,
++        })
++    }
++
++    /// Read the live values under the Store borrow. No root or heap pointer
++    /// survives the check. Any hook, nested entry or outstanding work uses Wasm.
++    #[inline]
++    pub fn is_idle(&self, mut store: impl AsContextMut) -> bool {
++        let store = store.as_context_mut();
++        if store.0.has_call_hooks() || store.0.validate_sync_call().is_err() {
++            return false;
++        }
++        let instance = &store.0[self.instance.id];
++        // SAFETY: exclusive Store access, checked instance ownership, and the
++        // VMGlobalDefinition array indices and widths validated at resolution.
++        unsafe {
++            if !matches!(
++                &*store.0.vm_store_context().stack_chain.get(),
++                crate::vm::VMStackChain::Absent
++            ) {
++                return false;
++            }
++            let base = instance.vmctx().as_ptr().cast::<u8>();
++            let slot = |offset| &*base.add(offset).cast::<crate::vm::VMGlobalDefinition>();
++            let word = |offset| base.add(offset).cast::<u32>().read();
++            let [a, b, c, d, e, f, g, h] = self.words;
++            let pending =
++                word(a) | word(b) | word(c) | word(d) | word(e) | word(f) | word(g) | word(h);
++            if pending != 0 || *slot(self.mask).as_i32() >= 256 {
++                return false;
++            }
++            let fetch = slot(self.serial);
++            if if self.serial_is_f64 {
++                *fetch.as_u64() != 0
++            } else {
++                *fetch.as_i32() != 0
++            } {
++                return false;
++            }
++            let Some(a) = slot(self.thenables).as_gc_ref() else {
++                return false;
++            };
++            let gc = store.0.unwrap_gc_store();
++            if gc.weak_refs.as_ref().is_some_and(|refs| !refs.checkpoint) {
++                return false;
++            }
++            // The static type is a final concrete array with checked
++            // header and four-byte GC elements. Check the actual length of
++            // the small legacy queue before reading its five elements.
++            let heap = gc.gc_heap.heap_slice();
++            let at = a.as_raw_u32() as usize;
++            let Some(object) = heap.get(at..) else {
++                return false;
++            };
++            let len = wasmtime_environ::copying::ARRAY_LENGTH_OFFSET as usize;
++            let Some(length) = object.get(len..len + 4) else {
++                return false;
++            };
++            length == 5u32.to_le_bytes()
++                && object
++                    .get(self.elements..self.elements + 20)
++                    .is_some_and(|v| v == [0u8; 20])
++        }
++    }
++}
+--- /dev/null
++++ b/src/runtime/ferroscript/realm_bank.rs
+@@ -0,0 +1,282 @@
++//! Copy the two typed realm banks while the guest is suspended. The public
++//! signature, global types and object layout are validated once per instance.
++//! All addresses into the VMContext and moving heap are borrowed at the call.
++use crate::prelude::*;
++use crate::{
++    Global, HeapType, Instance, Result, StorageType, StoreContextMut, Val, ValRaw, ValType,
++};
++use wasmtime_environ::{EntityIndex, GcLayout};
++
++struct Plan {
++    global: usize,
++    saved: usize,
++    count: usize,
++    size: u32,
++    first: usize,
++    nonnull: Box<[usize]>,
++}
++
++pub(super) fn install<T: 'static>(
++    mut store: StoreContextMut<'_, T>,
++    instance: Instance,
++) -> Result<()> {
++    if store.engine().get_epoch_interruption()
++        || store.engine().get_consume_fuel()
++        || store.engine().get_guest_debug()
++        || store.0.has_call_hooks()
++        || !matches!(
++            store.engine().get_collector(),
++            Some(
++                crate::Collector::Copying
++                    | crate::Collector::MarkCompact
++                    | crate::Collector::Generational
++            )
++        )
++    {
++        return Ok(());
++    }
++    let Some(slot) = instance.get_global(&mut store, "page_bank_transfer") else {
++        return Ok(());
++    };
++    let Some((plan, ty)) = Plan::resolve(&mut store, instance, slot) else {
++        return Ok(());
++    };
++    let module = store.0[instance.id].env_module().clone();
++    // SAFETY: resolve requires exactly two non-null, final, concrete bank
++    // references and one i32 result. An activation cannot move the heap
++    // between reading those arguments and returning the initialized i32.
++    let func = unsafe {
++        let host = crate::func::HostFunc::scalar_import::<T, _, _>(
++            store.engine(),
++            ty,
++            move |caller, args| {
++                // With hooks the protected trampoline calls us with None. A hook
++                // could have moved the heap; leave both reference slots unread.
++                let copied = caller.is_some_and(|caller| {
++                    crate::vm::Instance::borrow_leaf_store(caller, |store, id| {
++                        id == instance.id.instance()
++                            && alloc::sync::Arc::ptr_eq(store[instance.id].env_module(), &module)
++                            && plan.transfer(
++                                store,
++                                caller.as_ptr().cast(),
++                                (*args).get_anyref(),
++                                (*args.add(1)).get_anyref(),
++                            )
++                    })
++                });
++                args.write(ValRaw::i32(i32::from(copied)));
++                true
++            },
++            |_, _| unreachable!("the bank leaf always initializes its i32 result"),
++        )?;
++        host.into_func(store.0)?
++    };
++    slot.set(store, Val::FuncRef(Some(func)))
++}
++
++impl Plan {
++    fn resolve<T>(
++        store: &mut StoreContextMut<'_, T>,
++        instance: Instance,
++        slot: Global,
++    ) -> Option<(Self, crate::FuncType)> {
++        let ty = slot.ty(&*store);
++        let HeapType::ConcreteFunc(sig) = ty.content().as_ref()?.heap_type() else {
++            return None;
++        };
++        if !ty.mutability().is_var()
++            || !matches!(slot.get(&mut *store), Val::FuncRef(None))
++            || sig.params().len() != 2
++            || sig.results().len() != 1
++            || !sig.result(0)?.is_i32()
++        {
++            return None;
++        }
++        let param = sig.param(0)?;
++        let reference = param.as_ref()?;
++        let HeapType::ConcreteStruct(bank) = reference.heap_type() else {
++            return None;
++        };
++        if !bank.finality().is_final()
++            || reference.is_nullable()
++            || !ValType::eq(&param, &sig.param(1)?)
++        {
++            return None;
++        }
++        let GcLayout::Struct(layout) = store.engine().signatures().layout(bank.type_index())?
++        else {
++            return None;
++        };
++        if layout.ferroscript_wrapper
++            || layout.is_exception
++            || bank.fields().len() != layout.fields.len()
++        {
++            return None;
++        }
++        let module = store.0[instance.id].env_module().clone();
++        let first = layout.fields.iter().map(|f| f.offset as usize).min()?;
++        let mut lanes = Vec::new();
++        let mut padding = 0;
++        let mut nonnull = Vec::new();
++        for (index, field) in bank.fields().enumerate() {
++            let at = layout.fields[index].offset as usize;
++            if padding > 0 {
++                if !field.mutability().is_var()
++                    || !matches!(field.element_type(), StorageType::ValType(ValType::I32))
++                {
++                    return None;
++                }
++                let end = first + lanes.len() * 16;
++                if at != end - padding * 4 {
++                    return None;
++                }
++                padding -= 1;
++                continue;
++            }
++            let i = lanes.len();
++            let (name, save) = ['w', 'r'].into_iter().find_map(|kind| {
++                let name = format!("bank/{i}{kind}");
++                module
++                    .strings
++                    .get_atom(&name)
++                    .filter(|atom| module.exports.get(atom).is_some())
++                    .map(|_| (name, kind == 'w'))
++            })?;
++            let EntityIndex::Global(index) =
++                *module.exports.get(&module.strings.get_atom(&name)?)?
++            else {
++                return None;
++            };
++            let index = module.defined_global_index(index)?;
++            let global = instance.get_global(&mut *store, &name)?.ty(&*store);
++            if !field.mutability().is_var() || !global.mutability().is_var() {
++                return None;
++            }
++            let StorageType::ValType(field) = field.element_type() else {
++                return None;
++            };
++            let (width, check) = match (global.content(), field) {
++                (ValType::I32, ValType::I32) => (4, false),
++                (ValType::I64, ValType::I64) => (8, false),
++                (ValType::Ref(g), ValType::Ref(f))
++                    if f.heap_type().is_vmgcref_type()
++                        && HeapType::eq(g.heap_type(), f.heap_type())
++                        && (f.is_nullable() || !g.is_nullable()) =>
++                {
++                    (4, !g.is_nullable() && f.is_nullable())
++                }
++                _ => return None,
++            };
++            if at != first + i * 16 {
++                return None;
++            }
++            let offset = store.0[instance.id].global_ptr(index).addr().get()
++                - store.0[instance.id].vmctx().addr().get();
++            if width != (if i == 0 { 8 } else { 4 }) {
++                return None;
++            }
++            if check {
++                nonnull.push(at - first);
++            }
++            lanes.push((offset, save));
++            padding = (16 - width) / 4;
++        }
++        let saved = lanes.iter().take_while(|(_, save)| *save).count();
++        let count = lanes.len();
++        let global = lanes.first()?.0;
++        if padding != 0
++            || saved == 0
++            || first + count * 16 > layout.size as usize
++            || lanes[saved..].iter().any(|(_, save)| *save)
++            || lanes
++                .iter()
++                .enumerate()
++                .any(|(i, (offset, _))| *offset != global + i * 16)
++        {
++            return None;
++        }
++        Some((
++            Self {
++                global,
++                saved,
++                count,
++                size: layout.size,
++                first,
++                nonnull: nonnull.into_boxed_slice(),
++            },
++            sig.clone(),
++        ))
++    }
++
++    #[inline(always)]
++    fn transfer(
++        &self,
++        store: &mut crate::store::StoreOpaque,
++        globals: *mut u8,
++        source: u32,
++        target: u32,
++    ) -> bool {
++        let Some(end) = source.checked_add(self.size) else {
++            return false;
++        };
++        let Some(other_end) = target.checked_add(self.size) else {
++            return false;
++        };
++        // Bounds are checked before changing any global or field.
++        // The same live base/length pair that generated Wasm uses. Never
++        // retain either between transfers: collection can replace the heap.
++        let memory = unsafe { &*store.vm_store_context().gc_heap.get() };
++        let heap = memory.base.as_ptr();
++        let len = memory.current_length();
++        if source == target
++            || end as usize > len
++            || other_end as usize > len
++            || !store.unwrap_gc_store_mut().gc_heap.prepare_host_root_range(
++                source + self.first as u32,
++                source + (self.first + self.saved * 16) as u32,
++            )
++        {
++            return false;
++        }
++        // SAFETY: exact typed bank operands, validated
++        // non-overlapping fields and globals, live Store borrow, no safepoint.
++        unsafe {
++            self.copy(
++                globals.add(self.global),
++                heap.add(source as usize).cast(),
++                heap.add(target as usize).cast(),
++            )
++        }
++    }
++
++    unsafe fn copy(&self, globals: *mut u8, from: *mut i32, to: *const i32) -> bool {
++        // The portable load traps on null into a non-null global. Validate
++        // every such field before modifying either bank and fall back on null.
++        unsafe {
++            let from = from.byte_add(self.first);
++            let to = to.byte_add(self.first);
++            if self.nonnull.iter().any(|&at| to.byte_add(at).read() == 0) {
++                return false;
++            }
++            // Instance initialization zeroes all 16 bytes of every defined
++            // global. The Wasm scalar store and Global::set_unchecked write
++            // only their value lanes. Other instances can only alias these
++            // exact typed cells. Unused lanes therefore carry only initialized
++            // padding (or padding words from an earlier checked bank transfer).
++            // Copy the 16-byte cells as bytes, preserving each actual GC root.
++            unsafe fn move_cells(src: *const u8, dst: *mut u8, cells: usize) {
++                unsafe {
++                    core::arch::asm!(
++                        "rep movsb",
++                        inout("rsi") src => _, inout("rdi") dst => _,
++                        inout("rcx") cells * 16 => _,
++                        options(nostack, preserves_flags)
++                    );
++                }
++            }
++            move_cells(globals, from.cast(), self.saved);
++            move_cells(to.cast(), globals, self.count);
++        }
++        true
++    }
++}
+--- a/src/runtime/func/typed.rs
++++ b/src/runtime/func/typed.rs
+@@ -10,7 +10,7 @@
+ use core::marker;
+ use core::mem::{self, MaybeUninit};
+ use core::ptr::{self, NonNull};
+-use wasmtime_environ::VMSharedTypeIndex;
++
+ 
+ /// A statically typed WebAssembly function.
+ ///
+@@ -23,6 +23,7 @@
+ pub struct TypedFunc<Params, Results> {
+     _a: marker::PhantomData<fn(Params) -> Results>,
+     ty: FuncType,
++    concrete_params: bool,
+     func: Func,
+ }
+ 
+@@ -31,6 +32,7 @@
+         Self {
+             _a: marker::PhantomData,
+             ty: self.ty.clone(),
++            concrete_params: self.concrete_params,
+             func: self.func,
+         }
+     }
+@@ -55,16 +57,19 @@
+     /// an error then the returned `TypedFunc` is memory unsafe to invoke.
+     pub unsafe fn new_unchecked(store: impl AsContext, func: Func) -> TypedFunc<Params, Results> {
+         let store = store.as_context().0;
+-        unsafe { Self::_new_unchecked(store, func) }
++        let ty = func.load_ty(store);
++        if cfg!(debug_assertions) {
++            Self::debug_typecheck(store, &ty);
++        }
++        Self::from_checked_type(func, ty)
+     }
+ 
+-    pub(crate) unsafe fn _new_unchecked(
+-        store: &StoreOpaque,
+-        func: Func,
+-    ) -> TypedFunc<Params, Results> {
+-        let ty = func.load_ty(store);
++    // The signature of a store-owned core function is immutable.
++    pub(super) fn from_checked_type(func: Func, ty: FuncType) -> Self {
++        let concrete_params = ty.params().any(|t| t.as_ref().is_some_and(|r| r.heap_type().is_concrete()));
+         TypedFunc {
+             _a: marker::PhantomData,
++            concrete_params,
+             ty,
+             func,
+         }
+@@ -101,7 +106,7 @@
+         let mut store = store.as_context_mut();
+         store.0.validate_sync_call()?;
+         let func = self.func.vm_func_ref(store.0);
+-        unsafe { Self::call_raw(&mut store, &self.ty, func, params) }
++        unsafe { Self::call_checked_raw(&mut store, self.concrete_params.then_some(&self.ty), func, params) }
+     }
+ 
+     /// Invokes this WebAssembly function with the specified parameters.
+@@ -140,7 +145,7 @@
+         store
+             .on_fiber(|store| {
+                 let func = self.func.vm_func_ref(store.0);
+-                unsafe { Self::call_raw(store, &self.ty, func, params) }
++                unsafe { Self::call_checked_raw(store, self.concrete_params.then_some(&self.ty), func, params) }
+             })
+             .await?
+     }
+@@ -157,17 +162,20 @@
+         func: ptr::NonNull<VMFuncRef>,
+         params: Params,
+     ) -> Result<Results> {
+-        // double-check that params/results match for this function's type in
+-        // debug mode.
+-        //
+-        // SAFETY: this function requires that `ptr` is a valid function
+-        // pointer.
+-        unsafe {
+-            if cfg!(debug_assertions) {
+-                Self::debug_typecheck(store.0, func.as_ref().type_index);
+-            }
++        if cfg!(debug_assertions) {
++            debug_assert_eq!(ty.type_index(), unsafe { func.as_ref().type_index });
++            Self::debug_typecheck(store.0, ty);
+         }
++        unsafe { Self::call_checked_raw(store, Some(ty), func, params) }
++    }
+ 
++    #[inline]
++    unsafe fn call_checked_raw<T>(
++        store: &mut StoreContextMut<'_, T>,
++        ty: Option<&FuncType>,
++        func: ptr::NonNull<VMFuncRef>,
++        params: Params,
++    ) -> Result<Results> {
+         // Validate that all runtime values flowing into this store indeed
+         // belong within this store, otherwise it would be unsafe for store
+         // values to cross each other.
+@@ -182,7 +190,7 @@
+         };
+ 
+         {
+-            let mut store = AutoAssertNoGc::new(store.0);
++            let mut store = AutoAssertNoGc::for_typed_lanes(store.0, Params::NEEDS_GC_SCOPE);
+             // SAFETY: it's safe to use a union field here as the field itself
+             // is `MaybeUninit<_>` meaning nothing is accidentally considered
+             // initialized.
+@@ -214,7 +222,7 @@
+         let (_, storage) = captures;
+         result?;
+ 
+-        let mut store = AutoAssertNoGc::new(store.0);
++        let mut store = AutoAssertNoGc::for_typed_lanes(store.0, Results::NEEDS_GC_SCOPE);
+         // SAFETY: this function is itself unsafe to ensure that the result type
+         // ascription is correct for `Results` and matches the actual function.
+         // Additionally given the correct type ascription all of the `results`
+@@ -223,8 +231,7 @@
+     }
+ 
+     /// Purely a debug-mode assertion, not actually used in release builds.
+-    fn debug_typecheck(store: &StoreOpaque, func: VMSharedTypeIndex) {
+-        let ty = FuncType::from_shared_type_index(store.engine(), func).unwrap();
++    fn debug_typecheck(store: &StoreOpaque, ty: &FuncType) {
+         Params::typecheck(store.engine(), ty.params(), TypeCheckPosition::Param)
+             .expect("params should match");
+         Results::typecheck(store.engine(), ty.results(), TypeCheckPosition::Result)
+@@ -248,6 +255,10 @@
+ ///
+ /// For more information see [`Func::wrap`] and [`Func::typed`]
+ pub unsafe trait WasmTy: Send {
++    /// False only for primitive lanes whose conversion cannot touch a GC root.
++    #[doc(hidden)]
++    const NEEDS_GC_SCOPE: bool = true;
++
+     // Do a "static" (aka at time of `func.typed::<P, R>()`) ahead-of-time type
+     // check for this type at the given position. You probably don't need to
+     // override this trait method.
+@@ -391,6 +402,7 @@
+ macro_rules! integers {
+     ($($primitive:ident/$get_primitive:ident => $ty:ident)*) => ($(
+         unsafe impl WasmTy for $primitive {
++            const NEEDS_GC_SCOPE: bool = false;
+             #[inline]
+             fn valtype() -> ValType {
+                 ValType::$ty
+@@ -426,6 +438,7 @@
+ macro_rules! floats {
+     ($($float:ident/$int:ident/$get_float:ident => $ty:ident)*) => ($(
+         unsafe impl WasmTy for $float {
++            const NEEDS_GC_SCOPE: bool = false;
+             #[inline]
+             fn valtype() -> ValType {
+                 ValType::$ty
+@@ -630,6 +643,10 @@
+     #[doc(hidden)]
+     type ValRawStorage: Copy;
+ 
++    /// True unless all lanes convert by copying primitive numeric bits.
++    #[doc(hidden)]
++    const NEEDS_GC_SCOPE: bool = true;
++
+     #[doc(hidden)]
+     fn typecheck(
+         engine: &Engine,
+@@ -644,7 +661,7 @@
+     fn store(
+         self,
+         store: &mut AutoAssertNoGc<'_>,
+-        func_ty: &FuncType,
++        func_ty: Option<&FuncType>,
+         dst: &mut MaybeUninit<Self::ValRawStorage>,
+     ) -> Result<()>;
+ }
+@@ -657,6 +674,8 @@
+ {
+     type ValRawStorage = <(T,) as WasmParams>::ValRawStorage;
+ 
++    const NEEDS_GC_SCOPE: bool = T::NEEDS_GC_SCOPE;
++
+     fn typecheck(
+         engine: &Engine,
+         params: impl ExactSizeIterator<Item = crate::ValType>,
+@@ -670,11 +689,11 @@
+         T::is_vmgcref_and_points_to_object(self) as usize
+     }
+ 
+-    #[inline]
++    #[inline(always)]
+     fn store(
+         self,
+         store: &mut AutoAssertNoGc<'_>,
+-        func_ty: &FuncType,
++        func_ty: Option<&FuncType>,
+         dst: &mut MaybeUninit<Self::ValRawStorage>,
+     ) -> Result<()> {
+         <(T,) as WasmParams>::store((self,), store, func_ty, dst)
+@@ -687,6 +706,8 @@
+         unsafe impl<$($t: WasmTy,)*> WasmParams for ($($t,)*) {
+             type ValRawStorage = [ValRaw; $n];
+ 
++            const NEEDS_GC_SCOPE: bool = false $( || $t::NEEDS_GC_SCOPE )*;
++
+             fn typecheck(
+                 _engine: &Engine,
+                 mut params: impl ExactSizeIterator<Item = crate::ValType>,
+@@ -722,11 +743,11 @@
+             }
+ 
+ 
+-            #[inline]
++            #[inline(always)]
+             fn store(
+                 self,
+                 _store: &mut AutoAssertNoGc<'_>,
+-                _func_ty: &FuncType,
++                _func_ty: Option<&FuncType>,
+                 _ptr: &mut MaybeUninit<Self::ValRawStorage>,
+             ) -> Result<()> {
+                 let ($($t,)*) = self;
+@@ -737,8 +758,8 @@
+                         bail!("attempt to pass cross-`Store` value to Wasm as function argument");
+                     }
+ 
+-                    if $t::valtype().is_ref() {
+-                        let param_ty = _func_ty.param(_i).unwrap();
++                    if let Some(ty) = _func_ty && $t::valtype().is_ref() {
++                        let param_ty = ty.param(_i).unwrap();
+                         let ref_ty = param_ty.unwrap_ref();
+                         let heap_ty = ref_ty.heap_type();
+                         if heap_ty.is_concrete() {

@@ -454,6 +454,7 @@ where
 
 /// Catches any wasm traps that happen within the execution of `closure`,
 /// returning them as a `Result`.
+#[inline]
 pub fn catch_traps<T, F>(
     store: &mut StoreContextMut<'_, T>,
     old_state: &mut EntryStoreContext,
@@ -545,7 +546,7 @@ mod call_thread_state {
         fn drop(&mut self) {
             // Unwind information should not be present as it should have
             // already been processed.
-            debug_assert!(self.unwind.replace(None).is_none());
+            debug_assert!(self.unwind.get_mut().is_none());
         }
     }
 
@@ -1214,6 +1215,7 @@ pub(crate) mod tls {
             assert!(core::mem::align_of::<CallThreadState>() > 1);
         };
 
+        #[inline(always)]
         fn tls_get() -> (Ptr, bool) {
             let mut initialized = false;
             let p = crate::runtime::vm::sys::tls_get().map_addr(|a| {
@@ -1223,6 +1225,7 @@ pub(crate) mod tls {
             (p.cast(), initialized)
         }
 
+        #[inline(always)]
         fn tls_set(ptr: Ptr, initialized: bool) {
             let encoded = ptr.map_addr(|a| a | usize::from(initialized));
             crate::runtime::vm::sys::tls_set(encoded.cast_mut().cast::<u8>());

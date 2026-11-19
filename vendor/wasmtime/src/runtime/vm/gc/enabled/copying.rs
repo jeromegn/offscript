@@ -806,6 +806,13 @@ unsafe impl GcHeap for CopyingHeap {
         self.no_gc_count -= 1;
     }
 
+    fn prepare_host_root_range(&mut self, start: u32, end: u32) -> bool {
+        let _ = (start, end);
+        true
+    }
+
+    fn traces_host_roots_without_barriers(&self) -> bool { true }
+
     fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef {
         // The copying collector doesn't use reference counting; cloning is a
         // simple copy.

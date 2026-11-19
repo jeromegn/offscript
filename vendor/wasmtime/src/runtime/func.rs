@@ -968,9 +968,9 @@ impl Func {
         let mut store = store.as_context_mut();
         store.0.validate_sync_call()?;
 
-        self.call_impl_check_args(&mut store, params, results)?;
+        let ty = self.call_impl_check_args(&mut store, params, results)?;
 
-        unsafe { self.call_impl_do_call(&mut store, params, results) }
+        unsafe { self.call_impl_do_call(&mut store, &ty, params, results) }
     }
 
     /// Invokes this function in an "unchecked" fashion, reading parameters and
@@ -1120,10 +1120,10 @@ impl Func {
     ) -> Result<()> {
         let mut store = store.as_context_mut();
 
-        self.call_impl_check_args(&mut store, params, results)?;
+        let ty = self.call_impl_check_args(&mut store, params, results)?;
 
         let result = store
-            .on_fiber(|store| unsafe { self.call_impl_do_call(store, params, results) })
+            .on_fiber(|store| unsafe { self.call_impl_do_call(store, &ty, params, results) })
             .await??;
         Ok(result)
     }
@@ -1141,7 +1141,7 @@ impl Func {
         store: &mut StoreContextMut<'_, T>,
         params: &[Val],
         results: &mut [Val],
-    ) -> Result<()> {
+    ) -> Result<FuncType> {
         let ty = self.load_ty(store.0);
         if ty.params().len() != params.len() {
             bail!(
@@ -1166,7 +1166,7 @@ impl Func {
             }
         }
 
-        Ok(())
+        Ok(ty)
     }
 
     /// Do the actual call into Wasm.
@@ -1179,11 +1179,11 @@ impl Func {
     unsafe fn call_impl_do_call<T>(
         &self,
         store: &mut StoreContextMut<'_, T>,
+        ty: &FuncType,
         params: &[Val],
         results: &mut [Val],
     ) -> Result<()> {
         // Store the argument values into `values_vec`.
-        let ty = self.load_ty(store.0);
         let values_vec_size = params.len().max(ty.results().len());
         let mut values_vec = store.0.take_wasm_val_raw_storage();
         debug_assert!(values_vec.is_empty());
@@ -1448,7 +1448,7 @@ impl Func {
 
         // and then we can construct the typed version of this function
         // (unsafely), which should be safe since we just did the type check above.
-        unsafe { Ok(TypedFunc::_new_unchecked(store, *self)) }
+        Ok(TypedFunc::from_checked_type(*self, ty))
     }
 
     /// Get a stable hash key for this function.
@@ -1473,6 +1473,7 @@ impl Func {
 ///
 /// The `closure` provided receives a default "caller" `VMContext` parameter it
 /// can pass to the called wasm function, if desired.
+#[inline]
 pub(crate) fn invoke_wasm_and_catch_traps<T>(
     store: &mut StoreContextMut<'_, T>,
     closure: impl FnMut(NonNull<VMContext>, Option<InterpreterRef<'_>>) -> bool,
@@ -1542,6 +1543,7 @@ impl EntryStoreContext {
     ///   pointer that called into wasm.
     ///
     /// It also saves the different last_wasm_* values in the `VMStoreContext`.
+#[inline]
     pub fn enter_wasm<T>(
         store: &mut StoreContextMut<'_, T>,
         initial_stack_information: *mut VMCommonStackInformation,
@@ -2319,7 +2321,7 @@ impl HostFunc {
     ) -> Result<Self, OutOfMemory>
     where
         T: 'static,
-        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
+        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
         S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
     {
         let index = ty.type_index();
@@ -2343,7 +2345,7 @@ impl HostFunc {
     ) -> bool
     where
         T: 'static,
-        F: Fn(*mut ValRaw) -> bool + Send + Sync + 'static,
+        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool + Send + Sync + 'static,
         S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()> + Send + Sync + 'static,
     {
         // SAFETY: scalar_import pairs this entry with the exact (F,S) state.
@@ -2360,7 +2362,7 @@ impl HostFunc {
         let fallback = if hooked {
             ScalarFallback::Hooked
         } else {
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(args.as_ptr()))) {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (state.func.0)(Some(caller), args.as_ptr()))) {
                 Ok(true) => return true,
                 Ok(false) => ScalarFallback::NeedsCaller,
                 Err(panic) => ScalarFallback::Panic(panic),
@@ -2380,7 +2382,7 @@ impl HostFunc {
     ) -> bool
     where
         T: 'static,
-        F: Fn(*mut ValRaw) -> bool,
+        F: Fn(Option<NonNull<VMContext>>, *mut ValRaw) -> bool,
         S: Fn(Caller<'_, T>, *mut ValRaw) -> Result<()>,
     {
         // SAFETY: same Store, calling instance and value slot as the array
@@ -2389,7 +2391,7 @@ impl HostFunc {
             vm::Instance::enter_host_from_wasm(caller, |store, id| -> Result<()> {
                 match fallback {
                     ScalarFallback::Hooked => {
-                        if (state.func.0)(args.as_ptr()) {
+                        if (state.func.0)(None, args.as_ptr()) {
                             return Ok(());
                         }
                     }
@@ -2905,7 +2907,7 @@ impl HostFunc {
     }
 
     /// Same as [`HostFunc::to_func`], different ownership.
-    unsafe fn into_func(self, store: &mut StoreOpaque) -> Result<Func, OutOfMemory> {
+    pub(crate) unsafe fn into_func(self, store: &mut StoreOpaque) -> Result<Func, OutOfMemory> {
         self.validate_store(store);
 
         // This function could be called by a guest at any time, and it requires

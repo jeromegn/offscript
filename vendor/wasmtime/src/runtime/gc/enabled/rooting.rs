@@ -327,10 +327,14 @@ impl GcRootIndex {
     }
 
     /// Exposes this value's raw `VMGcRef` to wasm as a `u32`.
+    #[inline(always)]
     pub(crate) fn expose_gc_ref_to_wasm(
         &self,
         store: &mut AutoAssertNoGc<'_>,
     ) -> Result<NonZeroU32> {
+        if store.optional_gc_store_mut().is_none_or(|gc| gc.traces_host_roots_without_barriers) {
+            return Ok(self.try_gc_ref(store)?.as_raw_non_zero_u32());
+        }
         let gc_ref = self.try_clone_gc_ref(store)?;
 
         let raw = match store.optional_gc_store_mut() {
@@ -519,7 +523,12 @@ impl RootSet {
 
         // If we actually have roots to unroot, call an out-of-line slow path.
         if self.lifo_roots.len() > scope {
-            self.exit_lifo_scope_slow(gc_store, scope);
+            if gc_store.as_ref().is_none_or(|gc| gc.traces_host_roots_without_barriers) {
+                self.lifo_generation += 1;
+                self.lifo_roots.truncate(scope);
+            } else {
+                self.exit_lifo_scope_slow(gc_store, scope);
+            }
         }
     }
 
@@ -527,11 +536,6 @@ impl RootSet {
     #[cold]
     fn exit_lifo_scope_slow(&mut self, mut gc_store: Option<&mut GcStore>, scope: usize) {
         self.lifo_generation += 1;
-
-        // TODO: In the case where we have a tracing GC that doesn't need to
-        // drop barriers, this should really be:
-        //
-        //     self.lifo_roots.truncate(scope);
 
         let mut lifo_roots = mem::take(&mut self.lifo_roots);
         for root in lifo_roots.drain(scope..) {
@@ -1234,6 +1238,7 @@ impl<T: GcRef> Rooted<T> {
 
     /// Common implementation of the `WasmTy::store` trait method for all
     /// `Rooted<T>`s.
+    #[inline(always)]
     pub(super) fn wasm_ty_store(
         self,
         store: &mut AutoAssertNoGc<'_>,
@@ -1270,6 +1275,7 @@ impl<T: GcRef> Rooted<T> {
 
     /// Common implementation of the `WasmTy::store` trait method for all
     /// `Option<Rooted<T>>`s.
+    #[inline]
     pub(super) fn wasm_ty_option_store(
         me: Option<Self>,
         store: &mut AutoAssertNoGc<'_>,
@@ -1847,6 +1853,7 @@ where
 
     /// Common implementation of the `WasmTy::store` trait method for all
     /// `OwnedRooted<T>`s.
+    #[inline(always)]
     pub(super) fn wasm_ty_store(
         self,
         store: &mut AutoAssertNoGc<'_>,
@@ -1876,6 +1883,7 @@ where
 
     /// Common implementation of the `WasmTy::store` trait method for all
     /// `Option<OwnedRooted<T>>`s.
+    #[inline]
     pub(super) fn wasm_ty_option_store(
         me: Option<Self>,
         store: &mut AutoAssertNoGc<'_>,

@@ -32,3 +32,5 @@ Local changes:
 - Represent multiple scalar results in an import declaration as a boxed slice, preserving the 24-byte WasmType layout.
   The Browser compiler uses this for direct host tuple returns. See
   [typed Browser bindings](../../docs/typed-bindings.md).
+- Use the same global declaration order in both encoders. A linked Browser
+  runtime groups its exported realm-bank cells in field order for bulk transfer.

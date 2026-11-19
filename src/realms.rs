@@ -356,26 +356,45 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     }
     // The record: one typed field per per-realm global, so that switching
     // needs no casts. Fields are nullable so that a fresh record has defaults.
-    let fields = values
-        .iter()
-        .chain(&scalars)
-        .map(|global| tarnik_ast::StructField {
+    let volatile = volatile_globals(module, values.iter().chain(&scalars));
+    let page = runtime && module.get_function("page_init").is_some();
+    let mut order: Vec<_> = values.iter().chain(&scalars).collect();
+    if page {
+        // Store fields written on a switch in one contiguous prefix. Align
+        // the wide scalar first so the first value in the bank has natural eight-byte alignment.
+        order.sort_by_key(|g| (!volatile.contains(g.name.as_str()), g.ty != T::I64));
+    }
+    let mut fields = Vec::with_capacity(order.len());
+    for global in &order {
+        let ty = match &global.ty {
+            T::Ref(name, _) => T::Ref(name.clone(), Nullable::True),
+            ty => ty.clone(),
+        };
+        fields.push(tarnik_ast::StructField {
             name: Some(global.name.as_str().into()),
-            ty: match &global.ty {
-                T::Ref(name, _) => T::Ref(name.clone(), Nullable::True),
-                ty => ty.clone(),
-            },
+            ty,
             mutable: true,
-        })
-        .collect();
+        });
+        if page {
+            // Match the stride of VMGlobalDefinition. Numeric padding contains
+            // no GC roots. The portable paths still address each field by name.
+            let padding = if global.ty == T::I64 { 2 } else { 3 };
+            let ordinal = fields.len();
+            fields.extend((0..padding).map(|i| tarnik_ast::StructField {
+                name: Some(format!("$pad{ordinal}_{i}").into()), ty: T::I32, mutable: true,
+            }));
+        }
+    }
     module.add_type(RECORD, T::Struct(fields));
     let record = [("$record", T::Ref(RECORD.into(), Nullable::False))];
     let open = format!("local.get $realm struct.get $Realm $values ref.cast (ref {RECORD}) local.set $record ");
     // A switch saves only the globals that can change after the realm's
     // creation, which saved them all.
-    let volatile = volatile_globals(module, values.iter().chain(&scalars));
     if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
         eprintln!("ferroscript: globals saved on a realm switch {volatile:?}");
+    }
+    if page {
+        install_bank_transfer(module, order.into_iter(), &volatile)?;
     }
     let mut save_all = open.clone();
     let mut save = open.clone();
@@ -457,6 +476,86 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     )?;
     replace(module, raw("fs_realm_supported", &[], Some(T::I32), &[], "i32.const 1"))?;
     replace(module, raw("fs_realm_prelude", &[], None, &[], &prelude))?;
+    Ok(())
+}
+
+pub(crate) const BANK_TRANSFER_TYPE: &str = "$fs_bank_transfer_type";
+
+/// Keep the portable typed field copies as the fallback. A host can bind
+/// this nullable function after validating the exact field and global types.
+fn install_bank_transfer<'a>(
+    module: &mut WatModule,
+    fields: impl Iterator<Item = &'a Global>,
+    volatile: &std::collections::BTreeSet<String>,
+) -> Result<()> {
+    use tarnik_ast::WatInstruction as W;
+    const HOOK: &str = "$fs_bank_transfer";
+    let signature = BANK_TRANSFER_TYPE;
+    module.add_type(
+        signature,
+        T::Func {
+            name: None,
+            signature: Box::new(tarnik_ast::Signature {
+                params: vec![(None, T::r#ref(RECORD)); 2],
+                result: Some(T::I32),
+            }),
+        },
+    );
+    module.globals.insert(
+        HOOK.into(),
+        Global {
+            name: HOOK.into(),
+            mutable: true,
+            ty: T::Ref(signature.into(), Nullable::True),
+            init: vec![W::RefNull(T::Ref(signature.into(), Nullable::True))],
+        },
+    );
+    module.add_export("page_bank_transfer", "global", HOOK);
+    for (i, field) in fields.enumerate() {
+        let access = if volatile.contains(field.name.as_str()) {
+            'w'
+        } else {
+            'r'
+        };
+        module.add_export(format!("bank/{i}{access}"), "global", field.name.as_str());
+    }
+    let run = module
+        .get_function("fs_realm_enter")
+        .context("realm entry")?;
+    let mut body = run.body.borrow_mut();
+    let save = body
+        .iter()
+        .position(|i| *i == W::call("$fs_realm_save"))
+        .context("realm save")?;
+    let load = body
+        .iter()
+        .position(|i| *i == W::call("$fs_realm_load"))
+        .context("realm load")?;
+    // The two operands of the original calls are the running and target
+    // records. Only replace the copies; leave tag and host mirror updates.
+    ensure!(
+        save > 0
+            && load == save + 2
+            && matches!(&body[save - 1], W::LocalGet(_))
+            && matches!(&body[load - 1], W::LocalGet(_)),
+        "unexpected realm exchange operands"
+    );
+    let fallback: Vec<_> = body.drain(save - 1..=load).collect();
+    let mut transfer = vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get {HOOK} ref.is_null if (result i32) i32.const 0 else
+         local.get $running struct.get $Realm $values ref.cast (ref {RECORD})
+         local.get $realm struct.get $Realm $values ref.cast (ref {RECORD}) global.get {HOOK} call_ref {signature} end"
+    )))];
+    transfer.push(W::r#if(
+        vec![
+            W::global_get("$fs_global_read_epoch"),
+            W::i32_const(1),
+            W::I32Add,
+            W::global_set("$fs_global_read_epoch"),
+        ],
+        Some(fallback),
+    ));
+    body.splice(save - 1..save - 1, transfer);
     Ok(())
 }
 
@@ -4929,6 +5028,156 @@ mod tests {
             self.call("func/fs_realm_restore", &[previous]);
             child
         }
+    }
+
+    #[test]
+    fn page_entry_unoptimized_callback_arguments() {
+        let mut f = PolicyFixture::with_options(crate::JavascriptOptions::UNOPTIMIZED);
+        let entry = crate::embedding::PageEntry::new(&mut f.store, f.runtime).unwrap();
+        f.script("var calls=''; function listener(arg){calls+=arguments.length; if(arg!==undefined) throw Error('argument'); return 17}");
+        let global = f.global();
+        let listener = *f.get(global, "listener").unwrap_anyref().unwrap();
+        assert_eq!(entry.call_i32(&mut f.store, listener).unwrap(), 17);
+        entry.call(&mut f.store, listener, None, Some(None)).unwrap();
+        entry.listeners(&mut f.store, &[listener, listener]).unwrap()
+            .dispatch(&mut f.store, None, Some(None)).unwrap();
+        f.script("if(calls!=='0111') throw Error('listener arguments')");
+    }
+
+    #[test]
+    fn page_checkpoint_observes_epoch_and_fuel() {
+        // The same empty producer state must actually enter Wasm when
+        // entry itself can cause an interruption.
+        let wat = r#"(module
+            (type $q (array (mut anyref)))
+            (global (export "global/thenables") (ref $q) i32.const 5 array.new_default $q)
+            (global (export "global/fs_jobs_count") (export "global/fs_jobs_head")
+                (export "global/fs_finalization_poll") (export "global/fs_atomics_waiters")
+                (export "global/fs_weak_kept") (export "page_idle_abort")
+                (export "page_idle_task") (export "page_idle_rejections")
+                (export "page_idle_fetch") (export "global/fs_jobs_mask") i32 (i32.const 0))
+            (func (export "func/fs_realm_enter_probe") (param anyref) (result anyref) ref.null any)
+            (func (export "page_restore_realm") (param anyref))
+            (func (export "page_call_listener") (param anyref anyref anyref i32) (result anyref) ref.null any)
+            (func (export "page_call_i32") (param anyref) (result i32) i32.const 0)
+            (func (export "page_notify") (param anyref))
+            (func (export "page_listener_list") (param i32) (result anyref) ref.null any)
+            (func (export "page_listener_set") (param anyref i32 anyref))
+            (func (export "page_dispatch_listeners") (param anyref anyref anyref i32))
+            (global $kept (mut (ref null $q)) ref.null $q)
+            (func (export "page_drain_jobs")
+                i32.const 5 array.new_default $q global.set $kept))"#;
+        for (epoch, fuel) in [(false, false), (true, false), (false, true)] {
+            let mut config = crate::runtime_config();
+            config.epoch_interruption(epoch).consume_fuel(fuel);
+            let engine = wasmtime::Engine::new(&config).unwrap();
+            let module = wasmtime::Module::new(&engine, wat).unwrap();
+            let mut store = wasmtime::Store::new(&engine, ());
+            store.set_epoch_deadline(1);
+            if fuel { store.set_fuel(200).unwrap(); }
+            let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+            let entry = crate::embedding::PageEntry::new(&mut store, instance).unwrap();
+            if !epoch && !fuel {
+                assert!(wasmtime::ferroscript::PageIdle::new(&mut store, instance)
+                    .unwrap().is_idle(&mut store));
+                entry.drain_jobs(&mut store).unwrap();
+                continue;
+            }
+            if epoch { engine.increment_epoch(); }
+            if fuel { store.set_fuel(0).unwrap(); }
+            let error = entry.drain_jobs(&mut store).unwrap_err();
+            let trap = if epoch { wasmtime::Trap::Interrupt } else { wasmtime::Trap::OutOfFuel };
+            assert_eq!(error.downcast_ref::<wasmtime::Trap>(), Some(&trap));
+        }
+    }
+
+    #[test]
+    fn page_entry_callbacks_realms_roots_and_checkpoints() {
+        use crate::embedding::PageEntry;
+        use std::sync::{Arc, OnceLock};
+        use wasmtime::{AnyRef, Caller, OwnedRooted, Rooted};
+        let nested: Arc<OnceLock<(Arc<PageEntry>, OwnedRooted<AnyRef>)>> = Default::default();
+        let handle = nested.clone();
+        let mut f = PolicyFixture::with_imports(Default::default(), |linker| {
+            linker.allow_shadowing(true);
+            linker
+                .func_wrap(
+                    "bowser_page_io_v1",
+                    "call",
+                    move |mut caller: Caller<'_, crate::host::Host>,
+                          _: i32,
+                          _: i32,
+                          _: i32,
+                          _: i32|
+                          -> wasmtime::Result<i32> {
+                        let (entry, function) = handle.get().unwrap();
+                        let mut scope = wasmtime::RootScope::new(&mut caller);
+                        let rooted = function.to_rooted(&mut scope);
+                        entry.notify(&mut scope, rooted)?;
+                        Ok(0)
+                    },
+                )
+                .unwrap();
+        });
+        let entry = Arc::new(PageEntry::new(&mut f.store, f.runtime).unwrap());
+        f.script("var calls=0, hooks=0, jobs=0; function __ferroJobs(){hooks++;__fsDrain()} function parentCall(){calls++; JAWSM.collectGarbage()}");
+        let parent = f.global();
+        let call = *f.get(parent, "parentCall").unwrap_anyref().unwrap();
+        nested
+            .set((entry.clone(), call.to_owned_rooted(&mut f.store).unwrap()))
+            .ok()
+            .unwrap();
+        let child = f.prepared_child(71);
+        let previous = f.enter(child);
+        f.script("var marker={}, visits=0; function visit(x){'use strict'; if(arguments.length!==1 || x!==undefined || this!==marker) throw Error('arguments'); visits++; __ferroIo('nested'); return this} function fail(){throw marker}");
+        let get = |f: &mut PolicyFixture, name| *f.get(child, name).unwrap_anyref().unwrap();
+        let visit = get(&mut f, "visit");
+        let fail = get(&mut f, "fail");
+        let marker = get(&mut f, "marker");
+        f.call("func/fs_realm_restore", &[previous]);
+        let value = entry
+            .call(&mut f.store, visit, Some(marker), Some(None))
+            .unwrap()
+            .unwrap();
+        assert!(Rooted::ref_eq(&f.store, &value, &marker).unwrap());
+        let list = entry
+            .listeners(&mut f.store, &[visit, fail, visit])
+            .unwrap();
+        f.store.gc(None).unwrap();
+        assert!(
+            list.dispatch(&mut f.store, Some(marker), Some(None))
+                .is_err()
+        );
+        let exception = f.store.take_pending_exception().unwrap();
+        let reason = *exception
+            .field(&mut f.store, 0)
+            .unwrap()
+            .unwrap_anyref()
+            .unwrap();
+        assert!(Rooted::ref_eq(&f.store, &reason, &marker).unwrap());
+        assert_eq!(
+            crate::embedding::current_realm_id(&mut f.store, f.runtime).unwrap(),
+            0
+        );
+        f.expose("childHostEntry", child);
+        f.script("if(calls!==2 || childHostEntry.visits!==2) throw Error('dispatch order'); Promise.resolve().then(function(){jobs++})");
+        entry.drain_jobs(&mut f.store).unwrap();
+        entry.drain_jobs(&mut f.store).unwrap();
+        f.script("if(jobs!==1 || hooks!==0) throw Error('engine checkpoint')");
+        assert_eq!(f.call("page_jobs", &[])[0].unwrap_i32(), 0);
+        f.script("if(hooks!==1) throw Error('host checkpoint')");
+        f.call("ferroscript.microtask_budget", &[wasmtime::Val::I32(1)]);
+        f.script("queueMicrotask(function(){jobs++}); queueMicrotask(function(){jobs++})");
+        assert!(entry.drain_jobs(&mut f.store).is_err());
+        assert!(f.store.take_pending_exception().is_some());
+        entry.drain_jobs(&mut f.store).unwrap();
+        f.script("if(jobs!==3) throw Error('budget lost pending job'); function recurse(n){return n ? 1+recurse(n-1) : 1} function deep(){return recurse(10)}");
+        let deep = *f.get(parent, "deep").unwrap_anyref().unwrap();
+        f.call("ferroscript.max_call_depth", &[wasmtime::Val::I32(4)]);
+        assert!(entry.call_i32(&mut f.store, deep).is_err());
+        assert!(f.store.take_pending_exception().is_some());
+        f.call("ferroscript.max_call_depth", &[wasmtime::Val::I32(1000)]);
+        assert_eq!(entry.call_i32(&mut f.store, deep).unwrap(), 11);
     }
 
     #[test]

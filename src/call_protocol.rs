@@ -339,6 +339,9 @@ fn enters_code(name: &str) -> bool {
     !(name.starts_with("$fs_engine")
         || name.starts_with("$fs_shared_")
         || name.starts_with("$External")
+        // The validated Browser bank copier only transfers primitive words
+        // between this instance and its GC records.
+        || name == crate::realms::BANK_TRANSFER_TYPE
         || name == "$fs_dynamic_compile_type"
         || name == "$fs_throw_type"
         // Author Wasm has no access to the runtime's protocol globals.

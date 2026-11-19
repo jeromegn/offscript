@@ -758,10 +758,12 @@ unsafe impl WasmTy for Rooted<AnyRef> {
         self.ensure_matches_ty(store, ty)
     }
 
+    #[inline(always)]
     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
         self.wasm_ty_store(store, ptr, ValRaw::anyref)
     }
 
+    #[inline]
     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
         Self::wasm_ty_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
     }
@@ -802,10 +804,12 @@ unsafe impl WasmTy for Option<Rooted<AnyRef>> {
         self.is_some()
     }
 
+    #[inline(always)]
     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
         <Rooted<AnyRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
     }
 
+    #[inline]
     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
         <Rooted<AnyRef>>::wasm_ty_option_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
     }
@@ -832,10 +836,12 @@ unsafe impl WasmTy for OwnedRooted<AnyRef> {
         self.ensure_matches_ty(store, ty)
     }
 
+    #[inline(always)]
     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
         self.wasm_ty_store(store, ptr, ValRaw::anyref)
     }
 
+    #[inline]
     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
         Self::wasm_ty_load(store, ptr.get_anyref(), AnyRef::from_cloned_gc_ref)
     }
@@ -877,10 +883,12 @@ unsafe impl WasmTy for Option<OwnedRooted<AnyRef>> {
         self.is_some()
     }
 
+    #[inline(always)]
     fn store(self, store: &mut AutoAssertNoGc<'_>, ptr: &mut MaybeUninit<ValRaw>) -> Result<()> {
         <OwnedRooted<AnyRef>>::wasm_ty_option_store(self, store, ptr, ValRaw::anyref)
     }
 
+    #[inline]
     unsafe fn load(store: &mut AutoAssertNoGc<'_>, ptr: &ValRaw) -> Self {
         <OwnedRooted<AnyRef>>::wasm_ty_option_load(
             store,

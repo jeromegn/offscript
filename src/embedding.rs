@@ -850,3 +850,6 @@ pub unsafe fn release_unused_script_units<T:Host>(store:&mut impl wasmtime::AsCo
 
 mod retaining_paths;
 pub use retaining_paths::{named_retaining_paths, RetainingPathLabels};
+
+mod host_entry;
+pub use host_entry::{ListenerList, PageEntry};

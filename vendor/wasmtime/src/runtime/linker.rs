@@ -594,7 +594,7 @@ impl<T> Linker<T> {
     ) -> Result<&mut Self>
     where T: 'static,
     {
-        let func = unsafe { HostFunc::scalar_import(&self.engine, ty, fast, slow)? };
+        let func = unsafe { HostFunc::scalar_import(&self.engine, ty, move |_, args| fast(args), slow)? };
         self.func_insert(module, name, func)
     }
 

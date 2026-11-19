@@ -463,3 +463,19 @@ fn initialize_weak_table(
     let tables = gc.ephemerons.as_mut().unwrap();
     tables.publish(&mut *gc.gc_heap, at.as_raw_u32(), array.as_raw_u32())
 }
+
+#[cfg(feature = "gc-copying")]
+mod page_idle;
+#[cfg(feature = "gc-copying")]
+pub use page_idle::PageIdle;
+
+#[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
+mod realm_bank;
+/// Install the optional bulk realm transfer when this Store and CPU support it.
+/// Other configurations retain the compiler's portable, typed Wasm transfers.
+pub fn prepare_realm_transfers(mut store: impl AsContextMut, instance: Instance) -> Result<()> {
+    #[cfg(all(feature = "gc-copying", feature = "std", target_arch = "x86_64"))]
+    realm_bank::install(store.as_context_mut(), instance)?;
+    let _ = (&mut store, instance);
+    Ok(())
+}

@@ -2765,6 +2765,13 @@ unsafe impl GcHeap for MarkCompactHeap {
         self.no_gc_count -= 1;
     }
 
+    fn prepare_host_root_range(&mut self, start: u32, end: u32) -> bool {
+        if let Some(n) = self.nursery.as_deref_mut() { n.cards.mark_range(start, end); }
+        true
+    }
+
+    fn traces_host_roots_without_barriers(&self) -> bool { true }
+
     fn clone_gc_ref(&mut self, gc_ref: &VMGcRef) -> VMGcRef {
         gc_ref.unchecked_copy()
     }

@@ -648,6 +648,13 @@ impl<'a> AutoAssertNoGc<'a> {
         AutoAssertNoGc { store, entered }
     }
 
+    // The numeric WasmTy implementations only copy primitive bits. No
+    // collector or Store root is involved in lowering or lifting those lanes.
+    #[inline]
+    pub(crate) fn for_typed_lanes(store: &'a mut StoreOpaque, has_refs: bool) -> Self {
+        if has_refs { Self::new(store) } else { Self { store, entered: false } }
+    }
+
     /// Creates an `AutoAssertNoGc` value which is forcibly "not entered" and
     /// disables checks for no GC happening for the duration of this value.
     ///
@@ -705,7 +712,7 @@ struct StoreInstance {
     handle: InstanceHandle,
     kind: StoreInstanceKind,
     /// Fixed host entry points, populated only by explicit cached lookups.
-    entry_exports: Option<Box<TryHashMap<ExportKey, Option<Extern>>>>,
+    entry_exports: Option<Box<TryHashMap<ExportKey, Option<Extern>, foldhash::fast::RandomState>>>,
     /// Stable backing definitions for immutable i32 imports that this
     /// instance cannot export. Drop them only after deallocating its VMContext.
     #[cfg(feature = "gc")]
@@ -753,7 +760,7 @@ impl StoreOpaque {
     ) {
         let exports = &mut self.instances[id.instance()].entry_exports;
         if exports.is_none() {
-            *exports = try_new::<Box<_>>(TryHashMap::new()).ok();
+            *exports = try_new::<Box<_>>(TryHashMap::default()).ok();
         }
         // Static host call sites are finite. Bound retention even when an
         // embedder uses this API for entries outside the runtime interface.

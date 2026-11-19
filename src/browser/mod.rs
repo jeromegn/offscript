@@ -10,6 +10,7 @@ mod guest {
 #[path = "../http/codecs.rs"]
 mod codecs;
 pub mod page;
+mod entry;
 pub mod typed;
 mod trusted_types;
 use guest::raw;

@@ -341,6 +341,20 @@ impl Instance {
         catch_unwind_and_record_trap(store, |store| f(store, instance))
     }
 
+    /// Borrow the Store in a private non-collecting leaf. No Rust reference
+    /// may escape the closure and it must not call guest code or the embedder.
+    /// The caller must satisfy the vmctx contract of enter_host_from_wasm.
+    #[cfg(all(feature="std",feature="gc-copying",target_arch="x86_64"))]
+    #[inline]
+    pub(crate) unsafe fn borrow_leaf_store<R>(vmctx: NonNull<VMContext>,
+        f: impl FnOnce(&mut crate::store::StoreOpaque, InstanceId) -> R) -> R {
+        let (store,id) = unsafe {
+            let instance = Self::from_vmctx(vmctx).as_ref();
+            (instance.store.unwrap().0,instance.id)
+        };
+        unsafe { f((*store.as_ptr()).store_opaque_mut(),id) }
+    }
+
     /// Inspect the same typed Store as an array entry without constructing a
     /// Caller. The borrow ends before a hook or embedder closure can run.
     ///

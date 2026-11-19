@@ -1534,6 +1534,22 @@ impl WatModule {
         !self.direct_only.contains(&function.name.as_str())
     }
 
+    /// The order of defined VM globals. A linked Browser runtime exports its
+    /// realm bank in field order. Keep those mutable cells next to each other
+    /// so a switch can move consecutive values and preserve all import aliases.
+    pub fn globals_in_definition_order(&self) -> Vec<(&String, &Global)> {
+        let mut globals: Vec<_> = self.globals.iter().collect();
+        if self.globals.contains_key("$fs_bank_transfer") {
+            let bank: HashMap<_, _> = self.exports.iter()
+                .filter(|(name, kind, _)| kind == "global" && name.starts_with("bank/"))
+                .enumerate().map(|(i, (_, _, name))| (name.as_str(), i)).collect();
+            globals.sort_unstable_by_key(|(name, _)| (bank.get(name.as_str()).copied(), name.as_str()));
+        } else {
+            globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        globals
+    }
+
     pub fn new() -> Self {
         WatModule {
             tags: Default::default(),
@@ -2225,9 +2241,7 @@ impl fmt::Display for WatModule {
         }
 
         // Globals
-        let mut globals: Vec<_> = self.globals.iter().collect();
-        globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-        for (name, global) in globals {
+        for (name, global) in self.globals_in_definition_order() {
             let ty = &global.ty;
             let init_instructions = global
                 .init

@@ -56,6 +56,8 @@ pub struct GcStore {
     /// pooling allocator).
     pub allocation_index: GcHeapAllocationIndex,
 
+    pub(crate) traces_host_roots_without_barriers: bool,
+
     /// The actual GC heap.
     pub gc_heap: Box<dyn GcHeap>,
 
@@ -122,6 +124,7 @@ impl GcStore {
 
         Self {
             allocation_index,
+            traces_host_roots_without_barriers: gc_heap.traces_host_roots_without_barriers(),
             gc_heap,
             host_data_table,
             #[cfg(feature = "gc")]

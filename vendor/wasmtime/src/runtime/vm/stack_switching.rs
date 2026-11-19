@@ -84,6 +84,7 @@ unsafe impl Sync for VMContObj {}
 
 impl VMCommonStackInformation {
     /// Default value with state set to `Running`
+    #[inline]
     pub fn running_default() -> Self {
         Self {
             limits: VMStackLimits::default(),
