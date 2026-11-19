@@ -1212,7 +1212,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if local.get $way i32.const 1 i32.add local.set $way local.get $row i32.const 16 i32.add local.set $row end
          local.get $row i32.load local.get $name i32.ne if i32.const -1 return end
          local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne if i32.const -1 return end
-         global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray ref.is_null if i32.const -1 return end
+         global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray ref.is_null
+         if local.get $row i32.load offset=4 i32.const 1073741824 i32.lt_u if i32.const -1 return end end
          i32.const -2 local.get $way i32.sub");
     crate::ecmascript::raw(module, "fs_tier0_site_record", &[("$cache", T::I32), ("$name", T::I32)], Some(T::ref_null("$Property")),
         &[("$way", T::I32), ("$row", T::I32)],
@@ -1244,7 +1245,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $current ref.as_non_null local.get $slot call $fs_scope_read");
     crate::ecmascript::raw(module, "fs_tier0_read_cached",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32)], Some(T::Anyref),
-        &[("$cache", T::I32), ("$way", T::I32), ("$row", T::I32), ("$name", T::I32), ("$value", T::Anyref)],
+        &[("$cache", T::I32), ("$way", T::I32), ("$row", T::I32), ("$name", T::I32), ("$value", T::Anyref), ("$entries", T::ref_null("$EntriesArray"))],
         "local.get $pc i32.load offset=5 local.tee $cache i32.const 0 i32.ge_s
          if local.get $scope local.get $pc local.get $cache return_call $fs_tier0_read_cached_scope end
          local.get $pc i32.load offset=1 local.set $name
@@ -1253,7 +1254,16 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            i32.const -2 local.get $cache i32.sub local.tee $way i32.const 4 i32.shl
            global.get $fs_global_reads_offset i32.add local.tee $row i32.load local.get $name i32.ne br_if $refill
            local.get $row i32.load offset=8 global.get $fs_global_read_epoch i32.ne br_if $refill
-           global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_null $refill
+           (block $data (result (ref $Property))
+             global.get $fs_global_read_properties local.get $way array.get $PropertyEntriesArray br_on_non_null $data
+             local.get $row i32.load offset=4 i32.const 1073741824 i32.sub local.tee $way
+             global.get $global_scope struct.get $Scope $size i32.ge_u br_if $refill
+             global.get $global_scope struct.get $Scope $entries local.tee $entries
+             local.get $way i32.const 1 i32.shl local.tee $way array.get $EntriesArray local.tee $value ref.is_null br_if $refill
+             local.get $value call $fs_binding_key local.get $name i32.ne br_if $refill
+             local.get $entries local.get $way i32.const 1 i32.add array.get $EntriesArray local.tee $value
+             ref.test (ref i31) if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $refill end
+             local.get $value return)
            struct.get $Property $value local.tee $value ref.test (ref $AccessorMethod) br_if $refill
            local.get $value return
          end local.get $pc local.get $name return_call $fs_tier0_read_global");
@@ -1560,6 +1570,54 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         handlers.push(format!("{} call ${helper} local.set $acc {} local.get $acc table.set $fs_tier0_registers", get(1), rd(1)));
         lengths.push(3);
     }
+    // These prefixes share the following Call's operands. Keep temporary
+    // references out of the interpreter frame, which is also used recursively.
+    let object_ops = handlers.len();
+    let named_op = super::Op::TryDefineNamedFixed as usize;
+    crate::ecmascript::raw(module, "fs_tier0_object_call",
+        &[("$pc", T::I32), ("$base", T::I32), ("$value", T::Anyref)], Some(T::Anyref),
+        &[("$op", T::I32), ("$call", T::I32), ("$first", T::I32), ("$flags", T::I32),
+          ("$callee", T::Anyref), ("$target", T::Anyref)],
+        &format!("local.get $pc i32.load8_u local.set $op
+          local.get $pc i32.const 5 i32.const 1 local.get $op i32.const {named_op} i32.ge_u select i32.add local.set $call
+          local.get $base local.get $call i32.load16_u offset=1 i32.add table.get $fs_tier0_registers local.set $callee
+          local.get $base local.get $call i32.load16_u offset=5 i32.add local.set $first
+          local.get $op i32.const {object_ops} i32.eq if
+            local.get $callee call $fs_is_create_callee if
+              local.get $value ref.test (ref $Object) local.get $value call $is_null i32.or if
+                local.get $value ref.null any call $fs_new_object return end end
+            local.get $first local.get $value table.set $fs_tier0_registers ref.null any return end
+          local.get $first table.get $fs_tier0_registers local.set $target
+          local.get $op i32.const {descriptor} i32.eq if
+            local.get $callee call $fs_is_define_callee if
+              local.get $target {key} local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
+              call $fs_try_define_descriptor if local.get $target return end end
+            ref.null any return end
+          local.get $op i32.const {configurable} i32.eq local.get $op i32.const {named_configurable} i32.eq i32.or
+          i32.const 2 i32.shl local.set $flags
+          local.get $op i32.const {named_op} i32.ge_u if
+            local.get $callee local.get $target local.get $pc i32.load offset=1 local.get $value local.get $flags
+            call $fs_try_define_named_literal if local.get $target return end
+            local.get $first i32.const 1 i32.add local.get $pc i32.load offset=1 call $offset_to_string table.set $fs_tier0_registers
+          else
+            local.get $callee local.get $target {key} local.get $value local.get $flags
+            call $fs_try_define_literal if local.get $target return end
+          end
+          local.get $first i32.const 2 i32.add local.get $value local.get $flags call $fs_materialize_descriptor
+          table.set $fs_tier0_registers ref.null any",
+          descriptor=super::Op::TryDefine as usize, configurable=super::Op::TryDefineConfigurable as usize,
+          named_configurable=super::Op::TryDefineNamedConfigurable as usize,
+          key="local.get $first i32.const 1 i32.add table.get $fs_tier0_registers"));
+    for (i, length) in [1, 1, 1, 1, 5, 5].into_iter().enumerate() {
+        handlers.push(if i == 0 || object_ops + i == named_op {
+            "local.get $pc local.get $base local.get $acc call $fs_tier0_object_call local.tee $acc ref.is_null
+             i32.eqz if local.get $pc i32.const 12 i32.add local.set $pc end".into()
+        } else { "unreachable".into() });
+        lengths.push(length);
+    }
+    handlers.push("local.get $pc i32.load8_u offset=1 if (result anyref)
+        local.get $acc call $fs_read_define_method else local.get $acc call $fs_read_create_method end local.set $acc".into());
+    lengths.push(2);
     // A quarter of all dispatches are `Store`, and half of the reads below
     // are followed by one (docs/tier0-direct-calls.md): these handlers look
     // at the next opcode and do its store themselves. Executing the next
@@ -1578,7 +1636,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             "local.get $pc i32.load8_u br_table {} $bad",
             (0..handlers.len())
                 // The field-run ops share the first one's handler.
-                .map(|i| format!("$op{}", if i == field_ops + 1 || i == field_ops + 2 { field_ops } else { i }))
+                .map(|i| {
+                    let target = if (field_ops..field_ops + 3).contains(&i) { field_ops }
+                        else if (object_ops..named_op).contains(&i) { object_ops }
+                        else if (named_op..named_op + 2).contains(&i) { named_op }
+                        else { i };
+                    format!("$op{target}")
+                })
                 .collect::<Vec<_>>()
                 .join(" ")
         );

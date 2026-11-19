@@ -1093,7 +1093,10 @@ mod tests {
             for ns in ["bowser_document_v1", "bowser_page_io_v1"] {
                 linker.func_wrap(ns, "call", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
             }
-            linker.func_wrap("bowser_document_v1", "console", |_: i32, _: i32| {}).unwrap();
+            linker.func_wrap("bowser_document_v1", "console", |_id: i32, _: i32| {
+                #[cfg(target_os="linux")]
+                name_workloads::trace_define_mark(_id);
+            }).unwrap();
             linker.func_wrap("bowser_document_v1", "authorize_trusted_staged", |_: i32, _: i32, _: i32, _: i32| -> i32 { 0 }).unwrap();
             linker.func_wrap("bowser_document_v1", "authorize_trusted_sink", |_: i32, _: i32| -> i32 { 0 }).unwrap();
             linker.func_wrap("bowser_document_v1", "trusted_script_next", |_: i64, _: i32, _: i32| -> i32 { -1 }).unwrap();

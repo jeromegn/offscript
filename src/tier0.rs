@@ -264,6 +264,13 @@ enum Op {
     WriteConstFrame,
     IncrementLocal,
     DecrementLocal,
+    TryCreate,
+    TryDefine,
+    TryDefineFixed,
+    TryDefineConfigurable,
+    TryDefineNamedFixed,
+    TryDefineNamedConfigurable,
+    ObjectMethod,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1726,7 +1733,12 @@ impl<'a> Emitter<'a, '_> {
             self.chain_value(&m.object, None, shorts)?;
             if m.optional { shorts.push(self.jump(Op::JumpNullish)); }
             if let Some(receiver) = receiver { self.reg_op(Op::Store, receiver); }
-            self.name(Op::Get, m.property.name.as_str());
+            if receiver.is_some() && matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
+                && matches!(m.property.name.as_str(), "create" | "defineProperty")
+            {
+                self.op(Op::ObjectMethod);
+                self.body.code.push(u8::from(m.property.name == "defineProperty"));
+            } else { self.name(Op::Get, m.property.name.as_str()); }
         }
         Some(())
     }
@@ -1887,12 +1899,40 @@ impl<'a> Emitter<'a, '_> {
             self.clear(arguments);
             return Some(());
         }
+        // Prefix the ordinary call. Its operands, feedback, tail transfer and
+        // source position remain the fallback when the callee or guards differ.
+        let method = match name {
+            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+            _ => None,
+        };
+        let literal = if method == Some("defineProperty") && c.arguments.len() == 3 {
+            jawsm::intrinsics::descriptor_literal(c.arguments[2].as_expression()?)
+        } else { None };
+        let known = literal.and_then(|_| match c.arguments[1].as_expression()? {
+            Expression::StringLiteral(text) => text.value.as_str().filter(|key| !key.is_empty()),
+            _ => None,
+        });
         let first = self.next;
         for _ in 0..c.arguments.len().max(4) { self.temp()?; }
         for (index, argument) in c.arguments.iter().enumerate() {
-            self.expr(argument.as_expression()?)?;
-            self.reg_op(Op::Store, first + index as u16);
+            if index == 1 && known.is_some() { continue; }
+            let expr = if index == 2 { literal.map(|(v, _)| v) } else { None };
+            self.expr(expr.unwrap_or(argument.as_expression()?))?;
+            // The prefix consumes the last argument from the accumulator.
+            // Only its fallback needs that argument in the call registers.
+            if !(index == 2 && literal.is_some() || method == Some("create") && c.arguments.len() == 1) {
+                self.reg_op(Op::Store, first + index as u16);
+            }
         }
+        if let (Some(key), Some((_, flags))) = (known, literal) {
+            self.name(if flags == 0 { Op::TryDefineNamedFixed } else { Op::TryDefineNamedConfigurable }, key);
+        } else { match (method, c.arguments.len(), literal) {
+            (Some("create"), 1, _) => self.op(Op::TryCreate),
+            (Some("defineProperty"), 3, Some((_, 0))) => self.op(Op::TryDefineFixed),
+            (Some("defineProperty"), 3, Some(_)) => self.op(Op::TryDefineConfigurable),
+            (Some("defineProperty"), 3, None) => self.op(Op::TryDefine),
+            _ => {}
+        }}
         let call = self.body.code.len();
         if !direct { self.call_site(site); }
         self.op(if direct { Op::DirectEval } else { Op::Call });

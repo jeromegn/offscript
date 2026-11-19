@@ -164,6 +164,79 @@ pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
             W::ref_null_any(),W::call("$new_function"),W::i32_const(1),W::call("$declare_variable"),
         ]);
     }
+    #[cfg(test)]
+    if std::env::var_os("FS_DEFINE_TRACE").is_some() {
+        // Measure the original implementation at actual call boundaries. Two
+        // adjacent markers calibrate the round-trip cost of the Browser import.
+        for parent in ["Object_defineProperty", "Object_create", "Object_defineProperties",
+            "fs_define_property", "fs_snapshot_property_descriptor", "fs_apply_property_descriptor",
+            "get_own_property_str", "set_property_str"] {
+            let Some(f) = m.get_function(parent) else { continue };
+            let (mut has, mut get) = (0, 0);
+            tarnik_ast::rewrite::rewrite(m, &f.body, &mut |out, op| {
+                let W::Call(callee) = &op else { return Some(op) };
+                let id = match callee.as_str() {
+                    "$fs_define_property" => 1, "$ToPropertyKey" => 2,
+                    "$fs_has_named_property" => { has += 1; 9 + has },
+                    "$get_property_value" if matches!(parent,"fs_define_property" | "fs_snapshot_property_descriptor") => {get += 1; 19 + get},
+                    "$fs_apply_property_descriptor" => 30, "$get_own_property_str" => 31,
+                    "$set_property_str" => 32, "$get_data_offset_str" => 33, "$fs_is_extensible" => 34,
+                    "$fs_invalidate_array_indexed_prototype" => 35, "$fs_string_exotic_property" => 36,
+                    "$create_object" => 40, "$is_object" => 41, "$Object_defineProperties" => 42,
+                    "$fs_snapshot_property_descriptor" => 43, "$fs_materialize_propertymap" => 44,
+                    "$get_property_name" => 45, "$propertymap_peek" => 46, "$get_value_of_property" => 47,
+                    "$get_arguments_element" => 48, "$get_own_property_sym" => 49, "$set_property_sym" => 50,
+                    _ => return Some(op),
+                };
+                let mark = |id| [W::i32_const(id), W::i32_const(0), W::call("$bp_host___bowserConsole")];
+                out.extend(mark(60)); out.extend(mark(-60));
+                out.extend(mark(id)); out.extend([op]); out.extend(mark(-id));
+                None
+            });
+        }
+    }
+    #[cfg(test)]
+    if std::env::var_os("FS_DEFINE_PARTS").is_some() {
+        // Use the actual function object and its dispatch metadata. During
+        // this private loop only, its body immediately returns argument zero.
+        m.globals.insert("$fs_wrapper_shell".into(), Global {
+            name: "$fs_wrapper_shell".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)],
+        });
+        for method in ["defineProperty", "create", "defineProperties"] {
+            let builtin = m.get_function(&format!("Object_{method}")).unwrap();
+            builtin.body.borrow_mut().splice(0..0, [
+                W::global_get("$fs_wrapper_shell"),
+                W::r#if(vec![W::local_get("$arguments"), W::call("$first_argument_or_null"), W::Return], None),
+            ]);
+        }
+        let args = [("$callee",T::Anyref), ("$receiver",T::Anyref), ("$target",T::Anyref),
+            ("$key",T::Anyref), ("$descriptor",T::Anyref), ("$n",T::I32)];
+        for (method, arity) in [("defineProperty", 3), ("create", 1), ("create", 2), ("defineProperties", 2)] {
+            let parameters = ["local.get $target", "local.get $key", "local.get $descriptor"];
+            let pack = format!("{} call $create_arguments_{arity}", parameters[..arity].join(" "));
+            let buffer = "local.get $args ref.as_non_null";
+            let call = "ref.null any call $call_function";
+            let scalar = format!("{} {} i32.const {arity} ref.null any call $fs_call_scalar",
+                parameters[..arity].join(" "), "ref.null any ".repeat(4 - arity));
+            for (label, operation) in [
+                ("control", "local.get $target".into()),
+                ("return", format!("{buffer} call $first_argument_or_null")),
+                ("vector", format!("{pack} call $first_argument_or_null")),
+                ("direct", format!("global.get $global_scope ref.as_non_null local.get $receiver {buffer} ref.null any call $Object_{method}")),
+                ("dispatch", format!("local.get $callee local.get $receiver {buffer} {call}")),
+                ("packed", format!("local.get $callee local.get $receiver {pack} {call}")),
+                ("scalar", format!("local.get $callee local.get $receiver {scalar}")),
+            ] {
+                let name = format!("fs_wrapper_probe_{method}_{arity}_{label}");
+                raw(m, &name, &args, Some(T::Anyref), &[("$args",T::ref_null("$JSArgs")), ("$result",T::Anyref)],
+                    &format!("{pack} local.set $args i32.const 1 global.set $fs_wrapper_shell
+                        loop $again {operation} local.set $result
+                        local.get $n i32.const 1 i32.sub local.tee $n br_if $again end
+                        i32.const 0 global.set $fs_wrapper_shell local.get $result"));
+                m.add_export(&name, "func", format!("${name}"));
+            }
+        }
+    }
     m.add_function(setup);
     super::trusted_types::install(m)?;
     let (extra, init) = super::typed::install(m, STAGING);

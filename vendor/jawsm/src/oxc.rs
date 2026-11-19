@@ -4655,11 +4655,14 @@ impl WasmTranslator {
                 let mut c = self.oxc_expression(&m.object);
                 c.push(W::local_tee(&receiver));
                 method_name = Some(m.property.name.as_str());
-                let key = self.oxc_key(m.property.name.as_str());
-                c.extend([
-                    self.module.data_address(key),
-                    W::call("$fs_get_call_property"),
-                ]);
+                if matches!(m.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")
+                    && matches!(method_name, Some("create" | "defineProperty"))
+                {
+                    c.push(W::call(if method_name == Some("create") { "$fs_read_create_method" } else { "$fs_read_define_method" }));
+                } else {
+                    let key = self.oxc_key(m.property.name.as_str());
+                    c.extend([self.module.data_address(key), W::call("$fs_get_call_property")]);
+                }
                 c
             }
             Expression::ComputedMemberExpression(m) => {
@@ -4887,6 +4890,32 @@ impl WasmTranslator {
                 if let W::LocalGet(receiver) = call_this {
                     if receiver != "$this" { c.extend([W::ref_null_any(), W::local_set(receiver)]); }
                 }
+            }
+            return c;
+        }
+        let descriptor = (method_name == Some("defineProperty") && self.optimize_scalar_arguments
+            && tail.is_none() && e.arguments.len() == 3)
+            .then(|| crate::intrinsics::descriptor_literal(e.arguments[2].as_expression().unwrap())).flatten();
+        if let Some((value, flags)) = descriptor {
+            let mut operands = vec![W::local_get(&callee), call_this.clone()];
+            let key = e.arguments[1].as_expression().unwrap();
+            let known = if let Expression::StringLiteral(k) = key {
+                k.value.as_str().filter(|name| !name.is_empty()).map(|name| self.oxc_key(name))
+            } else { None };
+            for (index, expr) in [e.arguments[0].as_expression().unwrap(), key, value].into_iter().enumerate() {
+                if index == 1 {
+                    if let Some(name) = known { operands.push(self.module.data_address(name)); continue; }
+                }
+                let temp = self.current_function().add_local("$define_operand", WasmType::Anyref);
+                c.extend(self.oxc_expression(expr));
+                c.push(W::local_set(&temp));
+                operands.extend([W::local_get(&temp), W::ref_null_any(), W::local_set(temp)]);
+            }
+            c.extend(operands);
+            c.extend([W::i32_const(flags), W::call(if known.is_some() { "$fs_call_define_named_literal" } else { "$fs_call_define_literal" }),
+                W::ref_null_any(), W::local_set(callee)]);
+            if let W::LocalGet(receiver) = call_this {
+                if receiver != "$this" { c.extend([W::ref_null_any(), W::local_set(receiver)]); }
             }
             return c;
         }

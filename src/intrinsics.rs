@@ -260,6 +260,17 @@ fn fast(intrinsic: &Intrinsic, emit: &Emit) -> Option<Body> {
     }
     let number_result = emit.number_result();
     let mut body = match (intrinsic.method, intrinsic.arity) {
+        ("defineProperty", 3) => Body {
+            locals: vec![],
+            text: "local.get $a0 local.get $a1 local.get $a2 call $fs_try_define_descriptor
+                   i32.eqz br_if $fs_slow local.get $a0 return".into(),
+        },
+        ("create", 1) => Body {
+            locals: vec![],
+            text: "local.get $a0 ref.test (ref $Object) i32.eqz
+                   if local.get $a0 call $is_null i32.eqz br_if $fs_slow end
+                   local.get $a0 ref.null any call $fs_new_object return".into(),
+        },
         ("charCodeAt", 1) => {
             let mut locals = string_locals();
             locals.extend([("$i0", T::I32), ("$code", T::I32)]);
@@ -682,6 +693,62 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         return Ok(stats);
     };
     let entries = table.functions.clone();
+    for (predicate, builtin) in [("fs_is_create_callee", "$Object_create"), ("fs_is_define_callee", "$Object_defineProperty")] {
+        if module.get_function(predicate).is_some()
+            && let Some(code) = entries.iter().position(|entry| entry == builtin) {
+            crate::ecmascript::raw(module, predicate, &[("$func", T::Anyref)], Some(T::I32), &[],
+                &format!("local.get $func ref.test (ref $Function) i32.eqz if i32.const 0 return end
+                    local.get $func ref.cast (ref $Function) struct.get $Function $func i32.const {code} i32.eq"));
+        }
+    }
+    // The latest child proves both absence in the parent and the attributes of
+    // the new slot. On this path keep the type tests and epoch check in one
+    // Wasm frame. Delegate capacity growth to the shared append.
+    if let Some(code) = entries.iter().position(|entry| entry == "$Object_defineProperty")
+        && module.get_function("fs_try_define_named_literal").is_some() {
+        let params = &[("$func", T::Anyref), ("$target", T::Anyref), ("$name", T::I32),
+            ("$value", T::Anyref), ("$flags", T::I32)];
+        let guard = format!("block $miss
+                (block $function (result (ref $Function))
+                    local.get $func br_on_cast $function anyref (ref $Function) drop br $miss)
+                struct.get $Function $func i32.const {code} i32.ne br_if $miss
+                (block $ordinary (result (ref $Object))
+                    local.get $target br_on_cast $ordinary anyref (ref $Object) drop br $miss)
+                local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                local.get $o struct.get $Object $identity i32.const 0 i32.lt_s br_if $miss
+                local.get $o global.get $global_array_prototype ref.eq br_if $miss
+                local.get $o global.get $global_object_prototype ref.eq br_if $miss
+                local.get $o struct.get $Object $identity i32.const 536870912 i32.and br_if $miss
+                global.get $fs_descriptor_epoch global.get $fs_watch_epoch i32.ne br_if $miss
+                global.get $fs_descriptor_epoch i32.const 0 i32.le_s br_if $miss
+                global.get $global_object_prototype br_on_null $miss struct.get $Object $identity
+                i32.const 536870911 i32.and global.get $fs_descriptor_parent_id i32.ne br_if $miss
+                local.get $o struct.get $Object $shape br_on_null $miss
+                struct.get $PropertyShape $transition br_on_null $miss local.tee $child
+                struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
+                local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u local.get $flags i32.ne br_if $miss
+                local.get $o struct.get $PropertyMap $values local.tee $values array.len
+                local.get $o struct.get $PropertyMap $size local.tee $size i32.le_u
+                if
+                  local.get $o local.get $child local.get $name local.get $value call $fs_compact_append
+                else
+                  local.get $values local.get $size local.get $value array.set $PropertyValuesArray
+                  local.get $o local.get $child struct.set $PropertyMap $shape
+                  local.get $o local.get $size i32.const 1 i32.add struct.set $PropertyMap $size
+                  local.get $o struct.get $PropertyMap $identity i32.const 1073741824 i32.and if call $fs_watch_bump end
+                end");
+        let locals = &[("$o", T::r#ref("$Object")), ("$child", T::r#ref("$PropertyShape")),
+            ("$size", T::I32), ("$values", T::r#ref("$PropertyValuesArray"))];
+        let operands = "local.get $func local.get $target local.get $name local.get $value local.get $flags";
+        crate::ecmascript::raw(module, "fs_try_define_named_literal", params, Some(T::I32), locals,
+            &format!("{guard} i32.const 1 return end {operands} return_call $fs_try_define_named_slow"));
+        let mut call_params = params.to_vec();
+        call_params.insert(1, ("$receiver", T::Anyref));
+        crate::ecmascript::raw(module, "fs_call_define_named_literal", &call_params, Some(T::Anyref), locals,
+            &format!("{guard} local.get $target return end
+                      local.get $func local.get $receiver local.get $target local.get $name local.get $value local.get $flags
+                      return_call $fs_call_define_named_slow"));
+    }
     let box_number = if module.get_function("fs_box_number").is_some() {
         "call $fs_box_number"
     } else {

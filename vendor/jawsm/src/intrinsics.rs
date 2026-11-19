@@ -52,6 +52,8 @@ macro_rules! intrinsic {
 }
 
 pub const INTRINSICS: &[Intrinsic] = &[
+    intrinsic!("defineProperty", 3, ["$Object_defineProperty"], unboxed: false, split: false),
+    intrinsic!("create", 1, ["$Object_create"], unboxed: false, split: false),
     intrinsic!("charCodeAt", 1, ["$String_charCodeAt"], unboxed: true, split: true),
     intrinsic!("charAt", 1, ["$String_charAt"], unboxed: true, split: false),
     intrinsic!("codePointAt", 1, ["$String_codePointAt"], unboxed: true, split: true),
@@ -153,4 +155,26 @@ pub fn by_helper(name: &str) -> Option<&'static Intrinsic> {
 pub fn split_name(name: &str) -> Option<&'static str> {
     let intrinsic = by_helper(name)?;
     if intrinsic.helper == name { intrinsic.split } else { intrinsic.unboxed_split }
+}
+
+/// Ordinary descriptor literals for which the caller can retain just the
+/// value until it knows the callee. Keep function/class name inference and
+/// all other literal forms on the ordinary expression path.
+pub fn descriptor_literal<'a, 'b>(
+    expr: &'b oxc_ast::ast::Expression<'a>,
+) -> Option<(&'b oxc_ast::ast::Expression<'a>, i32)> {
+    use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKind};
+    let Expression::ObjectExpression(obj) = expr.get_inner_expression() else { return None };
+    let (first, rest) = obj.properties.split_first()?;
+    let ObjectPropertyKind::ObjectProperty(field) = first else { return None };
+    if field.computed || field.method || field.kind != PropertyKind::Init || !field.key.is_specific_static_name("value") { return None }
+    if !matches!(field.value.get_inner_expression(), Expression::Identifier(_) | Expression::StringLiteral(_) |
+        Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_)) { return None }
+    let flags = match rest {
+        [] => 0,
+        [ObjectPropertyKind::ObjectProperty(p)] if !p.computed && !p.method && p.kind == PropertyKind::Init
+            && p.key.is_specific_static_name("configurable") && matches!(&p.value, Expression::BooleanLiteral(v) if v.value) => 4,
+        _ => return None,
+    };
+    Some((&field.value, flags))
 }

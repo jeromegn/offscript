@@ -428,3 +428,355 @@ fn dictionary_miss_instructions() {
         }
     }
 }
+
+thread_local! {
+    static DEFINE_MARKS: std::cell::RefCell<Option<(fs::File, Vec<(i32,u64)>)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn trace_define_mark(id: i32) {
+    DEFINE_MARKS.with_borrow_mut(|marks| {
+        if let Some((perf, events)) = marks {
+            let at = count(perf);
+            events.push((id, at));
+        }
+    });
+}
+
+fn report_define_marks(name: &str, events: &[(i32, u64)]) {
+    let mut totals = std::collections::BTreeMap::new();
+    let mut stack = Vec::new();
+    for (index, &(id, at)) in events.iter().enumerate() {
+        if id > 0 {
+            stack.push((id, at, index));
+        } else {
+            let (before, start, ix) = stack.pop().unwrap();
+            assert_eq!(before, -id);
+            let entry = totals.entry(before).or_insert((0u64, 0usize, 0usize));
+            entry.0 += at - start;
+            entry.1 += index - ix;
+            entry.2 += 1;
+        }
+    }
+    assert!(stack.is_empty());
+    if let Some(&(cycles, _, calls)) = totals.get(&60) {
+        let crossing = cycles as f64 / calls as f64;
+        for (id, (cycles, markers, calls)) in totals {
+            eprintln!(
+                "STAGE {name} {id}: {:.1} instructions/op, {:.2} calls/op",
+                (cycles as f64 - crossing * markers as f64) / 8192.,
+                calls as f64 / 8192.
+            );
+        }
+    }
+}
+
+// Embedders use the main realm as the Browser Store's host and execute a
+// document in a child realm. Enter it before preparing or timing the page.
+fn wrapper_page() -> PolicyFixture {
+    let mut f = PolicyFixture::new();
+    let child = f.child();
+    let object = f.get(child, "Object");
+    f.call("func/fs_realm_enter_probe", &[object]);
+    f.call("func/bp_install", &[]);
+    f.script("__ferroTTInstall(function(x){return x},function(x){return x});");
+    f
+}
+
+// The external HTML stays with the embedder. Only its setup and operations
+// run here. The host times the original loop in an independently linked unit.
+#[test]
+#[ignore = "embedder wrapper instruction and retained heap study"]
+fn wrapper_define_cost() {
+    let mut f = wrapper_page();
+    let mut perf = counter();
+    let path =
+        std::env::var("FS_WRAPPER_FIXTURE").expect("set FS_WRAPPER_FIXTURE to primitives.html");
+    let html = fs::read_to_string(path).unwrap();
+    let source = html
+        .split_once("<script>")
+        .unwrap()
+        .1
+        .split_once("const result=[];")
+        .unwrap()
+        .0;
+    f.script("var HTMLElement=function(){}, Document=function(){}, Node=function(){};");
+    let controls = r#"
+        add('descriptor literal',null,i=>({value:i}));
+        add('pooled descriptor',null,i=>pool._handle);
+        const makeValue=i=>({value:i}), descSink=[];
+        add('factory only',newObjects,i=>{const o=objects[i];descSink[0]=makeValue(i);return o});
+        add('direct fixed',newObjects,i=>Object.defineProperty(objects[i],'_handle',{value:i}));
+        add('direct pooled',newObjects,i=>Object.defineProperty(objects[i],'_handle',pool._handle));
+        // Same receiver, captured key and factory as the individually timed
+        // defines, with the consumer removed. The callback still evaluates
+        // all inputs in order and returns the receiver.
+        function control(name, makeDescriptor) {
+            add('factory and receiver', newObjects, i=>{
+                const o=objects[i]; name; makeDescriptor(i); return o
+            });
+        }
+        control('_handle',i=>({value:i}));
+        add('read define method',null,i=>Object.defineProperty);
+        add('read create method',null,i=>Object.create);
+        var row;
+        function runBatch(row){for(let i=0;i<count;i++)sink=row.operation(i)}
+        function prepare(){if(row.setup)row.setup()}
+    "#;
+    // In the page's next() the selected row is a local and the loop and
+    // callbacks belong to the same script. Preserve both for tier analysis.
+    f.script(&format!("{source}\n{controls}"));
+    let compile = |f: &mut PolicyFixture, source: &str| {
+        let unit = js::compile_script_unit(&mut f.store, source).unwrap();
+        let module =
+            crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+        js::link_script_unit(&mut f.store, &unit, &module).unwrap()
+    };
+    let run = compile(&mut f, "runBatch(row);");
+    let prep = compile(&mut f, "prepare();");
+    let mut names = vec![
+        "loop control".into(),
+        "prototype control".into(),
+        "object access control".into(),
+        "Object.create".into(),
+    ];
+    names.extend(
+        [
+            "_handle",
+            "nodeType",
+            "tagName",
+            "localName",
+            "namespaceURI",
+        ]
+        .map(|n| format!("define {n}")),
+    );
+    for pos in [1, 5] {
+        for key in ["string", "symbol"] {
+            for flags in ["fixed", "configurable", "assignment flags"] {
+                names.push(format!("define {pos} {key} {flags}"));
+            }
+        }
+    }
+    names.extend(
+        [
+            "Object.create + five defines",
+            "Object.defineProperties",
+            "Object.create with descriptors",
+            "Object.create with pooled descriptors",
+            "literal __proto__",
+            "Map.get hit",
+            "Map.get miss",
+            "Map.set",
+            "WeakMap.set direct",
+            "WeakMap.set captured",
+            "WeakMap.set bound",
+            "metadata tuple",
+            "Object.create + five defines + Map + WeakMap",
+            "descriptor literal",
+            "pooled descriptor",
+            "factory only",
+            "factory and receiver",
+            "read define method",
+            "read create method",
+            "direct fixed",
+            "direct pooled",
+        ]
+        .map(String::from),
+    );
+    let entries = f.runtime.get_global(&mut f.store, "global/fs_tier0_entries").unwrap();
+    for name in names {
+        if std::env::var("FS_WRAPPER_ROW").is_ok_and(|filter| !filter.split('|').any(|s| s == name))
+        {
+            continue;
+        }
+        f.script(&format!(
+            "row=cases.find(r=>r.name==={}); if(!row)throw Error('case');",
+            serde_json::to_string(&name).unwrap()
+        ));
+        let mut samples = Vec::new();
+        for batch in 0..6 {
+            prep.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+                .unwrap();
+            let trace = batch == 1 && std::env::var_os("FS_DEFINE_TRACE").is_some();
+            if trace {
+                DEFINE_MARKS
+                    .with_borrow_mut(|m| *m = Some((counter(), Vec::with_capacity(1 << 20))));
+            }
+            let entered = entries.get(&mut f.store).unwrap_i32();
+            let begin = count(&mut perf);
+            run.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+                .unwrap();
+            let cost = count(&mut perf) - begin;
+            if batch == 5 {
+                let interpreted = entries.get(&mut f.store).unwrap_i32() - entered;
+                eprintln!("TIER {name} entries={interpreted}");
+            }
+            if trace {
+                DEFINE_MARKS.with_borrow_mut(|m| report_define_marks(&name, &m.take().unwrap().1));
+            }
+            if batch != 0 {
+                samples.push(cost)
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("WRAPPER {name}\t{:.1}", samples[2] as f64 / 8192.);
+    }
+    for (name, make) in [
+        ("wrapper", "original(1)"),
+        (
+            "literal",
+            "({__proto__:proto,_handle:1,nodeType:1,tagName:tag,localName:local,namespaceURI:ns})",
+        ),
+    ] {
+        f.script(&format!("var retained=Array(10000).fill(null); function fillRetained(){{for(let i=0;i<10000;i++)retained[i]={make};}};fillRetained();retained.fill(null);"));
+        let fill = compile(&mut f, "fillRetained();");
+        let live = |f: &mut PolicyFixture| {
+            f.store.gc(None).unwrap();
+            f.store
+                .gc_heap_object_statistics()
+                .unwrap()
+                .iter()
+                .map(|s| s.2)
+                .sum::<u64>()
+        };
+        let before = live(&mut f);
+        fill.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+            .unwrap();
+        eprintln!(
+            "RETAIN {name} {:.2}",
+            (live(&mut f) as i64 - before as i64) as f64 / 10000.
+        );
+        let global = f.global();
+        let array = f
+            .get(global, "retained")
+            .unwrap_anyref()
+            .unwrap()
+            .as_struct(&f.store)
+            .unwrap()
+            .unwrap();
+        let cells = array
+            .field(&mut f.store, 0)
+            .unwrap()
+            .unwrap_anyref()
+            .unwrap()
+            .as_array(&f.store)
+            .unwrap()
+            .unwrap();
+        let mut scope = wasmtime::RootScope::new(&mut f.store);
+        let mut first = None;
+        for i in 0..10000 {
+            let row = cells
+                .get(&mut scope, i)
+                .unwrap()
+                .unwrap_anyref()
+                .unwrap()
+                .as_struct(&scope)
+                .unwrap()
+                .unwrap();
+            let shape = *row.field(&mut scope, 5).unwrap().unwrap_anyref().unwrap();
+            if let Some(expected) = first {
+                assert!(wasmtime::Rooted::ref_eq(&scope, &expected, &shape).unwrap());
+            } else {
+                first = Some(shape);
+            }
+        }
+        eprintln!("LAYOUT {name} 10000 objects, one shape");
+    }
+}
+
+// Isolate each operation from resolving the page fixture's captures, fetching
+// its callback and invoking its descriptor factory. Fresh receivers are
+// prepared outside the counter. All kernels return their last result.
+#[test]
+#[ignore = "wrapper operations with local operands"]
+fn wrapper_inner_cost() {
+    let mut f = wrapper_page();
+    let mut perf = counter();
+    f.script(
+        "var p={}, rows, last; function prepareRows(){rows=Array.from({length:8192},()=>({}))}",
+    );
+    for (name, body) in [
+        ("loop", "last=p;"),
+        ("receiver", "last=rows[i];"),
+        ("create", "last=Object.create(p);"),
+        (
+            "define",
+            "last=Object.defineProperty(rows[i],'k',{value:i});",
+        ),
+        (
+            "five",
+            "const o=Object.create(p); Object.defineProperty(o,'a',{value:i}); Object.defineProperty(o,'b',{value:1,configurable:true}); Object.defineProperty(o,'c',{value:2,configurable:true}); Object.defineProperty(o,'d',{value:3,configurable:true}); Object.defineProperty(o,'e',{value:4,configurable:true}); last=o;",
+        ),
+        ("literal", "last={__proto__:p,a:i,b:1,c:2,d:3,e:4};"),
+    ] {
+        f.script(&format!(
+            "function kernel(p,rows,n){{let last;for(let i=0;i<n;++i){{{body}}}return last}}"
+        ));
+        let unit = js::compile_script_unit(&mut f.store, "last=kernel(p,rows,8192);").unwrap();
+        let module =
+            crate::units::quick_module(crate::units::testing::engine(), &unit.wasm).unwrap();
+        let entry = js::link_script_unit(&mut f.store, &unit, &module).unwrap();
+        let mut samples = Vec::new();
+        for batch in 0..6 {
+            f.script("prepareRows();");
+            let before = count(&mut perf);
+            entry
+                .call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
+                .unwrap();
+            let cost = count(&mut perf) - before;
+            if batch != 0 {
+                samples.push(cost);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("INNER {name} {:.1}", samples[2] as f64 / 8192.);
+    }
+}
+
+#[test]
+#[ignore = "Object.defineProperty argument vector and call protocol"]
+fn wrapper_dispatch_cost() {
+    assert!(std::env::var_os("FS_DEFINE_PARTS").is_some());
+    let mut f = wrapper_page();
+    let global = f.global();
+    let object = f.get(global, "Object");
+    let key = f.text("someKey");
+    // A primitive receiver would throw in every real builtin below. Any
+    // missed diagnostic return makes the probe fail immediately.
+    f.script("var probeDesc={value:1};");
+    let mut perf = counter();
+    for (method, arity) in [
+        ("defineProperty", 3),
+        ("create", 1),
+        ("create", 2),
+        ("defineProperties", 2),
+    ] {
+        let callee = f.get(object, method);
+        let args = [
+            callee,
+            object,
+            key,
+            key,
+            f.get(global, "probeDesc"),
+            wasmtime::Val::I32(8192),
+        ];
+        for label in [
+            "control", "return", "vector", "direct", "dispatch", "packed", "scalar",
+        ] {
+            let name = format!("fs_wrapper_probe_{method}_{arity}_{label}");
+            let mut samples = Vec::new();
+            for batch in 0..6 {
+                let begin = count(&mut perf);
+                f.call(&name, &args);
+                let total = count(&mut perf) - begin;
+                if batch != 0 {
+                    samples.push(total);
+                }
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "PART {method} {arity} {label} {:.1}",
+                samples[2] as f64 / 8192.
+            );
+        }
+    }
+}
