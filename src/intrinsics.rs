@@ -750,14 +750,15 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                 local.get $o global.get $global_array_prototype ref.eq br_if $miss
                 local.get $o global.get $global_object_prototype ref.eq br_if $miss
                 local.get $o struct.get $Object $identity i32.const 536870912 i32.and br_if $miss
+                local.get $flags i32.const 8 i32.and i32.eqz if
                 global.get $fs_descriptor_epoch global.get $fs_watch_epoch i32.ne br_if $miss
                 global.get $fs_descriptor_epoch i32.const 0 i32.le_s br_if $miss
                 global.get $global_object_prototype br_on_null $miss struct.get $Object $identity
-                i32.const 536870911 i32.and global.get $fs_descriptor_parent_id i32.ne br_if $miss
+                i32.const 536870911 i32.and global.get $fs_descriptor_parent_id i32.ne br_if $miss end
                 local.get $o struct.get $Object $shape br_on_null $miss
                 struct.get $PropertyShape $transition br_on_null $miss local.tee $child
                 struct.get $PropertyShape $key local.get $name i32.ne br_if $miss
-                local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u local.get $flags i32.ne br_if $miss
+                local.get $child struct.get $PropertyShape $count i32.const 7 i32.shr_u local.get $flags i32.const 7 i32.and i32.ne br_if $miss
                 block $installed local.get $o struct.get $PropertyMap $values local.tee $values array.len
                 local.get $o struct.get $PropertyMap $size local.tee $size i32.le_u
                 if
@@ -774,7 +775,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         let mut descriptor_locals = locals.to_vec();
         descriptor_locals.extend([("$d", T::r#ref("$Object")), ("$schema", T::r#ref("$PropertyShape")),
             ("$flags", T::I32), ("$name", T::I32), ("$value", T::Anyref)]);
-        crate::ecmascript::raw(module, "fs_try_define_descriptor",
+        crate::ecmascript::raw(module, "fs_try_define_descriptor_cached",
             &[("$target", T::Anyref), ("$key", T::Anyref), ("$descriptor", T::Anyref)], Some(T::I32), &descriptor_locals,
             &format!("block $miss
               block $matched
@@ -792,7 +793,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
               block $parent_ok
                 (block $parent (result (ref $Object))
                   local.get $d struct.get $Object $own_prototype br_on_cast $parent anyref (ref $Object)
-                  call $is_null_or_undefined i32.eqz br_if $miss br $parent_ok)
+                  call $is_null_or_undefined i32.eqz br_if $miss i32.const 8 local.set $flags br $parent_ok)
                 global.get $global_object_prototype ref.eq i32.eqz br_if $miss end
               local.get $d struct.get $Object $shape br_on_null $miss local.tee $schema
               global.get $fs_value_descriptor_shape ref.eq i32.eqz if
@@ -800,11 +801,10 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                 (block $boolean (result (ref i31))
                   local.get $d struct.get $Object $values i32.const 1 array.get $PropertyValuesArray
                   br_on_cast $boolean anyref (ref i31) drop br $miss)
-                i31.get_u local.tee $flags i32.const 1 i32.gt_u br_if $miss
-                local.get $flags i32.const 2 i32.shl local.set $flags end
+                i31.get_u local.tee $size i32.const 1 i32.gt_u br_if $miss
+                local.get $size i32.const 2 i32.shl local.get $flags i32.or local.set $flags end
               local.get $d struct.get $Object $values i32.const 0 array.get $PropertyValuesArray local.set $value
-              {append_guard} i32.const 1 return end local.get $target local.get $key local.get $descriptor
-              return_call $fs_try_define_descriptor_slow"));
+              {append_guard} i32.const 1 return end i32.const 0"));
         // The producer owns this array until it returns the ordinary bag.
         // Allocate each inner object in its final layout, including distinct
         // writable values, with no JS calls between the allocations.
@@ -855,14 +855,10 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                local.get $bag struct.get $Object $interner ref.is_null i32.eqz br_if $miss
                local.get $bag struct.get $Object $shape br_on_null $miss global.get $fs_bulk_source_shape ref.eq i32.eqz br_if $miss
                global.get $fs_bulk_target_shape br_on_null $miss local.set $shape
-               global.get $fs_descriptor_epoch global.get $fs_watch_epoch i32.ne br_if $miss
-               global.get $fs_descriptor_epoch i32.const 0 i32.le_s br_if $miss
-               global.get $global_object_prototype br_on_null $miss struct.get $Object $identity
-               i32.const 536870911 i32.and global.get $fs_descriptor_parent_id i32.ne br_if $miss
                local.get $bag struct.get $Object $size local.tee $size array.new_default $PropertyValuesArray local.set $values
                local.get $bag struct.get $Object $values local.get $values local.get $shape local.get $size call $fs_copy_descriptor_prefix
                local.tee $i local.get $size i32.ne if
-                 local.get $o local.get $bag local.get $values local.get $shape i32.const 1 i32.const 1 local.get $i return_call $fs_bulk_suffix end
+                 local.get $o local.get $bag local.get $values local.get $shape i32.const 1 local.get $i return_call $fs_bulk_suffix end
                local.get $o local.get $values struct.set $Object $values local.get $o local.get $size struct.set $Object $size
                local.get $o local.get $shape struct.set $Object $shape i32.const 1 return
              end local.get $target local.get $source return_call $fs_define_bulk_data_slow");
@@ -873,7 +869,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             &[("$input", T::r#ref("$PropertyValuesArray")), ("$output", T::r#ref("$PropertyValuesArray")),
               ("$layout", T::r#ref("$PropertyShape")), ("$size", T::I32)], Some(T::I32),
             &[("$i", T::I32), ("$d", T::r#ref("$Object")), ("$shape", T::r#ref("$PropertyShape")),
-              ("$attrs", T::r#ref("$I32Array")), ("$flags", T::I32)],
+              ("$attrs", T::r#ref("$I32Array")), ("$flags", T::I32), ("$clean", T::I32)],
             "block $end
                local.get $layout struct.get $PropertyShape $attributes br_on_null $end local.set $attrs
                loop $next
@@ -884,7 +880,12 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
                 (block $parent (result (ref $Object))
                   local.get $d struct.get $Object $own_prototype br_on_cast $parent anyref (ref $Object)
                   call $is_null_or_undefined i32.eqz br_if $end br $parent_ok)
-                global.get $global_object_prototype ref.eq i32.eqz br_if $end end
+                global.get $global_object_prototype ref.eq i32.eqz br_if $end
+                local.get $clean i32.eqz if
+                  global.get $fs_descriptor_epoch global.get $fs_watch_epoch i32.ne br_if $end
+                  global.get $fs_descriptor_epoch i32.const 0 i32.le_s br_if $end
+                  global.get $global_object_prototype struct.get $Object $identity i32.const 536870911 i32.and
+                  global.get $fs_descriptor_parent_id i32.ne br_if $end i32.const 1 local.set $clean end end
                  local.get $d struct.get $Object $shape br_on_null $end local.tee $shape global.get $fs_value_descriptor_shape ref.eq
                  if (result i32) i32.const 0 else
                    local.get $shape global.get $fs_config_descriptor_shape ref.eq i32.eqz br_if $end

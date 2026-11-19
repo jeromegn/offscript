@@ -4897,7 +4897,7 @@ impl WasmTranslator {
             }
             return c;
         }
-        let descriptor = (method_name == Some("defineProperty") && self.optimize_scalar_arguments
+        let descriptor = (self.optimize_scalar_arguments
             && tail.is_none() && e.arguments.len() == 3)
             .then(|| crate::intrinsics::descriptor_literal(e.arguments[2].as_expression().unwrap())).flatten();
         if let Some((value, flags)) = descriptor {
@@ -4932,7 +4932,17 @@ impl WasmTranslator {
         }
         let width = if args.len() <= 4 { 4 } else { 6 };
         let mut call = vec![W::local_get(&callee), call_this.clone()];
-        let intrinsic = method_name
+        let observed = if self.object_intrinsic_sites.is_empty() { None } else {
+            let position = match e.callee.get_inner_expression() {
+                Expression::StaticMemberExpression(m) => m.property.span.start,
+                Expression::ComputedMemberExpression(m) => m.expression.span().start,
+                Expression::PrivateFieldExpression(m) => m.field.span.start,
+                other => other.span().start,
+            };
+            self.object_intrinsic_sites.binary_search_by_key(&position, |&(at,_)| at)
+                .ok().map(|index| self.object_intrinsic_sites[index].1)
+        };
+        let intrinsic = observed.or(method_name)
             .filter(|_| self.optimize_scalar_arguments && tail.is_none())
             .and_then(|method| crate::intrinsics::find(method, args.len()));
         if let Some(intrinsic) = intrinsic {

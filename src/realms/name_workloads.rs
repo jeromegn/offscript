@@ -482,6 +482,11 @@ fn wrapper_page() -> PolicyFixture {
     f
 }
 
+fn collection_count(f: &PolicyFixture) -> u64 {
+    f.store.gc_heap_diagnostics().into_iter()
+        .find(|(key, _)| *key == "collections").map_or(0, |(_, n)| n)
+}
+
 // The external HTML stays with the embedder. Only its setup and operations
 // run here. The host times the original loop in an independently linked unit.
 #[test]
@@ -489,16 +494,20 @@ fn wrapper_page() -> PolicyFixture {
 fn wrapper_define_cost() {
     let mut f = wrapper_page();
     let mut perf = counter();
+    let gc = std::env::var_os("FS_WRAPPER_GC").is_some();
+    if gc { f.store.enable_gc_diagnostics(); }
     let path =
         std::env::var("FS_WRAPPER_FIXTURE").expect("set FS_WRAPPER_FIXTURE to primitives.html");
     let html = fs::read_to_string(path).unwrap();
-    let source = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("const result=[];")
-        .unwrap()
-        .0;
+    let script = html.split_once("<script>").unwrap().1;
+    let census = script.contains("function setupRelation(warm)");
+    let source = if census {
+        let (setup, tail) = script.split_once("const group = ").unwrap();
+        let (_, cases) = tail.split_once(';').unwrap();
+        format!("{setup}const group='engine';{}", cases.split_once("let batch = ").unwrap().0)
+    } else {
+        script.split_once("const result=[];").unwrap().0.to_owned()
+    };
     f.script("var HTMLElement=function(){}, Document=function(){}, Node=function(){};");
     let controls = r#"
         add('descriptor literal',null,i=>({value:i}));
@@ -527,7 +536,14 @@ fn wrapper_define_cost() {
         function runBatch(row){for(let i=0;i<count;i++)sink=row.operation(i)}
         function prepare(){if(row.setup)row.setup()}
     "#;
-    let local_driver = std::env::var_os("FS_WRAPPER_LOCAL").is_some();
+    let controls = if census { r#"
+        var row;
+        function prepare(){if(row.prep)row.prep()}
+        function runBatch(row){for(let i=0;i<count;++i)sink=row.call(i)}
+        add('create public',i=>Object.create(proto));
+        add('materialized pool',i=>capturedDefine({},'_handle',bag._handle));
+    "# } else { controls };
+    let local_driver = !census && std::env::var_os("FS_WRAPPER_LOCAL").is_some();
     // The local comparison executes the row body in the loop with its operands
     // as parameters. Capture the two private factory arguments at registration.
     let source = if local_driver {
@@ -620,6 +636,12 @@ fn wrapper_define_cost() {
         ]
         .map(String::from),
     );
+    if census {
+        names = ["loop","receiver control","create public","create captured","create private member","create bound",
+            "define captured inline","define captured factory","define private member inline","define private member ordinary",
+            "define public ordinary","member prefix 5","ordinary member prefix 5","captured prefix 5","materialized pool","pooled",
+            "create apply","define apply inline","define bound inline"].map(str::to_owned).to_vec();
+    }
     let entries = f.runtime.get_global(&mut f.store, "global/fs_tier0_entries").unwrap();
     for name in names {
         if std::env::var("FS_WRAPPER_ROW").is_ok_and(|filter| !filter.split('|').any(|s| s == name))
@@ -640,11 +662,15 @@ fn wrapper_define_cost() {
                 DEFINE_MARKS
                     .with_borrow_mut(|m| *m = Some((counter(), Vec::with_capacity(1 << 20))));
             }
+            let collections = if gc { collection_count(&f) } else { 0 };
             let entered = entries.get(&mut f.store).unwrap_i32();
             let begin = count(&mut perf);
             run.call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
                 .unwrap();
             let cost = count(&mut perf) - begin;
+            if gc {
+                eprintln!("BATCH {name}\t{batch}\t{:.1}\t{}", cost as f64 / 8192., collection_count(&f) - collections);
+            }
             if batch == 5 {
                 let interpreted = entries.get(&mut f.store).unwrap_i32() - entered;
                 eprintln!("TIER {name} entries={interpreted}");
@@ -658,6 +684,9 @@ fn wrapper_define_cost() {
         }
         samples.sort_unstable();
         eprintln!("WRAPPER {name}\t{:.1}", samples[2] as f64 / 8192.);
+    }
+    if census {
+        f.script("const original=cases.find(r=>r.name==='member prefix 5').call,tag='B',local='b';");
     }
     for (name, make) in [
         ("wrapper", "original(1)"),
@@ -730,6 +759,8 @@ fn wrapper_define_cost() {
 fn wrapper_inner_cost() {
     let mut f = wrapper_page();
     let mut perf = counter();
+    let gc = std::env::var_os("FS_WRAPPER_GC").is_some();
+    if gc { f.store.enable_gc_diagnostics(); }
     f.script(
         "var p={}, rows, last; const topRows=Array.from({length:8192},()=>({})); function capture(reader){const captured=topRows;return reader(captured)} function prepareRows(){rows=Array.from({length:8192},()=>({}))}",
     );
@@ -770,11 +801,15 @@ fn wrapper_inner_cost() {
         let mut samples = Vec::new();
         for batch in 0..6 {
             f.script("prepareRows();");
+            let collections = if gc { collection_count(&f) } else { 0 };
             let before = count(&mut perf);
             entry
                 .call(&mut f.store, &[], &mut [wasmtime::Val::null_any_ref()])
                 .unwrap();
             let cost = count(&mut perf) - before;
+            if gc {
+                eprintln!("BATCH {name}\t{batch}\t{:.1}\t{}", cost as f64 / 8192., collection_count(&f) - collections);
+            }
             if batch != 0 {
                 samples.push(cost);
             }

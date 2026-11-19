@@ -496,3 +496,225 @@ The six-workload Zoo gate compared the final CLI with the requested main binary 
 | Crypto | 848,515,797 | 851,281,570 | 3,596.00 | 3,575.00 | +5,935 |
 
 All 910 JavaScript regressions and 29 CLI tests passed. The first library run flagged two assertions that counted only object-property binding records. After updating the expected counts for the newly selected lexical slots, the complete library suite passed 714 tests with 42 ignored. The encoding-checked corpus passed all 1,820 cases at each threshold. Threshold two recorded 132,492 interpreter entries and 9,724 compilations. Infinite threshold recorded 26,808,991 entries and zero compilations. The agent-worktree check passed.
+
+## Round three. Null-prototype descriptors and captured intrinsics
+
+The child-realm reference is the integrated interpreter and descriptor runtime at `9be0ce70`. The embedder captures the Object functions before page script runs. Its descriptors have a null prototype so that a page getter on `Object.prototype` cannot contribute any of the six descriptor fields. Both choices previously took the wrapper off the cheapest path.
+
+### From the literal to the receiver
+
+Both the native translator and the bytecode emitter use the same syntax check. A data-property initializer named `__proto__` with a literal `null` sets the descriptor's prototype. The name can be quoted. A computed key, shorthand, method, spread, duplicate property or accessor takes the general expression path. The parser rejects duplicate prototype directives. The elided null-prototype form accepts exactly one `value` with any subset of literal-boolean `writable`, `enumerable` and `configurable` in any order. The value can be an identifier (including shorthand `value`), string, number, boolean or null literal. Expressions such as calls and anonymous functions keep their usual evaluation and name inference. Ordinary-prototype elision retains its two shapes, `{value:v}` and `{value:v, configurable:true}`. Accessor elision would need to carry both evaluated functions and their presence, preserve naming and evaluation order, check callability, and install an accessor slot. Accessor descriptors continue through the existing conversion.
+
+The literal's recipe stores the attribute values, prototype and original order of the fields. Order also records which flags were present, including explicitly false flags. The common fixed and configurable forms have implicit field order. An inline call first resolves its callee and receiver and evaluates the arguments in source order. A matching intrinsic and receiver transition can append the value immediately. A null-prototype recipe skips the epoch and identity checks on the realm's Object prototype. An ordinary literal still validates that prototype. A compatible existing writable data slot can be updated directly when its attributes already agree. Otherwise the slow call reconstructs the descriptor with its original prototype, present fields and order, and passes it to the already resolved function. Proxies, frozen objects, incompatible existing attributes, and changed callees retain their normal behavior.
+
+A factory-created or reused descriptor carries its prototype on the object. The matched append checks the live prototype, layout, key and slot values on every use. For a null prototype the field lookup ends at the descriptor. Changing a pooled value is therefore visible immediately. In bulk conversion, the first ordinary descriptor needs the ordinary prototype proof. An all-null-prototype batch needs none. The intrinsic's ordinary entry also uses the matched append, so a caller arriving with an already materialized descriptor reaches the same receiver transition.
+
+The three-argument literal optimization accepts a bare callee or a member, including a renamed or computed member. The intrinsic's code identity controls the append. For materialized arguments in promoted code, a monomorphic call site can reuse the interpreter's observed callee to select the guarded helpers for `create(p)`, `create(p, bag)`, `defineProperty(o, k, d)` or `defineProperties(o, bag)`. A different callee at that site still receives the original arguments and receiver. In the interpreter, a small callback returning a captured create or a holder member applied to a captured prototype can return directly from the caller's register window. It checks the bindings and the live callable. A compact holder's shape and cached own-data slot prove that reading its current value cannot run a getter. On a cache miss it resumes ordinary execution before any JS side effect. Other direct calls can reach the builtin through its normal dispatch.
+
+The change adds no cache fields to a Store, realm, wrapper, descriptor or call site. The call-site feedback already contains the monomorphic function code. Compilation temporarily holds at most one observation per existing call site and a list of matching offsets for the function being translated. The list is cleared between functions and freed with the translator. A general recipe occupies one 32-bit bytecode operand where needed. Its field count is bounded at four. A failed literal guard allocates the fresh descriptor only when the call needs it.
+
+An embedder can keep `const put = Object.defineProperty, make = Object.create` or save either function under its own member name, then use `put(o, k, {__proto__:null, value:v, configurable:true})`. The separate call/apply/bind lowering can supply the resolved target, receiver and scalar arguments to the same builtin. Eliding an inline descriptor at a forwarding call additionally requires preserving its recipe until the resolved target is checked. This round adds no forwarding transformation.
+
+### Child-realm wrapper measurements
+
+The first two columns run the actual non-DOM census callbacks in one Store, in the row order below. The last two start each row in its own identically configured child-realm Store. Both include the page loop, callback and sink. Each number is the median retired user instructions per iteration across five 8,192-operation batches after a discarded warm-up. Setup and PMU reads are outside the interval. The paired numbers give integration baseline → final. Point `FS_WRAPPER_FIXTURE` at the census wrapper HTML from the handoff. Use `FS_WRAPPER_ROW` to run one isolated row and `FS_WRAPPER_GC=1` to see per-batch instruction and collection counts. The public create and single pooled-descriptor controls are additional matched probes. All promoted census rows recorded zero interpreter entries in the final measured batch.
+
+| Operation | Promoted, ordered | Interpreter, ordered | Promoted, isolated | Interpreter, isolated |
+| --- | ---: | ---: | ---: | ---: |
+| loop | 645 → 645 | 1,163 → 1,162 | 645 → 645 | 1,163 → 1,162 |
+| receiver control | 704 → 704 | 1,903 → 1,904 | 704 → 704 | 1,903 → 1,904 |
+| create public | 918 → 918 | 1,474 → 1,481 | 918 → 918 | 1,410 → 1,417 |
+| create captured | 1,173 → 895 | 2,543 → 1,450 | 1,147 → 872 | 2,542 → 1,386 |
+| create private member | 933 → 933 | 2,272 → 1,479 | 932 → 932 | 2,271 → 1,415 |
+| create bound | 1,531 → 1,530 | 2,966 → 2,901 | 1,529 → 1,529 | 2,965 → 2,966 |
+| define captured inline | 2,962 → 916 | 6,674 → 2,897 | 2,976 → 916 | 4,784 → 2,995 |
+| define captured factory | 3,045 → 2,097 | 7,395 → 6,936 | 3,119 → 2,119 | 7,430 → 6,830 |
+| define private member inline | 2,841 → 943 | 6,467 → 2,416 | 2,948 → 943 | 4,697 → 3,083 |
+| define private member ordinary | 952 → 957 | 2,418 → 2,427 | 952 → 957 | 3,090 → 3,094 |
+| define public ordinary | 938 → 943 | 2,420 → 2,429 | 937 → 942 | 3,092 → 3,096 |
+| member prefix 5 | 7,944 → 2,311 | 14,314 → 6,346 | 8,197 → 2,373 | 14,707 → 6,476 |
+| ordinary member prefix 5 | 2,351 → 2,376 | 6,353 → 6,409 | 2,414 → 2,438 | 6,483 → 6,539 |
+| captured prefix 5 | 8,442 → 2,055 | 14,990 → 6,179 | 8,693 → 2,117 | 15,383 → 6,310 |
+| materialized pool | 1,662 → 1,174 | 3,494 → 3,513 | 1,659 → 1,171 | 3,560 → 3,577 |
+| pooled | 2,538 → 1,717 | 4,212 → 3,659 | 2,535 → 1,713 | 4,276 → 3,724 |
+| create apply | 1,736 → 1,736 | 3,498 → 3,499 | 1,797 → 1,797 | 3,627 → 3,628 |
+| define apply inline | 5,415 → 4,462 | 8,392 → 7,659 | 5,349 → 4,466 | 8,265 → 7,605 |
+| define bound inline | 3,101 → 2,535 | 4,983 → 3,827 | 3,022 → 2,520 | 4,968 → 3,866 |
+
+Against the ordered indexed receiver control of 704, a promoted inline null define cost 212 extra through a capture and 239 through the private holder. The ordinary public define cost 238 extra. Captured and holder create differed from direct create by −23 and +14 instructions. Five private null defines plus create saved 65 instructions over five ordinary defines in promoted code and 63 in the interpreter.
+
+The one ordered interpreter median above its comparison budget was captured inline, 468 above public ordinary. The per-batch collection counters explain the difference. Four of its five samples collected, including its median of 2,897. Three of the five public ordinary samples finished without a collection, including its median of 2,429. The collection-free captured, holder-null and ordinary-public callbacks cost 2,328, 2,416 and 2,429. On fresh matched Stores, captured and holder null were 101 and 13 cheaper than ordinary public. The factory row still includes a real JavaScript call, descriptor allocation and return. Updating a pooled descriptor and constructing a full five-field wrapper cost 1,717 promoted or 3,659 interpreted in the ordered run.
+
+Across 10,000 retained five-field wrappers the incremental post-GC live heap was **88 bytes per wrapper** before and after, equal to the five-field prototype literal. The probe inspected all 10,000 shape references and found one shared layout in each population, in each tier.
+
+### Earlier controls on the integrated interpreter
+
+The following two tables repeat the local kernels and the matched page driver used in round two. The indexed receiver measured 69 promoted or 480 interpreted in the local kernel on both builds. The ordinary inline define kernel increased from 745 to 1,007 promoted instructions in this run. The corresponding ordinary public define in the census rose from 938 to 943. In a diagnostic repeat of that kernel, the five samples cost 662, 1,007, 342, 342 and 1,524. The second and fifth samples collected. Its repeat median was 662. The table retains the original uninstrumented medians.
+
+| Operation | Promoted | Interpreter |
+| --- | ---: | ---: |
+| loop | 37 → 37 | 347 → 347 |
+| receiver | 69 → 69 | 480 → 480 |
+| local | 74 → 74 | 480 → 480 |
+| captured | 73 → 73 | 528 → 528 |
+| topConst | 116 → 116 | 562 → 562 |
+| topLet | 116 → 116 | 562 → 562 |
+| topOnly | 82 → 82 | 416 → 416 |
+| capturedOnly | 41 → 41 | 396 → 396 |
+| paramOnly | 36 → 36 | 347 → 347 |
+| globalSink | 85 → 85 | 814 → 814 |
+| callback | 205 → 205 | 691 → 690 |
+| emptyObject | 112 → 112 | 490 → 490 |
+| literalProto | 168 → 168 | 709 → 709 |
+| create | 165 → 165 | 771 → 783 |
+| define | 745 → 1,007 | 1,027 → 1,033 |
+| five | 2,067 → 2,092 | 4,573 → 4,627 |
+| literal | 900 → 900 | 1,813 → 1,813 |
+
+| Operation | Promoted | Interpreter |
+| --- | ---: | ---: |
+| local identity loop | 112 → 112 | 414 → 414 |
+| global sink identity | 499 → 499 | 821 → 821 |
+| local sink object | 79 → 79 | 416 → 416 |
+| global sink object | 128 → 128 | 823 → 823 |
+| direct identity call | 622 → 622 | 1,167 → 1,166 |
+| method identity call | 645 → 645 | 1,214 → 1,213 |
+| method binding only | 707 → 707 | 1,261 → 1,261 |
+| method indexed let | 743 → 743 | 1,315 → 1,315 |
+| method indexed const | 743 → 743 | 1,315 → 1,315 |
+| method indexed capture | 705 → 705 | 1,923 → 1,924 |
+| method indexed parameter | 689 → 689 | 1,872 → 1,874 |
+| parameter indexed local sink | 106 → 106 | 549 → 549 |
+| parameter indexed global sink | 488 → 488 | 956 → 956 |
+| top let indexed global sink | 535 → 535 | 1,038 → 1,038 |
+| method prototype only | 707 → 707 | 1,261 → 1,261 |
+| method create proto | 925 → 925 | 1,496 → 1,503 |
+
+The 47 page and local rows below repeat the round-two operations with an independently written script providing the same receiver counts, field positions, descriptor flags, map operations and factory/pooled controls. The prior external primitives fixture is outside this round's file scope. Set `FS_WRAPPER_FIXTURE=bench/objects/wrapper-primitives.html` to repeat this matrix and set `FS_WRAPPER_LOCAL=1` for its local column. These comparisons use identical source on both builds. They provide a separate series from the historical absolute counts. The census table above uses the embedder's actual wrapper fixture.
+
+| Operation | Promoted page | Promoted local | Interpreter page | Interpreter local |
+| --- | ---: | ---: | ---: | ---: |
+| loop control | 645 → 645 | 64 → 64 | 1,163 → 1,162 | 347 → 347 |
+| prototype control | 706 → 706 | 28 → 28 | 1,240 → 1,240 | 349 → 349 |
+| object access control | 743 → 743 | 61 → 61 | 1,295 → 1,295 | 483 → 483 |
+| Object.create | 853 → 853 | 158 → 158 | 1,410 → 1,417 | 773 → 785 |
+| define `_handle` | 2,008 → 2,027 | 1,485 → 1,506 | 5,537 → 5,563 | 2,271 → 2,294 |
+| define nodeType | 2,071 → 2,088 | 1,422 → 1,439 | 4,321 → 4,350 | 2,888 → 2,914 |
+| define tagName | 1,343 → 1,360 | 689 → 706 | 3,727 → 3,755 | 2,329 → 2,354 |
+| define localName | 1,962 → 1,978 | 1,312 → 1,329 | 3,112 → 3,140 | 2,193 → 2,218 |
+| define namespaceURI | 2,331 → 2,348 | 1,663 → 1,680 | 3,878 → 3,906 | 2,299 → 2,325 |
+| define 1 string fixed | 1,305 → 1,320 | 1,488 → 1,503 | 3,683 → 3,709 | 2,371 → 2,394 |
+| define 1 string configurable | 3,660 → 3,677 | 3,012 → 3,029 | 5,431 → 5,459 | 1,609 → 1,634 |
+| define 1 string assignment flags | 4,821 → 4,814 | 4,166 → 4,159 | 7,914 → 7,923 | 4,764 → 4,770 |
+| define 1 symbol fixed | 1,695 → 1,695 | 1,041 → 1,041 | 4,671 → 4,685 | 5,545 → 5,556 |
+| define 1 symbol configurable | 2,961 → 2,961 | 2,308 → 2,308 | 4,822 → 4,836 | 5,589 → 5,600 |
+| define 1 symbol assignment flags | 3,510 → 3,503 | 2,852 → 2,845 | 6,490 → 6,497 | 7,406 → 7,410 |
+| define 5 string fixed | 2,377 → 2,392 | 1,722 → 1,737 | 3,889 → 3,914 | 2,332 → 2,354 |
+| define 5 string configurable | 2,402 → 2,419 | 1,748 → 1,765 | 3,273 → 3,301 | 2,322 → 2,347 |
+| define 5 string assignment flags | 3,073 → 3,067 | 2,420 → 2,414 | 5,980 → 5,989 | 4,304 → 4,310 |
+| define 5 symbol fixed | 3,307 → 3,307 | 2,639 → 2,639 | 4,416 → 4,430 | 2,978 → 2,990 |
+| define 5 symbol configurable | 3,385 → 3,385 | 2,713 → 2,713 | 4,464 → 4,479 | 3,286 → 3,297 |
+| define 5 symbol assignment flags | 3,272 → 3,264 | 2,605 → 2,596 | 6,266 → 6,273 | 5,057 → 5,061 |
+| Object.create + five defines | 2,376 → 2,401 | 1,548 → 1,573 | 6,439 → 6,495 | 4,043 → 4,097 |
+| Object.defineProperties | 2,429 → 2,448 | 1,767 → 1,785 | 5,954 → 5,986 | 4,430 → 4,462 |
+| Object.create with descriptors | 2,353 → 2,371 | 1,695 → 1,713 | 5,573 → 5,593 | 4,040 → 4,059 |
+| Object.create with pooled descriptors | 1,675 → 1,693 | 1,024 → 1,043 | 3,344 → 3,365 | 1,724 → 1,744 |
+| literal `__proto__` | 1,691 → 1,691 | 981 → 981 | 3,446 → 3,447 | 1,803 → 1,803 |
+| Map.get hit | 1,128 → 1,128 | 485 → 485 | 2,760 → 2,761 | 1,294 → 1,294 |
+| Map.get miss | 1,185 → 1,185 | 455 → 455 | 2,925 → 2,926 | 1,385 → 1,385 |
+| Map.set | 1,691 → 1,691 | 1,003 → 1,003 | 3,427 → 3,428 | 1,878 → 1,878 |
+| WeakMap.set direct | 2,027 → 2,027 | 1,258 → 1,258 | 3,702 → 3,704 | 2,079 → 2,078 |
+| WeakMap.set captured | 2,664 → 2,666 | 3,548 → 3,548 | 6,423 → 6,424 | 2,970 → 2,970 |
+| WeakMap.set bound | 2,045 → 2,045 | 1,272 → 1,272 | 3,589 → 3,591 | 1,970 → 1,969 |
+| metadata tuple | 1,052 → 1,052 | 619 → 616 | 4,391 → 4,393 | 3,233 → 3,234 |
+| Object.create + five defines + Map + WeakMap | 7,540 → 7,565 | 8,842 → 8,867 | 18,205 → 18,263 | 15,252 → 15,308 |
+| descriptor literal | 762 → 770 | 173 → 181 | 1,291 → 1,299 | 473 → 481 |
+| pooled descriptor | 740 → 740 | 58 → 58 | 1,854 → 1,855 | 418 → 418 |
+| factory only | 1,171 → 1,179 | 430 → 438 | 4,617 → 4,626 | 1,423 → 1,429 |
+| factory and receiver | 990 → 998 | 332 → 340 | 3,329 → 3,338 | 1,109 → 1,115 |
+| read define method | 902 → 902 | 272 → 272 | 2,016 → 2,017 | 649 → 649 |
+| read create method | 902 → 902 | 272 → 272 | 2,016 → 2,017 | 649 → 649 |
+| direct fixed | 975 → 980 | 329 → 334 | 2,478 → 2,487 | 1,030 → 1,036 |
+| direct pooled | 1,146 → 1,153 | 418 → 425 | 3,372 → 3,379 | 1,850 → 1,854 |
+| bare factory | 938 → 946 | 297 → 305 | 2,216 → 2,225 | 753 → 761 |
+| bare descriptor bag | 2,059 → 2,059 | 1,449 → 1,449 | 4,875 → 4,876 | 3,458 → 3,458 |
+| bare pooled bag | 706 → 706 | 28 → 28 | 1,240 → 1,240 | 349 → 349 |
+| apply pooled bag | 1,628 → 1,646 | 897 → 915 | 3,757 → 3,789 | 1,856 → 1,887 |
+| create pooled bag | 1,552 → 1,570 | 1,054 → 1,067 | 3,023 → 3,043 | 1,468 → 1,487 |
+
+### Object builtin sweep and landing checks
+
+The Object sweep used the same two CLI executables as the gate, in eager native and interpreter modes. All 104 result digests matched. The largest increase was the single ordinary descriptor with `enumerable:true` passed to two-argument create, 1,309 → 1,367 eager-native instructions (+4.4%) and 2,594 → 2,653 interpreted (+2.3%). This row uses the materialized bulk path. The figures subtract startup and include the loop.
+
+<details>
+<summary>Instructions per operation for the 52 Object rows</summary>
+
+| Object sweep row | Eager native | Interpreter |
+| --- | ---: | ---: |
+| object.keys | 807 → 807 | 1,104 → 1,104 |
+| object.values | 960 → 960 | 1,257 → 1,257 |
+| object.entries | 1,573 → 1,573 | 1,871 → 1,871 |
+| object.fromEntries | 5,792 → 5,793 | 6,090 → 6,090 |
+| object.assign | 2,283 → 2,283 | 2,716 → 2,716 |
+| object.assign-2-sources | 3,267 → 3,267 | 3,980 → 3,980 |
+| object.create-proto | 150 → 150 | 477 → 490 |
+| object.create-null | 205 → 205 | 456 → 467 |
+| object.create-descriptors | 1,309 → 1,367 | 2,594 → 2,653 |
+| object.defineProperty-value | 1,834 → 1,826 | 2,787 → 2,791 |
+| object.defineProperty-getter | 3,247 → 3,287 | 4,504 → 4,557 |
+| object.defineProperties | 801 → 811 | 1,759 → 1,769 |
+| object.getOwnPropertyNames | 867 → 867 | 1,164 → 1,164 |
+| object.getOwnPropertyDescriptor | 1,723 → 1,723 | 2,110 → 2,110 |
+| object.getOwnPropertyDescriptors | 8,705 → 8,705 | 9,003 → 9,003 |
+| object.getOwnPropertySymbols | 660 → 660 | 958 → 958 |
+| object.getPrototypeOf | 520 → 520 | 817 → 817 |
+| object.setPrototypeOf | 1,379 → 1,378 | 1,958 → 1,958 |
+| object.freeze | 1,315 → 1,316 | 2,356 → 2,356 |
+| object.isFrozen | 530 → 530 | 827 → 827 |
+| object.seal | 1,313 → 1,314 | 2,354 → 2,354 |
+| object.isSealed | 528 → 528 | 825 → 825 |
+| object.preventExtensions | 836 → 837 | 1,374 → 1,373 |
+| object.hasOwn | 984 → 984 | 1,321 → 1,321 |
+| object.hasOwnProperty | 405 → 405 | 638 → 638 |
+| object.propertyIsEnumerable | 1,011 → 1,011 | 1,313 → 1,313 |
+| object.is | 528 → 528 | 962 → 962 |
+| object.literal-3 | 282 → 282 | 929 → 929 |
+| object.literal-computed-key | 817 → 817 | 1,042 → 1,043 |
+| object.literal-getter | 2,333 → 2,333 | 4,278 → 4,277 |
+| object.getter-read | 506 → 506 | 1,158 → 1,158 |
+| object.setter-write | 1,187 → 1,188 | 1,944 → 1,944 |
+| object.spread | 837 → 837 | 1,009 → 1,009 |
+| object.spread-plus | 995 → 995 | 1,212 → 1,212 |
+| object.rest | 1,940 → 1,940 | 2,769 → 2,767 |
+| object.destructure-3 | 383 → 383 | 843 → 843 |
+| object.delete | 1,126 → 1,126 | 619 → 617 |
+| object.in-literal-key | 266 → 266 | 428 → 428 |
+| object.in-variable-key | 285 → 285 | 396 → 397 |
+| object.for-in-5 | 1,180 → 1,180 | 15,547 → 15,547 |
+| object.for-in-inherited | 15,990 → 15,990 | 17,209 → 17,209 |
+| object.optional-chain-hit | 119 → 119 | 163 → 163 |
+| object.optional-chain-miss | 35 → 35 | 94 → 93 |
+| object.optional-call | 194 → 194 | 314 → 313 |
+| object.computed-read | 285 → 285 | 401 → 400 |
+| object.computed-write | 384 → 384 | 475 → 475 |
+| object.integer-keys-enumerate | 790 → 790 | 1,087 → 1,087 |
+| object.dictionary-50-read | 489 → 489 | 596 → 595 |
+| object.toString | 1,355 → 1,355 | 1,714 → 1,714 |
+| object.valueOf-coercion | 1,065 → 1,065 | 1,721 → 1,721 |
+| object.toString-coercion | 2,292 → 2,292 | 3,000 → 3,000 |
+| object.megamorphic-8 | 292 → 292 | 331 → 332 |
+
+</details>
+
+The six Zoo workloads passed all 54 gate comparisons against the requested `cand-9be0ce70-ferroscript`. The largest absolute change in fixed-work instructions was 0.0042% on RayTrace. The minimal Wasm and each Zoo module grew by 406 bytes. The largest score decrease was 3.24% on RayTrace across 11 alternating samples per executable.
+
+| Zoo workload | Reference instructions | Final instructions | Reference score | Final score | Wasm byte change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RayTrace | 888,817,353 | 888,780,056 | 6,640.00 | 6,425.00 | +406 |
+| Richards | 681,430,262 | 681,430,726 | 3,280.00 | 3,255.00 | +406 |
+| NavierStokes | 1,643,197,052 | 1,643,217,602 | 7,067.00 | 7,109.00 | +406 |
+| DeltaBlue | 869,344,102 | 869,341,232 | 3,187.00 | 3,276.00 | +406 |
+| Splay | 664,751,562 | 664,739,185 | 5,892.00 | 5,729.00 | +406 |
+| Crypto | 849,999,073 | 850,025,052 | 3,680.00 | 3,610.00 | +406 |
+
+All 912 JavaScript regressions, 715 library tests and 29 CLI tests passed. The library left 42 diagnostics or extended tests ignored. The encoding-checked interpreter corpus passed all 1,824 cases at each threshold. Threshold two recorded 132,574 interpreter entries and 9,764 compilations. Infinite threshold recorded 26,810,531 entries and zero compilations. The agent-worktree check passed.

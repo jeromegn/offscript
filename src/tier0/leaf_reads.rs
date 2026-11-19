@@ -10,7 +10,6 @@ pub(super) fn mark(code: &mut [u8]) {
     }
     let ops = &mut code[36..];
     let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
-    let word = |at| u16::from_le_bytes([ops[at], ops[at + 1]]);
     let kind = if is(0, Op::Load) && is(3, Op::DescriptorLiteral) && is(5, Op::Return) {
         Op::LeafParameterDescriptor
     } else if !is(0, Op::ReadCached) {
@@ -21,24 +20,39 @@ pub(super) fn mark(code: &mut [u8]) {
         Op::LeafElement
     } else if is(9, Op::DescriptorLiteral) && is(11, Op::Return) {
         Op::LeafBindingDescriptor
-    } else if is(9, Op::Store)
-        && is(12, Op::ObjectMethod)
-        && ops[13] == 0
-        && is(14, Op::Store)
-        && is(17, Op::ReadCached)
-        && is(26, Op::TryCreate)
-        && (is(27, Op::TailCall) || is(27, Op::FeedbackTailCall))
-        && is(39, Op::Return)
-        && ops[34] == 1
-        && word(28) == word(15)
-        && word(30) == word(10)
-        && word(28) != word(30)
-    {
+    } else if is(9, Op::Store) && create_return(ops) {
         Op::LeafCreate
     } else {
         return;
     };
     ops[0] = kind as u8;
+}
+
+// Match the actual call registers, including the saved receiver. The first
+// ReadCached can yield a captured function directly, the public constructor,
+// or an ordinary holder. The callee's code is still checked on every hit.
+fn create_return(ops: &[u8]) -> bool {
+    let is = |at, op: Op| ops.get(at) == Some(&(op as u8));
+    let reg = |at| ops.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let (arg, callee, receiver) = if is(12, Op::ReadCached) {
+        (12, reg(10), Some(u16::MAX))
+    } else {
+        let saved = if is(12, Op::ObjectMethod) && ops.get(13) == Some(&0) {
+            14
+        } else if is(12, Op::Get) {
+            12 + 5 + crate::lookups::SITE_BYTES
+        } else { return false };
+        if !is(saved, Op::Store) || !is(saved + 3, Op::ReadCached) || reg(saved + 1) == reg(10) { return false }
+        (saved + 3, reg(saved + 1), reg(10))
+    };
+    let last = arg + 9;
+    let call = if is(last, Op::TryCreate) { last + 1 }
+        else if is(last, Op::Store) { last + 3 } else { return false };
+    (is(call, Op::TailCall) || is(call, Op::FeedbackTailCall))
+        && is(call + 12, Op::Return) && ops[call + 7] == 1
+        && reg(call + 1) == callee && reg(call + 3) == receiver
+        && (is(last, Op::TryCreate) || (reg(call + 5) == reg(last + 1)
+            && reg(last + 1) != callee && reg(last + 1) != receiver))
 }
 
 pub(super) fn install(module: &mut WatModule) {
@@ -61,7 +75,7 @@ pub(super) fn install(module: &mut WatModule) {
          end ref.null any");
     crate::ecmascript::raw(module, "fs_tier0_leaf_read",
         &[("$record", T::I32), ("$first", T::I32), ("$argc", T::I32)], Some(T::Anyref),
-        &[("$kind", T::I32), ("$arg", T::Anyref), ("$v", T::Anyref), ("$index", T::I32), ("$a", T::r#ref("$Array"))],
+        &[("$kind", T::I32), ("$arg", T::Anyref), ("$v", T::Anyref), ("$index", T::I32), ("$o", T::r#ref("$Object")), ("$a", T::r#ref("$Array"))],
         &format!("block $miss
            local.get $record i32.load8_u offset=36 local.tee $kind i32.const {param} i32.eq
            local.get $kind i32.const {element} i32.eq i32.or if
@@ -75,8 +89,20 @@ pub(super) fn install(module: &mut WatModule) {
            local.get $kind i32.const {binding} i32.eq if local.get $v return end
            local.get $kind i32.const {desc} i32.eq if local.get $v local.get $record i32.load8_u offset=46 call $fs_materialize_descriptor return end
            local.get $kind i32.const {create} i32.eq if
-             local.get $v call $fs_peek_create_method call $fs_is_create_callee i32.eqz br_if $miss
-             local.get $record i32.const 53 i32.add call $fs_tier0_peek_binding br_on_null $miss local.set $v
+             local.get $record i32.load8_u offset=48 i32.const {read} i32.eq
+             if i32.const 48 local.set $index
+             else local.get $record i32.load8_u offset=48 i32.const {get} i32.eq
+               if
+                 (block $holder (result (ref $Object)) local.get $v br_on_cast $holder anyref (ref $Object) drop br $miss)
+                 local.tee $o struct.get $Object $value ref.is_null i32.eqz br_if $miss
+                 local.get $o struct.get $Object $shape br_on_null $miss struct.get $PropertyShape $id i32.const 1 i32.add
+                 local.get $record i32.load offset=77 i32.ne br_if $miss
+                 local.get $o struct.get $Object $values local.get $record i32.load offset=81 array.get $PropertyValuesArray local.set $v
+                 i32.const {holder_arg} local.set $index
+               else local.get $v call $fs_peek_create_method local.set $v i32.const 53 local.set $index end end
+             local.get $v call $fs_is_create_callee i32.eqz if
+               local.get $v ref.test (ref $Function) if local.get $record i32.const {read} i32.store8 offset=36 end br $miss end
+             local.get $record local.get $index i32.add call $fs_tier0_peek_binding br_on_null $miss local.set $v
              local.get $v ref.test (ref $Object) i32.eqz if local.get $v call $is_null i32.eqz br_if $miss end
              local.get $v ref.null any call $fs_new_object return end
            (block $array (result (ref $Array)) local.get $v br_on_cast $array anyref (ref $Array) drop br $miss)
@@ -86,5 +112,5 @@ pub(super) fn install(module: &mut WatModule) {
            local.get $a struct.get $Array $array local.get $index array.get $AnyrefArray local.tee $v {hole} br_if $miss
            local.get $v return
          end ref.null any", param=Op::LeafParameterDescriptor as u8, binding=Op::LeafBinding as u8, desc=Op::LeafBindingDescriptor as u8,
-            element=Op::LeafElement as u8, create=Op::LeafCreate as u8, hole=crate::linear_buffers::BOXED_HOLE_TEST));
+            element=Op::LeafElement as u8, create=Op::LeafCreate as u8, read=Op::ReadCached as u8, get=Op::Get as u8, holder_arg=36+12+5+crate::lookups::SITE_BYTES+3, hole=crate::linear_buffers::BOXED_HOLE_TEST));
 }

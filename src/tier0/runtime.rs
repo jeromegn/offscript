@@ -1719,6 +1719,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         &format!("local.get $pc i32.load8_u local.tee $op i32.const {bulk} i32.ge_u
           if local.get $pc local.get $base return_call $fs_tier0_bulk_call end
           local.get $pc i32.const 5 i32.const 1 local.get $op i32.const {named_op} i32.ge_u select i32.add local.set $call
+          local.get $op i32.const {configurable} i32.eq local.get $op i32.const {named_configurable} i32.eq i32.or if
+            local.get $call i32.load local.set $flags local.get $call i32.const 4 i32.add local.set $call end
           local.get $base local.get $call i32.load16_u offset=1 i32.add table.get $fs_tier0_registers local.set $callee
           local.get $base local.get $call i32.load16_u offset=5 i32.add local.set $first
           local.get $op i32.const {object_ops} i32.eq if
@@ -1732,8 +1734,6 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
               local.get $target {key} local.get $first i32.const 2 i32.add table.get $fs_tier0_registers
               call $fs_try_define_descriptor if local.get $target return end end
             ref.null any return end
-          local.get $op i32.const {configurable} i32.eq local.get $op i32.const {named_configurable} i32.eq i32.or
-          i32.const 2 i32.shl local.set $flags
           local.get $op i32.const {named_op} i32.ge_u if
             local.get $callee local.get $target local.get $pc i32.load offset=1 local.get $value local.get $flags
             call $fs_try_define_named_literal if local.get $target return end
@@ -1747,8 +1747,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           bulk=super::Op::TryCreateProperties as usize, descriptor=super::Op::TryDefine as usize, configurable=super::Op::TryDefineConfigurable as usize,
           named_configurable=super::Op::TryDefineNamedConfigurable as usize,
           key="local.get $first i32.const 1 i32.add table.get $fs_tier0_registers"));
-    for (i, length) in [1, 1, 1, 1, 5, 5].into_iter().enumerate() {
-        handlers.push(if i == 0 || object_ops + i == named_op {
+    for (i, length) in [1, 1, 1, 5, 5, 9].into_iter().enumerate() {
+        handlers.push(if i == 0 || length != 1 {
             "local.get $pc local.get $base local.get $acc call $fs_tier0_object_call local.tee $acc ref.is_null
              i32.eqz if local.get $pc i32.const 12 i32.add local.set $pc end".into()
         } else { "unreachable".into() });
@@ -1868,7 +1868,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     handlers.push("local.get $pc i32.const 8 i32.add local.set $pc".into());
     lengths.push(8);
     debug_assert_eq!(handlers.len(), lengths.len());
-    debug_assert_eq!(handlers.len(), super::Op::SkipToReadSlot as usize + 1);
+    handlers.push("local.get $acc local.get $pc i32.load offset=1 call $fs_materialize_descriptor local.set $acc".into());
+    lengths.push(5);
+    debug_assert_eq!(handlers.len(), super::Op::DescriptorRecipe as usize + 1);
     // The increment cannot overflow i32 for a tagged Number. Constructing
     // a Number also handles the two results outside the immediate range.
     if crate::constant_numbers::immediate_integers() {
@@ -1928,8 +1930,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 // The field-run ops share the first one's handler.
                 .map(|i| {
                     let target = if (field_ops..field_ops + 3).contains(&i) { field_ops }
-                        else if (object_ops..named_op).contains(&i) { object_ops }
-                        else if (named_op..named_op + 2).contains(&i) { named_op }
+                        else if (object_ops..super::Op::TryDefineConfigurable as usize).contains(&i) { object_ops }
+                        else if i == super::Op::TryDefineConfigurable as usize { named_op }
                         else if i == super::Op::LeafParameterDescriptor as usize { super::Op::Load as usize }
                         else if (super::Op::LeafBinding as usize..=super::Op::LeafCreate as usize).contains(&i) { super::Op::ReadCached as usize }
                         else if (super::Op::TryCreateProperties as usize..=super::Op::TryDefineProperties as usize).contains(&i) { object_ops }
@@ -1962,7 +1964,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 else { None };
             load.into_iter().chain([op])
         });
-        for i in order {
+        for i in order.chain([super::Op::DescriptorRecipe as usize]) {
             let handler = &handlers[i];
             dispatch = if i == super::Op::SkipToReadSlot as usize || i == tail {
                 // A prefix falls through into its consumer. TailCall returns

@@ -3656,8 +3656,14 @@ fn compile_lazy<T: crate::embedding::Host>(
         lookup_time += lookup.elapsed();
         if request.is_none() {
             let names = link_names(caller, runtime, memory)?;
+            let call_feedback = if program.tiered && crate::call_feedback::collecting() {
+                let directory = global_i32(caller, runtime, RuntimeGlobal::Tier0Directory)? as usize;
+                if directory == 0 { Default::default() } else {
+                    crate::call_feedback::native_calls(memory.data(&*caller), directory, id_base, &program, ids.iter())
+                }
+            } else { Default::default() };
             let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-            request = Some(crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(), id_base, program: program.clone(), batch, names,
+            request = Some(crate::lazy::LazyRequest { call_feedback, compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(), id_base, program: program.clone(), batch, names,
                 names_key: (state.id, state.names_generation), data_start, table_length });
         }
         let request = request.as_mut().unwrap();

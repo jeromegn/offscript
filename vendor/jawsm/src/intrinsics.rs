@@ -167,18 +167,50 @@ pub fn descriptor_literal<'a, 'b>(
 ) -> Option<(&'b oxc_ast::ast::Expression<'a>, i32)> {
     use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKind};
     let Expression::ObjectExpression(obj) = expr.get_inner_expression() else { return None };
-    let (first, rest) = obj.properties.split_first()?;
-    let ObjectPropertyKind::ObjectProperty(field) = first else { return None };
-    if field.computed || field.method || field.kind != PropertyKind::Init || !field.key.is_specific_static_name("value") { return None }
-    if !matches!(field.value.get_inner_expression(), Expression::Identifier(_) | Expression::StringLiteral(_) |
-        Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_)) { return None }
-    let flags = match rest {
-        [] => 0,
-        [ObjectPropertyKind::ObjectProperty(p)] if !p.computed && !p.method && p.kind == PropertyKind::Init
-            && p.key.is_specific_static_name("configurable") && matches!(&p.value, Expression::BooleanLiteral(v) if v.value) => 4,
-        _ => return None,
-    };
-    Some((&field.value, flags))
+    if obj.properties.is_empty() || obj.properties.len() > 5 { return None }
+    let mut value = None;
+    let mut null_parent = false;
+    let mut attrs = 0;
+    let mut present = 0;
+    // Three bits per own key preserve field presence and insertion order if a
+    // different callee observes the materialized descriptor. Low bits are
+    // writable/enumerable/configurable and bit 3 selects the null prototype.
+    let mut order = 0;
+    let mut shift = 0;
+    for property in &obj.properties {
+        let ObjectPropertyKind::ObjectProperty(field) = property else { return None };
+        if field.computed || field.method || field.kind != PropertyKind::Init { return None }
+        let name = field.key.static_name()?;
+        let code = match name.as_str()? {
+            "__proto__" => {
+                if field.shorthand || null_parent || !matches!(field.value.get_inner_expression(), Expression::NullLiteral(_)) { return None }
+                null_parent = true;
+                continue;
+            }
+            "value" => {
+                if !matches!(field.value.get_inner_expression(), Expression::Identifier(_) | Expression::StringLiteral(_) |
+                    Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_)) { return None }
+                value = Some(&field.value);
+                1
+            }
+            "writable" => 2,
+            "enumerable" => 3,
+            "configurable" => 4,
+            _ => return None,
+        };
+        if present & (1 << code) != 0 { return None }
+        present |= 1 << code;
+        if code > 1 {
+            let Expression::BooleanLiteral(b) = field.value.get_inner_expression() else { return None };
+            if b.value { attrs |= 1 << (code - 2) }
+        }
+        order |= code << shift;
+        shift += 3;
+    }
+    let simple = order == 1 || (order == (1 | (4 << 3)) && attrs == 4);
+    if !simple && !null_parent { return None }
+    let recipe = attrs | (i32::from(null_parent) << 3) | (if simple { 0 } else { order << 4 });
+    Some((value?, recipe))
 }
 
 /// At most six plain, statically named fields, each holding a fresh ordinary
@@ -199,7 +231,7 @@ pub fn descriptor_bag<'a, 'b>(
         let name = key.name.as_str();
         if p.computed || p.method || p.kind != PropertyKind::Init || name == "__proto__"
             || fields.iter().any(|&(prior, _)| prior == name) { return None; }
-        let (value, attributes) = descriptor_literal(&p.value)?;
+        let (value, attributes @ (0 | 4)) = descriptor_literal(&p.value)? else { return None };
         fields.push((name, value));
         flags |= u32::from(attributes != 0) << i;
         for unit in name.encode_utf16().map(u32::from).chain([65536]) {

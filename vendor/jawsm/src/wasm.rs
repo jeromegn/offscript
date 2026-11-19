@@ -8825,8 +8825,9 @@ pub fn generate_module() -> WatModule {
             if !fs_is_define_callee(func) || !ref_test!(target, Object) { return 0; }
             let o: Object = target as Object;
             if !ref_test!(o.value, null) || o.identity < 0 || ref_test!(o.shape, null) { return 0; }
-            if fs_is_intrinsic_prototype(o) || !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
-            return fs_append_named_data(o, name, value, flags, 1);
+            if fs_is_intrinsic_prototype(o) { return 0; }
+            if (flags & 8) == 0 && !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
+            return fs_append_named_data(o, name, value, flags & 7, 1);
         }
 
         fn fs_try_define_named_literal(func: anyref, target: anyref, name: i32, value: anyref, flags: i32) -> i32 {
@@ -8844,8 +8845,8 @@ pub fn generate_module() -> WatModule {
 
         fn fs_try_define_literal(func: anyref, target: anyref, key: anyref, value: anyref, flags: i32) -> i32 {
             if !fs_is_define_callee(func) { return 0; }
-            if !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
-            return fs_define_new_data(target, key, value, flags, 1);
+            if (flags & 8) == 0 && !fs_descriptor_parent_clean(global_object_prototype) { return 0; }
+            return fs_define_new_data(target, key, value, flags & 7, 1);
         }
 
         // These are the ordinary literal shapes, shared with every other way
@@ -8854,6 +8855,25 @@ pub fn generate_module() -> WatModule {
         static mut fs_config_descriptor_shape: Nullable<PropertyShape> = null;
 
         fn fs_materialize_descriptor(value: anyref, flags: i32) -> Object {
+            let parent: anyref = global_object_prototype;
+            if (flags & 8) != 0 { parent = null; }
+            let order: i32 = flags >> 4;
+            if order != 0 {
+                let result: Object = fs_new_object(parent, null);
+                while order != 0 {
+                    let code: i32 = order & 7;
+                    if code == 1 { fs_define_literal_named(result, data!("value"), value); }
+                    else {
+                        let name: i32 = data!("configurable");
+                        if code == 2 { name = data!("writable"); }
+                        if code == 3 { name = data!("enumerable"); }
+                        fs_define_literal_named(result, name, new_boolean((flags >> (code - 2)) & 1));
+                    }
+                    order = order >> 3;
+                }
+                return result;
+            }
+            flags = flags & 7;
             let shape: Nullable<PropertyShape> = fs_value_descriptor_shape;
             if flags != 0 { shape = fs_config_descriptor_shape; }
             if fs_compact_properties_enabled && !ref_test!(shape, null) {
@@ -8863,10 +8883,10 @@ pub fn generate_module() -> WatModule {
                 return Object {
                     key_filter: 0, entries: fs_empty_property_entries, size: len!(values),
                     interner: null, identity: 0, shape: shape, values: values,
-                    own_prototype: global_object_prototype, value: null,
+                    own_prototype: parent, value: null,
                 };
             }
-            let descriptor: Object = create_object();
+            let descriptor: Object = fs_new_object(parent, null);
             fs_define_literal_named(descriptor, data!("value"), value);
             if flags == 0 { fs_value_descriptor_shape = descriptor.shape; }
             else {
@@ -8882,7 +8902,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_try_define_descriptor(target: anyref, key: anyref, descriptor: anyref) -> i32 {
+            if fs_try_define_descriptor_cached(target, key, descriptor) { return 1; }
             return fs_try_define_descriptor_slow(target, key, descriptor);
+        }
+
+        // Filled by intrinsic lowering. The normal builtin entry can reach
+        // the same matched append after a direct, forwarded or bound call.
+        fn fs_try_define_descriptor_cached(target: anyref, key: anyref, descriptor: anyref) -> i32 {
+            return 0;
         }
 
         fn fs_try_define_descriptor_slow(target: anyref, key: anyref, descriptor: anyref) -> i32 {
@@ -9035,11 +9062,11 @@ pub fn generate_module() -> WatModule {
             let shape: PropertyShape = o.shape as PropertyShape;
             let reuse: i32 = bag.shape == fs_bulk_source_shape && !ref_test!(fs_bulk_target_shape, null);
             if reuse { shape = fs_bulk_target_shape as PropertyShape; }
-            let clean: i32 = fs_descriptor_parent_clean(global_object_prototype);
-            return fs_bulk_suffix(o, bag, values, shape, reuse, clean, 0);
+            return fs_bulk_suffix(o, bag, values, shape, reuse, 0);
         }
 
-        fn fs_bulk_suffix(o: Object, bag: Object, values: PropertyValuesArray, shape: PropertyShape, reuse: i32, clean: i32, i: i32) -> i32 {
+        fn fs_bulk_suffix(o: Object, bag: Object, values: PropertyValuesArray, shape: PropertyShape, reuse: i32, i: i32) -> i32 {
+            let clean: i32 = -1;
             let schema: PropertyShape = bag.shape as PropertyShape;
             let keys: I32Array = schema.keys;
             let input: PropertyValuesArray = bag.values;
@@ -9049,7 +9076,12 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(item, Object) { return 0; }
                 let descriptor: Object = item as Object;
                 let flags: i32 = -1;
-                if clean && ref_test!(descriptor.value, null) && (is_null_or_undefined(descriptor.own_prototype) || (ref_test!(descriptor.own_prototype, Object) && (descriptor.own_prototype as Nullable<Object>) == global_object_prototype)) {
+                let safe_parent: i32 = is_null_or_undefined(descriptor.own_prototype);
+                if !safe_parent && ref_test!(descriptor.own_prototype, Object) && (descriptor.own_prototype as Nullable<Object>) == global_object_prototype {
+                    if clean < 0 { clean = fs_descriptor_parent_clean(global_object_prototype); }
+                    safe_parent = clean;
+                }
+                if safe_parent && ref_test!(descriptor.value, null) {
                     if !ref_test!(descriptor.shape, null) {
                         if descriptor.shape == fs_value_descriptor_shape { flags = 0; }
                         else if descriptor.shape == fs_config_descriptor_shape {
@@ -9530,8 +9562,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if !fs_define_property(len!(arguments), get_arguments_element(arguments, 0), get_arguments_element(arguments, 1), get_arguments_element(arguments, 2)) { fs_invalid_descriptor(); }
-            return first_argument_or_null(arguments);
+            let target: anyref = first_argument_or_null(arguments);
+            let key: anyref = second_argument_or_null(arguments);
+            let descriptor: anyref = get_arguments_element(arguments, 2);
+            if fs_try_define_descriptor_cached(target, key, descriptor) { return target; }
+            if !fs_define_property(len!(arguments), target, key, descriptor) { fs_invalid_descriptor(); }
+            return target;
         }
 
         fn Reflect_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

@@ -695,6 +695,9 @@ pub struct WasmTranslator {
     /// descriptor's start), and the anchor the next body translated takes.
     /// A call's marker holds its offset from the anchor.
     pub oxc_frame_anchor: Option<u32>,
+    /// Parser byte positions of calls observed targeting an Object intrinsic.
+    /// Only used while re-lowering this particular promoted function.
+    pub object_intrinsic_sites: Vec<(u32, &'static str)>,
     pub oxc_pending_anchor: Option<u32>,
     oxc_class_anchor: Option<u32>,
     /// Constructor field runs translated so far (`oxc_field_run`).
@@ -918,6 +921,7 @@ impl WasmTranslator {
             oxc_eager_metadata: None,
             oxc_annex: Default::default(),
             oxc_frame_anchor: None,
+            object_intrinsic_sites: Vec::new(),
             oxc_pending_anchor: None,
             oxc_class_anchor: None,
             field_runs: 0,

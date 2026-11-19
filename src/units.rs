@@ -5057,6 +5057,21 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
                     }
                 }
             }
+            translator.object_intrinsic_sites.clear();
+            if runtime.options.optimize_function_tables && !rewritten_feedback_headers.contains(&id)
+                && let Some(sites) = request.call_feedback.get(&id)
+            {
+                let entries = runtime.code_entries()?;
+                for site in sites.iter().filter(|site| !site.construct) {
+                    let Some(code) = crate::call_feedback::native_code(site.target) else { continue };
+                    if let Some((_, method)) = [("$Object_create","create"), ("$Object_defineProperty","defineProperty"), ("$Object_defineProperties","defineProperties")]
+                        .into_iter().find(|(name,_)| entries.get(name) == Some(code))
+                    {
+                        translator.object_intrinsic_sites.push((prefix + site.offset, method));
+                    }
+                }
+                translator.object_intrinsic_sites.sort_unstable();
+            }
             let outer_names = || spelled;
             let wat = crate::oxc_native::translate(
                 &mut translator,

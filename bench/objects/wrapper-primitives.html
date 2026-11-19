@@ -1,0 +1,110 @@
+<!doctype html>
+<title>Wrapper operation inputs</title>
+<!-- Independent operation matrix for the engine-only wrapper_define_cost probe.
+     Row setup finishes before timing. Each define N case installs one property
+     on an object already holding N - 1 keys. See docs/define-property.md. -->
+<script>
+const count = 8192, cases = [], proto = {}, sym = Symbol();
+const tag = 'LI', local = 'li', ns = 'html';
+const set = WeakMap.prototype.set, apply = Reflect.apply;
+let sink, objects, map, weak, boundWeakSet;
+
+function add(name, setup, operation) {
+    cases.push({name, setup, operation});
+}
+
+function newObjects() {
+    objects = Array.from({length: count}, () => Object.create(proto));
+}
+
+function newMaps() {
+    map = new Map();
+    weak = new WeakMap();
+    boundWeakSet = set.bind(weak);
+    newObjects();
+}
+
+function metadata(i) {
+    return [1, tag, local, ns, i];
+}
+
+function descriptors(i) {
+    return {
+        _handle: {value: i},
+        nodeType: {value: 1, configurable: true},
+        tagName: {value: tag, configurable: true},
+        localName: {value: local, configurable: true},
+        namespaceURI: {value: ns, configurable: true}
+    };
+}
+
+const pool = descriptors(1);
+function original(id) {
+    const o = Object.create(proto);
+    Object.defineProperty(o, '_handle', {value: id});
+    Object.defineProperty(o, 'nodeType', {value: 1, configurable: true});
+    Object.defineProperty(o, 'tagName', {value: tag, configurable: true});
+    Object.defineProperty(o, 'localName', {value: local, configurable: true});
+    Object.defineProperty(o, 'namespaceURI', {value: ns, configurable: true});
+    return o;
+}
+
+// The local-loop driver uses this entry point to capture the key and factory.
+function property(label,position,name,makeDescriptor){
+    add(label, () => {
+        newObjects();
+        for (const object of objects) {
+            for (let k = 0; k < position - 1; ++k) {
+                Object.defineProperty(object, 'p' + k, {value: 1});
+            }
+        }
+    }, i => Object.defineProperty(objects[i], name, makeDescriptor(i)));
+}
+
+property("define _handle", 1, '_handle', i => ({value: i}));
+property("define nodeType", 2, 'nodeType', i => ({value: 1, configurable: true}));
+property("define tagName", 3, 'tagName', i => ({value: tag, configurable: true}));
+property("define localName", 4, 'localName', i => ({value: local, configurable: true}));
+property("define namespaceURI", 5, 'namespaceURI', i => ({value: ns, configurable: true}));
+property("define 1 string fixed", 1, 'field', i => ({value: i}));
+property("define 1 string configurable", 1, 'field', i => ({value: i, configurable: true}));
+property("define 1 string assignment flags", 1, 'field', i => ({value: i, writable: true, enumerable: true, configurable: true}));
+property("define 1 symbol fixed", 1, sym, i => ({value: i}));
+property("define 1 symbol configurable", 1, sym, i => ({value: i, configurable: true}));
+property("define 1 symbol assignment flags", 1, sym, i => ({value: i, writable: true, enumerable: true, configurable: true}));
+property("define 5 string fixed", 5, 'field', i => ({value: i}));
+property("define 5 string configurable", 5, 'field', i => ({value: i, configurable: true}));
+property("define 5 string assignment flags", 5, 'field', i => ({value: i, writable: true, enumerable: true, configurable: true}));
+property("define 5 symbol fixed", 5, sym, i => ({value: i}));
+property("define 5 symbol configurable", 5, sym, i => ({value: i, configurable: true}));
+property("define 5 symbol assignment flags", 5, sym, i => ({value: i, writable: true, enumerable: true, configurable: true}));
+add('loop control', null, i => i);
+add('prototype control', null, i => proto);
+add('object access control', newObjects, i => objects[i]);
+add('Object.create', null, i => Object.create(proto));
+add('Object.create + five defines', null, original);
+add('Object.defineProperties', null, i => Object.defineProperties(Object.create(proto), descriptors(i)));
+add('Object.create with descriptors', null, i => Object.create(proto, descriptors(i)));
+add('Object.create with pooled descriptors', null, i => {
+    pool._handle.value = i;
+    return Object.create(proto, pool);
+});
+add('literal __proto__', null, i => ({__proto__: proto, _handle: i, nodeType: 1, tagName: tag, localName: local, namespaceURI: ns}));
+add('Map.get hit', () => {
+    newMaps();
+    for (let j = 0; j < count; ++j) map.set(j, proto);
+}, i => map.get(i));
+add('Map.get miss', newMaps, i => map.get(i+count));
+add('Map.set', newMaps, i => map.set(i, proto));
+add('WeakMap.set direct', newMaps, i => weak.set(objects[i], proto));
+add('WeakMap.set captured', newMaps, i => apply(set, weak, [objects[i], proto]));
+add('WeakMap.set bound', newMaps, i => boundWeakSet(objects[i], proto));
+add('metadata tuple', null, i => metadata(i));
+add('Object.create + five defines + Map + WeakMap', newMaps, i => {
+    const o = original(i);
+    map.set(i, o);
+    weak.set(o, metadata(i));
+    return o;
+});
+const result=[];
+</script>

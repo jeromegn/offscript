@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 // Three low bits are reserved for typed Wasm signature kinds. Ordinary
 // native code feedback is tagged near 0x80000000 and never enters this range.
 pub(crate) const WASM_SOURCE_MIN: u32 = 0xfff8_0000;
+pub(crate) fn native_code(raw: u32) -> Option<i32> {
+    (0x8000_0000..WASM_SOURCE_MIN).contains(&raw).then_some((raw & 0x7fff_ffff) as i32)
+}
+
 pub(crate) fn wasm_source(raw: u32) -> bool {
     raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 3
 }
@@ -90,10 +94,20 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
 }
 
 pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Snapshot {
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false)
+}
+
+/// The synchronous compiler only consumes native intrinsic hints. The taken
+/// scalar call already recorded its code index; no additional sampling sites.
+pub(crate) fn native_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>) -> Snapshot {
+    snapshot_calls(data, directory, base, program, ids, true)
+}
+
+fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool) -> Snapshot {
     if !enabled() { return Snapshot::new(); }
     let mut out = Snapshot::new();
     let profile = std::env::var_os("FERROSCRIPT_DIRECT_CALL_PROFILE").is_some();
-    for &id in ids {
+    for id in ids {
         let Some(header) = word(data, directory + (base + id) as usize * 4).filter(|h| *h != 0) else { continue };
         let Some(end) = word(data, header as usize + 24).map(|p| p as usize) else { continue };
         if end < 8 || word(data, end - 4) != Some(crate::tier0::CALL_SITES_MAGIC) { continue; }
@@ -105,6 +119,8 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
         for at in (start..end - 8).step_by(8) {
             let Some(pc) = word(data, at).map(|pc| header as usize + pc as usize) else { continue };
             let raw = word(data, pc + 8).unwrap_or(0);
+            let native = native_code(raw).is_some();
+            if native_only && !native { continue; }
             let offset = word(data, at + 4).and_then(|offset| anchor.checked_add(offset))
                 .and_then(|absolute| absolute.checked_sub(caller.candidate.start));
             let observed = (|| {
@@ -133,7 +149,7 @@ pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate
                     "kind": observed.map(|(_, _, kind, _)| format!("{kind:?}")),
                     "arity": observed.map(|(_, _, _, arity)| arity), "suspended": observed.is_some_and(|(_, flags, _, _)| flags & 0x300 != 0)}));
             }
-            if let Some(offset)=offset.filter(|_|wasm_source(raw)) {
+            if let Some(offset)=offset.filter(|_|wasm_source(raw) || native) {
                 let opcode=data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i|crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);
                 if !matches!(opcode,63|89) {out.entry(id).or_insert_with(Vec::new).push(Site {offset,target:raw,construct:false});}
             }

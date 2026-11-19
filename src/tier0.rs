@@ -292,6 +292,7 @@ enum Op {
     LoadForGet,
     LoadForGetKey,
     SkipToReadSlot,
+    DescriptorRecipe,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1982,7 +1983,7 @@ impl<'a> Emitter<'a, '_> {
             Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
             _ => None,
         };
-        let literal = if method == Some("defineProperty") && c.arguments.len() == 3 {
+        let literal = if !direct && c.arguments.len() == 3 {
             jawsm::intrinsics::descriptor_literal(c.arguments[2].as_expression()?)
         } else { None };
         let known = literal.and_then(|_| match c.arguments[1].as_expression()? {
@@ -2001,14 +2002,17 @@ impl<'a> Emitter<'a, '_> {
                 self.reg_op(Op::Store, first + index as u16);
             }
         }
-        if let (Some(key), Some((_, flags))) = (known, literal) {
-            self.name(if flags == 0 { Op::TryDefineNamedFixed } else { Op::TryDefineNamedConfigurable }, key);
+        if let Some((_, recipe)) = literal {
+            if let Some(name) = known {
+                self.name(if recipe == 0 { Op::TryDefineNamedFixed } else { Op::TryDefineNamedConfigurable }, name);
+            } else {
+                self.op(if recipe == 0 { Op::TryDefineFixed } else { Op::TryDefineConfigurable });
+            }
+            if recipe != 0 { self.body.code.extend(recipe.to_le_bytes()); }
         } else { match (method, c.arguments.len(), literal) {
             (Some("create"), 1, _) => self.op(Op::TryCreate),
             (Some("create"), 2, _) => self.op(Op::TryCreateProperties),
             (Some("defineProperties"), 2, _) => self.op(Op::TryDefineProperties),
-            (Some("defineProperty"), 3, Some((_, 0))) => self.op(Op::TryDefineFixed),
-            (Some("defineProperty"), 3, Some(_)) => self.op(Op::TryDefineConfigurable),
             (Some("defineProperty"), 3, None) => self.op(Op::TryDefine),
             _ => {}
         }}
@@ -2069,8 +2073,13 @@ impl<'a> Emitter<'a, '_> {
         }
         if let Some((value, flags)) = jawsm::intrinsics::descriptor_literal(expr) {
             self.expr(value)?;
-            self.op(Op::DescriptorLiteral);
-            self.body.code.push(flags as u8);
+            if let Ok(byte) = u8::try_from(flags) {
+                self.op(Op::DescriptorLiteral);
+                self.body.code.push(byte);
+            } else {
+                self.op(Op::DescriptorRecipe);
+                self.body.code.extend(flags.to_le_bytes());
+            }
             self.next = mark;
             return Some(());
         }
