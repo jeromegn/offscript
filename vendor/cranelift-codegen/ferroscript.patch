@@ -1,21 +1,850 @@
---- a/src/isa/x64/abi.rs	2006-07-23 21:21:28.000000000 -0400
-+++ b/src/isa/x64/abi.rs	2026-11-09 14:44:12.192232763 -0500
-@@ -426,6 +426,12 @@
+diff --git a/FERROSCRIPT.md b/FERROSCRIPT.md
+new file mode 100644
+index 0000000..9c379ae
+--- /dev/null
++++ b/FERROSCRIPT.md
+@@ -0,0 +1,63 @@
++# Ferroscript changes to cranelift-codegen
++
++Source: crates.io `cranelift-codegen` 0.137.0 (Cargo.lock checksum
++``), selected through `[patch.crates-io]` in the root `Cargo.toml`.
++The whole change is `ferroscript.patch`.
++
++- `src/isa/x64/abi.rs`, `gen_store_stack`: integers narrower than 64 bits
++  are stored as 64 bits, as `gen_load_stack` reloads them. Before, a
++  caller stored an i32 stack argument (Wasm `i32`, or a 32-bit GC
++  reference) with `movl` and the callee reloaded it with a 64-bit `mov`.
++  A load wider than the store before it cannot be forwarded from the store
++  buffer, so it waits for the store to commit: about 15 cycles per call on
++  Zen 4 (microbenchmark: 21 against 6.3 cycles per call).
++  - The slots are always at least 8 bytes, so the wider store stays inside
++    the argument's own slot.
++  - The upper bits it writes are the register's, which the callee already
++    ignores: today's reload already reads 4 undefined bytes.
++
++Effect: instruction counts are unchanged, and only cycles move.
++- Calls from the tier 0 interpreter, a function far too large for Wasmtime
++  to inline into, pass their fifth and later arguments on the stack
++  (`fs_call_scalar` has eight). On an interpreted-call microbenchmark the
++  median cycles fall 2.99 G -> 2.47 G (min 2.65 G -> 2.29 G).
++- AoT units showed no measurable change (2026-11-09, six workloads): their
++  hot runtime calls are inlined or pass every argument in registers.
++
++- `src/branch_facts.rs` (new), `src/context.rs`, `src/lib.rs`: a
++  branch-fact pass run before and after the egraph pass at every
++  optimization level but `none`. It folds branches and conditional traps
++  whose outcome an earlier branch decided and threads edges past blocks that
++  only re-test a known condition. Design and measurements:
++  docs/codegen-passes.md. This file is not in `ferroscript.patch` yet.
++
++- `src/inline.rs`, `inline_one`: a call instruction copied from an inlined
++  callee keeps the callee's source location (rebased to the caller's base
++  source location) instead of none. Wasmtime's address map then gives the
++  return address of a call in inlined code the callee's Wasm offset, and
++  `FrameInfo::inlined_function` (vendored Wasmtime) names the inlined
++  function, so error stacks show it (docs/error-stack.md). Generated code is
++  unchanged. Only calls are tagged: tagging every inlined instruction grew
++  compiled modules by 4.5% against 0.4-0.8% for calls only.
++
++- `src/isa/x64/lower/isle.rs`, `sink_load`: a load folded into another
++  instruction (`cmp`, `add`, ...) gets its address from the ISLE `to_amode`
++  rules, as an ordinary load does, instead of the one-level
++  `lower_to_amode`. `load (iadd (iadd base (uextend ref)) 12)` folded into a
++  `cmp` (every Wasm GC array bounds check's length operand) was `mov; add;
++  cmp 0xc(reg)` and is `cmp 0xc(base,ref,1)`. Instruction selection only.
++  `FERROSCRIPT_SINK_LOAD_AMODE=0` restores the old path. In
++  `ferroscript.patch`.
++- `src/branch_facts.rs`, `branch_past`: a `jump` into a threadable block
++  whose only instruction is `brif p, a, b` on a value the edge passes
++  becomes that `brif` with the edge's arguments substituted, so a boolean
++  computed for the jump feeds the branch instead of being materialized and
++  tested again. `FERROSCRIPT_BRANCH_PAST=0` turns it off. Design and
++  measurements of both: docs/runtime-code-classes.md.
++- `src/isa/x64/inst.isle`, `value32_zeros_upper32`: an i32 `load`, `uload8`
++  or `uload16` (little-endian or native) counts as having zero upper bits,
++  so `uextend.i64` of it, the zero extension of a GC reference read from a
++  field before it indexes the heap, needs no `mov r32, r32`. Those loads lower
++  to `movl`/`movzbq`/`movzwq`, which write the whole register; integer
++  spills and moves are 64-bit. `FERROSCRIPT_LOAD_ZEROS_UPPER=0` turns it
++  off. In `ferroscript.patch`.
+diff --git a/src/branch_facts.rs b/src/branch_facts.rs
+new file mode 100644
+index 0000000..0c26914
+--- /dev/null
++++ b/src/branch_facts.rs
+@@ -0,0 +1,598 @@
++//! Ferroscript: branch-fact propagation and jump threading.
++//!
++//! Wasm GC type tests compile to a null check, an `i31` check and a header
++//! comparison, merged into an `i32` block parameter that the following `if`
++//! branches on again. A chain of tests on one reference repeats the first two
++//! checks for every type, and a cast after a successful test repeats all
++//! three. Neither GVN nor the backends remove any of that: the conditions are
++//! equal, but each is consumed by its own conditional branch.
++//!
++//! This pass walks the blocks in reverse post-order carrying the set of
++//! conditions whose outcome is known on every path into the block (a *fact*
++//! is a canonical condition plus its truth value), and uses it three ways:
++//!
++//! - a `brif` whose condition is known becomes a `jump`;
++//! - a `trapz`/`trapnz` that cannot fire is removed;
++//! - an edge into a block that only computes pure values and then branches on
++//!   a condition known along that edge (a constant block argument, or a fact)
++//!   goes to that branch's target instead ("threading").
++//!
++//! Facts name SSA values, which never change, so a fact holds wherever the
++//! walk carries it. A block with a predecessor that has not been walked yet
++//! (a loop header) starts with no facts.
++//!
++//! Threading past a block is sound when the block's instructions are pure
++//! and its values are used nowhere else: the skipped instructions have no
++//! effect, and nothing after the block can name what it defined. Every other
++//! value a threaded edge passes on is defined in a block that dominates the
++//! skipped one, and so dominates the edge's source.
++
++use crate::FxHashMap;
++use crate::inst_predicates::is_pure_for_egraph;
++use crate::ir::condcodes::{CondCode, IntCC};
++use crate::ir::{
++    Block, BlockArg, Function, Inst, InstructionData, Opcode, Value, ValueDef,
++};
++use alloc::rc::Rc;
++use alloc::vec::Vec;
++use cranelift_entity::{EntitySet, SecondaryMap};
++
++/// A canonical condition.
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++enum Key {
++    /// `value != 0`.
++    NonZero(Value),
++    /// `value & mask != 0`.
++    Mask(Value, i64),
++    /// `icmp cond a, b`, with `cond` and the operand order normalized.
++    Icmp(IntCC, Value, Value),
++}
++
++/// What is known about a branch condition.
++#[derive(Clone, Copy, Debug)]
++enum Cond {
++    Const(bool),
++    /// The condition holds when `Key` evaluates to `bool`.
++    Key(Key, bool),
++}
++
++impl Cond {
++    fn negate(self) -> Self {
++        match self {
++            Cond::Const(value) => Cond::Const(!value),
++            Cond::Key(key, value) => Cond::Key(key, !value),
++        }
++    }
++}
++
++type Facts = Rc<Vec<(Key, bool)>>;
++
++/// Facts kept per block; older ones are dropped beyond this.
++const MAX_FACTS: usize = 48;
++/// Blocks an edge may be threaded past.
++const MAX_HOPS: usize = 8;
++/// Largest block an edge may be threaded past, in instructions.
++const MAX_THREADED_INSTS: usize = 12;
++
++fn lookup(facts: &[(Key, bool)], key: Key) -> Option<bool> {
++    facts.iter().rev().find(|(k, _)| *k == key).map(|(_, value)| *value)
++}
++
++fn add_fact(facts: &mut Vec<(Key, bool)>, key: Key, value: bool) {
++    if lookup(facts, key).is_none() {
++        if facts.len() >= MAX_FACTS {
++            facts.remove(0);
++        }
++        facts.push((key, value));
++    }
++}
++
++fn intersect(sets: &[Facts]) -> Vec<(Key, bool)> {
++    let Some((first, rest)) = sets.split_first() else {
++        return Vec::new();
++    };
++    first
++        .iter()
++        .copied()
++        .filter(|(key, value)| rest.iter().all(|set| lookup(set, *key) == Some(*value)))
++        .collect()
++}
++
++struct Pass<'a> {
++    func: &'a mut Function,
++    /// Predecessor blocks of each block, one entry per edge.
++    preds: SecondaryMap<Block, Vec<Block>>,
++    /// Facts of each edge already walked into a block.
++    incoming: SecondaryMap<Block, Vec<Facts>>,
++    rpo_index: SecondaryMap<Block, u32>,
++    processed: EntitySet<Block>,
++    /// Blocks an edge may skip, given a known outcome.
++    threadable: EntitySet<Block>,
++    changed: bool,
++}
++
++/// The successors of `inst`, one per edge.
++fn successors(func: &Function, inst: Inst) -> Vec<Block> {
++    func.dfg.insts[inst]
++        .branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables)
++        .iter()
++        .map(|call| call.block(&func.dfg.value_lists))
++        .collect()
++}
++
++impl<'a> Pass<'a> {
++    fn constant(&self, value: Value) -> Option<i64> {
++        let ValueDef::Result(inst, 0) = self.func.dfg.value_def(value) else {
++            return None;
++        };
++        match self.func.dfg.insts[inst] {
++            InstructionData::UnaryImm { opcode: Opcode::Iconst, imm } => {
++                let bits = self.func.dfg.value_type(value).bits();
++                let raw = imm.bits();
++                Some(if bits >= 64 { raw } else { raw & ((1i64 << bits) - 1) })
++            }
++            _ => None,
++        }
++    }
++
++    fn resolve(&self, value: Value, subst: &[(Value, Value)]) -> Value {
++        let value = self.func.dfg.resolve_aliases(value);
++        match subst.iter().find(|(from, _)| *from == value) {
++            Some((_, to)) => self.func.dfg.resolve_aliases(*to),
++            None => value,
++        }
++    }
++
++    /// The canonical form of "`value` is non-zero", with `subst` replacing
++    /// the parameters of a block being threaded past by an edge's arguments.
++    fn canon(&self, value: Value, subst: &[(Value, Value)], depth: u32) -> Cond {
++        let value = self.resolve(value, subst);
++        if let Some(constant) = self.constant(value) {
++            return Cond::Const(constant != 0);
++        }
++        let ValueDef::Result(inst, 0) = self.func.dfg.value_def(value) else {
++            return Cond::Key(Key::NonZero(value), true);
++        };
++        if depth > 6 {
++            return Cond::Key(Key::NonZero(value), true);
++        }
++        match self.func.dfg.insts[inst] {
++            InstructionData::Unary { opcode: Opcode::Uextend | Opcode::Sextend, arg } => {
++                self.canon(arg, subst, depth + 1)
++            }
++            InstructionData::Binary { opcode: Opcode::Band, args } => {
++                let (a, b) = (self.resolve(args[0], subst), self.resolve(args[1], subst));
++                match (self.constant(a), self.constant(b)) {
++                    (None, Some(mask)) => Cond::Key(Key::Mask(a, mask), true),
++                    (Some(mask), None) => Cond::Key(Key::Mask(b, mask), true),
++                    _ => Cond::Key(Key::NonZero(value), true),
++                }
++            }
++            InstructionData::IntCompare { opcode: Opcode::Icmp, args, cond } => {
++                let (a, b) = (self.resolve(args[0], subst), self.resolve(args[1], subst));
++                // Comparisons with zero are the operand's own truth value.
++                let zero = match (self.constant(a), self.constant(b)) {
++                    (_, Some(0)) => Some((a, cond)),
++                    (Some(0), _) => Some((b, cond.swap_args())),
++                    _ => None,
++                };
++                match zero {
++                    Some((operand, IntCC::Equal | IntCC::UnsignedLessThanOrEqual)) => {
++                        return self.canon(operand, subst, depth + 1).negate();
++                    }
++                    Some((operand, IntCC::NotEqual | IntCC::UnsignedGreaterThan)) => {
++                        return self.canon(operand, subst, depth + 1);
++                    }
++                    _ => {}
++                }
++                let (cond, a, b) = if a.as_u32() <= b.as_u32() {
++                    (cond, a, b)
++                } else {
++                    (cond.swap_args(), b, a)
++                };
++                // One of each complementary pair is the key; the other is its
++                // negation.
++                match cond {
++                    IntCC::NotEqual
++                    | IntCC::SignedGreaterThanOrEqual
++                    | IntCC::SignedGreaterThan
++                    | IntCC::UnsignedGreaterThanOrEqual
++                    | IntCC::UnsignedGreaterThan => {
++                        Cond::Key(Key::Icmp(cond.complement(), a, b), false)
++                    }
++                    _ => Cond::Key(Key::Icmp(cond, a, b), true),
++                }
++            }
++            _ => Cond::Key(Key::NonZero(value), true),
++        }
++    }
++
++    fn decide(&self, cond: Cond, facts: &[(Key, bool)]) -> Option<bool> {
++        match cond {
++            Cond::Const(value) => Some(value),
++            Cond::Key(key, when) => lookup(facts, key).map(|known| known == when),
++        }
++    }
++
++    /// Follows `(block, args)` past blocks whose branch is decided by `facts`.
++    fn thread(
++        &self,
++        source: Block,
++        mut block: Block,
++        mut args: Vec<BlockArg>,
++        facts: &[(Key, bool)],
++    ) -> (Block, Vec<BlockArg>) {
++        let mut subst = Vec::new();
++        for _ in 0..MAX_HOPS {
++            if block == source || !self.threadable.contains(block) || self.processed.contains(block) {
++                break;
++            }
++            let params = self.func.dfg.block_params(block);
++            if params.len() != args.len() {
++                break;
++            }
++            subst.clear();
++            let mut plain = true;
++            for (param, arg) in params.iter().zip(&args) {
++                match arg {
++                    BlockArg::Value(value) => subst.push((*param, *value)),
++                    _ => plain = false,
++                }
++            }
++            if !plain {
++                break;
++            }
++            let terminator = self.func.layout.last_inst(block).unwrap();
++            let call = match &self.func.dfg.insts[terminator] {
++                InstructionData::Jump { destination, .. } => *destination,
++                InstructionData::Brif { arg, blocks, .. } => {
++                    match self.decide(self.canon(*arg, &subst, 0), facts) {
++                        Some(true) => blocks[0],
++                        Some(false) => blocks[1],
++                        None => break,
++                    }
++                }
++                _ => break,
++            };
++            let next = call.block(&self.func.dfg.value_lists);
++            if next == block || next == source {
++                break;
++            }
++            // Arguments passed on are the edge's own, or defined before the
++            // skipped block; a value the skipped block computes is neither.
++            let mut next_args = Vec::with_capacity(call.len(&self.func.dfg.value_lists));
++            let mut available = true;
++            for arg in call.args(&self.func.dfg.value_lists) {
++                let BlockArg::Value(value) = arg else {
++                    available = false;
++                    break;
++                };
++                let value = self.func.dfg.resolve_aliases(value);
++                if let Some((_, to)) = subst.iter().find(|(from, _)| *from == value) {
++                    next_args.push(BlockArg::Value(*to));
++                    continue;
++                }
++                let defined_here = match self.func.dfg.value_def(value) {
++                    ValueDef::Result(inst, _) => self.func.layout.inst_block(inst) == Some(block),
++                    ValueDef::Param(owner, _) => owner == block,
++                    ValueDef::Union(..) => true,
++                };
++                if defined_here {
++                    available = false;
++                    break;
++                }
++                next_args.push(BlockArg::Value(value));
++            }
++            if !available {
++                break;
++            }
++            block = next;
++            args = next_args;
++        }
++        (block, args)
++    }
++
++    fn remove_pred(&mut self, block: Block, pred: Block) {
++        let preds = &mut self.preds[block];
++        if let Some(position) = preds.iter().position(|candidate| *candidate == pred) {
++            preds.swap_remove(position);
++        }
++    }
++
++    /// Walks one edge out of `source`: threads it, rewrites `call` when its
++    /// target changed, and records its facts at the final target.
++    fn finish_edge(
++        &mut self,
++        source: Block,
++        call: crate::ir::BlockCall,
++        facts: Facts,
++    ) -> crate::ir::BlockCall {
++        let block = call.block(&self.func.dfg.value_lists);
++        let args: Vec<BlockArg> = call.args(&self.func.dfg.value_lists).collect();
++        let (target, target_args) = self.thread(source, block, args, &facts);
++        let call = if target != block {
++            self.changed = true;
++            self.remove_pred(block, source);
++            self.preds[target].push(source);
++            self.func.dfg.block_call(target, target_args.iter())
++        } else {
++            call
++        };
++        self.incoming[target].push(facts);
++        call
++    }
++
++    /// Ferroscript: when the edge `source -> call` (an unconditional jump)
++    /// enters a threadable block whose only instruction is `brif p, a, b` on
++    /// a value the edge supplies, the condition and both targets as seen from
++    /// `source`: the jump can become that `brif`. A boolean computed for the
++    /// jump's argument (`icmp`, `select` of constants) then feeds the branch
++    /// directly instead of being materialized (`setcc`, `movzx`), passed and
++    /// tested again (`FERROSCRIPT_BRANCH_PAST=0` turns this off).
++    fn branch_past(
++        &self,
++        source: Block,
++        call: crate::ir::BlockCall,
++    ) -> Option<(Value, Vec<(Block, Vec<BlockArg>)>)> {
++        if !branch_past_enabled() {
++            return None;
++        }
++        let block = call.block(&self.func.dfg.value_lists);
++        if block == source || !self.threadable.contains(block) || self.processed.contains(block) {
++            return None;
++        }
++        let terminator = self.func.layout.last_inst(block)?;
++        if self.func.layout.first_inst(block) != Some(terminator) {
++            return None;
++        }
++        let InstructionData::Brif { arg, blocks, .. } = self.func.dfg.insts[terminator] else {
++            return None;
++        };
++        let params = self.func.dfg.block_params(block);
++        let mut subst = Vec::with_capacity(params.len());
++        for (param, edge_arg) in params.iter().zip(call.args(&self.func.dfg.value_lists)) {
++            let BlockArg::Value(value) = edge_arg else {
++                return None;
++            };
++            subst.push((*param, value));
++        }
++        // Values not defined by this block (it defines none but its
++        // parameters) dominate it, and so dominate `source`.
++        let condition = self.resolve(arg, &subst);
++        let mut targets = Vec::with_capacity(2);
++        for target in blocks {
++            let next = target.block(&self.func.dfg.value_lists);
++            if next == block || next == source {
++                return None;
++            }
++            let mut next_args = Vec::new();
++            for target_arg in target.args(&self.func.dfg.value_lists) {
++                let BlockArg::Value(value) = target_arg else {
++                    return None;
++                };
++                next_args.push(BlockArg::Value(self.resolve(value, &subst)));
++            }
++            targets.push((next, next_args));
++        }
++        if targets[0].0 == targets[1].0 {
++            return None;
++        }
++        Some((condition, targets))
++    }
++
++    fn visit(&mut self, block: Block, entry: Block) {
++        let terminator = self.func.layout.last_inst(block).unwrap();
++        if block != entry && self.preds[block].is_empty() {
++            // Every edge into this block was threaded past it or folded away.
++            for successor in successors(self.func, terminator) {
++                self.remove_pred(successor, block);
++            }
++            return;
++        }
++        let walked = block != entry
++            && self.preds[block].iter().all(|pred| self.processed.contains(*pred));
++        let mut facts = if walked { intersect(&self.incoming[block]) } else { Vec::new() };
++        self.incoming[block] = Vec::new();
++
++        // Conditional traps: one that cannot fire goes; any other establishes
++        // its condition for what follows.
++        let insts: Vec<Inst> = self.func.layout.block_insts(block).collect();
++        for inst in insts {
++            let (arg, traps_when) = match self.func.dfg.insts[inst] {
++                InstructionData::CondTrap { opcode: Opcode::Trapz, arg, .. } => (arg, false),
++                InstructionData::CondTrap { opcode: Opcode::Trapnz, arg, .. } => (arg, true),
++                _ => continue,
++            };
++            let cond = self.canon(arg, &[], 0);
++            match self.decide(cond, &facts) {
++                Some(value) if value != traps_when => {
++                    self.func.layout.remove_inst(inst);
++                    self.changed = true;
++                }
++                Some(_) => {}
++                None => {
++                    if let Cond::Key(key, when) = cond {
++                        add_fact(&mut facts, key, when != traps_when);
++                    }
++                }
++            }
++        }
++
++        match self.func.dfg.insts[terminator] {
++            InstructionData::Jump { destination, .. } => {
++                let call = self.finish_edge(block, destination, Rc::new(facts.clone()));
++                let target = call.block(&self.func.dfg.value_lists);
++                if let Some((arg, targets)) = self.branch_past(block, call) {
++                    // Undo the edge's bookkeeping, then walk the two new edges.
++                    self.incoming[target].pop();
++                    self.remove_pred(target, block);
++                    self.changed = true;
++                    let cond = self.canon(arg, &[], 0);
++                    let mut calls = [call; 2];
++                    for (index, (next, next_args)) in targets.into_iter().enumerate() {
++                        self.preds[next].push(block);
++                        let mut edge = facts.clone();
++                        if let Cond::Key(key, when) = cond {
++                            add_fact(&mut edge, key, when == (index == 0));
++                        }
++                        let next_call = self.func.dfg.block_call(next, next_args.iter());
++                        calls[index] = self.finish_edge(block, next_call, Rc::new(edge));
++                    }
++                    self.func.dfg.insts[terminator] =
++                        InstructionData::Brif { opcode: Opcode::Brif, arg, blocks: calls };
++                } else {
++                    self.func.dfg.insts[terminator] =
++                        InstructionData::Jump { opcode: Opcode::Jump, destination: call };
++                }
++            }
++            InstructionData::Brif { arg, blocks, .. } => {
++                let cond = self.canon(arg, &[], 0);
++                match self.decide(cond, &facts) {
++                    Some(value) => {
++                        let (taken, other) = if value { (blocks[0], blocks[1]) } else { (blocks[1], blocks[0]) };
++                        let other = other.block(&self.func.dfg.value_lists);
++                        self.remove_pred(other, block);
++                        let call = self.finish_edge(block, taken, Rc::new(facts));
++                        self.func.dfg.insts[terminator] =
++                            InstructionData::Jump { opcode: Opcode::Jump, destination: call };
++                        self.changed = true;
++                    }
++                    None => {
++                        let mut calls = blocks;
++                        for (index, outcome) in [(0, true), (1, false)] {
++                            let mut edge = facts.clone();
++                            if let Cond::Key(key, when) = cond {
++                                add_fact(&mut edge, key, when == outcome);
++                            }
++                            calls[index] = self.finish_edge(block, blocks[index], Rc::new(edge));
++                        }
++                        self.func.dfg.insts[terminator] =
++                            InstructionData::Brif { opcode: Opcode::Brif, arg, blocks: calls };
++                    }
++                }
++            }
++            _ => {
++                let facts = Rc::new(facts);
++                for successor in successors(self.func, terminator) {
++                    self.incoming[successor].push(facts.clone());
++                }
++            }
++        }
++        self.processed.insert(block);
++    }
++}
++
++fn branch_past_enabled() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("FERROSCRIPT_BRANCH_PAST").as_deref() != Ok("0"))
++}
++
++/// Runs the pass. Returns whether the function changed; the caller then
++/// recomputes the control-flow graph and removes unreachable blocks.
++pub fn run(func: &mut Function) -> bool {
++    let Some(entry) = func.layout.entry_block() else {
++        return false;
++    };
++
++    // Reverse post-order of the reachable blocks.
++    let mut rpo = Vec::new();
++    {
++        let mut seen = EntitySet::<Block>::new();
++        let mut stack = alloc::vec![(entry, 0usize)];
++        seen.insert(entry);
++        let mut pending = alloc::vec![successors(func, func.layout.last_inst(entry).unwrap())];
++        while let Some((block, index)) = stack.last().copied() {
++            match pending.last().unwrap().get(index).copied() {
++                Some(successor) => {
++                    stack.last_mut().unwrap().1 += 1;
++                    if seen.insert(successor) {
++                        stack.push((successor, 0));
++                        pending.push(successors(func, func.layout.last_inst(successor).unwrap()));
++                    }
++                }
++                None => {
++                    rpo.push(block);
++                    stack.pop();
++                    pending.pop();
++                }
++            }
++        }
++        rpo.reverse();
++    }
++    if rpo.len() < 3 {
++        return false;
++    }
++
++    let mut rpo_index = SecondaryMap::<Block, u32>::with_default(u32::MAX);
++    for (index, block) in rpo.iter().enumerate() {
++        rpo_index[*block] = index as u32;
++    }
++    let mut preds = SecondaryMap::<Block, Vec<Block>>::new();
++    // Blocks defining a value that another block uses.
++    let mut escapes = EntitySet::<Block>::new();
++    for &block in &rpo {
++        for inst in func.layout.block_insts(block) {
++            for value in func.dfg.inst_values(inst) {
++                let value = func.dfg.resolve_aliases(value);
++                let owner = match func.dfg.value_def(value) {
++                    ValueDef::Result(def, _) => func.layout.inst_block(def),
++                    ValueDef::Param(owner, _) => Some(owner),
++                    ValueDef::Union(..) => None,
++                };
++                match owner {
++                    Some(owner) if owner != block => {
++                        escapes.insert(owner);
++                    }
++                    Some(_) => {}
++                    // Not laid out, or a union: threading past nothing.
++                    None => return false,
++                }
++            }
++        }
++        let terminator = func.layout.last_inst(block).unwrap();
++        for successor in successors(func, terminator) {
++            preds[successor].push(block);
++        }
++    }
++
++    let mut threadable = EntitySet::<Block>::new();
++    for &block in &rpo {
++        if block == entry || escapes.contains(block) {
++            continue;
++        }
++        // A loop header keeps its edges: threading one would hide the loop.
++        if preds[block].iter().any(|pred| rpo_index[*pred] >= rpo_index[block]) {
++            continue;
++        }
++        let terminator = func.layout.last_inst(block).unwrap();
++        if !matches!(
++            func.dfg.insts[terminator],
++            InstructionData::Jump { .. } | InstructionData::Brif { .. }
++        ) {
++            continue;
++        }
++        let mut count = 0;
++        let pure = func.layout.block_insts(block).all(|inst| {
++            count += 1;
++            inst == terminator || (count <= MAX_THREADED_INSTS && is_pure_for_egraph(func, inst))
++        });
++        if pure {
++            threadable.insert(block);
++        }
++    }
++
++    let mut pass = Pass {
++        func,
++        preds,
++        incoming: SecondaryMap::new(),
++        rpo_index,
++        processed: EntitySet::new(),
++        threadable,
++        changed: false,
++    };
++    for &block in &rpo {
++        pass.visit(block, entry);
++    }
++    let _ = &pass.rpo_index;
++    pass.changed
++}
+diff --git a/src/context.rs b/src/context.rs
+index 7d6026c..952900d 100644
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -184,6 +184,14 @@ impl Context {
  
-     fn gen_store_stack(mem: StackAMode, from_reg: Reg, ty: Type) -> Self::I {
-         let ty = match ty {
-+            // `gen_load_stack` reloads integers as a full 64 bits, so store
-+            // them as 64 bits too: a 64-bit load of a 32-bit store cannot be
-+            // forwarded from the store buffer and stalls until the store
-+            // commits (about 15 cycles per call on Zen 4). Stack argument and
-+            // return slots are always at least 8 bytes.
-+            types::I8 | types::I16 | types::I32 => types::I64,
-             // See `gen_load_stack`.
-             types::F16 | types::I8X2 => types::F32,
-             _ => ty,
+         self.verify_if(isa)?;
+ 
++        // Ferroscript: fold branches whose outcome an earlier branch decided
++        // (`branch_facts`), before GVN so that the blocks it leaves dominate
++        // one another, and again after it, once equal conditions are one value.
++        let branch_facts = if opt_level != OptLevel::None { branch_facts_mode() } else { 0 };
++        if branch_facts != 0 && branch_facts != 4 {
++            crate::branch_facts::run(&mut self.func);
++        }
++
+         self.compute_cfg();
+         self.compute_domtree();
+         self.eliminate_unreachable_code(isa)?;
+@@ -193,6 +201,16 @@ impl Context {
+ 
+         if opt_level != OptLevel::None {
+             self.egraph_pass(isa, ctrl_plane)?;
++            if branch_facts != 0 && branch_facts != 3 && crate::branch_facts::run(&mut self.func) {
++                self.compute_cfg();
++                self.compute_domtree();
++                self.eliminate_unreachable_code(isa)?;
++                self.remove_constant_phis(isa)?;
++                self.func.dfg.resolve_all_aliases();
++                if branch_facts == 2 {
++                    self.egraph_pass(isa, ctrl_plane)?;
++                }
++            }
+         }
+ 
+         Ok(())
+@@ -396,3 +414,23 @@ impl Context {
+         Ok(())
+     }
+ }
++
++/// Ferroscript experiment switch: `FERROSCRIPT_BRANCH_FACTS=0` turns the
++/// branch-fact pass off, `2` also repeats the egraph pass after it.
++fn branch_facts_mode() -> u8 {
++    #[cfg(feature = "std")]
++    {
++        static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++        *MODE.get_or_init(|| match std::env::var("FERROSCRIPT_BRANCH_FACTS").as_deref() {
++            Ok("0") => 0,
++            Ok("2") => 2,
++            Ok("3") => 3,
++            Ok("4") => 4,
++            _ => 1,
++        })
++    }
++    #[cfg(not(feature = "std"))]
++    {
++        1
++    }
++}
+diff --git a/src/egraph/elaborate.rs b/src/egraph/elaborate.rs
+index 8133206..f576422 100644
+--- a/src/egraph/elaborate.rs
++++ b/src/egraph/elaborate.rs
+@@ -73,6 +73,9 @@ pub(crate) struct Elaborator<'a> {
+     /// turn, which would be quadratic in the depth of the loop nest because
+     /// `LoopAnalysis::is_in_loop` itself walks the loop tree.
+     loop_stack_index: SecondaryMap<Loop, u32>,
++    /// Ferroscript: blocks per loop (`loop_blocks`), computed when the first
++    /// loop header is reached.
++    loop_block_counts: Option<SecondaryMap<Loop, u32>>,
+     /// The current block into which we are elaborating.
+     cur_block: Block,
+     /// Values that opt rules have indicated should be rematerialized
+@@ -139,6 +142,28 @@ struct LoopStackEntry {
+     hoist_block: Block,
+     /// The depth in the scope map.
+     scope_depth: u32,
++    /// Ferroscript: the loop has more than `licm_max_loop_blocks()` blocks,
++    /// so nothing is hoisted out of it (see `Elaborator::loop_blocks`).
++    huge: bool,
++}
++
++/// The largest loop, in blocks, that loop-invariant values are hoisted out
++/// of (`FERROSCRIPT_LICM_MAX_LOOP_BLOCKS`; 0: no limit). A value hoisted out
++/// of a loop is live across the whole loop. In a loop of thousands of blocks
++/// that is a register or spill slot held for the whole body, and a function
++/// whose entire body is one such loop gets thousands of them: its unit-data
++/// addresses (immutable imported globals in a relocatable unit, each a load
++/// that every use shares) were all computed ahead of the loop, and the
++/// register allocator took 18 s on one 22,000-block function for 0.5 s with
++/// the same addresses as constants.
++fn licm_max_loop_blocks() -> u32 {
++    static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *LIMIT.get_or_init(|| {
++        std::env::var("FERROSCRIPT_LICM_MAX_LOOP_BLOCKS")
++            .ok()
++            .and_then(|value| value.parse().ok())
++            .unwrap_or(1024)
++    })
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -194,6 +219,7 @@ impl<'a> Elaborator<'a> {
+             loop_stack: smallvec![],
+             active_loop_depth: 0,
+             loop_stack_index: SecondaryMap::with_default(NOT_ON_LOOP_STACK),
++            loop_block_counts: None,
+             cur_block: Block::reserved_value(),
+             remat_values,
+             elab_stack: vec![],
+@@ -222,6 +248,10 @@ impl<'a> Elaborator<'a> {
+         // and loop depths will not match.
+         if let Some(idom) = idom {
+             if let Some(lp) = self.loop_analysis.is_loop_header(block) {
++                let huge = {
++                    let limit = licm_max_loop_blocks();
++                    limit != 0 && self.loop_blocks(lp) > limit
++                };
+                 self.loop_stack.push(LoopStackEntry {
+                     lp,
+                     // Any code hoisted out of this loop will have code
+@@ -230,6 +260,7 @@ impl<'a> Elaborator<'a> {
+                     // level.
+                     hoist_block: idom,
+                     scope_depth: (self.value_to_elaborated_value.depth() - 1) as u32,
++                    huge,
+                 });
+ 
+                 debug_assert_eq!(self.loop_stack_index[lp], NOT_ON_LOOP_STACK);
+@@ -257,6 +288,23 @@ impl<'a> Elaborator<'a> {
+         self.cur_block = block;
+     }
+ 
++    /// The number of blocks in `lp`, nested loops included; counted for
++    /// every loop on the first request.
++    fn loop_blocks(&mut self, lp: Loop) -> u32 {
++        if self.loop_block_counts.is_none() {
++            let mut counts: SecondaryMap<Loop, u32> = SecondaryMap::with_default(0);
++            for block in self.func.layout.blocks() {
++                let mut current = self.loop_analysis.innermost_loop(block);
++                while let Some(inner) = current {
++                    counts[inner] += 1;
++                    current = self.loop_analysis.loop_parent(inner);
++                }
++            }
++            self.loop_block_counts = Some(counts);
++        }
++        self.loop_block_counts.as_ref().unwrap()[lp]
++    }
++
+     /// Find the active loop depth for a new block.
+     ///
+     /// Not every block dominated by a loop header is inside that loop: a block
+@@ -642,6 +690,14 @@ impl<'a> Elaborator<'a> {
+                         })
+                         .max()
+                         .unwrap_or(active_loop_depth.saturating_sub(1));
++                    // Ferroscript: nothing leaves a huge loop.
++                    let loop_hoist_level = match self.loop_stack[..active_loop_depth]
++                        .iter()
++                        .rposition(|loop_entry| loop_entry.huge)
++                    {
++                        Some(huge) => loop_hoist_level.max(huge + 1),
++                        None => loop_hoist_level,
++                    };
+                     trace!(
+                         " -> loop hoist level: {:?}; cur loop depth: {:?}, loop_stack: {:?}",
+                         loop_hoist_level, active_loop_depth, self.loop_stack,
+diff --git a/src/inline.rs b/src/inline.rs
+index 86ede41..ed273c2 100644
 --- a/src/inline.rs
 +++ b/src/inline.rs
-@@ -415,6 +415,17 @@
+@@ -415,6 +415,17 @@ fn inline_one(
              let inlined_inst = func.dfg.make_inst(inlined_inst_data);
              func.layout.append_inst(inlined_inst, inlined_block);
  
@@ -33,47 +862,27 @@
              // Copy over debug tags, translating referenced entities
              // as appropriate.
              let debug_tags = callee.debug_tags.get(callee_inst);
---- a/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
-+++ b/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
-@@ -711,6 +711,24 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
+diff --git a/src/isa/x64/abi.rs b/src/isa/x64/abi.rs
+index 88117cd..0364caa 100644
+--- a/src/isa/x64/abi.rs
++++ b/src/isa/x64/abi.rs
+@@ -426,6 +426,12 @@ impl ABIMachineSpec for X64ABIMachineSpec {
  
-     fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
-         self.lower_ctx.sink_inst(load.inst);
-+        // Ferroscript: form the sunk load's address with the same rules as
-+        // an ordinary load (`to_amode`), which look through nested `iadd`s
-+        // for a base, an index and a displacement. `lower_to_amode` looks
-+        // one `iadd` deep, so `load (iadd (iadd base (uextend ref)) 12)`
-+        // folded into a `cmp` became `mov; add; cmp 0xc(reg)` instead of
-+        // `cmp 0xc(base,ref,1)`: the array bounds check's length operand.
-+        if ferroscript_sink_load_full_amode() {
-+            if let InstructionData::Load {
-+                opcode: Opcode::Load,
-+                flags,
-+                arg,
-+                offset,
-+            } = self.lower_ctx.dfg().insts[load.inst]
-+            {
-+                let flags = self.lower_ctx.dfg().mem_flags[flags];
-+                return generated_code::constructor_to_amode(self, flags, arg, offset);
-+            }
-+        }
-         let addr = lower_to_amode(self.lower_ctx, load.addr_input, load.offset);
-         SyntheticAmode::Real(addr)
-     }
-@@ -2095,3 +2113,11 @@ const I8X16_USHR_MASKS: [u8; 128] = [
-     0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
-     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
- ];
-+
-+/// Ferroscript: whether a load sunk into another instruction gets the full
-+/// `to_amode` address folding (`FERROSCRIPT_SINK_LOAD_AMODE=0` keeps the
-+/// one-level `lower_to_amode`, for measurement).
-+fn ferroscript_sink_load_full_amode() -> bool {
-+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-+    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
-+}
---- a/vendor/cranelift-codegen/src/isa/x64/inst.isle
-+++ b/vendor/cranelift-codegen/src/isa/x64/inst.isle
+     fn gen_store_stack(mem: StackAMode, from_reg: Reg, ty: Type) -> Self::I {
+         let ty = match ty {
++            // `gen_load_stack` reloads integers as a full 64 bits, so store
++            // them as 64 bits too: a 64-bit load of a 32-bit store cannot be
++            // forwarded from the store buffer and stalls until the store
++            // commits (about 15 cycles per call on Zen 4). Stack argument and
++            // return slots are always at least 8 bytes.
++            types::I8 | types::I16 | types::I32 => types::I64,
+             // See `gen_load_stack`.
+             types::F16 | types::I8X2 => types::F32,
+             _ => ty,
+diff --git a/src/isa/x64/inst.isle b/src/isa/x64/inst.isle
+index 6c1e9d1..e80b6c9 100644
+--- a/src/isa/x64/inst.isle
++++ b/src/isa/x64/inst.isle
 @@ -1640,7 +1640,25 @@
  (rule (value32_zeros_upper32 (ishl _ _ _)) true)
  (rule (value32_zeros_upper32 (ushr _ _ _)) true)
@@ -100,9 +909,11 @@
  
  ;;;; Helpers for Working SSE tidbits ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
  
---- a/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
-+++ b/vendor/cranelift-codegen/src/isa/x64/lower/isle.rs
-@@ -709,6 +709,11 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
+diff --git a/src/isa/x64/lower/isle.rs b/src/isa/x64/lower/isle.rs
+index c5b33e1..e779142 100644
+--- a/src/isa/x64/lower/isle.rs
++++ b/src/isa/x64/lower/isle.rs
+@@ -709,8 +709,31 @@ impl Context for IsleContext<'_, '_, MInst, X64Backend> {
          XmmMem128::unwrap_new(RegMem::mem(self.sink_load(&load.0)))
      }
  
@@ -113,4 +924,210 @@
 +
      fn sink_load(&mut self, load: &SinkableLoad) -> SyntheticAmode {
          self.lower_ctx.sink_inst(load.inst);
-         // Ferroscript: form the sunk load's address with the same rules as
++        // Ferroscript: form the sunk load's address with the same rules as
++        // an ordinary load (`to_amode`), which look through nested `iadd`s
++        // for a base, an index and a displacement. `lower_to_amode` looks
++        // one `iadd` deep, so `load (iadd (iadd base (uextend ref)) 12)`
++        // folded into a `cmp` became `mov; add; cmp 0xc(reg)` instead of
++        // `cmp 0xc(base,ref,1)`: the array bounds check's length operand.
++        if ferroscript_sink_load_full_amode() {
++            if let InstructionData::Load {
++                opcode: Opcode::Load,
++                flags,
++                arg,
++                offset,
++            } = self.lower_ctx.dfg().insts[load.inst]
++            {
++                let flags = self.lower_ctx.dfg().mem_flags[flags];
++                return generated_code::constructor_to_amode(self, flags, arg, offset);
++            }
++        }
+         let addr = lower_to_amode(self.lower_ctx, load.addr_input, load.offset);
+         SyntheticAmode::Real(addr)
+     }
+@@ -2095,3 +2118,11 @@ const I8X16_USHR_MASKS: [u8; 128] = [
+     0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+     0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+ ];
++
++/// Ferroscript: whether a load sunk into another instruction gets the full
++/// `to_amode` address folding (`FERROSCRIPT_SINK_LOAD_AMODE=0` keeps the
++/// one-level `lower_to_amode`, for measurement).
++fn ferroscript_sink_load_full_amode() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("FERROSCRIPT_SINK_LOAD_AMODE").as_deref() != Ok("0"))
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 387de35..b89f543 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -31,6 +31,27 @@ pub type FxHashMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
+ /// Type alias for a hash set that uses the Fx hashing algorithm.
+ pub type FxHashSet<V> = HashSet<V, rustc_hash::FxBuildHasher>;
+ 
++// A bounded compilation installs this per-worker, then restores it even on
++// unwinding. Ordinary compilations keep the sentinel and pay one cached check
++// in machine emission, with no TLS access per instruction.
++#[cfg(feature = "std")]
++std::thread_local! { static FERROSCRIPT_CODE_LIMIT: core::cell::Cell<u32> = const { core::cell::Cell::new(u32::MAX) }; }
++
++/// Run a compiler task with a machine-code size ceiling for each function.
++/// This is thread-local, nestable, and restored if the task unwinds.
++#[cfg(feature = "std")]
++pub fn ferroscript_with_code_limit<R>(limit: u32, task: impl FnOnce() -> R) -> R {
++    struct Restore(u32);
++    impl Drop for Restore {fn drop(&mut self) {FERROSCRIPT_CODE_LIMIT.with(|s|s.set(self.0));}}
++    let _restore=Restore(FERROSCRIPT_CODE_LIMIT.with(|s|s.replace(limit)));
++    task()
++}
++
++pub(crate) fn ferroscript_code_limit() -> u32 {
++    #[cfg(feature = "std")] {FERROSCRIPT_CODE_LIMIT.with(|s|s.get())}
++    #[cfg(not(feature = "std"))] {u32::MAX}
++}
++
+ pub use crate::context::Context;
+ pub use crate::value_label::{LabelValueLoc, ValueLabelsRanges, ValueLocRange};
+ pub use crate::verifier::verify_function;
+@@ -81,6 +102,7 @@ pub use crate::machinst::{
+ };
+ 
+ mod alias_analysis;
++mod branch_facts;
+ mod branch_to_trap;
+ mod constant_hash;
+ mod context;
+diff --git a/src/machinst/vcode.rs b/src/machinst/vcode.rs
+index 12af7f4..029dd3d 100644
+--- a/src/machinst/vcode.rs
++++ b/src/machinst/vcode.rs
+@@ -734,7 +734,7 @@ impl<I: VCodeInst> VCode<I> {
+     /// and/or a disassembly, as an `EmitResult`. The `VCode` itself
+     /// is consumed by the emission process.
+     pub fn emit(
+-        mut self,
++        self,
+         regalloc: &regalloc2::Output,
+         want_disasm: bool,
+         flags: &settings::Flags,
+@@ -742,6 +742,24 @@ impl<I: VCodeInst> VCode<I> {
+     ) -> CodegenResult<EmitResult>
+     where
+         I: VCodeInst,
++    {
++        let limit=crate::ferroscript_code_limit();
++        if limit==u32::MAX {
++            self.emit_with_limit::<false>(regalloc,want_disasm,flags,ctrl_plane,limit)
++        } else {
++            self.emit_with_limit::<true>(regalloc,want_disasm,flags,ctrl_plane,limit)
++        }
++    }
++
++    fn emit_with_limit<const BOUNDED:bool>(
++        mut self,
++        regalloc: &regalloc2::Output,
++        want_disasm: bool,
++        flags: &settings::Flags,
++        ctrl_plane: &mut ControlPlane,
++        code_limit:u32,
++    ) -> CodegenResult<EmitResult>
++    where I:VCodeInst,
+     {
+         let _tt = timing::vcode_emit();
+         let mut buffer = MachBuffer::new();
+@@ -838,12 +856,13 @@ impl<I: VCodeInst> VCode<I> {
+             let do_emit = |inst: &I,
+                            disasm: &mut String,
+                            buffer: &mut MachBuffer<I>,
+-                           state: &mut I::State| {
++                           state: &mut I::State| -> CodegenResult<()> {
+                 if want_disasm && !inst.is_args() {
+                     let mut s = state.clone();
+                     writeln!(disasm, "  {}", inst.pretty_print_inst(&mut s)).unwrap();
+                 }
+                 inst.emit(buffer, &self.emit_info, state);
++                if BOUNDED && buffer.cur_offset()>code_limit {return Err(CodegenError::CodeTooLarge);}
+                 // The buffer maintains its deadline invariant per-`MachInst`:
+                 // after each instruction, ensure that the worst-case end of
+                 // any island the buffer might emit lies before the soonest
+@@ -855,6 +874,7 @@ impl<I: VCodeInst> VCode<I> {
+                     buffer.emit_island(0, state.ctrl_plane_mut());
+                     buffer.bind_label(jump_around, state.ctrl_plane_mut());
+                 }
++                Ok(())
+             };
+ 
+             // Is this the first block? Emit the prologue directly if so.
+@@ -862,7 +882,7 @@ impl<I: VCodeInst> VCode<I> {
+                 trace!(" -> entry block");
+                 buffer.start_srcloc(Default::default());
+                 for inst in &self.abi.gen_prologue() {
+-                    do_emit(&inst, &mut disasm, &mut buffer, &mut state);
++                    do_emit(&inst, &mut disasm, &mut buffer, &mut state)?;
+                 }
+                 buffer.end_srcloc();
+             }
+@@ -895,7 +915,7 @@ impl<I: VCodeInst> VCode<I> {
+                 self.block_order.is_indirect_branch_target(block),
+                 is_forward_edge_cfi_enabled,
+             ) {
+-                do_emit(&block_start, &mut disasm, &mut buffer, &mut state);
++                do_emit(&block_start, &mut disasm, &mut buffer, &mut state)?;
+             }
+ 
+             for inst_or_edit in regalloc.block_insts_and_edits(&self, block) {
+@@ -1001,7 +1021,7 @@ impl<I: VCodeInst> VCode<I> {
+                         if self.insts[iix.index()].is_term() == MachTerminator::Ret {
+                             log::trace!("emitting epilogue");
+                             for inst in self.abi.gen_epilogue() {
+-                                do_emit(&inst, &mut disasm, &mut buffer, &mut state);
++                                do_emit(&inst, &mut disasm, &mut buffer, &mut state)?;
+                             }
+                         } else {
+                             // Update the operands for this inst using the
+@@ -1034,7 +1054,7 @@ impl<I: VCodeInst> VCode<I> {
+                                 &mut disasm,
+                                 &mut buffer,
+                                 &mut state,
+-                            );
++                            )?;
+ 
+                             if debug_tag_pos == MachDebugTagPos::Post {
+                                 place_debug_tags(&self, debug_tag_pos, &mut buffer);
+@@ -1062,21 +1082,21 @@ impl<I: VCodeInst> VCode<I> {
+                                 debug_assert_eq!(from.class(), to.class());
+                                 let ty = I::canonical_type_for_rc(from.class());
+                                 let mv = I::gen_move(to_rreg, from_rreg, ty);
+-                                do_emit(&mv, &mut disasm, &mut buffer, &mut state);
++                                do_emit(&mv, &mut disasm, &mut buffer, &mut state)?;
+                             }
+                             (Some(from), None) => {
+                                 // Spill from register to spillslot.
+                                 let to = to.as_stack().unwrap();
+                                 let from_rreg = RealReg::from(from);
+                                 let spill = self.abi.gen_spill(to, from_rreg);
+-                                do_emit(&spill, &mut disasm, &mut buffer, &mut state);
++                                do_emit(&spill, &mut disasm, &mut buffer, &mut state)?;
+                             }
+                             (None, Some(to)) => {
+                                 // Load from spillslot to register.
+                                 let from = from.as_stack().unwrap();
+                                 let to_rreg = Writable::from_reg(RealReg::from(to));
+                                 let reload = self.abi.gen_reload(to_rreg, from);
+-                                do_emit(&reload, &mut disasm, &mut buffer, &mut state);
++                                do_emit(&reload, &mut disasm, &mut buffer, &mut state)?;
+                             }
+                             (None, None) => {
+                                 panic!("regalloc2 should have eliminated stack-to-stack moves!");
+@@ -1164,8 +1184,10 @@ impl<I: VCodeInst> VCode<I> {
+         // Store metadata about frame layout in the MachBuffer.
+         buffer.set_frame_layout(self.abi.frame_slot_metadata());
+ 
++        let buffer=buffer.finish(&self.constants, ctrl_plane);
++        if BOUNDED && buffer.data().len()>code_limit as usize {return Err(CodegenError::CodeTooLarge);}
+         Ok(EmitResult {
+-            buffer: buffer.finish(&self.constants, ctrl_plane),
++            buffer,
+             bb_offsets,
+             bb_edges,
+             disasm: if want_disasm { Some(disasm) } else { None },

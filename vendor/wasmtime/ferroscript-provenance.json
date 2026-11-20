@@ -377,7 +377,6 @@
     "src/runtime/vm/gc/func_ref.rs",
     "src/runtime/vm/gc/gc_ref.rs",
     "src/runtime/vm/gc/gc_runtime.rs",
-    "src/runtime/vm/gc/weak_refs.rs",
     "src/runtime/vm/instance.rs",
     "src/runtime/vm/libcalls.rs",
     "src/runtime/vm/memory.rs",
@@ -489,5 +488,6 @@
     "src/runtime/vm/gc/gc_runtime.rs.orig",
     "src/runtime/vm/gc/weak_refs.rs",
     "src/runtime/vm/sys/unix/ferroscript_file_map.rs"
-  ]
+  ],
+  "removed_files": []
 }

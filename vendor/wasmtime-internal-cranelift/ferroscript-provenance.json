@@ -83,15 +83,15 @@
     "src/builder.rs",
     "src/compiled_function.rs",
     "src/compiler.rs",
-    "src/func_environ/gc/drc.rs",
-    "src/func_environ/gc.rs",
     "src/func_environ.rs",
+    "src/func_environ/gc.rs",
+    "src/func_environ/gc/copying.rs",
+    "src/func_environ/gc/drc.rs",
     "src/lib.rs",
     "src/translate/code_translator.rs",
     "src/translate/func_translator.rs",
     "src/translate/mod.rs",
-    "src/translate/stack.rs",
-    "src/func_environ/gc/copying.rs"
+    "src/translate/stack.rs"
   ],
   "patch_sha256": "3a6d08a0862fbec6d1b3279e9d9d9a7af95b605628d8c33f519cd86bc95cf35c",
   "patched_sha256": {
@@ -123,5 +123,6 @@
     "src/function_cache_stats.rs",
     "src/pretranslation_cache.rs",
     "src/translate/cast_facts.rs"
-  ]
+  ],
+  "removed_files": []
 }

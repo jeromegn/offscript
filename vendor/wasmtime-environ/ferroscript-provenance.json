@@ -115,7 +115,7 @@
     "src/tunables.rs",
     "src/vmtypes.rs"
   ],
-  "patch_sha256": "b8e889809a4eacb50aaf44bf2ce8e44f4040ad74f5e750f727c3ca6847b1d237",
+  "patch_sha256": "b2481095b48489a121c7f5834892cedda66cf3d9f13e0eabce45b8008e4143af",
   "patched_sha256": {
     "src/builtin.rs": "5540535c7847200e7984c6028c38d25892168940379e76e47bb45d818f1d4044",
     "src/compile/mod.rs": "170b3699d05861e68a6fe743784d4d071f3e9433c4cd16761a375c324d41a695",
@@ -139,5 +139,6 @@
   "added_files": [
     "src/module_exports.rs",
     "src/non_collecting.rs"
-  ]
+  ],
+  "removed_files": []
 }

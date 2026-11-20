@@ -205,6 +205,38 @@ correctness and runtime fast-path changes on which those features depend.
 `vendor/` records provenance and a crate boundary; it does not mean that this code
 is maintained elsewhere or can safely be replaced by upstream unchanged.
 
+## Vendored crate patch records
+
+Seven crates currently carry cumulative patches and SHA-256 provenance manifests.
+They are `cranelift-codegen`, `cranelift-frontend`, `reqwest`, `rquickjs-sys`,
+`wasmtime`, `wasmtime-environ`, and `wasmtime-internal-cranelift`.
+
+The replay check requires a Git checkout, Git, Python 3.12 or newer, and each
+pinned crates.io `.crate` archive. It looks in Cargo's registry cache at
+`${CARGO_HOME:-$HOME/.cargo}/registry/cache/*/`. The published archives can
+come from an existing Cargo cache or an offline build bundle. Set
+`FERROSCRIPT_VENDOR_ARCHIVES` to a directory containing the `.crate` files
+if they are staged separately. Path dependencies can build without populating
+these archive entries, so provision them before running the checks offline.
+A missing archive is an error. The checker makes no network requests.
+
+1. Edit the vendored files under `vendor/CRATE`. Stage any new files with
+   `git add` so the tool includes them in the record.
+2. Run `python3 scripts/vendor-records.py regenerate CRATE`, replacing `CRATE`
+   with the directory name under `vendor/`. The command rebuilds the cumulative
+   patch if needed, verifies the replay, and refreshes the manifest's file
+   lists and hashes. Review the patch and manifest alongside the source changes.
+3. Run `python3 scripts/vendor-records.py check` and commit the source,
+   patch and manifest together. The existing CLI test suite runs this check
+   automatically.
+
+Replay applies each tracked patch from the root of the unpacked archive with
+`git apply`. It checks the archive and patch digests, the full tracked file
+set and file contents, and the manifest's hashes and change lists. The patch,
+its manifest, and Cargo's `.cargo-ok` cache stamp sit outside the file set
+the patch reproduces. Replaying all seven crates and 1,005 files took about
+0.5 seconds on the landing host.
+
 ## Run the comparison
 
 Install the Rust 1.99.0 toolchain specified in `rust-toolchain.toml`, then:

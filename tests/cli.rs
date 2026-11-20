@@ -6,6 +6,21 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[test]
+fn vendored_patch_records_replay() {
+    let output = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["scripts/vendor-records.py", "check"])
+        .output()
+        .expect("vendor record verification requires Python 3.12 or newer");
+    assert!(
+        output.status.success(),
+        "vendor record verification failed\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
