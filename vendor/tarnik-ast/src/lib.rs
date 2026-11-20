@@ -665,12 +665,26 @@ impl WatInstruction {
         Self::CallRef(name.into())
     }
 
-    /// Constant identity for compiler analysis, without erasing a unit relocation.
-    pub fn i32_identity(&self)->Option<i32> {
+    /// A compiler may compare identities within a single translation. When
+    /// emitting code it must preserve the operand, since a linker may place
+    /// a name, source descriptor or function at a different address.
+    pub fn i32_identity(&self) -> Option<i32> {
         match self {
-            Self::I32Const(value)=>Some(*value),
-            Self::GlobalGet(name)=>["$fs_unit_data_","$fs_unit_code_"].iter().find_map(|prefix|name.strip_prefix(prefix).and_then(|value|value.parse().ok())),
-            _=>None,
+            Self::I32Const(value) => Some(*value),
+            Self::GlobalGet(name) => name.strip_prefix("$fs_unit_code_")
+                .and_then(|suffix| suffix.parse().ok()).or_else(|| self.data_identity()),
+            _ => None,
+        }
+    }
+
+    /// Identities that can be recorded as data relocations; a code index
+    /// belongs to a different address space even when its number is equal.
+    pub fn data_identity(&self) -> Option<i32> {
+        match self {
+            Self::I32Const(value) => Some(*value),
+            Self::GlobalGet(name) => name.strip_prefix("$fs_unit_data_")
+                .or_else(|| name.strip_prefix("$fs_unit_source_"))?.parse().ok(),
+            _ => None,
         }
     }
     pub fn i32_const(value: i32) -> Self {

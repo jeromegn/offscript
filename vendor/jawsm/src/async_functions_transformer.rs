@@ -129,11 +129,12 @@ fn transform_async_function(
     while cursor.next().is_some() {}
     let end = cursor.current_position();
 
+    let (promise, _) = cursor.module_mut().add_data_bytes(b"P\0r\0o\0m\0i\0s\0e\0");
     let new_promise_instructions = vec![
         // TODO: most of that could be extracted to a function in wasm.rs
         // fetch Promise constructor function
         W::local_get("$scope"),
-        W::I32Const(translator.insert_data_string("Promise").0),
+        cursor.module_mut().data_address(promise as i32),
         W::call("$get_variable"),
         W::RefCast(WasmType::Ref("$Function".into(), Nullable::False)),
         W::local_tee(&constructor_local),

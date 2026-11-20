@@ -115,12 +115,21 @@ At `40042430` all 256 primary bytes were assigned. Of the 256 logical operations
 
 | Consumer | Previous → current | Rejection point |
 |---|---|---|
-| Runtime manifest, linked units and source-keyed private caches | 19 → 22 | The loader checks the manifest version. The ABI version also contributes to the runtime fingerprint, lazy source identity and cache filenames. |
-| Shared tier-up history | `unit-v19` → `unit-v22` | Each lookup and index scan matches the full versioned stem, even when source, engine and function IDs match. |
-| Disk tier-up batches and index | `fstierU1/I1` → `fstierU3/I3` | The versioned stem isolates files. The record readers also check their own header before consuming executable metadata. |
+| Runtime manifest, linked units and source-keyed private caches | 19 → 22 → 23 | The loader checks the manifest version. The ABI version also contributes to the runtime fingerprint, lazy source identity and cache filenames. |
+| Shared tier-up history | `unit-v19` → `unit-v22` → `unit-v23` | Each lookup and index scan matches the full versioned stem, even when source, engine and function IDs match. |
+| Disk tier-up batches and index | `fstierU1/I1` → `fstierU3/I3` → `fstierU4/I4` | The versioned stem isolates files. The record readers also check their own header before consuming executable metadata. |
 | Deferred interpreter bodies | `fsbody3` → `fsbody6` | The body index rejects the whole old record before a body can be decoded or placed. |
 | Raw linked bytecode directory | `tier0.link.v1/v2` → `tier0.link.v4` | The relocation reader rejects an incompatible directory before returning its offsets. The per-word relocation oracle uses a separately tagged v4 directory. |
-| Embedder-owned lazy-unit link record | `fslazy2` → `fslazy4` | File and byte-slice restore share the prefix reader, which rejects old metadata before reading its data section. |
+| Embedder-owned lazy-unit link record | `fslazy2` → `fslazy4` → `fslazy5` | File and byte-slice restore share the prefix reader, which rejects old metadata before reading its data section. |
+
+ABI 23 also separates the compiler that preserves Annex B catch captures
+and linked TDZ names in promoted code. Embedder-owned lazy links contain
+the free-name descriptors used for promotion, so restore rejects v4 links
+even when passed directly as bytes. The on-disk tier-up reader rejects v3
+native batches and their indexes. The root-link ordering is host-side and
+sharing the constructor type affects generated Wasm. The interpreter body
+encoding and raw relocation directory from the secondary dispatch remain
+valid at v6 and v4. The private body cache also uses the versioned unit stem.
 
 The development maps using manifest versions 20–21 and body formats 4–5 are also excluded. The history test inserts old-version batches into one shared history, holding source, engine and digest constant. The stored-body test uses the complete output of `40042430` for a function containing `delete legacyFlag`. Its old single-byte instruction is rejected at the record boundary. Disk batch tests carry valid old checksums. A lazy-link test restores a current record and rejects its previous header.
 

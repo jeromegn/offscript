@@ -1658,9 +1658,11 @@ fn install_construct_entry(module: &mut WatModule, entry: &str, code: i32, scala
     let mut body = construct_protocol(direct);
     body.push(W::local_get(DIRECT_RESULT));
     function.set_body(body);
-    module.add_type("$fs_construct_call_type", T::Func { name: None, signature: Box::new(tarnik_ast::Signature {
-        params: function.params.clone(), result: Some(T::Anyref),
-    }) });
+    if module.get_type_by_name("$fs_construct_call_type").is_none() {
+        module.add_type("$fs_construct_call_type", T::Func { name: None, signature: Box::new(tarnik_ast::Signature {
+            params: function.params.clone(), result: Some(T::Anyref),
+        }) });
+    }
     module.globals.insert(format!("{entry}_ref").into(), tarnik_ast::Global {
         name: format!("{entry}_ref").into(), ty: T::r#ref("$fs_construct_call_type"), mutable: false,
         init: vec![W::RefFunc(entry.into())],
@@ -2319,11 +2321,7 @@ fn reads_local(list: &[W], name: &str) -> bool {
 /// (a module or tier-up unit) the relocated address its linker sets, a
 /// source descriptor's (`$fs_unit_source_N`) or a cell's (`$fs_unit_data_N`).
 pub(crate) fn address(operand: &W) -> bool {
-    match operand {
-        W::I32Const(_) => true,
-        W::GlobalGet(name) => name.starts_with("$fs_unit_source_") || name.starts_with("$fs_unit_data_"),
-        _ => false,
-    }
+    operand.data_identity().is_some()
 }
 
 /// The generic creation sequence emitted by JAWSM (`translate_function_generic`):
@@ -2465,6 +2463,19 @@ fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constructor_adapters_share_one_function_type() {
+        let mut module = WatModule::new();
+        install_construct_entry(&mut module, "$construct_first", 0, "first");
+        install_construct_entry(&mut module, "$construct_second", 1, "second");
+        let count = module.types.iter().filter(|ty| {
+            matches!(ty, tarnik_ast::TypeDefinition::Type(name, _) if name == "$fs_construct_call_type")
+        }).count();
+        assert_eq!(count, 1);
+        assert!(module.get_function("construct_first").is_some());
+        assert!(module.get_function("construct_second").is_some());
+    }
 
     #[test]
     fn source_agnostic_proof_rejects_unseen_and_transitive_strictness_reads() {

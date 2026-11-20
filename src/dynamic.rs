@@ -2762,13 +2762,14 @@ fn compile<T: crate::embedding::Host>(
     if switched { restore_arena(caller, runtime)?; }
     // Replay only after the unit's ownership record exists and its temporary
     // arena has been restored. At this point the dynamic entry has not run.
-    if placed.is_ok() && let Some(base) = revisit {
-        background::visit::linked(caller, base)?;
+    let (entry, instance) = placed?;
+    if let Some(base) = revisit {
+        background::visit::linked(caller, base, instance)?;
     }
-    if kind == DynamicKind::Module && placed.is_ok() {
+    if kind == DynamicKind::Module {
         caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(request.parameters.clone());
     }
-    placed
+    Ok(entry)
 }
 
 /// `FERROSCRIPT_EVAL_RECLAIM=0` keeps released eval data, as before
@@ -2868,7 +2869,7 @@ fn place_and_link<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, kind: DynamicKind, key: Option<[u8; 32]>,
     table_length: usize, threshold: Option<u32>, request: &mut DynamicRequest, mut reserve: usize, module_realm: i32,
-) -> std::result::Result<wasmtime::Func, Failure> {
+) -> std::result::Result<(wasmtime::Func, Option<wasmtime::Instance>), Failure> {
     let mut compiled = loop {
         request.data_start = unit_arena(caller, memory, reserve)?;
         let mut unit = match crate::timings::time("dynamic unit", || compiler(variant, options, request, threshold))? {
@@ -3007,7 +3008,7 @@ fn place_and_link<T: crate::embedding::Host>(
             state.release_pending += weight;
         }
     }
-    Ok(entry)
+    Ok((entry, instance))
 }
 
 /// The runtime's `Function` struct type, if its code field holds a code

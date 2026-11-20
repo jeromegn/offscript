@@ -35,7 +35,8 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 22;
+// A version-22 compiler could omit a catch capture in a promoted closure.
+const VERSION: u32 = 23;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -4958,11 +4959,56 @@ fn neutralize_computed_method_key(text: &str, wrapped: &mut String, prefix: u32)
     Ok(())
 }
 
+const CONTROL_DATA_SHIFT: u32 = 65_536;
+const CONTROL_TABLE_SHIFT: usize = 128;
+const CONTROL_NAMESPACE: u32 = 16_384;
+
+// Fixed control compiles the same ids with the same private name directory
+// at a different namespace, against concrete addresses. The caller never installs it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LazyPlacement {
+    Bound,
+    Visit,
+    #[cfg(any(test, debug_assertions))]
+    FixedControl,
+}
+impl LazyPlacement {
+    fn fixed_control(self) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        { self == Self::FixedControl }
+        #[cfg(not(any(test, debug_assertions)))]
+        { false }
+    }
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) mod portable_check;
+
 fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool, background_ids: Option<&[u32]>, portable: bool) -> Result<CompiledLazyUnit> {
+    let placement = if portable { LazyPlacement::Visit } else { LazyPlacement::Bound };
+    #[cfg(any(test, debug_assertions))]
+    if portable && portable_check::enabled() {
+        return portable_check::compile(runtime, request, track, background_ids);
+    }
+    compile_lazy_bodies(runtime, request, track, background_ids, placement, None, None)
+}
+
+fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, track: bool,
+    background_ids: Option<&[u32]>, placement: LazyPlacement,
+    policy: Option<&mut crate::lookups::CallerSizePolicy<'_>>,
+    inspect: Option<&mut dyn FnMut(&WatModule) -> Result<()>>,
+) -> Result<CompiledLazyUnit> {
     use crate::timings::time;
     let program = &request.program;
-    // Portable batches refer to the linking namespace via an immutable import.
-    let namespace = if portable { 0 } else { request.id_base };
+    let portable = placement == LazyPlacement::Visit;
+    let private_names = placement != LazyPlacement::Bound;
+    let fixed_control = placement.fixed_control();
+    let namespace = if fixed_control { CONTROL_NAMESPACE } else if portable { 0 } else { request.id_base };
+    let data_start = if fixed_control {
+        request.data_start.checked_add(CONTROL_DATA_SHIFT).context("no room for differential data placement")?
+    } else { request.data_start };
+    let table_length = request.table_length.checked_add(usize::from(fixed_control) * CONTROL_TABLE_SHIFT)
+        .context("no room for differential table placement")?;
     let batch_ids = program.batch(request.batch as usize).context("lazy batch")?;
     let ids = background_ids.map(crate::lazy::BatchIds::Owned).unwrap_or(batch_ids);
     // Each function's text, wrapped to parse on its own, with the
@@ -4970,17 +5016,17 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let manifest = &runtime.manifest;
     let baseline = runtime.baseline()?;
     let mut translator = time("fork runtime view", || baseline.fork_unit(Interner::default()));
-    if background_ids.is_some() {
-        translator.module.unit_data_base = Some(request.data_start as usize);
-        translator.module.unit_table_base = Some(request.table_length);
+    if background_ids.is_some() && !fixed_control {
+        translator.module.unit_data_base = Some(data_start as usize);
+        translator.module.unit_table_base = Some(table_length);
     }
     let lookups = track.then(|| translator.module.track_data_lookups());
     {
         let module = &mut translator.module;
         detach_runtime_bodies(module);
-        let start = request.data_start as usize;
+        let start = data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
-        if portable {
+        if private_names {
             // Carry property names and strings in the relocatable unit. A
             // previous visit may have registered them anywhere in the Store.
             // Preserve the exact keys used by the compiler's outer-binding
@@ -5179,10 +5225,10 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         .filter(|(id, _)| program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
-    time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, request.table_length,
+    time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
         (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false))?;
     if runtime.options.optimize_function_tables {
-        crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), request.table_length)?;
+        crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), table_length)?;
     }
     if portable { crate::lazy::relocate_body_installs(&mut module, installs.len())?; }
     // After every pass that recognizes generic global reads, as finish_unit.
@@ -5210,7 +5256,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         // (richards, the Zoo tiering gate).
         // Not the split entry: its inlining's compile cost outweighed its
         // hits there (the page +1%).
-        time("inline loop reads", || crate::lookups::inline_loop_reads(&mut module, true, false));
+        time("inline loop reads", || crate::lookups::inline_loop_reads_with_policy(&mut module, true, false, policy));
     }
     // As a program unit's: its bodies are the program's functions, and
     // marked ones count their own calls (docs/stack-overflow.md).
@@ -5220,8 +5266,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     let counts = manifest.functions.get("$fs_call_enter").is_some();
     time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     crate::call_protocol::localize_budget(&mut module, counts);
-    crate::call_adapters::run(&mut module, false, request.table_length);
-    let data_start = request.data_start as usize;
+    crate::call_adapters::run(&mut module, false, table_length);
+    let data_start = data_start as usize;
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let mut data = vec![0_u8; data_end - data_start];
     let mut names: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -5234,8 +5280,8 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
         }
     }
     let relocations = data_literal_relocations(&module, &data, data_start)?;
-    if background_ids.is_some() { index_data_literal_keys(&module, &mut data, data_start, &names)?; }
-    let bases = module.function_tables.keys().map(|name| (name.to_string(), request.table_length)).collect();
+    if background_ids.is_some() && !fixed_control { index_data_literal_keys(&module, &mut data, data_start, &names)?; }
+    let bases = module.function_tables.keys().map(|name| (name.to_string(), table_length)).collect();
     let mut link = table_link(&module, &bases)?;
     for instruction in &module.unit_initializers { write!(link, " {instruction}")?; }
     module.globals.insert(
@@ -5251,6 +5297,7 @@ fn compile_lazy_unit(runtime: &Runtime, request: &crate::lazy::LazyRequest, trac
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(&linking)));
     entry.add_instructions(vec![W::call("$init"), W::ref_null_any()]);
     module.add_function(entry);
+    if let Some(inspect) = inspect { inspect(&module)?; }
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, runtime.baseline_globals()?, Entry::Dynamic))?;
     let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     // The batch's own bodies were created by the stubs of an earlier unit.

@@ -158,6 +158,7 @@ impl Manual {
 pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
     store: &mut impl wasmtime::AsContextMut<Data = T>,
     base: u32,
+    mut unlinked_entry: Option<wasmtime::Instance>,
 ) -> Result<()> {
     let mut store = store.as_context_mut();
     let state = store.data().ferroscript().dynamic.as_ref().unwrap();
@@ -235,6 +236,14 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
         bytes += size;
         if bytes > 8 << 20 {
             break;
+        }
+        // A native eval root ordinarily appends its code tables on entry.
+        // A replay installer can append to those same tables in this hook.
+        // Reserve the root's slots first, without executing author code.
+        if let Some(instance) = unlinked_entry.take() {
+            instance.get_typed_func::<(), ()>(&mut store, "ferroscript.dynamic.link")
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                .call(&mut store, ()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
         }
         let state = store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
         let queue = state.background.as_mut().unwrap();

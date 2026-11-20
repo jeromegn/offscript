@@ -131,7 +131,7 @@ fn literal(value: &[W]) -> bool {
         [W::F64Const(_), W::Call(call)] => call == "$new_number",
         [W::I32Const(_), W::RefI31] => true,
         [W::I32Const(_), W::Call(call)] => call == "$new_boolean",
-        [W::I32Const(_), W::I32Const(_), W::Call(call)] => call == "$new_static_string",
+        [address, W::I32Const(_), W::Call(call)] => address.data_identity().is_some() && call == "$new_static_string",
         _ => false,
     }
 }
@@ -152,15 +152,16 @@ fn leading_fields(body: &[W]) -> Option<(usize, usize, Vec<(i32, Vec<W>)>)> {
     let mut at = start;
     let mut fields: Vec<(i32, Vec<W>)> = Vec::new();
     'fields: while fields.len() < MAX_FIELDS {
-        let [W::LocalGet(this), W::I32Const(name), rest @ ..] = &body[at..] else {
+        let [W::LocalGet(this), key, rest @ ..] = &body[at..] else {
             break;
         };
-        if this != "$this" || fields.iter().any(|(known, _)| known == name) {
+        let Some(name) = key.data_identity() else { break };
+        if this != "$this" || fields.iter().any(|(known, _)| *known == name) {
             break;
         }
         for length in 1..=3 {
             if rest.get(length) == Some(&W::call("$fs_define_field")) && literal(&rest[..length]) {
-                fields.push((*name, rest[..length].to_vec()));
+                fields.push((name, rest[..length].to_vec()));
                 at += 2 + length + 1;
                 continue 'fields;
             }

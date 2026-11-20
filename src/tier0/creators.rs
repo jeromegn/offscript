@@ -124,12 +124,7 @@ pub(super) fn share<'a>(module: &mut WatModule, patches: &mut [(u32, String)], c
 }
 
 pub(super) fn relocation_constant(instruction: &W) -> Option<(i32, bool)> {
-    match instruction {
-        W::I32Const(value) => Some((*value, false)),
-        W::GlobalGet(name) => ["$fs_unit_data_", "$fs_unit_source_"].iter().find_map(|prefix|
-            name.strip_prefix(prefix).and_then(|at| at.parse().ok()).map(|at| (at, true))),
-        _ => None,
-    }
+    Some((instruction.data_identity()?, matches!(instruction, W::GlobalGet(_))))
 }
 
 /// Match the same static-string operand sequence the binary value-use scan

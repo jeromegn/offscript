@@ -159,7 +159,8 @@ pub(crate) fn record_declarations(module: &mut WatModule, names: &[String]) {
                 _ => return,
             };
             let args = cursor.get_call_arguments().unwrap();
-            let Some(id) = args.get(1).and_then(|arg| constant(arg)) else { return };
+            let Some([key]) = args.get(1).map(Vec::as_slice) else { return };
+            let Some(id) = key.data_identity() else { return };
             let flags = |at: usize| args.get(at).and_then(|arg| constant(arg));
             let kind = match kind {
                 "$fs_predeclare_local_lexical" => "renamed lexical".to_owned(),

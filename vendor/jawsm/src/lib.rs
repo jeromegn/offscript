@@ -1,5 +1,4 @@
 use ferroscript_interner::{Interner, Sym};
-use rand::{distributions::Alphanumeric, Rng};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
 };
@@ -605,6 +604,7 @@ pub struct WasmTranslator {
     /// fork gets a fresh interner and therefore starts with an empty cache.
     data_literal_text_offsets: HashMap<Sym, i32>,
     pub current_block_number: u32,
+    next_label: u32,
     continue_targets: Vec<String>,
     break_targets: Vec<String>,
     labelled_break_targets: Vec<(Sym, String)>,
@@ -885,6 +885,7 @@ impl WasmTranslator {
             data_literal_text_keys: false,
             data_literal_text_offsets: HashMap::new(),
             current_block_number: 0,
+            next_label: 0,
             continue_targets: Vec::new(),
             break_targets: Vec::new(),
             labelled_break_targets: Vec::new(),
@@ -1369,14 +1370,12 @@ impl WasmTranslator {
         format!("$block-{}", self.current_block_number)
     }
 
-    fn random_block_name(&self) -> String {
-        let r: String = rand::thread_rng()
-            .sample_iter(&Alphanumeric)
-            .take(7)
-            .map(char::from)
-            .collect();
-
-        format!("$block-{r}")
+    // Splitting a suspended function also uses these labels in function names.
+    // Allocation order is stable across compilations at different placements.
+    fn fresh_block_name(&mut self) -> String {
+        let id = self.next_label;
+        self.next_label += 1;
+        format!("$block-label-{id}")
     }
 
     fn current_loop_name(&self) -> String {
@@ -2367,7 +2366,7 @@ impl WasmTranslator {
         let offset = self.insert_data_string("apply").0;
         code.extend([
             W::local_tee(&receiver),
-            W::i32_const(offset),
+            self.module.data_address(offset),
             W::call("$fs_read_named_property"),
             W::local_set(&method),
             W::local_get(&method),

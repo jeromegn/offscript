@@ -1602,13 +1602,13 @@ impl Pass<'_> {
                 _ if !self.track_callees => None,
                 W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
                     match groups[args[1].producer].as_ref() {
-                        [W::I32Const(id)] => Some(*id),
+                        [key] => key.data_identity(),
                         _ => None,
                     }
                 }
                 // A read that starts at the global environment (global_names.rs).
                 W::Call(name) if name == "$fs_global_get" => match groups[args[0].producer].as_ref() {
-                    [W::I32Const(id)] => Some(*id),
+                    [key] => key.data_identity(),
                     _ => None,
                 },
                 W::LocalGet(name) => self

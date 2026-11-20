@@ -1163,15 +1163,15 @@ pub(crate) fn optimize_lazy(
                 let mut env_stats = crate::environments::Stats::default();
                 let owner = owners[&id].clone();
                 if read {
-                    crate::environments::read(owner, *slot, binding, &mut env_stats)
+                    crate::environments::read(owner, *slot, binding, &args[1][0], &mut env_stats)
                 } else {
-                    crate::environments::write(owner, *slot, binding, args[2].clone(), !fixed, &mut env_stats)
+                    crate::environments::write(owner, *slot, binding, &args[1][0], args[2].clone(), !fixed, &mut env_stats)
                 }
             } else if let Some((_, slot, binding, false)) = outer.get(&id).filter(|_| !read) {
                 // An environment that can grow: its entries are found after
                 // the value, which may wait for a promise.
                 let mut env_stats = crate::environments::Stats::default();
-                crate::environments::write(owners[&id].clone(), *slot, binding, args[2].clone(), true, &mut env_stats)
+                crate::environments::write(owners[&id].clone(), *slot, binding, &args[1][0], args[2].clone(), true, &mut env_stats)
             } else if cells.contains(&id) {
                 let mut code = value_address(&owners[&id], slots[&id]);
                 if read {

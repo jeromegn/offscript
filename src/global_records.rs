@@ -178,11 +178,7 @@ fn repeated_reads(module: &mut WatModule, lexical: &BTreeSet<i32>, hot: bool) ->
 // The numeric identity groups uses within this unit. Runtime lookup must
 // receive the canonical linked operand, reconstructed with data_address.
 fn binding_name(key: &W) -> Option<i32> {
-    match key {
-        W::I32Const(name) => Some(*name),
-        W::GlobalGet(global) => global.strip_prefix("$fs_unit_data_")?.parse().ok(),
-        _ => None,
-    }
+    key.data_identity()
 }
 
 fn collect_sites(list: &[W], in_loop: bool, hot: bool, lexical: &BTreeSet<i32>, selected: &mut Selection) -> usize {

@@ -247,6 +247,16 @@ impl FunctionCatalog {
 mod tests {
     use super::*;
     #[test]
+    fn closure_in_catch_captures_the_exception_after_a_var_redeclaration() {
+        let source = "var out;try{throw 1}catch(err){for(var err in {key:1}){}out=()=>err}";
+        let catalog = crate::function_catalog::FunctionCatalog::parse(source).unwrap();
+        let arrow = catalog.functions.last().unwrap();
+        let captures = &catalog.captures[arrow.captures.start as usize..arrow.captures.end as usize];
+        let catch = captures.iter().find(|entry| catalog.name(entry.name) == "err").unwrap();
+        assert!(catch.scope().is_some_and(|scope| scope != 0), "{catch:?}");
+    }
+
+    #[test]
     fn stencil_preserves_scopes_captures_contexts_and_utf16() {
         let source = "/*😀*/\r\nfunction outer(a, b = 2) { let x = a; return () => [x, this, arguments]; } class C { #x; get value() { return [this.#x, C]; } }";
         let catalog = FunctionCatalog::parse(source).unwrap();

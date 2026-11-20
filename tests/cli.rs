@@ -1496,3 +1496,6 @@ fn intl_compiles_one_initial_batch_and_links_later_operations() {
     assert_eq!(stdout.lines().collect::<Vec<_>>(), [outputs.lines().next().unwrap(), outputs.lines().nth(8).unwrap()]);
     assert_eq!(loaded, [" batch 00a"]);
 }
+
+#[path="support/custom_target_corpus.rs"]
+mod custom_target_corpus;

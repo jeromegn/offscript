@@ -42,20 +42,20 @@ pub fn linker(engine: &Engine) -> Result<Linker<Host>> {
                     .get_export("memory")
                     .and_then(|e| e.into_memory())
                     .ok_or_else(|| wasmtime::format_err!("memory"))?;
-                let mut output = Vec::new();
-                let data = memory.data(&caller);
+                let (data, host) = memory.data_and_store_mut(&mut caller);
+                let original_len = host.output.len();
                 for index in 0..n as usize {
                     let at = iovs as usize + index * 8;
                     let start = u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
                     let len = u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap()) as usize;
-                    output.extend_from_slice(&data[start..start + len]);
+                    host.output.extend_from_slice(&data[start..start + len]);
                 }
+                let len = host.output.len() - original_len;
                 memory.write(
                     &mut caller,
                     written as usize,
-                    &(output.len() as u32).to_le_bytes(),
+                    &(len as u32).to_le_bytes(),
                 )?;
-                caller.data_mut().output.extend(output);
                 Ok(0)
             },
         )

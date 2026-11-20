@@ -43,7 +43,7 @@ impl WasmTranslator {
         -> (InstructionsList, tarnik_ast::Name) {
         let value = self.current_function().add_local("$chain_value", WasmType::Anyref);
         let receiver = self.current_function().add_local("$chain_receiver", WasmType::Anyref);
-        let label = self.random_block_name();
+        let label = self.fresh_block_name();
         let body = self.oxc_chain_link(root(e).expect("supported chain"), &value, &receiver, &label, deletion, deletion);
         let mut code = vec![W::block(&label, Signature::default(), body), W::local_get(&value), W::ref_null_any(), W::local_set(&value)];
         if !keep_receiver { code.extend([W::ref_null_any(), W::local_set(&receiver)]); }

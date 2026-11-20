@@ -6,7 +6,7 @@ cache=pathlib.Path(sys.argv[1])if len(sys.argv)>1 else root/'target/startup-faul
 rows=[]
 for path in cache.glob('*.lazy-link'):
  b=path.read_bytes();p=16
- if b[:8] not in (b'fslazy2\0',b'fslazy4\0'):continue
+ if b[:8] not in (b'fslazy2\0',b'fslazy4\0',b'fslazy5\0'):continue
  header=int.from_bytes(b[8:16],'little')
  def integer():
   global p

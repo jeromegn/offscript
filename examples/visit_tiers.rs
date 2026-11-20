@@ -13,150 +13,16 @@ use ferroscript::{
     lazy::LazyOptions,
     units::{self, Variant},
 };
-use std::{
-    sync::{Arc, Mutex, OnceLock, mpsc},
-    time::Instant,
-};
-use support::{Host, error};
-use wasmtime::{AsContextMut, Engine, Instance, Linker, Module, Store, StoreContextMut, Val};
+use std::time::Instant;
+use support::error;
+use wasmtime::{AsContextMut, Engine, Val};
 
-type Completion = (e::TierUpTicket, Result<e::CompiledTierUp>);
-struct Scheduler {
-    work: mpsc::Sender<e::TierUpRequest>,
-    results: Mutex<mpsc::Receiver<Completion>>,
-    outstanding: Mutex<Vec<e::TierUpTicket>>,
-    wake: Arc<OnceLock<e::TierUpWake>>,
-    start: Instant,
-}
-impl Scheduler {
-    fn new(engine: Engine, start: Instant, delays: Vec<u64>) -> Result<(Arc<Self>, std::thread::JoinHandle<()>)> {
-        let (work, rx) = mpsc::channel::<e::TierUpRequest>();
-        let (done, results) = mpsc::channel();
-        let wake = Arc::new(OnceLock::<e::TierUpWake>::new());
-        let notify = wake.clone();
-        let worker = std::thread::Builder::new()
-            .name("visit-compiler".into())
-            .spawn(move || {
-                for (n, request) in rx.into_iter().enumerate() {
-                    let ticket = request.ticket();
-                    println!("worker,{ticket:?},{:.3}", ms(start));
-                    if !delays.is_empty() {
-                        std::thread::sleep(std::time::Duration::from_millis(delays[n % delays.len()]));
-                    }
-                    let mut compiled = false;
-                    let result = request.compile(&engine, |engine, wasm, full| {
-                        compiled = true;
-                        let module = units::script_module(engine, wasm, full)?;
-                        let image = module.image_range();
-                        println!(
-                            "image,{ticket:?},{:x},{:x}",
-                            image.start.addr(),
-                            image.end.addr()
-                        );
-                        Ok(module)
-                    });
-                    println!("done,{ticket:?},{:.3},{compiled}", ms(start));
-                    if done.send((ticket, result)).is_err() {
-                        break;
-                    }
-                    if let Some(wake) = notify.get() {
-                        wake.notify();
-                    }
-                }
-            })?;
-        Ok((
-            Arc::new(Self {
-                work,
-                results: Mutex::new(results),
-                outstanding: Default::default(),
-                wake,
-                start,
-            }),
-            worker,
-        ))
-    }
-    fn poll(&self, mut store: StoreContextMut<Host>, flush: bool) -> Result<()> {
-        for cached in e::take_cached_tier_ups(&mut store, usize::MAX) {
-            let ticket = cached.ticket();
-            let installed = e::install_tier_up(&mut store, cached)?;
-            println!("replay,{ticket:?},{:.3},{installed}", ms(self.start));
-        }
-        while let Ok((ticket, result)) = { self.results.lock().unwrap().try_recv() } {
-            let installed = e::install_tier_up(&mut store, result?)?;
-            self.outstanding.lock().unwrap().retain(|t| *t != ticket);
-            println!("install,{ticket:?},{:.3},{installed}", ms(self.start));
-        }
-        let slots = if flush {
-            usize::MAX
-        } else {
-            usize::from(self.outstanding.lock().unwrap().is_empty())
-        };
-        for r in e::take_tier_up_requests_limited(&mut store, slots)? {
-            println!(
-                "dispatch,{:?},{:.3},{:.3},{}",
-                r.ticket(),
-                r.opened_at()
-                    .map_or(-1., |t| t.duration_since(self.start).as_secs_f64() * 1000.),
-                ms(self.start),
-                r.functions()
-            );
-            self.outstanding.lock().unwrap().push(r.ticket());
-            self.work
-                .send(r)
-                .map_err(|_| anyhow::anyhow!("worker disconnected"))?;
-        }
-        Ok(())
-    }
-    fn cancel(&self, store: &mut impl AsContextMut<Data = Host>) -> Result<Vec<e::TierUpTicket>> {
-        let tickets = std::mem::take(&mut *self.outstanding.lock().unwrap());
-        for &ticket in &tickets {
-            ensure!(e::cancel_tier_up(store, ticket));
-            println!("cancel,{ticket:?},{:.3}", ms(self.start));
-        }
-        Ok(tickets)
-    }
-    fn discard(
-        &self,
-        store: &mut impl AsContextMut<Data = Host>,
-        cancelled: Vec<e::TierUpTicket>,
-    ) -> Result<()> {
-        for ticket in cancelled {
-            let (finished, result) = self.results.lock().unwrap().recv()?;
-            ensure!(finished == ticket && !e::install_tier_up(store, result?)?);
-        }
-        Ok(())
-    }
-}
-fn ms(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1000.
-}
+#[path = "tier0/visits.rs"]
+mod visits;
+use visits::{Scheduler, ms, store};
 fn clock() -> f64 {
     let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
-}
-fn store(
-    engine: &Engine,
-    module: &Module,
-    linker: &Linker<Host>,
-) -> Result<(Store<Host>, Instance)> {
-    let mut store = Store::new(engine, Host {
-        disk_cache: std::env::var_os("FERROSCRIPT_VISIT_DISK_ONLY").is_some(),
-        ..Host::default()
-    });
-    store.set_epoch_deadline(1);
-    ferroscript::configure_gc_heap(&mut store);
-    let rt = linker.instantiate(&mut store, module).map_err(error)?;
-    e::enable_dynamic(&mut store, rt, Variant::Browser, Default::default())?;
-    store.data_mut().state.enable_lazy_profiling(true);
-    rt.get_typed_func::<(), ()>(&mut store, "func/fs_runtime_start")
-        .map_err(error)?
-        .call(&mut store, ())
-        .map_err(error)?;
-    rt.get_typed_func::<(), i32>(&mut store, "page_init")
-        .map_err(error)?
-        .call(&mut store, ())
-        .map_err(error)?;
-    Ok((store, rt))
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -218,7 +84,7 @@ fn run(process: &instructions::Instructions) -> Result<()> {
     let mut visits = 0;
     while visits < 2 {
         let (mut store, runtime) = store(&engine, &module, &linker)?;
-        let (scheduler, worker) = Scheduler::new(engine.clone(), start, Vec::new())?;
+        let (scheduler, worker) = Scheduler::new(engine.clone(), start, Vec::new(), true, None)?;
         if !sync {
             e::enable_background_tier_up(&mut store, 128)?;
         }
@@ -358,7 +224,7 @@ fn replay_stress(args: &[String]) -> Result<()> {
     let (mut store, runtime) = store(&engine, &module, &linker)?;
     let history = e::TierUpHistory::default();
     let start = Instant::now();
-    let (scheduler, worker) = Scheduler::new(engine.clone(), start, delays)?;
+    let (scheduler, worker) = Scheduler::new(engine.clone(), start, delays, true, None)?;
     e::enable_background_tier_up(&mut store, 128)?;
     let host = scheduler.clone();
     let wake =

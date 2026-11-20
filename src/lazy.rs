@@ -1514,19 +1514,11 @@ pub(crate) fn compact_body_installs(module: &mut WatModule, expected: usize, fee
                 W::I32Const(count), W::Call(install)])
                 if scope == "$scope" && new == "$new_function" && with_strict == "$fs_function_with_strict"
                     && with_length == "$fs_function_with_length" && install == "$fs_lazy_install"
-                    && *id >= 0 && *count > *id && match code {
-                        W::I32Const(code) => *code >= 0,
-                        W::GlobalGet(name) => name.starts_with("$fs_unit_code_"),
-                        _ => false,
-                    } => Some((*id, code.clone(), *strict, *count)),
+                    && *id >= 0 && *count > *id && code.i32_identity().is_some_and(|index| index >= 0) => Some((*id, code.clone(), *strict, *count)),
             _ => None,
         };
         if let Some((id, code, strict, count)) = install {
-            let index = match &code {
-                W::I32Const(index) => usize::try_from(*index).ok(),
-                W::GlobalGet(name) => name.strip_prefix("$fs_unit_code_").and_then(|v| v.parse::<usize>().ok()),
-                _ => None,
-            };
+            let index = code.i32_identity().and_then(|index| usize::try_from(index).ok());
             let scalar = feedback && index.is_some_and(|i| scalar_codes.contains(&i));
             for instruction in [W::i32_const(id), code, W::i32_const((strict & marks) | if scalar { SCALAR_ENTRY } else { 0 }),
                 W::i32_const(count), W::call("$fs_lazy_install_code")] {
@@ -2078,10 +2070,7 @@ pub(crate) fn install(module: &mut WatModule, function_tables: bool) -> Result<(
 }
 
 fn source_operand(operand: &W) -> Option<i32> {
-    match operand {
-        W::GlobalGet(name) => name.strip_prefix("$fs_unit_source_").and_then(|at| at.parse().ok()),
-        operand => operand.i32_identity(),
-    }
+    operand.i32_identity()
 }
 
 /// Offsets of the extended descriptors used by shared lazy factories. The

@@ -24,10 +24,7 @@ pub(super) fn localize(module: &mut WatModule) {
                 && callee == "$fs_new_descriptor_bag"
                 && (2..=6).contains(n)
                 && u32::from(*n) == *layout as u32 & 7
-                && keys.iter().all(|k| {
-                    matches!(k, W::I32Const(_))
-                        || matches!(k, W::GlobalGet(g) if g.starts_with("$fs_unit_data_"))
-                })
+                && keys.iter().all(|key| key.i32_identity().is_some())
             {
                 let call = W::call(format!("$fs_unit_descriptor_bag_{}", sites.len()));
                 sites.push(Site {

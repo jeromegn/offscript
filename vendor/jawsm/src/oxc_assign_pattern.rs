@@ -145,7 +145,7 @@ impl WasmTranslator {
                 }
                 let rest_array = p.rest.as_ref().map(|rest| {
                     let array = self.current_function().add_local("$assign_rest", WasmType::Anyref);
-                    let break_label = self.random_block_name(); let loop_label = format!("{break_label}_loop");
+                    let break_label = self.fresh_block_name(); let loop_label = format!("{break_label}_loop");
                     let mut consume = vec![W::i32_const(0), W::call("$create_array"), W::local_set(&array)];
                     let mut iteration = vec![W::local_get(&done), W::br_if(&break_label)];
                     iteration.extend(Self::pattern_iterator_step(&iterator, &next, &done, &step, &selected, true));

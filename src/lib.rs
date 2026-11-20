@@ -816,3 +816,10 @@ mod web_crypto;
 
 /// Run a tiered script with an embedder-supplied source digest; see docs/host-contract.md.
 pub use host::run_lazy_program_with_source_identity;
+
+#[cfg(test)]
+extern crate self as ferroscript;
+#[cfg(test)]
+mod corpus_cases;
+#[cfg(test)]
+mod page_corpus;

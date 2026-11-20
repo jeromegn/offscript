@@ -108,6 +108,74 @@ for tests. Observed peaks are much lower (below); the limits only contain
 runaway processes. A test scope that reaches its limit kills test processes,
 which the runner would report as crashes.
 
+## Page-host and standalone target corpora
+
+Run each ignored test in its own invocation. The page test configures a
+Browser runtime with trusted JavaScript and typed imports, then uses linked
+lazy scripts, a compiler worker, in-turn checkpoints and one process-local
+history. Scripts get independent Stores. Repeat visits create and retire child
+realms and share the history with a fresh Store. Output is checked against
+`tests/js/*.stdout`. A fixture without a stdout file must complete successfully.
+
+```sh
+FERROSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --lib -- page_host_js_corpus --ignored --nocapture
+FERROSCRIPT_TIER_THRESHOLD=2 timeout --foreground 1500 scripts/agent-cargo.sh test --no-default-features --test cli -- custom_target_js_corpus --ignored --nocapture
+```
+
+Repeat with `FERROSCRIPT_TIER_THRESHOLD=300` and `inf`. The standalone target
+lives in the CLI integration test so the dependency has no private test API.
+The build wrapper enables its usual Wasmtime compilation-cache feature. This
+standalone module has no interpreter or promotion worker. The three runs exercise the same
+public target API with the three outer environments. Use
+`FERROSCRIPT_HOST_CORPUS_FILTER` for comma-separated filename substrings and
+`FERROSCRIPT_HOST_CORPUS_THREADS` to change the pool size. The page test uses four workers and the native standalone target uses six. Both
+checks report the cases, skips, failures, elapsed test time and peak process RSS.
+To check a reduction, set `FERROSCRIPT_HOST_CORPUS_DIR` to a directory with the
+same `.js` and optional `.stdout` layout.
+
+For a landing, run both commands at all three thresholds. Each compares its
+observed failures with `tests/host-corpus/{page,target}-{2,300,inf}.tsv`.
+Rows identify a fixture, execution phase and diagnostic. An unexpected row
+fails the run. A missing row prints `NOW PASSING` and passes. Infrastructure
+errors, the runtime prelude and the WAT-only helper probe always fail the
+check independently of the inventory.
+
+To update an inventory, rerun its full command with
+`FERROSCRIPT_HOST_CORPUS_REWRITE=1`, then review the TSV diff before
+committing it. A filtered run or an external fixture directory cannot rewrite
+an inventory. External reductions start with no expected failures.
+
+At threshold 2 the page corpus also compiles every new history batch twice
+in the same process. Set `FERROSCRIPT_CHECK_PORTABLE=1` to enable this at
+other thresholds, or `0` to isolate ordinary compiler or worker timing. The fixed control
+uses the same source, capture layout, feedback and runtime image at different
+data and table addresses. A difference in an executable function fails the
+check. The summary counts size-dependent inlining choices separately after
+verifying them with a fixed compilation that makes the same choice.
+`FERROSCRIPT_CHECK_PORTABLE=report` keeps compiling through differences so
+one run can identify several passes. Setting `FERROSCRIPT_PORTABLE_DIFF_DIR`
+to an existing directory saves up to four pairs of differing normalized bodies,
+at most 1 MiB per file. The comparison itself covers bodies of every size.
+
+The default page test runs the classic text, indirect eval and an actual
+Function constructor. Each supported form runs in the root, a child and its
+replacement, then against the same history in a fresh Store, and synchronously.
+The host drops child roots, collects and releases unused script units before
+reusing the document id. The engine assigns its own realm tags. The defaults
+template also trains in a child while the compiler worker waits. Only after
+retirement may that worker compile and publish its cancelled ticket. The
+summary counts installed replays and these late publications.
+
+A document cannot synchronously block in Atomics.wait. Tests of server header
+visibility require a server. Two Wasm resource-limit cases consume the Store's
+quota by design, so each of their exercised realms gets a separate Store
+budget. Dynamic skips name the fixture and the change to its top-level
+semantics. These fixtures still run as classic scripts. The standalone test
+lists unavailable Cargo features separately.
+
+The [page-host corpus report](page-host-corpus.md) records historical controls,
+the measured time and memory, and reduced cases for the failing integration fixtures.
+
 ## Conflict-free branches
 
 - Regressions are JavaScript scripts in `tests/js/`. Each must run without an

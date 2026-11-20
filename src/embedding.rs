@@ -798,65 +798,9 @@ console.log([
         assert_eq!(run_target(&artifact, &[]), "true false true true true false true\n");
     }
 
-    fn run_target(artifact: &crate::Artifact, expected_imports: &[&str]) -> String {
-        use wasmtime::{Caller, Linker, Module, Store};
-        const CONSOLE: &str = "embedding_test_console";
-        struct Embedder {
-            state: super::State,
-            console: Vec<u8>,
-        }
-        impl super::Host for Embedder {
-            fn ferroscript(&self) -> &super::State {
-                &self.state
-            }
-            fn ferroscript_mut(&mut self) -> &mut super::State {
-                &mut self.state
-            }
-            fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> {
-                Ok(())
-            }
-        }
-        let engine = crate::units::testing::engine();
-        let module = Module::new(engine, &artifact.wasm).unwrap();
-        let mut linker = Linker::new(engine);
-        super::link(&mut linker).unwrap();
-        linker
-            .func_wrap(
-                CONSOLE,
-                "fd_write",
-                |mut caller: Caller<'_, Embedder>, _fd: i32, iovs: i32, count: i32, _written: i32| -> wasmtime::Result<i32> {
-                    let memory = caller.get_export("memory").and_then(|export| export.into_memory()).unwrap();
-                    let (data, embedder) = memory.data_and_store_mut(&mut caller);
-                    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
-                    for vector in 0..count as usize {
-                        let at = iovs as usize + vector * 8;
-                        embedder.console.extend_from_slice(&data[word(at)..][..word(at + 4)]);
-                    }
-                    Ok(0)
-                },
-            )
-            .unwrap();
-        // No WASI is left: every import but the console is a runtime import.
-        let runtime: Vec<_> = module
-            .imports()
-            .filter(|import| import.module() != CONSOLE)
-            .map(|import| format!("{} {}", import.module(), import.name()))
-            .collect();
-        assert!(runtime.iter().all(|import| import.starts_with("ferroscript:")), "{runtime:?}");
-        for name in expected_imports {
-            assert!(runtime.contains(&format!("ferroscript:js {name}")), "{runtime:?}");
-        }
-        for wasi in ["_start", "main_loop", "wasi:cli/run@0.2.1#run"] {
-            assert!(module.get_export(wasi).is_none(), "{wasi}");
-        }
-        let mut store = Store::new(engine, Embedder { state: super::State::default(), console: Vec::new() });
-        crate::configure_gc_heap(&mut store);
-        let instance = linker.instantiate(&mut store, &module).unwrap();
-        let run = instance.get_typed_func::<(), ()>(&mut store, "run").unwrap();
-        run.call(&mut store, ()).unwrap();
-        String::from_utf8(store.data().console.clone()).unwrap()
+    fn run_target(artifact:&crate::Artifact, expected_imports:&[&str]) -> String {
+        super::standalone_host::run(crate::units::testing::engine(),artifact,expected_imports).unwrap()
     }
-
 }
 
 /// Linked page runtime services. Only use for compiler-produced runtime modules;
@@ -939,3 +883,7 @@ pub use retaining_paths::{named_retaining_paths, RetainingPathLabels};
 
 mod host_entry;
 pub use host_entry::{ListenerList, PageEntry};
+
+#[cfg(test)]
+#[path="../tests/support/standalone_host.rs"]
+mod standalone_host;

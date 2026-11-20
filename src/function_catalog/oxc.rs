@@ -210,6 +210,9 @@ struct Build<'s, 'a, const DESCRIPTORS: bool> {
     delayed: usize,
     context_barriers: Vec<usize>,
     synthetic_scopes: Vec<u32>,
+    // Annex B can associate a catch reference with an outer var symbol.
+    // Keep the actual lexical owner while making standalone body descriptors.
+    catch_scopes: Vec<(&'s str, ScopeId)>,
     // Captures are assembled once, then flattened without per-function maps.
     buffers: &'s mut crate::preparation_memory::CatalogBuffers,
     static_names: Option<PreparationNames<'a>>,
@@ -585,6 +588,16 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
             walk::walk_function_body(self, body);
         }
     }
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        let saved = self.catch_scopes.len();
+        if DESCRIPTORS && let Some(parameter) = &clause.param
+            && let BindingPattern::BindingIdentifier(id) = &parameter.pattern
+        {
+            self.catch_scopes.push((id.name.as_str(), clause.scope_id.get().unwrap()));
+        }
+        walk::walk_catch_clause(self, clause);
+        self.catch_scopes.truncate(saved);
+    }
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         let reference = self.semantic.get_reference(id.reference_id.get().unwrap());
         let symbol = reference.symbol_id();
@@ -608,6 +621,14 @@ impl<'s, 'a: 's, const DESCRIPTORS: bool> Visit<'a> for Build<'s, 'a, DESCRIPTOR
                     self.catalog.class_self_references.push(id.span.start);
                 }
             }
+        }
+        if let Some(&(_, catch)) = self.catch_scopes.iter().rev().find(|(name, _)| *name == id.name.as_str())
+            && symbol.is_none_or(|symbol| !self.semantic.scope_ancestors(self.semantic.symbol_scope_id(symbol)).any(|scope| scope == catch))
+        {
+            // A binding declared inside the catch (including in the function
+            // containing this reference) shadows the parameter normally.
+            scope = Some(catch.index() as u32);
+            binding = None;
         }
         let mut implicit_arguments = false;
         if id.name == "arguments" {
@@ -920,6 +941,7 @@ impl FunctionCatalog {
             delayed: 0,
             context_barriers: Vec::new(),
             synthetic_scopes: Vec::new(),
+            catch_scopes: Vec::new(),
             buffers,
             static_names,
             collect_declarations: direct,

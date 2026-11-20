@@ -8,11 +8,15 @@ use ferroscript::{
 use wasmtime::{AsContextMut, Engine, ExternType, Instance, Linker, Module, Store, Val};
 
 pub fn runtime(engine: &Engine, variant: Variant) -> Result<(Module, Linker<Host>)> {
-    let runtime = units::runtime(variant, Default::default())?;
+    runtime_with_options(engine,variant,Default::default())
+}
+
+pub fn runtime_with_options(engine:&Engine, variant:Variant, options:ferroscript::JavascriptOptions) -> Result<(Module,Linker<Host>)> {
+    let runtime = units::runtime(variant, options)?;
     let module = units::runtime_module(
         engine,
         variant,
-        Default::default(),
+        options,
         &runtime.manifest.id,
         || Ok(runtime.wasm.clone()),
     )?;

@@ -158,8 +158,8 @@ pub(crate) fn hoist_lengths(function: &mut WatFunction) -> bool {
         for (at, instruction) in list.iter().enumerate() {
             match instruction {
                 W::Call(name) if name == "$fs_local_length_split_at" => {
-                    let Some([W::LocalGet(local), W::I32Const(_), site]) = at.checked_sub(3).map(|i| &list[i..at]) else { return false; };
-                    if !matches!(site, W::I32Const(_) | W::GlobalGet(_)) { return false; }
+                    let Some([W::LocalGet(local), key, site]) = at.checked_sub(3).map(|i| &list[i..at]) else { return false; };
+                    if key.i32_identity().is_none() || site.i32_identity().is_none() { return false; }
                     // The only split consumer allowed by this proof. The n
                     // operand is already an f64, e is this very length read.
                     if !matches!(list.get(at + 1), Some(W::Call(n)) if n.starts_with("$fs_local_fs_pair_") && n.ends_with("_ne_value")) { return false; }
@@ -179,6 +179,7 @@ pub(crate) fn hoist_lengths(function: &mut WatFunction) -> bool {
                 }
                 // Closed allow-list: in particular no arbitrary call, memory
                 // write, object write or nested loop can slip through.
+                W::GlobalGet(_) if instruction.i32_identity().is_some() => {}
                 W::Nop | W::Empty | W::Drop | W::LocalGet(_) | W::LocalSet(_) | W::LocalTee(_)
                 | W::I32Const(_) | W::F64Const(_) | W::RefNull(_) | W::RefCast(_)
                 | W::I31GetU | W::I31GetS | W::RefI31

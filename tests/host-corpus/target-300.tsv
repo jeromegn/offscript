@@ -1,0 +1,3 @@
+# fixture	phase	label	signature (JSON string)
+text-decoder	standalone/run	Reflect.construct prototype read	"JS Error: prototype before conversion"
+web-assembly-error-prototypes	standalone/run	Reflect.construct prototype read	"JS Error: Wasm error prototype"

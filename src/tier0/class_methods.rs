@@ -125,10 +125,7 @@ fn method(body: &[W]) -> Option<(&Name, [i32; 3])> {
 }
 
 fn operand(instruction: &W) -> Option<i32> {
-    match instruction {
-        W::GlobalGet(name) => name.strip_prefix("$fs_unit_source_").and_then(|at| at.parse().ok()).or_else(|| instruction.i32_identity()),
-        _ => instruction.i32_identity(),
-    }
+    instruction.i32_identity()
 }
 
 /// Synthetic constructors have no source body to tier up. Share only exactly

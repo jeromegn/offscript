@@ -418,7 +418,7 @@ impl LazyScriptUnit {
 
 /// A lazy script's stored link record (`encode_link_metadata`): this magic,
 /// then the header's length as a little-endian u64.
-const LINK_MAGIC: &[u8; 8] = b"fslazy4\0";
+const LINK_MAGIC: &[u8; 8] = b"fslazy5\0";
 const LINK_PREFIX: usize = 16;
 /// The data starts at a multiple of this in the record (a page), so that it
 /// could be mapped where it goes.
@@ -469,7 +469,7 @@ pub fn link_lazy_script_unit<T: crate::embedding::Host>(
     // Names are consumed only by linking, before any guest code or deferred
     // body compilation. Reject repaired bytes before either can run.
     unit.names_intact()?;
-    super::background::visit::linked(store, base)?;
+    super::background::visit::linked(store, base, None)?;
     Ok(entry)
 }
 
@@ -608,8 +608,10 @@ mod source_ownership_tests {
         let owned = LazyScriptUnit::restore(wasm.clone(), &metadata, source).unwrap();
         assert_eq!(owned.link_metadata().unwrap(), metadata, "representation preserves wire/cache identity");
         let mut old = metadata.clone();
-        old[..8].copy_from_slice(b"fslazy2\0");
-        assert!(LazyScriptUnit::restore(wasm.clone(), &old, source).is_err());
+        for tag in [b"fslazy2\0", b"fslazy4\0"] {
+            old[..8].copy_from_slice(tag);
+            assert!(LazyScriptUnit::restore(wasm.clone(), &old, source).is_err());
+        }
         let root = std::env::current_dir().unwrap().join("target").join(format!("mapped-two-stores-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let files = crate::runtime_cache::FileStore::for_test(&root).unwrap();

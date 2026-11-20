@@ -43,3 +43,17 @@ try { throw 'caught'; } catch (undefined) {
     if (undefined !== 'written') throw new Error('catch assignment');
 }
 print('ok');
+
+// Train the same escaping read after the catch activation has unwound.
+// A promoted body must retain the catch even when the Annex B var is global.
+var readCatch, readShadow;
+try { throw 'caught'; } catch (annex) {
+    for (var annex in {key: 1}) {}
+    readCatch = () => annex;
+    readShadow = (annex) => () => annex;
+}
+for (var i = 0; i < 400; i++) {
+    if (readCatch() !== 'key' || readShadow('inner')() !== 'inner' || annex !== undefined) {
+        throw new Error('promoted catch binding');
+    }
+}

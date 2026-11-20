@@ -1621,11 +1621,11 @@ pub(crate) fn load_outer_entries(depths: &BTreeSet<usize>) -> InstructionsList {
 }
 
 /// Read a slot, checking for the uninitialized marker where it can be.
-pub(crate) fn read(owner: Owner, slot: usize, binding: &Binding, stats: &mut Stats) -> InstructionsList {
+pub(crate) fn read(owner: Owner, slot: usize, binding: &Binding, name: &W, stats: &mut Stats) -> InstructionsList {
     let mut code = address(owner, slot);
     code.push(W::ArrayGet("$EntriesArray".into()));
     if binding.tdz {
-        code.extend(check(binding.id));
+        code.extend(check(name));
         stats.checked += 1;
     }
     code
@@ -1637,7 +1637,7 @@ pub(crate) const CHECKED: &str = "$fs_lexical_check";
 /// Throw a ReferenceError if the value on the stack is the uninitialized
 /// marker (i31 4), leaving it on the stack. Inline: most values are not
 /// i31 at all, and a runtime call costs about as much as the rest of a read.
-pub(crate) fn check(id: i32) -> InstructionsList {
+pub(crate) fn check(name: &W) -> InstructionsList {
     vec![
         W::local_tee(CHECKED),
         W::RefTest(WasmType::r#ref("i31")),
@@ -1651,7 +1651,7 @@ pub(crate) fn check(id: i32) -> InstructionsList {
                 W::r#if(
                     vec![
                         W::local_get(CHECKED),
-                        W::i32_const(id),
+                        name.clone(),
                         W::call("$fs_lexical_read"),
                         W::Drop,
                     ],
@@ -1677,6 +1677,7 @@ pub(crate) fn write(
     owner: Owner,
     slot: usize,
     binding: &Binding,
+    name: &W,
     value: InstructionsList,
     stale: bool,
     stats: &mut Stats,
@@ -1685,13 +1686,13 @@ pub(crate) fn write(
         // TDZ first, then the TypeError; never returns.
         let mut code = value;
         code.extend(read_raw(owner, slot));
-        code.extend([W::i32_const(binding.id), W::call("$fs_const_write"), W::Drop]);
+        code.extend([name.clone(), W::call("$fs_const_write"), W::Drop]);
         return code;
     }
     let check = |code: &mut InstructionsList, owner: Owner, stats: &mut Stats| {
         if binding.tdz {
             code.extend(read_raw(owner, slot));
-            code.extend(check(binding.id));
+            code.extend(check(name));
             code.push(W::Drop);
             stats.checked += 1;
         }
@@ -1820,6 +1821,17 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
         let operand = op.operand.as_deref().unwrap_or("$scope");
         let resolved = analysis.resolution(index);
         let id = op.id;
+        // The identity proves which slot is read. The exception needs the
+        // destination Store's name. Keep the operand even on the cold edge.
+        let name_operand = || {
+            let name = if args.is_empty() {
+                rewriter.output().last().expect("binding name")
+            } else {
+                &args[1][0]
+            };
+            debug_assert_eq!(name.i32_identity(), id);
+            name
+        };
         // The binding is initialized in this activation of its node (a
         // single node: equivalent environments may differ).
         let known = |node: usize| {
@@ -1841,12 +1853,12 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                         binding.tdz = false;
                         stats.unchecked += 1;
                     }
-                    read(Owner::Scope(owner(operand, hops)), slot, &binding, stats)
+                    read(Owner::Scope(owner(operand, hops)), slot, &binding, name_operand(), stats)
                 }
                 Resolved::Outer => match plan.outer.get(&id)? {
                     OuterBinding::Slot { depth, slot, binding, fixed } => {
                         stats.slot_reads += 1;
-                        read(outer_slot_owner(*depth, *fixed), *slot, binding, stats)
+                        read(outer_slot_owner(*depth, *fixed), *slot, binding, name_operand(), stats)
                     }
                     OuterBinding::Dynamic { .. } => return None,
                 },
@@ -1867,12 +1879,12 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     if known(node) {
                         binding.tdz = false;
                     }
-                    write(Owner::Scope(owner(operand, hops)), slot, &binding, value, stale, stats)
+                    write(Owner::Scope(owner(operand, hops)), slot, &binding, name_operand(), value, stale, stats)
                 }
                 Resolved::Outer => match plan.outer.get(&id)? {
                     OuterBinding::Slot { depth, slot, binding, fixed } if writable(binding) => {
                         stats.slot_writes += 1;
-                        write(outer_slot_owner(*depth, *fixed), *slot, binding, value, !*fixed, stats)
+                        write(outer_slot_owner(*depth, *fixed), *slot, binding, name_operand(), value, !*fixed, stats)
                     }
                     _ => return None,
                 },
@@ -1964,7 +1976,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                             match node.slots.get(&id).map(|&s| (s, node.layout[s])) {
                                 Some((from, binding)) if binding.flags & VARIABLE_PARAM != 0 => {
                                     let hops = usize::from(!node.elided);
-                                    let value = read(Owner::Scope(owner(operand, hops)), from, &binding, stats);
+                                    let value = read(Owner::Scope(owner(operand, hops)), from, &binding, name_operand(), stats);
                                     Some(initialize(Owner::Scope(owner(operand, 0)), slot, value))
                                 }
                                 Some(_) | None => Some(vec![W::Nop]),

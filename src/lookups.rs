@@ -534,7 +534,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if site == Some("$fs_read_method_at") {
             let position = cursor.current_position();
             let previous = cursor.current_instructions_list().borrow()
-                .get(position.wrapping_sub(1)).and_then(|w| match w { W::I32Const(name) => Some(*name), _ => None });
+                .get(position.wrapping_sub(1)).and_then(W::data_identity);
             if previous.is_some_and(|name| native_string_methods.contains(&name)) {
                 *native_strings = true;
                 site = Some("$fs_native_string_method_at");
@@ -546,7 +546,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
         if matches!(site, Some("$fs_read_named_property_at")) || site == Some(crate::element_reads::PROPERTY_SPLIT_AT) {
             let position = cursor.current_position();
             let previous = cursor.current_instructions_list().borrow()
-                .get(position.wrapping_sub(1)).and_then(|w| match w { W::I32Const(name) => Some(*name), _ => None });
+                .get(position.wrapping_sub(1)).and_then(W::data_identity);
             if previous.is_some() && previous == length {
                 site = Some(if site == Some(crate::element_reads::PROPERTY_SPLIT_AT) { LENGTH_SPLIT_AT } else { LENGTH_READ_AT });
             }
@@ -590,6 +590,16 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable:bool
 /// instead (`local_read_entry`), which Wasmtime inlines into them; without
 /// it they keep the runtime's. After the sites are placed.
 pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local_splits: bool) -> usize {
+    inline_loop_reads_with_policy(module, local_reads, local_splits, None)
+}
+
+pub(crate) type CallerSizePolicy<'a> = dyn FnMut(&str, bool) -> bool + 'a;
+
+/// A differential compilation can replay the same size decision when linking
+/// metadata folds two instructions into one and crosses INLINE_CALLER_SIZE.
+pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads: bool, local_splits: bool,
+    mut policy: Option<&mut CallerSizePolicy<'_>>,
+) -> usize {
     crate::native_ops::localize_byte_stores(module);
     let mut total = 0;
     let mut lengths = false;
@@ -605,6 +615,7 @@ pub(crate) fn inline_loop_reads(module: &mut WatModule, local_reads: bool, local
         if native_lengths { hoisted_lengths |= crate::native_ops::hoist_lengths(function); }
         if native_strings { local_string_methods |= crate::native_ops::localize_string_methods(function); }
         let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
+        let small = policy.as_mut().map_or(small, |policy| policy(function.name.as_str(), small));
         // Wasmtime inlines the unit's own entries into a small function,
         // but only the first few calls of one with many loop sites: their
         // loop sites go inline too (plain reads as well: an inline site's
@@ -998,8 +1009,7 @@ fn loop_sites(list: &[W], in_loop: bool) -> usize {
     for (index, instruction) in list.iter().enumerate() {
         let address = in_loop
             && index > 0
-            && matches!(&list[index - 1], W::I32Const(_))
-                | matches!(&list[index - 1], W::GlobalGet(cell) if cell.as_str().starts_with("$fs_unit_data_"));
+            && list[index - 1].i32_identity().is_some();
         match instruction {
             W::Call(callee) if address && (callee == crate::element_reads::PROPERTY_SPLIT_AT || callee == "$set_property_value_at") => count += 1,
             _ => {
@@ -1016,11 +1026,7 @@ fn inline_loop_list(list: &mut tarnik_ast::InstructionsList, in_loop: bool) -> (
     let mut out: Vec<W> = Vec::with_capacity(list.len());
     for instruction in std::mem::take(list) {
         let address = in_loop
-            && match out.last() {
-                Some(W::I32Const(_)) => true,
-                Some(W::GlobalGet(cell)) => cell.as_str().starts_with("$fs_unit_data_"),
-                _ => false,
-            };
+            && out.last().and_then(W::data_identity).is_some();
         match &instruction {
             // A split read (`o.x` feeding arithmetic) as well: box2d's loops.
             W::Call(callee) if address && (callee == "$fs_read_named_property_at" || callee == crate::element_reads::PROPERTY_SPLIT_AT) => {

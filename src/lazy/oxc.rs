@@ -193,7 +193,7 @@ impl Select<'_> {
         }
         let mut free: Vec<_> = self.catalog.captures[f.captures.start as usize..f.captures.end as usize].iter()
             .filter(|capture| self.nested.as_ref().is_none_or(|nested|
-                nested.contains(&capture.name) || self.catalog.name(capture.name) == "arguments"))
+                capture.scope().is_some_and(|scope| scope != 0) || nested.contains(&capture.name) || self.catalog.name(capture.name) == "arguments"))
             .map(|capture| self.interner.get_or_intern(self.catalog.name(capture.name))).collect();
         free.sort_unstable();
         free.dedup();

@@ -1481,7 +1481,7 @@ impl WasmTranslator {
                 let mut code = self.oxc_expression(target);
                 let receiver = self.current_function().add_local("$slice_receiver", WasmType::Anyref);
                 let key = self.insert_data_string("call").0;
-                code.extend([W::local_tee(&receiver), W::i32_const(key), W::call("$fs_read_named_property"), W::local_get(receiver)]);
+                code.extend([W::local_tee(&receiver), self.module.data_address(key), W::call("$fs_read_named_property"), W::local_get(receiver)]);
                 (code, 0)
             };
             code.extend([W::i32_const(start), W::i32_const(i32::from(kind) | i32::from(env.strict)),
@@ -2564,7 +2564,13 @@ impl WasmTranslator {
             && names.iter().zip(&declared).all(|(name, (id, _))| {
                 name.sym() != ferroscript_interner::Sym::ARGUMENTS
                     && !self.oxc_captured.contains(&id.span.start)
-                    && self.add_symbol(name.sym()) <= crate::RENAMED_ORIGINAL_MASK
+                    && {
+                        // The runtime decodes this diagnostic name from the
+                        // tagged binding key. Only fixed addresses fit there.
+                        let original = self.add_symbol(name.sym());
+                        original <= crate::RENAMED_ORIGINAL_MASK
+                            && self.module.unit_data_base.is_none_or(|base| (original as usize) < base)
+                    }
                     && self
                         .lexical_functions
                         .last()
@@ -2744,7 +2750,7 @@ impl WasmTranslator {
                 if matches!(declaration, Statement::FunctionDeclaration(_)) {
                     return self.oxc_statement_inner(declaration);
                 }
-                let target = self.random_block_name();
+                let target = self.fresh_block_name();
                 let sym = self.interner.get_or_intern(s.label.name.as_str());
                 self.labelled_break_targets.push((sym, target.clone()));
                 let iteration = matches!(s.body, Statement::WhileStatement(_) | Statement::ForStatement(_) | Statement::DoWhileStatement(_) | Statement::ForInStatement(_) | Statement::ForOfStatement(_) | Statement::LabeledStatement(_));
@@ -2845,7 +2851,7 @@ impl WasmTranslator {
             vec![]
         };
         c.extend(next_iteration.iter().cloned());
-        let label = self.random_block_name();
+        let label = self.fresh_block_name();
         let mut body = vec![];
         if let Some(test) = &s.test {
             body.extend(self.oxc_expression(test));
@@ -2956,7 +2962,7 @@ impl WasmTranslator {
         matches!(key.get_inner_expression(), Expression::Identifier(id) if self.enumerated_key.as_deref() == Some(id.name.as_str()))
     }
     pub(crate) fn oxc_for_in(&mut self, s: &ForInStatement<'_>) -> InstructionsList {
-        let label = self.random_block_name();
+        let label = self.fresh_block_name();
         let outer = self.current_function().add_local("$oxc_for_in_scope", WasmType::r#ref("$Scope"));
         let target = self.current_function().add_local("$oxc_for_in_target", WasmType::Anyref);
         let current = self.current_function().add_local("$oxc_for_in_key", WasmType::Anyref);
@@ -3031,7 +3037,7 @@ impl WasmTranslator {
         code
     }
     fn oxc_for_of(&mut self, s: &ForOfStatement<'_>) -> InstructionsList {
-        let label = self.random_block_name();
+        let label = self.fresh_block_name();
         let outer = self.current_function().add_local("$oxc_for_of_scope", WasmType::r#ref("$Scope"));
         let iterator = self.current_function().add_local("$oxc_for_of_iterator", WasmType::Anyref);
         let next = self.current_function().add_local("$oxc_for_of_next", WasmType::Anyref);
@@ -3112,7 +3118,7 @@ impl WasmTranslator {
         code
     }
     fn oxc_while(&mut self, test: &Expression<'_>, body: &Statement<'_>, do_while: bool) -> InstructionsList {
-        let label = self.random_block_name();
+        let label = self.fresh_block_name();
         let mut condition = self.oxc_expression(test);
         condition.extend([W::call("$cast_ref_to_i32_bool"), W::I32Eqz, W::br_if(&label)]);
         let (mut code, iteration, cleanup) = self.oxc_iteration(body, &label);
@@ -3127,7 +3133,7 @@ impl WasmTranslator {
     }
     fn oxc_switch(&mut self, statement: &SwitchStatement<'_>) -> InstructionsList {
         let resources = self.oxc_begin_resources(statement.cases.iter().flat_map(|c| c.consequent.iter()));
-        let target = self.random_block_name();
+        let target = self.fresh_block_name();
         let discriminant = self.current_function().add_local("$switch_value", WasmType::Anyref);
         let selected = self.current_function().add_local("$switch_case", WasmType::I32);
         let mut code = self.oxc_expression(&statement.discriminant);
