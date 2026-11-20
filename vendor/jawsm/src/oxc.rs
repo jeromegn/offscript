@@ -2341,7 +2341,7 @@ impl WasmTranslator {
                 // Creation callers identify this body by the final entry. Move
                 // its name around the walk without cloning or changing the IR.
                 let body = self.translated_functions.pop().unwrap();
-                self.outline_oxc_creations(owner, f, plan.strict, &requests, lexical_cell);
+                self.outline_oxc_creations(owner, f, plan.strict, &requests, lexical_cell, plan.new_target);
                 self.translated_functions.push(body);
             }
             if self.source_table.records_origins() {

@@ -41,7 +41,7 @@ const VERSION: u32 = 23;
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
 /// The scratch area after static data, as `lookups::reserve_scratch` keeps it.
-const SCRATCH_BYTES: usize = 65_536 - 30_000;
+pub(crate) const SCRATCH_BYTES: usize = 65_536 - 30_000;
 
 /// Which runtime a unit links against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

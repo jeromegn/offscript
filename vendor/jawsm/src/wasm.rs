@@ -32344,7 +32344,10 @@ pub fn generate_module() -> WatModule {
             // Cache its result in currently unused strictness bits so repeated
             // derived construction avoids the long intrinsic list without a
             // side table or an allocation.
-            if fs_intrinsic_registry_ready != 0 && constructor.strict & 4 != 0 {
+            // Installers mark known intrinsics at creation, including on
+            // custom targets. Read that immutable identity immediately. Only
+            // recording a lookup below requires a complete registry.
+            if constructor.strict & 4 != 0 {
                 return ((constructor.strict & 8) != 0) as i32;
             }
             if fs_realm_count != 0 {

@@ -31,10 +31,10 @@ impl WasmTranslator {
     /// Only immediate creation sites belong to this interpreter frame. Their
     /// children reuse the checked metadata and their own tiering candidates.
     #[inline(never)]
-    pub(super) fn outline_oxc_creations<'a>(&mut self, owner: u32, f: &Function<'a, '_>, strict: bool, requests: &[(u8, u32)], lexical_cell: bool) {
+    pub(super) fn outline_oxc_creations<'a>(&mut self, owner: u32, f: &Function<'a, '_>, strict: bool, requests: &[(u8, u32)], lexical_cell: bool, new_target: bool) {
         struct Outline<'t> {
             translator: &'t mut WasmTranslator, owner: u32, strict: bool,
-            requests: &'t [(u8, u32)], counts: [u32; 15], lexical_cell: bool,
+            requests: &'t [(u8, u32)], counts: [u32; 15], lexical_cell: bool, new_target: bool,
         }
         impl Outline<'_> {
             fn site(&mut self, kind: u8) -> Option<(u8, u32)> {
@@ -48,7 +48,7 @@ impl WasmTranslator {
             fn visit_statement(&mut self, statement: &Statement<'a>) {
                 if matches!(statement, Statement::ClassDeclaration(_)) {
                     if let Some(site) = self.site(7) {
-                        self.translator.outline_oxc_class(self.owner, ClassIsland::Declaration(statement), site, self.strict);
+                        self.translator.outline_oxc_class(self.owner, ClassIsland::Declaration(statement), site, self.strict, self.new_target);
                     }
                 } else { oxc_ast_visit::walk::walk_statement(self, statement); }
             }
@@ -56,7 +56,7 @@ impl WasmTranslator {
                 if variables.declarations.iter().all(|d| matches!(d.id, BindingPattern::BindingIdentifier(_)))
                     && variables.declarations.iter().any(|d| d.init.as_ref().is_some_and(anonymous_class)) {
                     if let Some(site) = self.site(12) {
-                        self.translator.outline_oxc_class(self.owner, ClassIsland::Variables(variables), site, self.strict);
+                        self.translator.outline_oxc_class(self.owner, ClassIsland::Variables(variables), site, self.strict, self.new_target);
                     }
                 } else { oxc_ast_visit::walk::walk_variable_declaration(self, variables); }
             }
@@ -67,7 +67,7 @@ impl WasmTranslator {
                     _ => { oxc_ast_visit::walk::walk_expression(self, expression); return; }
                 };
                 if let Some(site) = self.site(kind) {
-                    self.translator.outline_oxc_class(self.owner, ClassIsland::Expression(expression), site, self.strict);
+                    self.translator.outline_oxc_class(self.owner, ClassIsland::Expression(expression), site, self.strict, self.new_target);
                 }
             }
             fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
@@ -90,7 +90,7 @@ impl WasmTranslator {
                 self.translator.outline_oxc_child(self.owner, Child::Arrow(f), self.strict, self.lexical_cell);
             }
         }
-        let mut collect = Outline { translator: self, owner, strict, requests, counts: [0; 15], lexical_cell };
+        let mut collect = Outline { translator: self, owner, strict, requests, counts: [0; 15], lexical_cell, new_target };
         collect.visit_formal_parameters(f.params);
         if let Some(body) = f.body { collect.visit_function_body(body); }
         if let Some(expression) = f.expression { collect.visit_expression(expression); }
@@ -99,7 +99,7 @@ impl WasmTranslator {
     /// Class islands borrow the interpreter scope, while their methods retain
     /// their own lazy candidates. No reparse or compatibility AST is needed.
     #[inline(never)]
-    fn outline_oxc_class(&mut self, owner: u32, island: ClassIsland<'_, '_>, site: (u8, u32), strict: bool) {
+    fn outline_oxc_class(&mut self, owner: u32, island: ClassIsland<'_, '_>, site: (u8, u32), strict: bool, new_target: bool) {
         let helper = self.gen_function_name(Some("tier0_class".into()));
         self.translated_functions.push(helper.clone());
         let mut function = WatFunction::new(helper.clone());
@@ -110,6 +110,13 @@ impl WasmTranslator {
         function.set_results(vec![T::Anyref]);
         function.locals.insert("$scope".into(), T::r#ref("$Scope"));
         function.add_instruction(W::Identifier("local.get $parentScope local.set $scope \n".into()));
+        if new_target {
+            // Heritage and computed keys run in the owning invocation.
+            // Declaration-pattern helpers use this argument for their var
+            // scope instead and are excluded from tiered eval in that case.
+            debug_assert_ne!(site.0, 12);
+            borrow_new_target(&mut function);
+        }
         self.enter_function(function);
         self.enter_lexical_function(false);
         self.derived_constructor_frames.push(false);
@@ -209,10 +216,7 @@ impl WasmTranslator {
         // An ordinary owner's metadata carries new.target. A lexical owner
         // instead passes its existing cell through the contextual creator ABI.
         if native.arrow && plan.new_target && !derived_context {
-            function.locals.insert("$new_target".into(), T::Anyref);
-            function.add_instructions(vec![W::local_get("$meta"), W::RefTest(T::NullRef), W::I32Eqz,
-                W::r#if(vec![W::local_get("$meta"), W::ref_cast(T::r#ref("$FunctionMetadata")),
-                    W::struct_get("$FunctionMetadata", "$new_target"), W::local_set("$new_target")], None)]);
+            borrow_new_target(&mut function);
         }
         self.enter_function(function);
         self.enter_lexical_function(false);
@@ -235,4 +239,11 @@ impl WasmTranslator {
         self.tier0_creators.push(Tier0Creator { owner, start: span.start, end: span.end,
             helper, child, private_name, island: None, derived_context });
     }
+}
+
+fn borrow_new_target(function: &mut WatFunction) {
+    function.locals.insert("$new_target".into(), T::Anyref);
+    function.add_instructions(vec![W::local_get("$meta"), W::RefTest(T::NullRef), W::I32Eqz,
+        W::r#if(vec![W::local_get("$meta"), W::ref_cast(T::r#ref("$FunctionMetadata")),
+            W::struct_get("$FunctionMetadata", "$new_target"), W::local_set("$new_target")], None)]);
 }

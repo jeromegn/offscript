@@ -2253,7 +2253,7 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
 pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
     let start = module.data_offset.max(30_000);
     let end = start
-        .checked_add(65_536 - 30_000)
+        .checked_add(crate::units::SCRATCH_BYTES)
         .context("scratch overflow")?;
     let pages = i32::try_from(end.div_ceil(65_536))?;
     module
@@ -2261,6 +2261,12 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
         .get_mut("$free_memory_offset")
         .context("missing scratch pointer")?
         .init = vec![W::I32Const(i32::try_from(start)?)];
+    // Independently linked scripts can evaluate code before any program
+    // unit has set its own scratch reservation. Keep staging inside the
+    // runtime image's reservation until a unit replaces both bounds.
+    if let Some(limit) = module.globals.get_mut("$fs_scratch_end") {
+        limit.init = vec![W::I32Const(i32::try_from(end)?)];
+    }
     let (minimum, maximum) = module
         .memories
         .get_mut(tarnik_ast::NameText::new("$memory"))

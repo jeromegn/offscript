@@ -1520,8 +1520,9 @@ pub(crate) fn emit_showing(
     for (owner, operand, start, end, constructor) in class_sources {
         let at = (translator.module.data_offset + 3) & !3;
         let mut descriptor = Vec::with_capacity(20);
-        descriptor.extend(positions[&start].to_le_bytes());
-        descriptor.extend(positions[&end].to_le_bytes());
+        // Classes use the same displayed script header as function sites.
+        descriptor.extend(display_position(positions[&start]).to_le_bytes());
+        descriptor.extend(display_position(positions[&end]).to_le_bytes());
         descriptor.extend((at as u32 - base as u32).to_le_bytes());
         descriptor.extend(
             constructor

@@ -193,7 +193,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
          call_ref $fs_dynamic_compile_type drop".into())]);
     // The end of the scratch area at `free_memory_offset`, which a program
-    // unit sets when it links (0: unknown). Units' data and the dynamic arena
+    // unit can replace when it links. Units' data and the dynamic arena
     // lie above it, so larger staging goes to the end of memory.
     global(module, "$fs_scratch_end", T::I32, true, W::I32Const(0));
     // That staging region, which every later source too large for the
@@ -262,6 +262,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let syntax = throw(module, "SyntaxError", "Invalid dynamic source");
     let unsupported = throw(module, "TypeError", "Dynamic compilation of this source is not supported");
     let not_found = throw(module, "TypeError", "Cannot load the requested module");
+    let staging_failed = throw(module, "RangeError", "Insufficient memory for dynamic source");
     // Compile `body` (with `parameters` for a function kind) through the host
     // and run the resulting unit; its completion value is the result. A
     // source that does not fit in the scratch area is staged at the end of
@@ -279,7 +280,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$at", T::I32),
             ("$plen", T::I32),
             ("$blen", T::I32),
-            ("$pages", T::I32),
+            ("$bytes", T::I64),
             ("$grown", T::I32),
             ("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)),
             ("$strict", T::I32),
@@ -289,26 +290,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             "global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
              local.get $parameters call $fs_dynamic_length local.set $plen
              local.get $body call $fs_dynamic_length local.set $blen
-             global.get $free_memory_offset local.set $at
-             global.get $fs_scratch_end i32.eqz
-             local.get $at local.get $plen local.get $blen i32.add i32.const 1 i32.shl i32.add
-             global.get $fs_scratch_end i32.le_u i32.or
+             local.get $plen i64.extend_i32_u local.get $blen i64.extend_i32_u
+             i64.add i64.const 1 i64.shl local.set $bytes
+             global.get $free_memory_offset local.tee $at i64.extend_i32_u local.get $bytes i64.add
+             global.get $fs_scratch_end i64.extend_i32_u i64.gt_u
              if
-               local.get $at local.get $plen local.get $blen i32.add i32.const 1 i32.shl i32.add
-               i32.const 65535 i32.add i32.const 16 i32.shr_u memory.size i32.sub local.tee $pages
-               i32.const 0 i32.gt_s
-               if local.get $pages memory.grow i32.const -1 i32.eq if unreachable end end
-             else
-               local.get $plen local.get $blen i32.add i32.const 1 i32.shl
-               global.get $fs_dynamic_staging_size i32.le_u
+               local.get $bytes global.get $fs_dynamic_staging_size i64.extend_i32_u i64.le_u
                if
                  global.get $fs_dynamic_staging local.set $at
                else
-                 memory.size local.set $pages
-                 local.get $plen local.get $blen i32.add i32.const 1 i32.shl
-                 i32.const 65535 i32.add i32.const 16 i32.shr_u local.tee $grown
-                 memory.grow i32.const -1 i32.eq if unreachable end
-                 local.get $pages i32.const 16 i32.shl local.tee $at global.set $fs_dynamic_staging
+                 local.get $bytes i64.const 65535 i64.add i64.const 16 i64.shr_u i32.wrap_i64 local.tee $grown
+                 memory.grow local.tee $at i32.const -1 i32.eq if {staging_failed} end
+                 local.get $at i32.const 16 i32.shl local.tee $at global.set $fs_dynamic_staging
                  local.get $grown i32.const 16 i32.shl global.set $fs_dynamic_staging_size
                end
              end

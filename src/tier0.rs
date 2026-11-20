@@ -3791,6 +3791,10 @@ impl EvalBodies<'_> {
     fn record(&mut self, function: u32, expression: bool, body: std::result::Result<Body, &'static str>) {
         match body {
             Ok(body) if body.islands.iter().all(|site| matches!(site.1, 0 | 1 | 7 | 12 | 13 | 14))
+                // A variable-declaration island receives the var scope in
+                // its metadata argument. Keep the native owner if it also
+                // needs the enclosing constructor target.
+                && !(self.catalog.functions[function as usize].new_target && body.islands.iter().any(|site| site.1 == 12))
                 && body.regexps.is_empty() && body.templates.is_empty() && body.class_sources.is_empty() => {
                 self.bodies.push(EvalBody { function, expression, body });
             }
