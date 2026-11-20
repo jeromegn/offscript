@@ -245,6 +245,7 @@ pub(crate) struct SelectionStats {
 #[derive(Default)]
 pub(crate) struct Selection {
     pub tier0_bodies: HashMap<u32, crate::tier0::Body>,
+    pub constructor_prefixes: HashMap<u32, u32>,
     pub found: Vec<Candidate>,
     pub stats: SelectionStats,
     /// Per script: whether it has a nested-name set (no `with`, no direct
@@ -1110,7 +1111,7 @@ fn encode_buffered(program: &Program, pooled: bool) -> Vec<u8> {
         u32s(&mut out, &[batch.len() as u32]);
         for id in batch.iter() { u32s(&mut out, &[id]); }
     }
-    if program.tiered {
+    if program.tiered || program.contexts.0.is_some() {
         let mut shared = BTreeMap::<usize, (Vec<u32>, &jawsm::lazy::BodyContext)>::new();
         for (&id, context) in program.contexts.iter() {
             shared.entry(Arc::as_ptr(context) as usize).or_insert_with(|| (Vec::new(), context)).0.push(id);
@@ -1230,7 +1231,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         }
         batches.push(batch);
     }
-    let contexts = if tiered { let contexts = decode_contexts(reader.0, functions.len())?; reader.0 = &[]; contexts } else { BodyContexts::default() };
+    let contexts = if tiered || !reader.0.is_empty() {
+        let contexts = decode_contexts(reader.0, functions.len())?;
+        reader.0 = &[];
+        contexts
+    } else { BodyContexts::default() };
     let valid = reader.0.is_empty()
         && functions.iter().all(|function| {
             (function.candidate.script as usize) < scripts.len()
@@ -1301,7 +1306,9 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
         at = end;
     }
     let tiered = bytes.get(..8) == Some(TIERED_MAGIC);
-    let contexts = if tiered { decode_contexts(bytes.get(at..)?, functions_count as usize)? } else { if at != bytes.len() { return None; } BodyContexts::default() };
+    let contexts = if tiered || at != bytes.len() {
+        decode_contexts(bytes.get(at..)?, functions_count as usize)?
+    } else { BodyContexts::default() };
     // Wire headers and spare read/index capacity must not turn a compact
     // descriptor view into greater retention than the original decoded tables.
     // Use actual host layouts and actual serialized ID count: legacy IDs need

@@ -11,6 +11,11 @@ const bytes = new Uint8Array([0,97,115,109,1,0,0,0]);
 if (other) {
   const foreign = other.WebAssembly;
   check(foreign !== WebAssembly, 'namespace identity');
+  if (WebAssembly.JSTag && foreign.JSTag) {
+    check(foreign.JSTag !== WebAssembly.JSTag, 'JSTag realm identity');
+    check(Object.getPrototypeOf(foreign.JSTag) === foreign.Tag.prototype, 'foreign JSTag prototype');
+    check(Object.getPrototypeOf(WebAssembly.JSTag) === WebAssembly.Tag.prototype, 'local JSTag prototype');
+  }
   for (const name of names) {
     check(foreign[name] !== WebAssembly[name], name + ' constructor identity');
     check(foreign[name].prototype !== WebAssembly[name].prototype, name + ' prototype identity');

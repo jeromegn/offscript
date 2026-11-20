@@ -103,11 +103,30 @@ pub struct BodyContext {
     /// Deferred preparation helper: 0 script, 1 creator, 16 + island kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preparation: Option<u8>,
+    /// Coordinates that differ between a parsed promotion body and the
+    /// source descriptor of the Function it replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<FrameSource>,
     pub private_names: Vec<Vec<String>>,
     pub lexical_cell: bool,
     pub constructor_hooks: bool,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct FrameSource {
+    /// UTF-8 bytes from the class keyword to the explicit constructor method.
+    pub class_prefix: u32,
+    /// CreateDynamicFunction's displayed script identity and name insertion.
+    pub shown: Option<((u64, u32), u32, u32)>,
+}
+impl FrameSource {
+    pub fn displayed_unit(self, unit: u32) -> u32 {
+        unit + self.shown.map_or(0, |(_, at, n)| if unit >= at { n } else { 0 })
+    }
+}
 impl BodyContext {
+    pub fn lexical_context(&self) -> bool {
+        self.preparation.is_some() || self.lexical_cell || self.constructor_hooks || !self.private_names.is_empty()
+    }
     pub fn private(&self, name: &str) -> Option<(u32, u32)> {
         self.private_names.iter().rev().enumerate().find_map(|(depth, names)|
             names.iter().position(|candidate| candidate == name).map(|slot| (depth as u32, slot as u32)))
@@ -162,7 +181,7 @@ impl WasmTranslator {
             free: candidate.candidate.free, free_ids, enclosing_strict: self.strict,
             strict, expected_arguments: arity, initializers: false,
             context: lexical_cell.then(|| {
-                let context = BodyContext { preparation: None, private_names: Vec::new(),
+                let context = BodyContext { preparation: None, frame: None, private_names: Vec::new(),
                     lexical_cell: true, constructor_hooks: false };
                 if let Some(shared) = self.tier0_body_contexts.get(&context) { shared.clone() }
                 else { let shared = std::sync::Arc::new(context); self.tier0_body_contexts.insert(shared.clone()); shared }

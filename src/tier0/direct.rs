@@ -1368,7 +1368,13 @@ pub(crate) fn emit_showing(
         let f = &prepared.catalog.functions[record as usize];
         let mut stub = stub(id, f.strict);
         let lexical_cell = lexical_cell(&prepared.catalog, f);
-        let context_key = (f.class, lexical_cell, f.super_call);
+        let class_prefix = if matches!(f.kind, Kind::BaseConstructor | Kind::DerivedConstructor) {
+            f.start.byte - prepared.catalog.classes[f.class.expect("constructor class") as usize].start
+        } else { 0 };
+        let frame = (shown.is_some() || class_prefix != 0).then(|| jawsm::lazy::FrameSource {
+            class_prefix, shown: shown.map(|s| (display_identity, s.at, s.inserted)),
+        });
+        let context_key = (f.class, lexical_cell, f.super_call, frame);
         if let Some(context) = body_contexts.get(&context_key) {
             stub.context = Some(context.clone());
             contexts.push((id, context.clone()));
@@ -1389,9 +1395,10 @@ pub(crate) fn emit_showing(
                 class = row.parent;
             }
             private_names.reverse();
-            if !private_names.is_empty() || lexical_cell {
+            if !private_names.is_empty() || lexical_cell || frame.is_some() {
                 let context = std::sync::Arc::new(jawsm::lazy::BodyContext {
                     private_names,
+                    frame,
                     lexical_cell,
                     constructor_hooks: f.super_call,
                     ..Default::default()
@@ -1576,7 +1583,8 @@ pub(crate) fn emit_showing(
     for (owner, site) in templates {
         let mut rows = Vec::with_capacity(20 + site.quasis.len() * 16);
         rows.extend(0u32.to_le_bytes()); // namespace, rebound with the unit
-        rows.extend(positions[&site.start].to_le_bytes());
+        // Native template sites use the displayed script coordinates too.
+        rows.extend(display_position(positions[&site.start]).to_le_bytes());
         rows.extend(script_index.to_le_bytes());
         rows.extend((site.quasis.len() as u32).to_le_bytes());
         rows.extend(0u32.to_le_bytes()); // nonreused evaluated-site cache token
@@ -1661,6 +1669,7 @@ pub(crate) fn emit_showing(
                 .or_insert_with(|| {
                     std::sync::Arc::new(jawsm::lazy::BodyContext {
                         preparation: Some(tag),
+                        frame: shown.map(|s| jawsm::lazy::FrameSource { class_prefix: 0, shown: Some((display_identity, s.at, s.inserted)) }),
                         ..Default::default()
                     })
                 })

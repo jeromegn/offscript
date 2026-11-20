@@ -309,7 +309,7 @@ mod tests {
         let current = Identity::identity(None, Some(history.clone()), "-test", engine, Variant::Script,
             options, &compiled.program, None, None).unwrap();
         let suffix = current.stem.strip_prefix(&format!("unit-v{}-", super::super::VERSION)).unwrap();
-        for old in [19, 20, 21, 22] {
+        for old in [19, 20, 21, 22, 23] {
             history.insert(&format!("unit-v{old}-{suffix}"), current.source, &entry, true, &unit, &module);
         }
         assert!(history.may_contain(current.source));

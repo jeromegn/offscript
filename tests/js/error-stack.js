@@ -179,3 +179,12 @@ async function rejecting() { await null; null.property; }
 rejecting().catch(function (e) { show('async runtime', e); });
 async function* asyncGenerator() { await null; yield new Error('async generator'); }
 asyncGenerator().next().then(function (result) { show('async generator', result.value); });
+
+// Keep the same frames when the class method or the generated function promotes.
+// The class keyword and the method start have different byte and UTF-16 offsets.
+class FrameProbe /* 😀 */ { constructor() { this.error = new Error('frame'); } }
+const probeFrame = frames(new FrameProbe().error)[0];
+for (let i = 0; i < 4; ++i) {
+  if (frames(new FrameProbe().error)[0] !== probeFrame) throw Error('constructor frame moved');
+  if (viaFunction && !/^anonymous@4:8(?: |$)/.test(shape(viaFunction(2)))) throw Error('generated frame moved');
+}

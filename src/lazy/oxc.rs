@@ -114,6 +114,10 @@ pub(crate) fn select_eval(
             else if f.method { LazyKind::Method }
             else if leaf.expression { LazyKind::Expression } else { LazyKind::Declaration };
         let candidate = u32::try_from(selection.found.len()).expect("eval candidate count");
+        if matches!(kind, LazyKind::BaseConstructor | LazyKind::DerivedConstructor) {
+            let class = &catalog.classes[f.class.expect("constructor class") as usize];
+            selection.constructor_prefixes.insert(candidate, f.start.byte - class.start);
+        }
         selection.found.push(Candidate { script: 0, start: f.start.byte, end: f.end.byte,
             start_unit: f.start.utf16, kind, global_name: false, initializers: false });
         let outline = leaf.body.needs_creations();

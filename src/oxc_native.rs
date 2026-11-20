@@ -226,6 +226,7 @@ pub(crate) fn translate(
     source: jawsm::lazy::LazySource<'_>,
     function: &Function,
     context: Option<&jawsm::lazy::BodyContext>,
+    insertion: Option<(u32, u32)>,
     undefined_constant: bool,
     outer_names: impl FnOnce() -> Option<OuterNames>,
 ) -> Result<Option<String>> {
@@ -277,7 +278,7 @@ pub(crate) fn translate(
                     .chain(unspelled.iter().copied())
                     .collect()
             });
-            let metadata = metadata(translator, source, catalog, root, Some(native), None, true, None);
+            let metadata = metadata(translator, source, catalog, root, Some(native), None, true, insertion);
             let previous_class_self = std::mem::replace(&mut translator.oxc_class_self, metadata.class_self);
             // Call sites are offsets from the root's start (docs/error-stack.md).
             translator.oxc_pending_anchor = catalog.functions.get(root).map(|function| function.start.byte);

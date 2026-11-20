@@ -4892,6 +4892,104 @@ mod tests {
         runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap().call(&mut scope, &previous, &mut []).unwrap();
     }
 
+    #[test]
+    fn realm_instanceof_singletons_and_error_frames_after_retirement() {
+        use wasmtime::AsContextMut;
+
+        const PROBE: &str = r#"
+            (function () {
+                function check(value, label) { if (!value) throw Error(label); }
+                function firstFrame(e) { return e.stack.split('\n')[1]; }
+                function C() {}
+                C.prototype = 7;
+                let error;
+                try { void ({} instanceof C); } catch (e) { error = e; }
+                check(error instanceof TypeError, "primitive prototype");
+                check(!(42 instanceof C), "primitive left operand");
+                C.prototype = {};
+                check(Object.create(C.prototype) instanceof C, "object prototype");
+
+                const root = globalThis.referenceRealm;
+                function singleton(value, foreign, label) {
+                    check(!root || value !== foreign, label + " identity");
+                    if (Object.getPrototypeOf(value) !== null) {
+                        check(value instanceof Object, label + " prototype chain");
+                    }
+                }
+                for (const name of Object.getOwnPropertyNames(globalThis)) {
+                    if (name === "referenceRealm") continue;
+                    const value = globalThis[name];
+                    if (value && typeof value === "object" && value !== globalThis) {
+                        singleton(value, root && root[name], name);
+                    }
+                }
+                if (typeof crypto !== "undefined") {
+                    check(crypto instanceof Crypto && crypto.subtle instanceof SubtleCrypto, "crypto");
+                }
+                check(performance instanceof Performance, "performance");
+                const w = WebAssembly;
+                for (const name of Object.getOwnPropertyNames(w)) {
+                    const member = w[name];
+                    if (typeof member === "function") {
+                        check(member instanceof Function, "WebAssembly." + name);
+                        check(!root || member !== root.WebAssembly[name], name + " identity");
+                        if (member.prototype) check(member.prototype instanceof Object, name + ".prototype");
+                    }
+                }
+                w.JSTag = 3;
+                const d = Object.getOwnPropertyDescriptor(w, "JSTag");
+                check(!d.writable && !d.enumerable && d.configurable && w.JSTag === d.value, "descriptor");
+                check(Object.getPrototypeOf(d.value) === w.Tag.prototype, "JSTag prototype");
+                check(!root || d.value !== root.WebAssembly.JSTag, "JSTag identity");
+                // Import (tag (param externref)) as m.t and export it as t.
+                const bytes = [0,97,115,109,1,0,0,0,1,5,1,96,1,111,0,2,8,1,1,109,1,116,4,0,0,7,5,1,1,116,4,0];
+                const module = new w.Module(new Uint8Array(bytes));
+                const t = root ? root.WebAssembly.JSTag : d.value;
+                if (root) delete w.JSTag;
+                check(new w.Instance(module, {m:{t}}).exports.t === d.value, "tag re-export");
+
+                class Sample extends Error { constructor() { super("message"); } }
+                function buildSample() { return new Sample(); }
+                const make = Function("return new Error('generated');");
+                for (let i = 0; i < 8; ++i) {
+                    check(firstFrame(buildSample()).includes("buildSample"), "constructor frame");
+                    check(firstFrame(make()).includes("anonymous ("), "Function frame");
+                }
+            })();
+        "#;
+        // Report the JS exception text in the assertion, even in the child.
+        let source = format!("try {{ {PROBE} console.log('ok'); }} catch (e) {{ console.log(e.stack); }}");
+        for threshold in [2, u32::MAX] {
+            let mut f = PolicyFixture::with_options(crate::JavascriptOptions {
+                web_performance: Some(true), web_navigator: Some(true), ..Default::default()
+            });
+            f.store.data_mut().stdout.clear();
+            retention_script(&mut f.store, &source, Some(threshold));
+            assert_eq!(String::from_utf8_lossy(&f.store.data().stdout), "ok\n", "root, {threshold}");
+            let key = f.text("referenceRealm");
+            let object = f.text("Object");
+            let root = f.global();
+            let runtime = f.runtime;
+            for generation in 1..=2 {
+                retention_child(&mut f, object, 17, |scope| {
+                    runtime.get_typed_func::<(), ()>(&mut *scope, "func/bp_install").unwrap()
+                        .call(&mut *scope, ()).unwrap();
+                    retention_script(scope, "__ferroTTInstall(x => x, x => x);", None);
+                    let child = runtime.get_global(&mut *scope, "global/global_this").unwrap().get(&mut *scope);
+                    runtime.get_func(&mut *scope, "func/set_property_value_str").unwrap()
+                        .call(&mut *scope, &[child, key, root], &mut []).unwrap();
+                    scope.as_context_mut().data_mut().stdout.clear();
+                    retention_script(scope, &source, Some(threshold));
+                    assert_eq!(String::from_utf8_lossy(&scope.as_context_mut().data().stdout), "ok\n",
+                        "child {generation}, {threshold}");
+                });
+                f.store.gc(None).unwrap();
+                // SAFETY: each linked entry and all child host handles have left scope.
+                unsafe { crate::embedding::release_unused_script_units(&mut f.store).unwrap(); }
+            }
+        }
+    }
+
     const CHURN_FIELDS: &str = "var rows = {}; for (var i=0;i<512;i++) rows['widgetField'+(frameSequence*512+i)]=i;";
 
     fn churn_named_frames(

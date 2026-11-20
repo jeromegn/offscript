@@ -35,8 +35,8 @@ pub use manifest_storage::Text as ManifestText;
 pub use table_names::TableNames;
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-// A version-22 compiler could omit a catch capture in a promoted closure.
-const VERSION: u32 = 23;
+// Version 24 banks JSTag and retains displayed source locations in native batches.
+const VERSION: u32 = 24;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -1419,7 +1419,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
         Ok(())
     })?;
     drop(arena);
-    let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, options, identities });
+    let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, shown: None, options, identities });
     finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None, false)
 }
 
@@ -1518,6 +1518,7 @@ struct LazyUnit<'a> {
     /// Per script: whether `undefined` reads are constant, whether it has a
     /// nested-name set.
     scripts: Vec<(bool, bool)>,
+    shown: Option<((u64, u32), u32, u32)>,
     options: &'a crate::lazy::LazyOptions,
     identities: Vec<Option<(u64, u32)>>,
 }
@@ -2287,7 +2288,7 @@ fn lazy_program(
             body[at] = module_code.clone();
         }
     }
-    let LazyUnit { selection, scripts: script_facts, options, identities } = lazy;
+    let LazyUnit { selection, scripts: script_facts, shown, options, identities } = lazy;
     let mut scripts = Vec::with_capacity(sources.len());
     for (index, source) in sources.iter().enumerate() {
         let identity = identities[index].unwrap_or_else(|| jawsm::script_identity(source));
@@ -2301,7 +2302,15 @@ fn lazy_program(
         let (undefined_constant, nested) = script_facts[index];
         scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested });
     }
-    let contexts = stubs.iter().filter_map(|stub| stub.context.as_ref().map(|context| (stub.id, context.clone()))).collect();
+    let contexts = stubs.iter().filter_map(|stub| {
+        let class_prefix = selection.constructor_prefixes.get(&stub.candidate).copied().unwrap_or(0);
+        let mut context = stub.context.clone();
+        if class_prefix != 0 || shown.is_some() {
+            std::sync::Arc::make_mut(context.get_or_insert_with(Default::default)).frame =
+                Some(jawsm::lazy::FrameSource { class_prefix, shown });
+        }
+        context.map(|context| (stub.id, context))
+    }).collect();
     let mut functions = Vec::with_capacity(stubs.len());
     let mut free = Vec::with_capacity(stubs.iter().map(|stub| stub.free_ids.len()).sum());
     for stub in &stubs {
@@ -4511,7 +4520,7 @@ fn compile_dynamic_unit(
                     &script.program, &script.catalog, text.parsed, 0, source_identity, options, &mut translator.interner, &mut selection));
             }
             let facts = (selection.nested[0] && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), selection.nested[0]);
-            return LazyUnit { selection, scripts: vec![facts], options, identities: vec![identity] };
+            return LazyUnit { selection, scripts: vec![facts], shown: text.shown.map(|s| (jawsm::script_identity(s.text), s.at, s.inserted)), options, identities: vec![identity] };
         }
         unreachable!("modules have no lazy selection")
     });
@@ -5054,6 +5063,8 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let mut installs = Vec::with_capacity(ids.len());
     let mut rewritten_feedback_headers = std::collections::BTreeSet::new();
     let mut outer = BTreeMap::new();
+    let mut frame_roots = Vec::new();
+    let mut class_prefixes = HashMap::new();
     // Global resolution of the batch's bodies, for FERROSCRIPT_OXC_NATIVE_STATS:
     // complete (every free name spelled), from linked names alone (as before
     // the runtime's names were consulted), partial, none (no free-name table).
@@ -5066,7 +5077,15 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
             .text
             .get(function.candidate.start as usize..function.candidate.end as usize)
             .context("lazy function text")?;
-        let preparation = program.contexts.get(&id).and_then(|c| c.preparation);
+        let context = program.contexts.get(&id).map(AsRef::as_ref);
+        let frame = context.and_then(|c| c.frame).unwrap_or_default();
+        let identity = frame.shown.map_or(script.identity, |(identity, _, _)| identity);
+        let start_unit = function.candidate.start_unit;
+        let class_start = function.candidate.start.checked_sub(frame.class_prefix).context("constructor frame bounds")?;
+        let class_prefix = script.text.get(class_start as usize..function.candidate.start as usize).context("constructor source span")?;
+        let frame_start = start_unit.checked_sub(class_prefix.encode_utf16().count() as u32).context("constructor frame offset")?;
+        let environment = context.filter(|c| c.lexical_context());
+        let preparation = environment.and_then(|c| c.preparation);
         let (mut wrapped, mut prefix) = match preparation {
             Some(0) => (text.to_owned(), 0),
             Some(tag) => {
@@ -5090,7 +5109,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 let end = wrapped[2..].find('(').map_or(end, |at| at + 2);
                 if let Some(at) = wrapped[..end].find('#') { wrapped.replace_range(at..at+1, " "); }
             }
-        if let Some(context) = program.contexts.get(&id).filter(|c| c.preparation.is_none()) {
+        if let Some(context) = environment.filter(|c| c.preparation.is_none()) {
             // Emit all lexical shells into one allocation: deeply nested
             // private classes must not repeatedly copy the function text.
             let layers = context.private_names.len().max(1);
@@ -5157,14 +5176,17 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 &mut translator,
                 jawsm::lazy::LazySource {
                     text: &wrapped, prefix_units: prefix,
-                    base_unit: function.candidate.start_unit, identity: script.identity,
+                    base_unit: frame.displayed_unit(start_unit), identity,
                 },
-                &function, program.contexts.get(&id).map(|context| &**context),
+                &function, environment, frame.shown.and_then(|(_, at, length)|
+                    (start_unit < at).then(|| (prefix + at - start_unit, length))),
                 script.undefined_constant, outer_names,
             )?.with_context(|| format!("oxc deferred function {id} (bytes {}..{}, preparation={preparation:?}) is unsupported",
                 function.candidate.start, function.candidate.end))?;
             let table = program.free(id).iter()
                 .filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+            frame_roots.push((identity, frame.displayed_unit(frame_start)));
+            if frame.class_prefix != 0 { class_prefixes.insert(wat.clone(), frame.class_prefix); }
             outer.insert(wat.clone(), table);
             installs.push((id, wat, function.strict, function.expected_arguments));
         }
@@ -5301,12 +5323,8 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let (_, wasm) = time("lazy emit", || emit_unit(&module, manifest, runtime.baseline_globals()?, Entry::Dynamic))?;
     let wasm = time("lazy prune names", || crate::wasm_names::prune(wasm))?;
     // The batch's own bodies were created by the stubs of an earlier unit.
-    let roots = installs.iter().filter_map(|(id, wat, _, _)| {
-        let function = program.function(*id as usize)?;
-        let script = program.scripts.get(function.candidate.script as usize)?;
-        Some((wat.as_str(), (script.identity, function.candidate.start_unit)))
-    });
-    let mut wasm = crate::wasm_names::locate_frames(wasm, &frame_sites(&translator, roots))?;
+    let roots = installs.iter().zip(frame_roots).map(|((_, wat, _, _), site)| (wat.as_str(), site));
+    let mut wasm = crate::wasm_names::locate_batch_frames(wasm, &frame_sites(&translator, roots), &class_prefixes)?;
     append_data_literal_keys(&mut wasm, &relocations);
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
         let spans: Vec<_> = ids.iter().map(|id| {

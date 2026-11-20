@@ -256,6 +256,14 @@ pub(crate) fn locate_frames(
     module: Vec<u8>,
     sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
 ) -> Result<Vec<u8>> {
+    locate_batch_frames(module, sites, &std::collections::HashMap::new())
+}
+
+pub(crate) fn locate_batch_frames(
+    module: Vec<u8>,
+    sites: &std::collections::HashMap<&str, ((u64, u32), u32)>,
+    class_prefixes: &std::collections::HashMap<String, u32>,
+) -> Result<Vec<u8>> {
     let (mut module, calls) = strip_call_sites(module)?;
     if sites.is_empty() {
         return Ok(module);
@@ -291,13 +299,13 @@ pub(crate) fn locate_frames(
                         .context("function name")?;
                     at += name_length as usize;
                     leb(&mut functions, index);
-                    let site = sites.get(name).or_else(|| {
+                    let site = sites.get_key_value(name).or_else(|| {
                         let base = derived_base(name)?;
                         // A continuation of a piece: `fc-fs_async_f-1_b2-1`.
-                        sites.get(base).or_else(|| sites.get(derived_base(base)?))
+                        sites.get_key_value(base).or_else(|| sites.get_key_value(derived_base(base)?))
                     });
                     match site {
-                        Some(&(identity, position)) => {
+                        Some((&owner, &(identity, position))) => {
                             let script = scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
                                 scripts.push(identity);
                                 scripts.len() - 1
@@ -311,7 +319,9 @@ pub(crate) fn locate_frames(
                             if let Some(calls) = calls.get(&index) {
                                 located_name.push('~');
                                 let (mut offset, mut text) = (0_i64, 0_i64);
+                                let prefix = class_prefixes.get(owner).copied().unwrap_or(0);
                                 for &(call, at, callee) in calls {
+                                    let at = at.checked_add(prefix).context("constructor call site overflow")?;
                                     vlq(&mut located_name, i64::from(call) - offset);
                                     vlq(&mut located_name, i64::from(at) - text);
                                     vlq(&mut located_name, i64::from(callee));

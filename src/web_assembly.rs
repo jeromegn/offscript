@@ -990,10 +990,11 @@ fn configure_esm(m: &mut tarnik_ast::WatModule, extension: bool) -> anyhow::Resu
 // globals machinery, so collecting a realm does not retain another instance.
 fn realm_intrinsics(m: &mut tarnik_ast::WatModule) -> anyhow::Result<()> {
     use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
-    const FIELDS: [&str; 3] = [
+    const FIELDS: [&str; 4] = [
         "$fs_web_asm_namespace",
         "$fs_web_asm_classes",
         "$fs_web_asm_prototypes",
+        "$fs_web_asm_jstag_wrapper",
     ];
     fn rewrite(list: &mut Vec<W>) {
         let mut output = Vec::with_capacity(list.len());
@@ -1066,7 +1067,7 @@ fn realm_intrinsics(m: &mut tarnik_ast::WatModule) -> anyhow::Result<()> {
         if !set {
             f.add_result(T::Anyref);
         }
-        f.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!("global.get $fs_web_asm_realm_state ref.is_null if ref.null any i32.const 3 array.new $AnyrefArray global.set $fs_web_asm_realm_state end global.get $fs_web_asm_realm_state ref.cast (ref $AnyrefArray) local.get $slot {}",if set {"local.get $value array.set $AnyrefArray"}else{"array.get $AnyrefArray"})))]);
+        f.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!("global.get $fs_web_asm_realm_state ref.is_null if ref.null any i32.const {} array.new $AnyrefArray global.set $fs_web_asm_realm_state end global.get $fs_web_asm_realm_state ref.cast (ref $AnyrefArray) local.get $slot {}", FIELDS.len(), if set {"local.get $value array.set $AnyrefArray"}else{"array.get $AnyrefArray"})))]);
         m.add_function(f);
     }
     if let Some(f) = m.get_function_mut("fs_web_asm_namespace_get") {
@@ -3004,6 +3005,13 @@ fn operation<T: Host>(
         }
         7 => {
             let value = native(s, v)?;
+            // The native exception tag is shared. Its JS wrapper belongs to
+            // the current realm, including when materialized by a Wasm export.
+            if let Native::Tag(tag) = &value {
+                if state(s).js_tag.is_some_and(|js| Tag::eq(&js, tag, &*s)) {
+                    return r.number(s, -1.0);
+                }
+            }
             let key = value
                 .identity(s)
                 .ok_or_else(|| api(3, "Expected memory, table or global"))?;

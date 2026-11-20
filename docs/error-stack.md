@@ -303,3 +303,9 @@ typescript 13,803,208 to 13,987,416 bytes (+1.3%), tooling-acorn
 2,955,560 to 3,013,504 (+2.0%); a cold run that compiles them +0.71% and
 +0.37% instructions. Formatted lines for call sites are cached per (frame,
 site), at most 65,536.
+
+### Frame identity across promotion
+
+The subclass constructor that Error skips is identified by its script and the UTF-16 start of its class. A promoted constructor is compiled from the smaller method span. Its batch records the class start and adds the byte distance from class to method to its call sites. This keeps both the skip decision and the reported column stable, including after non-ASCII text.
+
+Code created by `Function` has two source texts. The parser sees an unnamed expression and reflection shows the inserted name `anonymous`. A deferred body carries the displayed script identity and insertion position through compilation and history replay. Its interpreted and native frames resolve against that same text. The existing frame filter and async job handling apply in each realm and tier.

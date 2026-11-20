@@ -32299,7 +32299,7 @@ pub fn generate_module() -> WatModule {
 
         // OrdinaryCreateFromConstructor falls back to %Object.prototype% of the
         // constructor's realm. Intrinsic constructors' prototypes are objects,
-        // so every caller of fs_constructor_prototype wants this fallback.
+        // so intrinsic construction can use the same fallback.
         fn fs_realm_constructor_prototype(target: Function) -> anyref {
             let prototype: anyref = get_property_value(target, data!("prototype"));
             if is_object(prototype) { return prototype; }
@@ -45106,7 +45106,9 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
-            if !read { target_prototype_anyref = fs_constructor_prototype(function); }
+            // OrdinaryHasInstance must see the actual property, including a
+            // primitive. Only construction substitutes an intrinsic prototype.
+            if !read { target_prototype_anyref = get_property_value(function, data!("prototype")); }
             // is it possible to define a local of ref type and not assign anything right away?
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;
@@ -56199,6 +56201,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_web_asm_brand: anyref = null;
         static mut fs_web_asm_function_cache: anyref = null;
         static mut fs_web_asm_object_cache: anyref = null;
+        // The namespace and Wasm exports in this realm expose the same JSTag.
+        static mut fs_web_asm_jstag_wrapper: anyref = null;
         static mut fs_web_asm_function_brand: anyref = null;
         static mut fs_web_asm_memory_views: i32 = 0;
         static mut fs_web_asm_service_slot: i32 = 0;
@@ -56239,13 +56243,18 @@ pub fn generate_module() -> WatModule {
             let id:i32=-1;
             if (kind>=2&&kind<=4)||kind==8 {
                 id=ToInt32(fs_web_asm_host(7,handle,null));
-                if ref_test!(fs_web_asm_object_cache,null) { fs_web_asm_object_cache=create_array(0); }
-                let previous:anyref=get_array_element(fs_web_asm_object_cache as Array,id);
-                if !ref_test!(previous,null) { return previous; }
+                if id < 0 {
+                    if !ref_test!(fs_web_asm_jstag_wrapper,null) { return fs_web_asm_jstag_wrapper; }
+                } else {
+                    if ref_test!(fs_web_asm_object_cache,null) { fs_web_asm_object_cache=create_array(0); }
+                    let previous:anyref=get_array_element(fs_web_asm_object_cache as Array,id);
+                    if !ref_test!(previous,null) { return previous; }
+                }
             }
             let record:AnyrefArray=[fs_web_asm_brand,kind as i31ref,handle,info];
             let value:anyref=fs_new_object(get_array_element(fs_web_asm_prototypes as Array,kind),record);
             if id>=0 { fs_create_array_data_property(fs_web_asm_object_cache as Array,id,value); }
+            else if kind==8 { fs_web_asm_jstag_wrapper=value; }
             return value;
         }
         fn fs_web_asm_info(raw: anyref, which: i32) -> anyref {
