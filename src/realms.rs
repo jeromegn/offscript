@@ -3962,6 +3962,8 @@ mod tests {
             ("global-const", "const retiredObject={value:1};function getRetired(){return retiredObject;}for(var i=0;i<3;i++)getRetired();"),
             ("constructor", "function RetiredConstructor(x){this.field=x;}new RetiredConstructor(1);new RetiredConstructor(2);"),
             ("accessor", "var captured=1;Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured;}});"),
+            // A method that reads its class's own name caches the binding per site (src/class_self.rs).
+            ("class-self", "class RetiredClass{static make(){return new RetiredClass;}again(){return RetiredClass;}}for(var i=0;i<3;i++)RetiredClass.make().again();"),
             ("combined", "var captured=1;function RetiredConstructor(x){this.field=x;}new RetiredConstructor(1);new RetiredConstructor(2);globalThis.retirePayload=function(){return captured;};Object.defineProperty(globalThis,'retiredGetter',{get:function(){return captured;}});"),
         ];
         let mut failures=Vec::new();

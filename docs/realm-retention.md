@@ -933,3 +933,39 @@ image. Both then ran from the same native cache inode. Median instructions
 were 14,430,212,058 → 14,430,206,771. The paired change in cycles was +0.31%
 (95% interval −0.40% to +1.18%) and the paired change in CPU time was
 +0.49% (−0.50% to +1.12%).
+
+## Class-self sites (found in a browser, 2026-11-22)
+
+A method that reads its class's own name caches the binding per site in two
+globals of its unit, `fs_class_self_*_scope` and `fs_class_self_*_value`
+(src/class_self.rs). They were not among the unit globals registered as
+disposable caches (`unit_gc_caches`), so the scope of the class's realm stayed a
+root of the unit's instance: the realm lived, its Functions lived, the census of
+`release_unused_script_units` found their code, and the unit was never released.
+
+Bowser ran Speedometer 3.1's Perf-Dashboard, whose 445 KB classic bundle has 142
+such sites, as one native script unit per page load. Every load then kept about
+12 MB of script heap. The embedder's retaining-path diagnostic named the root:
+
+```text
+script unit, code 4241..6070 #14 global[16532]
+ → Scope (realm 1792) / parent → Scope / parent → Scope / entries
+ → EntriesArray / [0] (scope slot 0) → Realm (realm 1792, host ID 15)
+```
+
+Global 16532 of that unit is `fs_class_self_bowser_unit_1019_scope`. Live bytes
+after a full collection went 2 → 14 → 27 → 39 → 51 → 64 MB over five loads, and
+full collections grew with them: over ten iterations of all 32 suites,
+instructions in the scored steps of iterations 9-10 were 4.8% above iterations
+4-5 (Perf-Dashboard +21%, and TodoMVC-jQuery +18% from collecting the shared heap).
+
+The sites are now disposable like NewSite and global-const sites. A cleared
+site misses, because its hit compares the cached scope with the caller's
+`$parentScope`, which is never null, and refills. With the fix the same run is
+flat (+0.2%), retirement releases the unit, and one Realm remains. The
+`class-self` case of `realm_retention_linked_ingredients` failed in all three
+native passes before and passes now.
+
+Unit globals that hold references are found by name here, so a new per-site
+cache that holds a Scope, Function or Object must be added to `unit_gc_caches`
+when it is introduced; nothing checks that yet.

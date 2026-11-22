@@ -4228,8 +4228,12 @@ pub(crate) fn unit_gc_caches(wasm:&[u8])->Result<Vec<(u32,Option<i32>)>> {
             if let KnownCustom::Name(names)=section.as_known() {
                 for name in names {if let Name::Global(globals)=name? {for entry in globals {
                     let entry=entry?;let name=entry.name.trim_start_matches('$');
+                    // A class-self site (src/class_self.rs) holds the Scope it was
+                    // filled for and the class: its hit compares the scope with the
+                    // caller's, never null, so a cleared site misses and refills.
                     let reset=if name.strip_prefix("gB").is_some_and(|slot| slot.parse::<u32>().is_ok()) || name.starts_with("fs_new_site_") || name.starts_with("fs_global_const_")
-                        || name.starts_with(crate::module_sites::CONSTANT_PREFIX.trim_start_matches('$')) {
+                        || name.starts_with(crate::module_sites::CONSTANT_PREFIX.trim_start_matches('$'))
+                        || name.starts_with(jawsm::CLASS_SELF_PREFIX.trim_start_matches('$')) {
                         Some(None)
                     } else if name.starts_with("fs_global_record_") {
                         Some(if name.ends_with("_epoch") || name.ends_with("_hit") {Some(0)}else{None})
