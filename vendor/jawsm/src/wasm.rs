@@ -1163,8 +1163,13 @@ pub fn generate_module() -> WatModule {
         // Reserve no additional storage for existing runtimes. The table
         // grows only beyond the previous 16K limit; metadata words retain
         // their independent budget. At most 32K non-root shapes stay live.
+        // The words budget is 4 MB: a browser page host that runs many
+        // applications in one agent filled 262,144 words (it needs about
+        // 430,000 for the 32 Speedometer 3.1 suites), after which every new
+        // layout was a dictionary (docs/object-model.md). Arrays are still
+        // allocated only as shapes are created.
         static FS_SHAPE_LIMIT: i32 = 32768;
-        static FS_SHAPE_WORDS: i32 = 262144;
+        static FS_SHAPE_WORDS: i32 = 1048576;
         static FS_SHAPE_KEYS: i32 = 64;
         // A dictionary map of at least this many entries gets a hash index
         // (fs_dictionary_slot); smaller ones are scanned.

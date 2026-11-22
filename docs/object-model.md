@@ -4,6 +4,8 @@ The later [R2 implementation](shapes-r2-followup.md) supersedes the attribute, a
 prototype, freeze/seal and deletion cliffs described below. Compact shapes now
 carry descriptor flags; the 64-key and shape-budget dictionary fallbacks remain.
 The count cap is now 32,768, with the separate metadata budget unchanged.
+The metadata budget (`FS_SHAPE_WORDS`) has since risen from 262,144 to
+1,048,576 words; see [The words budget](#the-words-budget-for-long-lived-agents).
 
 Lane: collections-native, part 2, then object-model. Status: steps 1, 2
 and 4 implemented ([Step 1](#step-1-keeping-objects-compact-implemented),
@@ -640,3 +642,35 @@ fewer collections at different moments end at a different size; this is the
 heap policy's sensitivity to allocation timing (docs/gc-heap.md), not
 retained memory.
 
+## The words budget for long-lived agents
+
+`FS_SHAPE_WORDS` was 262,144 words (1 MB). Shapes are agent-wide and never
+freed, so an agent that runs many programs keeps every layout any of them
+created. Bowser, which runs the 32 Speedometer 3.1 suites in one agent, filled
+the budget at the end of the chart suites in the first iteration (238,200
+words on entry to them); the suites after that point ran with every new layout
+as a dictionary. The whole run needs 428,582 words and 28,597 shapes.
+
+The budget is now 1,048,576 words (4 MB). Measured on Bowser at 0292d6d with
+only this constant changed, 5 iterations, instructions in the scored steps:
+
+| Suite | Instructions | Time |
+| --- | ---: | ---: |
+| React-Stockcharts-SVG | -39.7% | -30.6% |
+| Perf-Dashboard | -13.1% | -12.5% |
+| Charts-chartjs | -3.0% | -3.5% |
+| Geometric mean, 32 suites | -1.8% | -0.6% |
+
+Remaining costs and limits:
+
+- Key and attribute arrays are allocated as shapes are created, so an agent
+  below the old budget allocates nothing more. An agent above it holds up to
+  3 MB more, which every collection copies.
+- `FS_SHAPE_LIMIT` (32,768 shapes) is unchanged and is the next bound: the
+  Speedometer run uses 87% of it. Raising it needs care, because property
+  sites store a shape's id in 16 bits (`fs_record_read_layout` skips ids of
+  65,535 and above, and the method sites in `src/lookups/method_sites.rs`
+  compare `id + 1` with a 16-bit field).
+- Shapes are still never reclaimed. An agent that outlives many unrelated
+  programs reaches either bound eventually; reclaiming the shapes of retired
+  realms would remove the cliff instead of moving it.
