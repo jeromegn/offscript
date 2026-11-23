@@ -46,6 +46,29 @@ pub(crate) const PLAIN: i32 = 32;
 /// it directly from strict and sloppy code alike instead of switching the
 /// strictness around the call (`fs_call_scalar_flip`).
 pub(crate) const AGNOSTIC: i32 = 64;
+/// With `PLAIN`, marks a leaf function (makes no JS call, has no loop, has
+/// no `try`, and cannot throw or reach script through a runtime helper) that
+/// skips `fs_call_enter`/`fs_call_leave` in its own body. A leaf that can
+/// throw keeps the budget: without it Cranelift inlines the body into its
+/// callers and its frame disappears from `Error.stack`.
+/// Passed in the creation strictness constant (bit 9, outside `Function.strict`
+/// bits 0..7) and stored in `Function.builtin` bit 28 (`LEAF_BUILTIN`) so
+/// `Function.strict` bits 0..7 and realm bits 8..31 stay untouched.
+/// JS callers already count their own frames; runtime re-entries
+/// (`call_function`, `fs_call_explicit`, `fs_lazy_enter`, `construct_protocol`)
+/// count `LEAF` callees so getter/setter/`valueOf`/Proxy recursion still
+/// throws `RangeError` at the configured depth.
+pub(crate) const LEAF: i32 = 512;
+pub(crate) const LEAF_BUILTIN: i32 = 1 << 28;
+
+pub(crate) fn leaf_budget_elision() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_LEAF_BUDGET").is_none_or(|v| v != "0"))
+}
+
+pub(crate) fn leaf_budget_cache_tag() -> &'static str {
+    if leaf_budget_elision() { "" } else { "-no-leaf-budget" }
+}
 const STRICTNESS: &str = "$global_strict_mode";
 
 const RECEIVER: &str = "$fs_sloppy_receiver_ref";
@@ -118,6 +141,14 @@ struct Facts {
     sets_strictness: bool,
     /// Direct callees, as indices into the module's functions.
     callees: Vec<usize>,
+    /// Contains a Wasm loop (cannot drop call budget if it might run away).
+    has_loop: bool,
+    /// Contains a Wasm `try` (needs `LEVEL` for landing-pad budget restoration).
+    has_try: bool,
+    /// Contains a JS call, indirect call, tail call, or host callback.
+    has_call: bool,
+    /// Contains an operation that may throw or invoke JS (getter, valueOf, TDZ, etc.).
+    can_throw: bool,
 }
 
 /// Exact locations captured by the graph scan. Patch them before receiver
@@ -283,6 +314,81 @@ impl Graph {
         let facts = &self.facts[i];
         facts.observes || facts.sets || facts.callees.iter().any(|&c| self.observer[c])
     }
+
+    /// Whether `body` is a leaf (no loops, no `try`, no JS calls or tail calls,
+    /// and no direct call to another JS entry in the module) so it can safely
+    /// omit `fs_call_enter`/`fs_call_leave`.
+    fn is_leaf(&self, body: &str, js_entries: &std::collections::HashSet<usize>) -> bool {
+        let Some(&i) = self.index.get(tarnik_ast::NameText::new(&format!("${body}"))) else {
+            return false;
+        };
+        let facts = &self.facts[i];
+        !facts.has_loop
+            && !facts.has_try
+            && !facts.has_call
+            && !facts.callees.iter().any(|c| js_entries.contains(c))
+    }
+
+    /// Whether `body` contains any operation that may throw or re-enter JS,
+    /// making its stack frame observable in `Error.stack`.
+    fn can_throw(&self, body: &str) -> bool {
+        self.index
+            .get(tarnik_ast::NameText::new(&format!("${body}")))
+            .is_none_or(|&i| self.facts[i].can_throw)
+    }
+}
+
+/// Runtime helpers that are provably pure: they never throw a JS error and
+/// never invoke user code (getters, `valueOf`, `Proxy`, etc.).
+fn is_non_throwing_helper(name: &str) -> bool {
+    crate::late_cleanup::MARKERS.contains(&name)
+        || matches!(
+            name,
+            "$new_number"
+                | "$fs_box_number"
+                | "$new_boolean"
+                | "$strict_equal"
+                | "$strict_not_equal"
+                | "$logical_not"
+                | "$cast_ref_to_i32_bool"
+                | "$typeof"
+                | "$fs_pair_local_box"
+                | "$fs_pair_box"
+                | "$fs_return_number"
+                | "$fs_return_sum"
+                | "$fs_local_return_number"
+                | "$fs_local_return_sum"
+        )
+}
+
+/// Whether a direct Wasm `call` target can invoke JavaScript (or a host bridge
+/// that may re-enter JS) without going through `call_function`/`fs_call_explicit`.
+fn is_js_call(name: &str) -> bool {
+    DISPATCHERS.contains(&name.trim_start_matches('$'))
+        || name.starts_with("$fs_call_")
+        || name.starts_with("$call_")
+        || name.starts_with("$construct")
+        || name.starts_with("$fs_construct")
+        || name.starts_with("$new_object_from_constructor")
+        || name.starts_with("$fs_super_")
+        || name.starts_with("$fs_intrinsic_")
+        || name.starts_with("$fs_native_")
+        || name.starts_with("$fs_unit_callback")
+        || name.starts_with("$fs_require_call")
+        || name.starts_with("$fs_scalar_")
+        || name.starts_with("$fs_eval")
+        || name.starts_with("$fs_dynamic_")
+        || name.starts_with("$fs_reflect_")
+        || name.starts_with("$fs_apply")
+        || name.starts_with("$fs_iterator")
+        || name.starts_with("$fs_async")
+        || name.starts_with("$fs_generator")
+        || name.starts_with("$fs_promise")
+        || name.starts_with("$fs_for_of")
+        || name.starts_with("$fs_spread")
+        || name.starts_with("$fs_lazy_")
+        || name.starts_with("$bp_")
+        || name.starts_with("$br_")
 }
 
 fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, receiver: Option<&str>, strictness_imports: Option<&BTreeSet<Box<str>>>, unit: bool, facts: &mut Facts) {
@@ -302,12 +408,23 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
             _ => {}
         }
         match w {
+            W::Loop { .. } => facts.has_loop = true,
+            W::Try { .. } => facts.has_try = true,
+            W::Throw(_)
+            | W::I32DivS | W::I32DivU | W::I32RemS | W::I32RemU
+            | W::I64DivS | W::I64DivU | W::I64RemS | W::I64RemU => facts.can_throw = true,
             W::GlobalGet(g) if g == STRICTNESS => facts.reads_strictness = true,
             W::GlobalSet(g) if g == STRICTNESS => facts.sets_strictness = true,
             W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
             W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
             W::Call(name) | W::ReturnCall(name) => {
                 facts.scalar_calls |= matches!(w, W::Call(_)) && (name == "$fs_call_scalar" || name == crate::numeric_returns::CALL || collection_intrinsic(name).is_some());
+                if matches!(w, W::ReturnCall(_)) || is_js_call(name) {
+                    facts.has_call = true;
+                }
+                if !is_non_throwing_helper(name) {
+                    facts.can_throw = true;
+                }
                 if let Some(&callee) = index.get(name) {
                     facts.callees.push(callee);
                 } else {
@@ -317,8 +434,16 @@ fn scan(body: &tarnik_ast::InstructionsListWrapped, index: &HashMap<Name, usize>
                     facts.reads_strictness |= unit && strictness_imports.is_none_or(|set| set.contains(name.as_str()));
                 }
             }
-            W::CallRef(signature) => reference(signature, index, facts),
+            W::CallRef(signature) => {
+                facts.can_throw = true;
+                if enters_code(signature) {
+                    facts.has_call = true;
+                }
+                reference(signature, index, facts);
+            }
             W::CallIndirect { table, signature } => {
+                facts.can_throw = true;
+                facts.has_call = true;
                 facts.observes |= enters_code(table) && enters_code(signature)
             }
             W::Identifier(text) => raw(text, index, imported, strictness_imports, unit, facts),
@@ -378,7 +503,18 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, st
         .peekable();
     while let Some(token) = tokens.next() {
         match token {
+            "loop" => facts.has_loop = true,
+            "try" | "try_table" => facts.has_try = true,
+            "throw" | "rethrow" | "unreachable"
+            | "i32.div_s" | "i32.div_u" | "i32.rem_s" | "i32.rem_u"
+            | "i64.div_s" | "i64.div_u" | "i64.rem_s" | "i64.rem_u" => facts.can_throw = true,
             "call" | "return_call" => {
+                if token == "return_call" || tokens.peek().is_none_or(|name| is_js_call(name)) {
+                    facts.has_call = true;
+                }
+                if tokens.peek().is_none_or(|name| !is_non_throwing_helper(name)) {
+                    facts.can_throw = true;
+                }
                 if let Some(&callee) = tokens.peek().and_then(|name| index.get(NameText::new(name))) {
                     facts.callees.push(callee);
                 } else {
@@ -403,13 +539,20 @@ fn raw(text: &str, index: &HashMap<Name, usize>, imported: &BTreeSet<String>, st
                 }
             }
             "call_ref" | "return_call_ref" => {
+                facts.can_throw = true;
                 if let Some(signature) = tokens.peek() {
+                    if token == "return_call_ref" || enters_code(signature) {
+                        facts.has_call = true;
+                    }
                     reference(signature, index, facts);
                 } else {
+                    facts.has_call = true;
                     facts.observes = true;
                 }
             }
             "call_indirect" | "return_call_indirect" => {
+                facts.can_throw = true;
+                facts.has_call = true;
                 // `$table (type $signature)`; either may be absent.
                 let names: Vec<&str> = tokens.clone().take(3).collect();
                 let table = names.first().copied().filter(|n| n.starts_with('$'));
@@ -544,11 +687,27 @@ pub(crate) fn mark_with_feedback(
     if sites.is_empty() && builtins.is_empty() {
         return Ok(stats);
     }
+    // JS code-table entries (and their scalar bodies) in this module, so leaf
+    // detection rejects any direct call to another JS function.
+    let js_entries: std::collections::HashSet<usize> = entries
+        .iter()
+        .flat_map(|name| {
+            let bare = name.trim_start_matches('$');
+            [
+                graph.index.get(name).copied(),
+                graph.index.get(NameText::new(&format!("$fs_scalar_body_{bare}"))).copied(),
+            ]
+        })
+        .flatten()
+        .collect();
     // Code index -> bits to add to its creation sites.
     let mut marks = BTreeMap::new();
     let mut receivers = Vec::new();
     // The bodies of marked functions and built-ins.
     let mut counted = BTreeSet::new();
+    // Plain leaf codes eligible for guarded speculative inlining (`spec_inline`).
+    let mut leaf_codes = BTreeSet::new();
+    let elide_leaf_budget = leaf_budget_elision();
     for (code, constants) in &sites {
         let name = usize::try_from(*code)
             .ok()
@@ -574,8 +733,20 @@ pub(crate) fn mark_with_feedback(
         // getters and coercions reached through runtime helpers. Keep that
         // context instead of moving switches into every loop iteration.
         let needs_context = graph.index.get(NameText::new(&format!("${body}"))).is_none_or(|&i| graph.context[i]);
-        let bits = if needs_context { PLAIN } else { PLAIN | AGNOSTIC };
-        counted.insert(body);
+        let is_leaf = graph.is_leaf(&body, &js_entries);
+        if is_leaf {
+            leaf_codes.insert(*code);
+        }
+        let mut bits = if needs_context { PLAIN } else { PLAIN | AGNOSTIC };
+        // A body without the budget is small enough for Cranelift to inline
+        // into its callers, which removes its frame from `Error.stack` and
+        // moves the caller's position. Only a leaf that can neither throw nor
+        // run script (so is never on an observed stack) drops the budget.
+        if elide_leaf_budget && is_leaf && !graph.can_throw(&body) {
+            bits |= LEAF;
+        } else {
+            counted.insert(body);
+        }
         marks.insert(*code, bits);
     }
     // The conversion runs in the callee's prologue instead of the protocol.
@@ -644,7 +815,7 @@ pub(crate) fn mark_with_feedback(
             stats.receivers += 1;
         }
     }
-    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, inferred, &sites, feedback, native_wasm));
+    stats.direct = crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, inferred, &sites, feedback, native_wasm));
     Ok(stats)
 }
 
@@ -978,9 +1149,9 @@ pub(crate) fn slot_name(slots: &[(tarnik_ast::Name, i32, i32)], entries: &str, i
     slots.iter().find(|(local, at, _)| *at == index && local.as_str() == entries).map(|(_, _, id)| *id)
 }
 
-const DIRECT_CALLEE: &str = "$fs_direct_callee";
-const DIRECT_RESULT: &str = "$fs_direct_result";
-const DIRECT_NUMBER: &str = "$fs_direct_number";
+pub(crate) const DIRECT_CALLEE: &str = "$fs_direct_callee";
+pub(crate) const DIRECT_RESULT: &str = "$fs_direct_result";
+pub(crate) const DIRECT_NUMBER: &str = "$fs_direct_number";
 
 // Feedback retains only an integer marker, never a JS/GC root or a worker-side
 // function pointer. Its three low bits identify the typed adapter; the remaining
@@ -1129,11 +1300,13 @@ fn wasm_direct_call(
 /// function's scalar body with the callee's scope; any other value takes the
 /// ordinary call. Since the check is on the value read, it holds whatever
 /// rebinds the name. Returns the sites rewritten.
+#[allow(clippy::too_many_arguments)]
 fn direct_calls(
     module: &mut WatModule,
     entries: &[tarnik_ast::Name],
     base: usize,
     marks: &BTreeMap<i32, i32>,
+    leaf_codes: &BTreeSet<i32>,
     unit_helpers: bool,
     program: Option<&BTreeSet<String>>,
     scalar_functions: &[tarnik_ast::Name],
@@ -1241,8 +1414,12 @@ fn direct_calls(
     let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_")).count());
     let mut plain_split = false;
     let mut local_guards = BTreeSet::new();
+    let mut spec_inlined_total = 0usize;
     for name in names {
         let body = module.get_function(&name).unwrap().body.clone();
+        let mut caller_insns = crate::global_records::instruction_count(&body.borrow());
+        let mut inlined_locals = crate::spec_inline::ScratchLocals::default();
+        let mut inlined_sites = 0usize;
         let function_feedback = feedback.and_then(|table| table.get(name.trim_start_matches("fs_scalar_body_")));
         let mut positions = std::collections::VecDeque::new();
         if function_feedback.is_some() { feedback_positions(&body.borrow(), None, &mut positions); }
@@ -1379,6 +1556,64 @@ fn direct_calls(
                         }
                         // Only name-based method hints without a proven creation
                         // kind need the lexical-this check. Feedback excludes arrows.
+                        let is_leaf = *code >= 0 && leaf_codes.contains(code);
+                        let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
+                            && (in_loop || caller_insns <= 160))
+                            .then(|| {
+                                let callee_fn = rewriter.module().get_function(scalar)?;
+                                crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, inlined_sites)
+                            })
+                            .flatten();
+                        if let Some(inlined) = spec_inlined {
+                            let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                            generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+                            if split { generic.push(W::local_set(DIRECT_NUMBER)); }
+                            let mut fast = inlined.body;
+                            fast.push(W::br(crate::spec_inline::DONE_LABEL));
+                            let mut direct = vec![W::block(
+                                crate::spec_inline::BAIL_LABEL,
+                                tarnik_ast::Signature::default(),
+                                fast,
+                            )];
+                            // On body bail-out, the target guard already proved
+                            // DIRECT_CALLEE is `scalar`: call `scalar` directly
+                            // so dynamic dispatch is skipped and the direct call
+                            // before the call-site marker preserves caller line:col
+                            // in `Error.stack` under `--link whole`.
+                            direct.extend([
+                                W::local_get(DIRECT_CALLEE),
+                                W::struct_get("$Function", "$scope"),
+                            ]);
+                            for operand in &arguments[1..] {
+                                direct.extend(operand.iter().cloned());
+                            }
+                            direct.push(W::call(format!("${scalar}")));
+                            if split {
+                                plain_split = true;
+                                direct.extend([W::call(split_result), W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER)]);
+                            } else {
+                                direct.push(W::local_set(DIRECT_RESULT));
+                            }
+                            if use_feedback {
+                                speculative += 1;
+                                if crate::call_feedback::stats() {
+                                    direct.splice(0..0, crate::call_feedback::increment("hits"));
+                                    generic.splice(0..0, crate::call_feedback::increment("misses"));
+                                }
+                            }
+                            let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
+                            let mut code_list = vec![inline_target(arguments[0], expected, agnostic, receiver_guard, false, direct, generic)];
+                            if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
+                            code_list.push(W::local_get(DIRECT_RESULT));
+                            let operands = original.iter().map(|operand| operand.len()).sum();
+                            rewriter.replace_tail(operands, code_list);
+                            caller_insns += inlined.added_insns + crate::spec_inline::FALLBACK_INSNS;
+                            inlined_locals.merge(inlined.locals);
+                            inlined_sites += 1;
+                            spec_inlined_total += 1;
+                            sites += 1;
+                            return None;
+                        }
                         let guard = if protocol {
                             construct_guard = true;
                             "$fs_local_construct_target"
@@ -1529,6 +1764,9 @@ fn direct_calls(
             function.add_local_exact("$fs_direct_wasm_number",tarnik_ast::WasmType::F64);
             function.add_local_exact("$fs_direct_wasm_source",tarnik_ast::WasmType::I32);
             function.add_local_exact("$fs_direct_wasm_entry",tarnik_ast::WasmType::I32);
+            if inlined_sites != 0 {
+                inlined_locals.install(function);
+            }
             if construct_state {
                 use tarnik_ast::WasmType as T;
                 for (local, ty) in [("$fs_construct_budget",T::I32),("$fs_construct_function",T::ref_null("$Function")),
@@ -1602,6 +1840,9 @@ fn direct_calls(
             "unmatched_or_wide_or_construct": supplied.saturating_sub(no_scalar + observed_sites),
             "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative)}));
     }
+    if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() && spec_inlined_total != 0 {
+        eprintln!("ferroscript-spec-inline: {}", serde_json::json!({"inlined": spec_inlined_total, "feedback": feedback.is_some(), "unit": base != 0}));
+    }
     total
 }
 
@@ -1612,6 +1853,7 @@ fn construct_protocol(direct: Vec<W>) -> Vec<W> {
     let wrap = |code| std::rc::Rc::new(std::cell::RefCell::new(code));
     let save = "global.get $fs_call_budget local.set $fs_construct_budget
         local.get $fs_direct_callee struct.get $Function $strict i32.const 32 i32.and i32.eqz
+        local.get $fs_direct_callee struct.get $Function $builtin i32.const 268435456 i32.and i32.const 0 i32.ne i32.or
         if call $fs_call_enter drop end
         global.get $current_function local.set $fs_construct_function
         global.get $current_home_object local.set $fs_construct_home
@@ -2716,5 +2958,70 @@ mod tests {
                 assert_eq!(store.data().stdout, b"inherited direct calls ok\n");
             }
         }
+    }
+
+    #[test]
+    fn leaf_functions_omit_call_budget_while_loops_calls_and_try_keep_it() {
+        let mut module = WatModule::new();
+        for (name, body) in [
+            ("leaf_add", vec![W::local_get("$a"), W::local_get("$b"), W::call("$add"), W::Return]),
+            ("with_loop", vec![W::Loop { label: "$l".into(), instructions: std::rc::Rc::new(std::cell::RefCell::new(vec![W::Nop])) }, W::ref_null_any(), W::Return]),
+            ("with_try", vec![W::Try { try_block: std::rc::Rc::new(std::cell::RefCell::new(vec![W::Nop])), catches: vec![], catch_all: None }, W::ref_null_any(), W::Return]),
+            ("with_js_call", vec![W::call("$fs_call_scalar"), W::Return]),
+            ("with_direct_js", vec![W::call("$other_js"), W::Return]),
+            ("other_js", vec![W::ref_null_any(), W::Return]),
+        ] {
+            let mut f = tarnik_ast::WatFunction::new(name);
+            f.set_body(body);
+            module.add_function(f);
+        }
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        let js_entries: std::collections::HashSet<usize> = [graph.index[tarnik_ast::NameText::new("$other_js")]].into_iter().collect();
+        assert!(graph.is_leaf("leaf_add", &js_entries));
+        assert!(!graph.is_leaf("with_loop", &js_entries));
+        assert!(!graph.is_leaf("with_try", &js_entries));
+        assert!(!graph.is_leaf("with_js_call", &js_entries));
+        assert!(!graph.is_leaf("with_direct_js", &js_entries));
+
+        // End-to-end check: a leaf's compiled scalar body has no call-depth
+        // budget local or helper calls, while a non-leaf caller keeps them.
+        let source = "function leafOnly(a, b) { return a === b; } function callsLeaf(n) { let s = 0; for (let i = 0; i < n; i++) s += leafOnly(i, 1) ? 1 : 0; return s; } callsLeaf(10);";
+        let artifact = crate::compile_javascript(source).unwrap();
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let leaf_pos = wat.find("(func $fs_scalar_body_leafOnly").expect("leaf scalar body");
+        let leaf_end = wat[leaf_pos + 1..].find("\n  (").map_or(wat.len(), |i| leaf_pos + 1 + i);
+        let leaf_wat = &wat[leaf_pos..leaf_end];
+        assert!(!leaf_wat.contains("fs_call_enter") && !leaf_wat.contains("fs_local_call_enter"), "leaf must omit budget:\n{leaf_wat}");
+        let caller_pos = wat.find("(func $fs_scalar_body_callsLeaf").expect("caller scalar body");
+        let caller_end = wat[caller_pos + 1..].find("\n  (").map_or(wat.len(), |i| caller_pos + 1 + i);
+        let caller_wat = &wat[caller_pos..caller_end];
+        assert!(caller_wat.contains("fs_call_enter") || caller_wat.contains("fs_local_call_enter"), "looping caller must keep budget:\n{caller_wat}");
+    }
+
+    #[test]
+    fn only_leaves_that_cannot_throw_drop_the_call_budget() {
+        let source = r#"
+            function throwingLeaf(o) { return o.x + 1; }
+            function pureLeaf(a, b) { return a === b; }
+            function callThrowing(o) { var p = 1; return throwingLeaf(o); }
+            function callPure(a, b) { var p = 1; return pureLeaf(a, b); }
+            callThrowing({ x: 1 });
+            callPure(1, 2);
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
+        let slice = |name: &str| {
+            let pos = wat.find(&format!("(func {name}")).expect(name);
+            let end = wat[pos + 1..].find("\n  (").map_or(wat.len(), |i| pos + 1 + i);
+            wat[pos..end].to_owned()
+        };
+        let counted = |body: &str| body.contains("fs_call_enter") || body.contains("fs_local_call_enter");
+        // A property read can throw or run a getter: the body keeps its
+        // budget, which also keeps Cranelift from inlining it and dropping
+        // its frame from `Error.stack`.
+        let throwing = slice("$fs_scalar_body_throwingLeaf");
+        assert!(counted(&throwing), "throwing leaf must keep its budget:\n{throwing}");
+        let pure = slice("$fs_scalar_body_pureLeaf");
+        assert!(!counted(&pure), "a leaf that cannot throw must omit the budget:\n{pure}");
     }
 }

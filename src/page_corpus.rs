@@ -530,7 +530,15 @@ fn dynamic_exclusion(file: &str, mode: &str) -> Option<&'static str> {
         ("Function", "call-protocol-direct-calls") => {
             Some("top-level function reassignment is observed on globalThis")
         }
-        ("Function", "direct-call-feedback" | "error-stack" | "startup-encoded-descriptors") => {
+        (
+            "Function",
+            "direct-call-feedback"
+                | "error-stack"
+                | "leaf-stack-frames"
+                | "revinline-stack-bailout-line"
+                | "revinline2-leaf-stack-frame-dropped"
+                | "startup-encoded-descriptors",
+        ) => {
             Some("asserts absolute source lines and stack frames changed by the Function wrapper")
         }
         ("Function", "with-statement-scopes") => {

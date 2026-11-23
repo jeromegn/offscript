@@ -32737,13 +32737,20 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_function_with_strict(function: Function, strict: i32) -> Function {
+            // Bit 9 (512) of the creation constant marks a leaf function that
+            // skips fs_call_enter/leave; store it in Function.builtin bit 28
+            // so Function.strict bits 0..7 and realm bits 8..31 stay untouched.
+            if (strict & 512) != 0 {
+                function.builtin = function.builtin | (1 << 28);
+            }
+            let flags: i32 = strict & 255;
             // A fresh closure holds only new_function's realm tag (bits 8..31),
             // which is still the running realm's; it is 0 in the first realm.
             if fs_realm_count != 0 {
-                function.strict = fs_realm_tag | strict;
+                function.strict = fs_realm_tag | flags;
                 return function;
             }
-            function.strict = strict;
+            function.strict = flags;
             return function;
         }
 
@@ -32752,24 +32759,30 @@ pub fn generate_module() -> WatModule {
         // as the text's location: bit 4 of the flag word says Function.source
         // addresses it, and the packed arity bits of builtin stay 0.
         fn fs_function_with_site(function: Function, strict: i32, site: i32) -> Function {
+            let flags: i32 = strict & 255;
             if fs_realm_count != 0 {
-                function.strict = fs_realm_tag | strict | 16;
+                function.strict = fs_realm_tag | flags | 16;
             } else {
-                function.strict = strict | 16;
+                function.strict = flags | 16;
             }
-            function.builtin = function.builtin | 32;
+            if (strict & 512) != 0 {
+                function.builtin = function.builtin | 32 | (1 << 28);
+            } else {
+                function.builtin = function.builtin | 32;
+            }
             function.source = site;
             return function;
         }
 
         // Store common arities in the existing function flags so ordinary
         // closures allocate nothing until their properties are observed.
-        // Bit 5 marks packed arity; bits 6..28 carry its nonnegative value.
+        // Bit 5 marks packed arity; bits 6..27 carry its nonnegative value.
+        // Bit 28 marks leaf functions (skipping call budget in their own body).
         // Bits 29 and 30 are reserved for function kinds. The rare larger arity
         // uses a property map and bit 6 as a deferred prototype marker, with
         // bit 5 clear to disambiguate the encoding.
         fn fs_function_with_length(function: Function, length: i32) -> Function {
-            if length <= 8388607 {
+            if length <= 4194303 {
                 function.builtin = function.builtin | 32 | (length << 6);
             } else {
                 let properties: PropertyMap = create_propertymap();
@@ -32864,7 +32877,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(shape, null) { return null; }
             let function_name: anyref = fs_function_initial_name(function);
             if ref_test!(function_name, null) { function_name = new_static_string(data!(""), 0); }
-            let length: i32 = (function.builtin >> 6) & 8388607;
+            let length: i32 = (function.builtin >> 6) & 4194303;
             if function.strict & 16 != 0 { length = memory[function.source + 12]; }
             let prototype: Object = create_object();
             fs_function_define_data(prototype, data!("constructor"), function, PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE);
@@ -32897,7 +32910,7 @@ pub fn generate_module() -> WatModule {
                 // requiring live Property records materialize on demand.
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
-                    let length: i32 = (function.builtin >> 6) & 8388607;
+                    let length: i32 = (function.builtin >> 6) & 4194303;
                     // A closure with source text keeps its arity in the descriptor.
                     if function.strict & 16 != 0 { length = memory[function.source + 12]; }
                     fs_function_define_data(properties, data!("length"), new_number(length as f64), PROPERTY_CONFIGURABLE);
@@ -43127,6 +43140,14 @@ pub fn generate_module() -> WatModule {
                     current_this = function.this;
                 }
                 let js_func: JSFunc = function.func;
+                if (function.builtin & (1 << 28)) != 0 {
+                    let previous_budget: i32 = fs_call_budget;
+                    if previous_budget <= 0 { return fs_call_depth_exceeded(); }
+                    fs_call_budget = previous_budget - 1;
+                    let result: anyref = js_func(function.scope, current_this, arguments, meta);
+                    fs_call_budget = previous_budget;
+                    return result;
+                }
                 return js_func(function.scope, current_this, arguments, meta);
             }
 
@@ -43151,8 +43172,9 @@ pub fn generate_module() -> WatModule {
             }
             let previous_budget: i32 = fs_call_budget;
             // A function marked protocol-free (bit 5, src/call_protocol.rs)
-            // takes its level in its own prologue.
-            if (function.strict & 32) == 0 {
+            // takes its level in its own prologue unless it is a leaf
+            // (Function.builtin bit 28).
+            if (function.strict & 32) == 0 || (function.builtin & (1 << 28)) != 0 {
                 if previous_budget <= 0 { return fs_call_depth_exceeded(); }
                 fs_call_budget = previous_budget - 1;
             }

@@ -1,0 +1,4 @@
+aliasAny: 1
+aliasBool: true
+aliasCond(true): 1
+aliasCond(false): 1

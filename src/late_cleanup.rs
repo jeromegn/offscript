@@ -64,14 +64,16 @@ fn function_at_body(module: &WatModule) -> Option<Vec<W>> {
     let expected = ["scope", "func", "this", "home_object", "properties", "own_prototype", "builtin", "strict", "source"];
     if fields.iter().map(|field| field.name.as_deref()).ne(expected.map(Some)) { return None; }
     Some(vec![W::Identifier(crate::allocator::flat_body(
-        "global.get $fs_realm_count
+        "local.get $strict i32.const 512 i32.and i32.const 19 i32.shl i32.const 32 i32.or local.set $builtin
+         local.get $strict i32.const 255 i32.and i32.const 16 i32.or local.set $strict
+         global.get $fs_realm_count
          if
            local.get $strict global.get $fs_realm_tag i32.or local.set $strict
          end
          local.get $scope local.get $code
          ref.null any ref.null any ref.null any
          global.get $global_function_prototype
-         i32.const 32 local.get $strict i32.const 16 i32.or local.get $site
+         local.get $builtin local.get $strict local.get $site
          struct.new $Function",
     ))])
 }
@@ -99,6 +101,9 @@ fn install_function_at(module: &mut WatModule) -> bool {
         function.add_param("$strict", &WasmType::I32);
         function.add_param("$site", &WasmType::I32);
         function.set_results(result);
+        if fused.is_some() {
+            function.add_local_exact("$builtin", WasmType::I32);
+        }
         function.set_body(fused.unwrap_or_else(|| vec![
             W::local_get("$scope"),
             W::local_get("$code"),

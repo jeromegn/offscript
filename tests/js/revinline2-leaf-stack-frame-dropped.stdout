@@ -1,0 +1,2 @@
+null: hasCallee=true callerLoc=15:10
+getter: hasCallee=true callerLoc=15:10

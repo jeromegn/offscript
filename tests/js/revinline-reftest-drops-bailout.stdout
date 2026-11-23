@@ -1,0 +1,8 @@
+isNumAdd(str): OK:false
+isNumAdd(bad): ERR:Error:boom
+isNumPropAdd(null): ERR:TypeError:Cannot read property of null or undefined
+isUndefAdd(bad): ERR:Error:boom
+isUndefLt(bad): ERR:Error:boom
+isUndefAdd(bigint): ERR:TypeError:Cannot mixed different types for addition, use explicit conversion
+isUndefPropAdd(null): ERR:TypeError:Cannot read property of null or undefined
+isUndefPropAdd(getter): OK:false hits=1

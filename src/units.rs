@@ -2181,7 +2181,13 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" constructor-site-eligibility-v1\0");
     digest.update(b" scalar-bound-construction-v1\0");
     digest.update(b" direct-agnostic-method-call-guard-v2\0");
-    digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting())]);
+    digest.update([
+        u8::from(crate::call_feedback::enabled()),
+        u8::from(crate::call_feedback::full_recording()),
+        u8::from(crate::call_feedback::collecting()),
+        u8::from(crate::call_protocol::leaf_budget_elision()),
+        u8::from(crate::spec_inline::enabled()),
+    ]);
     if let Some(threshold) = lazy.tier_threshold {
         digest.update(b" tier0-landed-hints-v2-df1edbc4-0-v130\0");
         digest.update(b" tier0-interpreted-capture-slots-v1\0");
@@ -5770,7 +5776,7 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             option_bits(options),
             format!("{}{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
                 if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()},
-                format!("{}{}{}", crate::call_feedback::cache_tag(), crate::param_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }))
+                format!("{}{}{}{}", crate::call_feedback::cache_tag(), crate::param_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }, crate::call_protocol::leaf_budget_cache_tag()))
         ),
         owner,
         current,
@@ -5813,7 +5819,9 @@ fn unit_tokens() -> Option<(String, String)> {
     let direct = crate::call_feedback::cache_tag();
     let params = crate::param_feedback::cache_tag();
     let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
-    Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}")))
+    let leaf = crate::call_protocol::leaf_budget_cache_tag();
+    let spec_inline = crate::spec_inline::cache_tag();
+    Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}{leaf}{spec_inline}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.
@@ -9527,5 +9535,47 @@ mod fresh_zero_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn leaf_budget_and_spec_inline_switches_distinctly_key_caches() {
+        const CHILD: &str = "FERROSCRIPT_LEAF_CACHE_KEY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let (_, current) = super::unit_tokens().expect("unit tokens");
+            let runtime = super::stored_name(super::Variant::Script, Default::default()).expect("stored runtime");
+            let lazy = super::lazy_identity(
+                super::Variant::Script,
+                &["function f(x) { return x + 1; } f(1);"],
+                Default::default(),
+                &crate::lazy::LazyOptions::default(),
+            );
+            println!("\nTOKENS={current}");
+            println!("RUNTIME={runtime}");
+            println!("LAZY={:016x}", lazy.key() as u64);
+            return;
+        }
+        let probe = |lb: &str, si: &str| {
+            let out = std::process::Command::new(super::testing::executable())
+                .args(["--exact", "units::fresh_zero_tests::leaf_budget_and_spec_inline_switches_distinctly_key_caches", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .env("FERROSCRIPT_LEAF_BUDGET", lb)
+                .env("FERROSCRIPT_SPEC_INLINE", si)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "child failed ({lb},{si}): {}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8(out.stdout).unwrap();
+            let get = |prefix: &str| text.lines().find_map(|l| l.strip_prefix(prefix)).unwrap_or_else(|| panic!("missing {prefix} in:\n{text}")).to_owned();
+            (get("TOKENS="), get("RUNTIME="), get("LAZY="))
+        };
+        let on_on = probe("1", "1");
+        let off_on = probe("0", "1");
+        let on_off = probe("1", "0");
+        let off_off = probe("0", "0");
+        let tokens = [&on_on.0, &off_on.0, &on_off.0, &off_off.0];
+        let lazies = [&on_on.2, &off_on.2, &on_off.2, &off_off.2];
+        assert_eq!(tokens.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "unit_tokens must distinguish all 4 (leaf_budget, spec_inline) combinations: {tokens:?}");
+        assert_eq!(lazies.iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "lazy_identity must distinguish all 4 (leaf_budget, spec_inline) combinations: {lazies:?}");
+        assert_ne!(on_on.1, off_on.1, "stored runtime key must distinguish FERROSCRIPT_LEAF_BUDGET");
+        assert_eq!(on_on.1, on_off.1, "runtime key stays shared across FERROSCRIPT_SPEC_INLINE");
     }
 }

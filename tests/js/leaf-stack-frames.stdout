@@ -1,0 +1,13 @@
+propAdd_null: TypeError hasCallee=true callerLoc=8:10
+propAdd_getter: TypeError hasCallee=true callerLoc=8:10
+propSub_null: TypeError hasCallee=true callerLoc=14:10
+propSub_getter: TypeError hasCallee=true callerLoc=14:10
+bareProp_null: TypeError hasCallee=true callerLoc=20:10
+addVal_valueOf: TypeError hasCallee=true callerLoc=26:10
+addOne_valueOf: TypeError hasCallee=true callerLoc=32:10
+multi_branch1: TypeError hasCallee=true callerLoc=38:12
+multi_branch2: TypeError hasCallee=true callerLoc=40:10
+tdz: ReferenceError hasCallee=true callerLoc=46:10
+capture_getter: hasCallee=true callerLoc=52:10
+range_getter: RangeError hasCallee=true callerLoc=58:10
+pure_eq: true false

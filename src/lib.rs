@@ -27,6 +27,7 @@ mod call_arguments;
 mod call_adapters;
 mod call_protocol;
 mod call_feedback;
+mod spec_inline;
 mod construction;
 mod collections;
 mod equality;
