@@ -4123,7 +4123,11 @@ fn emit_body_consuming<'a>(input: FunctionInput<'a>, scopes: &EmissionScopes<'_>
         || (!arrow && arguments.observed) || scope_id.is_some_and(|id| scopes.binding_count(id) > 512);
     // A lexical declaration alone need not materialize an environment.
     // Ordinary leaf calls can use the existing TDZ-checked frame window.
-    let register_lexicals = !needs_scope && island_plan.lexical && !plan && !initializer
+    // Linked callable bodies with islands keep their block bindings in the
+    // heap. Keep an owning Scope as well, so reads of those bindings do not
+    // treat the placeholder in `bindings` as an argument register.
+    let register_lexicals = !needs_scope && (fields.direct || island_plan.sites.is_empty())
+        && island_plan.lexical && !plan && !initializer
         && suspension == 0 && constructor == 0 && !with_bindings && !duplicate_parameters
         && !island_plan.patterns && block_slots::enabled()
         && scope_id.is_some_and(|id| scopes.binding_count(id) <= 64)
