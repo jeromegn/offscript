@@ -614,13 +614,17 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
         lengths |= function_lengths;
         if native_lengths { hoisted_lengths |= crate::native_ops::hoist_lengths(function); }
         if native_strings { local_string_methods |= crate::native_ops::localize_string_methods(function); }
-        let small = crate::global_records::instruction_count(&function.body.borrow()) < crate::global_records::INLINE_CALLER_SIZE;
+        let speculative_copy = !function
+            .locals
+            .contains_key(tarnik_ast::NameText::new(INLINE_SITE));
+        let small = instruction_count_for_inlining(&function.body.borrow(), speculative_copy)
+            < crate::global_records::INLINE_CALLER_SIZE;
         let small = policy.as_mut().map_or(small, |policy| policy(function.name.as_str(), small));
         // Wasmtime inlines the unit's own entries into a small function,
         // but only the first few calls of one with many loop sites: their
         // loop sites go inline too (plain reads as well: an inline site's
         // growth leaves fewer entry calls inlined).
-        if !small || loop_sites(&function.body.borrow(), false) >= INLINE_LOOP_SITES {
+        if !small || loop_sites(&function.body.borrow(), false, speculative_copy) >= INLINE_LOOP_SITES {
             let (reads, stores) = inline_loop_list(&mut function.body.borrow_mut(), false);
             if reads > 0 {
                 for (name, ty) in inline_split_locals() {
@@ -1003,10 +1007,35 @@ fn local_split_entry() -> tarnik_ast::WatFunction {
 /// when they count).
 const INLINE_LOOP_SITES: usize = 8;
 
+/// Instruction count for `INLINE_CALLER_SIZE`, excluding a speculative
+/// `$fs_typed_copy` block so duplicating a small function's body cannot flip
+/// `small` to `false` and trigger unbounded loop property inlining.
+fn instruction_count_for_inlining(list: &[W], skip_typed_copy: bool) -> usize {
+    if !skip_typed_copy {
+        return crate::global_records::instruction_count(list);
+    }
+    let mut count = 0;
+    for instruction in list {
+        if matches!(instruction, W::Block { label, .. } if label == crate::type_hints::TYPED_COPY) {
+            continue;
+        }
+        count += 1;
+        crate::late_cleanup::for_each_list(instruction, |inner| {
+            count += instruction_count_for_inlining(inner, true);
+        });
+    }
+    count
+}
+
 /// The split read and store sites in loops.
-fn loop_sites(list: &[W], in_loop: bool) -> usize {
+fn loop_sites(list: &[W], in_loop: bool, skip_typed_copy: bool) -> usize {
     let mut count = 0;
     for (index, instruction) in list.iter().enumerate() {
+        if skip_typed_copy
+            && matches!(instruction, W::Block { label, .. } if label == crate::type_hints::TYPED_COPY)
+        {
+            continue;
+        }
         let address = in_loop
             && index > 0
             && list[index - 1].i32_identity().is_some();
@@ -1014,7 +1043,7 @@ fn loop_sites(list: &[W], in_loop: bool) -> usize {
             W::Call(callee) if address && (callee == crate::element_reads::PROPERTY_SPLIT_AT || callee == "$set_property_value_at") => count += 1,
             _ => {
                 let nested = in_loop || matches!(instruction, W::Loop { .. });
-                crate::late_cleanup::for_each_list(instruction, |list| count += loop_sites(list, nested));
+                crate::late_cleanup::for_each_list(instruction, |list| count += loop_sites(list, nested, skip_typed_copy));
             }
         }
     }

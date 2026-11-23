@@ -53,8 +53,15 @@ pub(crate) struct Stats {
     pub pair_locals: usize,
     /// Element reads feeding arithmetic as split pairs (element_reads.rs).
     pub unboxed_elements: usize,
+    /// In-loop element reads feeding arithmetic as split pairs, weighted by
+    /// loop nesting depth (`depth.min(3)` for `depth > 0`, `0` outside loops).
+    pub loop_unboxed_elements_weighted: usize,
     /// Operations whose operands are all proven Numbers (no guard).
     pub direct: usize,
+    /// In-loop specialized arithmetic/comparison/index/direct operations,
+    /// weighted by loop nesting depth (`depth.min(3)` for `depth > 0`, `0`
+    /// outside loops).
+    pub loop_ops_weighted: usize,
     /// Functions given a typed entry from TypeScript parameter hints.
     pub hinted_functions: usize,
     /// Pair helper calls of hinted bodies replaced by inline fast paths.
@@ -67,6 +74,8 @@ pub(crate) struct Stats {
     pub typed_calls: usize,
     /// Element reads and writes of hinted typed arrays done unboxed.
     pub element_accesses: usize,
+    /// In-loop typed-array element reads/writes, weighted by loop nesting depth.
+    pub loop_element_accesses_weighted: usize,
 }
 
 // Most producer groups stay unchanged during analysis and rewriting. Borrow
@@ -86,6 +95,8 @@ struct Value {
     tagged: bool,
     /// An element read, whose producer can return a split pair instead.
     element: bool,
+    /// A `$get_property_or_array_value` call (not a property or scalar call).
+    array_element: bool,
     /// With `number`: a Number or `undefined` (an element of a hinted typed
     /// array, possibly out of bounds), held as a Number with `undefined` as
     /// NaN. Only consumers that convert it with ToNumber/ToNumeric and run
@@ -291,6 +302,13 @@ struct Pass<'a> {
     /// Lazy pair candidates: the deepest loop of a write the boxed local
     /// would allocate a box for (a computed Number or arithmetic result).
     lazy_gains: NameMap< usize>,
+    /// Lazy pair candidates written from `$get_property_or_array_value` in a
+    /// typed entry: `(shallowest, deepest)` loop depth. Folded into
+    /// `lazy_gains` when read by arithmetic, else into `lazy_others`.
+    lazy_element_gains: NameMap<(usize, usize)>,
+    /// Locals read directly by an arithmetic, comparison, bitwise, or
+    /// element-store consumer (for filtering `lazy_element_gains`).
+    lazy_numeric_uses: NameSet,
     /// Lazy pair candidates: the shallowest loop of a write of another value.
     lazy_others: NameMap< usize>,
     /// Lazy pair candidates written from a pair's read: (source, target,
@@ -667,6 +685,9 @@ impl Pass<'_> {
             assert_eq!(groups[value.producer].as_ref(), [W::call("$fs_get_numeric_index")]);
             groups[value.producer] = vec![W::call(ELEMENT_GET)].into();
             self.stats.element_accesses += 1;
+            if self.depth > 0 {
+                self.stats.loop_element_accesses_weighted += self.depth.min(3);
+            }
             self.stats.direct += 1;
             self.stats.removed_boxes += 1;
             return;
@@ -678,6 +699,9 @@ impl Pass<'_> {
                 Cow::Owned(instructions) => { instructions.pop(); }
             }
             self.stats.removed_boxes += 1;
+            if self.depth > 0 {
+                self.stats.loop_ops_weighted += self.depth.min(3);
+            }
         } else if self.boxed.is_some()
             && (producer.last() == Some(&W::ref_cast(T::r#ref("$Number")))
                 || matches!(producer.as_ref(), [W::LocalGet(name)]
@@ -737,6 +761,9 @@ impl Pass<'_> {
             groups[value.producer] = vec![W::call(split)].into();
             self.needed_elements.insert(split);
             self.stats.unboxed_elements += 1;
+            if self.depth > 0 {
+                self.stats.loop_unboxed_elements_weighted += self.depth.min(3);
+            }
             Repr::Element
         } else {
             Repr::Boxed
@@ -777,6 +804,7 @@ impl Pass<'_> {
                 callee: None,
                 tagged: false,
                 element: false,
+                array_element: false,
                 undefined: false,
                 read: None,
                 known_true: false,
@@ -1044,11 +1072,13 @@ impl Pass<'_> {
             let literal = matches!(w, W::Call(name) if name == "$new_number")
                 && matches!(groups[args[0].producer].as_ref(), [W::F64Const(_)]);
             let mut alias_producer = None;
-            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value"
-                || name == "$fs_read_named_property"
-                || jawsm::intrinsics::split_name(name).is_some()
-                || (name == "$fs_call_scalar" && args[0].callee.is_some()
-                    && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
+            let array_element =
+                matches!(w, W::Call(name) if name == "$get_property_or_array_value");
+            let element = array_element
+                || matches!(w, W::Call(name) if name == "$fs_read_named_property"
+                    || jawsm::intrinsics::split_name(name).is_some()
+                    || (name == "$fs_call_scalar" && args[0].callee.is_some()
+                        && self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some()));
             match w {
                 W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
                     known_true = true;
@@ -1135,9 +1165,19 @@ impl Pass<'_> {
                             }
                         } else if let Some(source) = source {
                             self.pair_copies.insert((source.clone(), name.clone(), self.depth));
-                        } else if (number && !args[0].literal) || args[0].arithmetic || args[0].tagged {
+                        } else if (number && !args[0].literal)
+                            || args[0].arithmetic
+                            || args[0].tagged
+                        {
                             let deepest = self.lazy_gains.entry(name.clone()).or_default();
                             *deepest = (*deepest).max(self.depth);
+                        } else if self.boxed.is_some() && args[0].array_element {
+                            let entry = self
+                                .lazy_element_gains
+                                .entry(name.clone())
+                                .or_insert((usize::MAX, 0));
+                            entry.0 = entry.0.min(self.depth);
+                            entry.1 = entry.1.max(self.depth);
                         } else if !number {
                             let shallowest = self.lazy_others.entry(name.clone()).or_insert(usize::MAX);
                             *shallowest = (*shallowest).min(self.depth);
@@ -1222,6 +1262,25 @@ impl Pass<'_> {
                     }
                 }
                 W::Call(name) => {
+                    if !self.rewrite && self.boxed.is_some() {
+                        let numeric_args: &[Value] = if operation(name).is_some()
+                            || bitwise(name).is_some()
+                            || matches!(name.as_str(), "$mod_op" | "$fs_bit_not")
+                        {
+                            &args
+                        } else if name == "$set_property_or_array_value" && args.len() == 3 {
+                            &args[2..3]
+                        } else {
+                            &[]
+                        };
+                        for arg in numeric_args {
+                            if let Some(W::LocalGet(local) | W::LocalTee(local)) =
+                                groups[arg.producer].first()
+                            {
+                                self.lazy_numeric_uses.insert(local.clone());
+                            }
+                        }
+                    }
                     number = matches!(name.as_str(), "$new_number" | "$ToNumber")
                         || (name == "$div" && args.iter().any(|value| value.number))
                         || (name == "$mod_op" && args.iter().any(|value| value.number))
@@ -1263,6 +1322,9 @@ impl Pass<'_> {
                         code = vec![W::call("$new_number")].into();
                         self.needed_elements.insert(fused);
                         self.stats.unboxed_elements += 1;
+                        if self.depth > 0 {
+                            self.stats.loop_unboxed_elements_weighted += self.depth.min(3);
+                        }
                         self.stats.integer_conversions += 1;
                         self.stats.arithmetic += 1;
                         self.stats.removed_boxes += 2;
@@ -1409,6 +1471,9 @@ impl Pass<'_> {
                             } else {
                                 self.stats.comparisons += 1;
                             }
+                            if self.depth > 0 {
+                                self.stats.loop_ops_weighted += self.depth.min(3);
+                            }
                         } else if mask != 0 {
                             if mask == 3 {
                                 code = vec![operation(name).unwrap()].into();
@@ -1416,6 +1481,9 @@ impl Pass<'_> {
                                     code.to_mut().push(W::RefI31);
                                 }
                                 self.stats.direct += 1;
+                                if self.depth > 0 {
+                                    self.stats.loop_ops_weighted += self.depth.min(3);
+                                }
                             } else {
                                 self.needed.insert((name.to_string(), mask));
                                 code = vec![W::call(helper_name(name, mask))].into();
@@ -1427,6 +1495,9 @@ impl Pass<'_> {
                                 self.stats.arithmetic += 1;
                             } else {
                                 self.stats.comparisons += 1;
+                            }
+                            if self.depth > 0 {
+                                self.stats.loop_ops_weighted += self.depth.min(3);
                             }
                         }
                         if self.additions && !number {
@@ -1518,6 +1589,9 @@ impl Pass<'_> {
                         self.unbox(args[2], &mut groups);
                         code = vec![W::call(ELEMENT_SET)].into();
                         self.stats.element_accesses += 1;
+                        if self.depth > 0 {
+                            self.stats.loop_element_accesses_weighted += self.depth.min(3);
+                        }
                         self.stats.direct += 1;
                         self.stats.removed_boxes += 1;
                     } else if self.rewrite
@@ -1644,6 +1718,7 @@ impl Pass<'_> {
                     callee,
                     tagged,
                     element,
+                    array_element,
                     undefined: number && undefined,
                     read,
                     known_true,
@@ -2114,6 +2189,8 @@ impl Context<'_> {
             probe: &NO_PAIRS,
             bad_sums: Default::default(),
             lazy_gains: Default::default(),
+            lazy_element_gains: Default::default(),
+            lazy_numeric_uses: Default::default(),
             lazy_others: Default::default(),
             pair_copies: Default::default(),
             depth: 0,
@@ -2264,11 +2341,22 @@ impl Context<'_> {
                 analysis
                     .list(input, Assigned::default())
                     .map_err(|error| error.to_string())?;
+                let mut gains = analysis.lazy_gains;
+                let mut others = analysis.lazy_others;
+                for (name, (shallowest, deepest)) in analysis.lazy_element_gains {
+                    if analysis.lazy_numeric_uses.contains(&name) {
+                        let slot = gains.entry(name).or_default();
+                        *slot = (*slot).max(deepest);
+                    } else {
+                        let slot = others.entry(name).or_insert(usize::MAX);
+                        *slot = (*slot).min(shallowest);
+                    }
+                }
                 (
                     analysis.bad_pairs,
                     analysis.bad_sums,
-                    analysis.lazy_gains,
-                    analysis.lazy_others,
+                    gains,
+                    others,
                     analysis.pair_copies,
                 )
             };
@@ -2617,12 +2705,19 @@ pub(crate) fn optimize(
     // pass even with a smaller function count. Keep small whole-runtime
     // builds on the original threshold.
     let enough_functions = names.len() >= 4096 || (runtime.is_some() && names.len() >= 512);
-    if hints.is_empty() && enough_functions && crate::parallel::threads() > 1
+    // When there are no separate typed-entry callers (`decided` and
+    // `typed_names` are empty — always true for speculative JS hints as well as
+    // plain JS), every unhinted function can still analyze in parallel while
+    // hinted functions keep their bodies intact for sequential specialization.
+    if decided.is_empty() && typed_names.is_empty() && enough_functions && crate::parallel::threads() > 1
         && names.iter().collect::<BTreeSet<_>>().len() == names.len()
     {
         use tarnik_ast::owned::ExclusiveInstructions as Owned;
         let mut jobs = Vec::new();
         for name in names {
+            if hints.contains_key(name) {
+                continue;
+            }
             if let Some(function) = module.get_function_mut(name) {
                 let body = std::mem::replace(&mut function.body, Rc::new(RefCell::new(Vec::new())));
                 jobs.push((name.clone(), function.locals.clone(), function.results.len(), Owned::take(body)));
@@ -2659,6 +2754,7 @@ pub(crate) fn optimize(
     let mut number_elements = false;
     let mut needed_calls = BTreeSet::new();
     let mut needed_pair_box = false;
+    let ts_program = hints.values().any(|hint| !hint.speculative);
     for name in names {
         let Some(function) = module.get_function_mut(name) else {
             continue;
@@ -2689,6 +2785,8 @@ pub(crate) fn optimize(
         let mut separate = None;
         // A hinted body takes its pair helpers' fast paths inline.
         let mut hinted = false;
+        let mut hinted_speculative = false;
+        let mut speculative_insn_limit = None;
         if let Some(hint) = hints.get(name)
             && let Some(typed) =
                 crate::type_hints::specialize(
@@ -2725,7 +2823,7 @@ pub(crate) fn optimize(
                     for local in &specialized.unboxed {
                         typed_function.locals.insert(local.clone(), T::F64);
                     }
-                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs, true);
+                    stats.inline_pair_calls += inline_pair_calls(&mut typed_function, &specialized.needed_pairs, true, false, None);
                     typed_function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
                     let typed_name = format!("${}", typed_function.name);
                     // Untyped callers pass Numbers boxed; forwarding them
@@ -2764,15 +2862,60 @@ pub(crate) fn optimize(
                     Some(&typed.views),
                     slots_of(name),
                 );
-                if let Ok(specialized) = attempt
-                    && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
-                {
-                    number_elements |= !typed.views.is_empty();
-                    stats.hinted_functions += 1;
-                    stats.hinted_instructions += typed.copied;
-                    function.locals = locals;
-                    outcome = specialized;
-                    hinted = true;
+                let loop_spec = hint.speculative && crate::type_hints::contains_loop(&typed.body);
+                let margin = if hint.speculative && !loop_spec {
+                    size_margin(typed.copied).max(4)
+                } else {
+                    size_margin(typed.copied)
+                };
+                if let Ok(specialized) = attempt {
+                    // Speculative acceptance rule:
+                    // - Cost scales with `typed.copied` via `size_margin(copied)`.
+                    // - Gain counts ONLY strictly new work over two plain copies
+                    //   (`2 * outcome`): new unguarded ops / removed boxes /
+                    //   unboxed locals (`score_gain`) plus, for looping bodies,
+                    //   depth-weighted strictly new in-loop numeric ops
+                    //   (`new_loop_ops`) and strictly new in-loop element reads
+                    //   turned from boxed into unboxed (`new_loop_splits + new_loop_views`,
+                    //   weighted by loop nesting depth `1..=3`; zero outside loops
+                    //   and zero for already-unboxed reads).
+                    let score_gain = specialized.score().saturating_sub(2 * outcome.score());
+                    let new_loop_ops = specialized
+                        .stats
+                        .loop_ops_weighted
+                        .saturating_sub(2 * outcome.stats.loop_ops_weighted);
+                    let new_loop_splits = specialized
+                        .stats
+                        .loop_unboxed_elements_weighted
+                        .saturating_sub(2 * outcome.stats.loop_unboxed_elements_weighted);
+                    let new_loop_views = specialized
+                        .stats
+                        .loop_element_accesses_weighted
+                        .saturating_sub(2 * outcome.stats.loop_element_accesses_weighted);
+                    let element_bonus = if loop_spec {
+                        new_loop_ops + (new_loop_splits + new_loop_views) * 4
+                    } else {
+                        0
+                    };
+                    if score_gain + element_bonus >= margin {
+                        let base_weight = estimated_wasm_bytes(&outcome.output);
+                        let limit = base_weight.saturating_mul(MAX_SPECULATIVE_GROWTH_NUM)
+                            / MAX_SPECULATIVE_GROWTH_DEN;
+                        let spec_weight = estimated_wasm_bytes(&specialized.output);
+                        let accept = !hint.speculative || spec_weight <= limit;
+                        if accept {
+                            number_elements |= !typed.views.is_empty();
+                            stats.hinted_functions += 1;
+                            stats.hinted_instructions += typed.copied;
+                            function.locals = locals;
+                            outcome = specialized;
+                            hinted = true;
+                            hinted_speculative = hint.speculative;
+                            if hint.speculative {
+                                speculative_insn_limit = Some(limit.saturating_sub(spec_weight));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2789,14 +2932,28 @@ pub(crate) fn optimize(
         }
         if hinted {
             // Only the typed copy: the original rest runs when the guard fails.
-            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, false);
-            function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+            stats.inline_pair_calls += inline_pair_calls(
+                function,
+                &outcome.needed_pairs,
+                false,
+                hinted_speculative,
+                speculative_insn_limit,
+            );
+            // Non-speculative TypeScript-hinted bodies inline all property sites
+            // inside `$fs_typed_copy`. Speculative entries set only `INLINE_COPY`
+            // (not `INLINE_SITE`): `constant_numbers::pool` keeps `struct.new $Number`
+            // inline while `lookups::sites` leaves straight-line property reads as
+            // compact calls so property-heavy functions cannot bypass the growth cap.
+            if !hinted_speculative {
+                function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+            }
             function.add_local_exact(crate::lookups::INLINE_COPY, T::I32);
-        } else if !hints.is_empty() && inline_everywhere(&function.body.borrow()) {
+        } else if ts_program && inline_everywhere(&function.body.borrow()) {
             // A typed program's loops and small functions (methods, which
             // hints give no Number parameter) take the same fast paths
             // throughout; the large loop-free rest keeps its calls.
-            stats.inline_pair_calls += inline_pair_calls(function, &outcome.needed_pairs, true);
+            stats.inline_pair_calls +=
+                inline_pair_calls(function, &outcome.needed_pairs, true, false, None);
             function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
         }
         needed_pair_box |= outcome.needed_pair_box;
@@ -2861,9 +3018,164 @@ fn inline_everywhere(body: &[W]) -> bool {
     crate::type_hints::contains_loop(body) || tarnik_ast::instruction_count(body) <= SMALL_INLINE_BODY
 }
 
+/// Independent hard cap on speculative function code growth: after both body
+/// duplication (`$fs_typed_copy` + fallback) and inline pair/element expansion,
+/// a speculatively specialized function may never exceed `4×` of its generic
+/// post-analysis estimated Wasm byte size (bounding actual encoded Wasm code
+/// bytes strictly within `4.75×`), regardless of acceptance bonuses.
+const MAX_SPECULATIVE_GROWTH_NUM: usize = 4;
+const MAX_SPECULATIVE_GROWTH_DEN: usize = 1;
+
+/// Estimates encoded Wasm code-section bytes for `list`, accounting for opcode
+/// widths (including Wasm GC 4-byte opcodes and multi-instruction WAT snippets
+/// embedded in `W::Identifier`, which `tarnik_ast::instruction_count` counts as 1).
+pub(crate) fn estimated_wasm_bytes(list: &[W]) -> usize {
+    let mut bytes = 0usize;
+    for instruction in list {
+        match instruction {
+            W::Identifier(text) => {
+                let mut n = 0usize;
+                for raw in text.split_whitespace() {
+                    let token = raw.trim_matches(|c| c == '(' || c == ')');
+                    if token.is_empty()
+                        || token.starts_with('$')
+                        || token.as_bytes()[0].is_ascii_digit()
+                        || token.starts_with('-')
+                    {
+                        continue;
+                    }
+                    if token == "f64.const" {
+                        n += 9;
+                    } else if token.starts_with("struct.")
+                        || token.starts_with("array.")
+                        || matches!(
+                            token,
+                            "ref.test"
+                                | "ref.cast"
+                                | "ref.null"
+                                | "ref.as_non_null"
+                                | "br_on_cast"
+                                | "br_on_null"
+                                | "br_on_non_null"
+                        )
+                    {
+                        n += 4;
+                    } else if token.contains(".load") || token.contains(".store") || token == "i64.const" {
+                        n += 3;
+                    } else if token.starts_with("local.")
+                        || token.starts_with("global.")
+                        || matches!(
+                            token,
+                            "i32.const"
+                                | "block"
+                                | "loop"
+                                | "if"
+                                | "br"
+                                | "br_if"
+                                | "br_table"
+                                | "call"
+                                | "call_indirect"
+                                | "call_ref"
+                                | "return_call"
+                                | "return_call_ref"
+                        )
+                    {
+                        n += 2;
+                    } else if token.contains('.')
+                        || matches!(
+                            token,
+                            "else" | "end" | "return" | "drop" | "select" | "nop" | "unreachable" | "try" | "catch" | "throw"
+                        )
+                    {
+                        n += 1;
+                    }
+                }
+                bytes += n.max(2);
+            }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                bytes += 3 + estimated_wasm_bytes(&instructions.borrow());
+            }
+            W::If { then, r#else } => {
+                bytes += 3 + estimated_wasm_bytes(&then.borrow());
+                if let Some(other) = r#else {
+                    bytes += 1 + estimated_wasm_bytes(&other.borrow());
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                bytes += 3 + estimated_wasm_bytes(&try_block.borrow());
+                for (_, body) in catches {
+                    bytes += 2 + estimated_wasm_bytes(&body.borrow());
+                }
+                if let Some(body) = catch_all {
+                    bytes += 1 + estimated_wasm_bytes(&body.borrow());
+                }
+            }
+            W::F64Const(_) => bytes += 9,
+            W::StructGet { .. }
+            | W::StructSet { .. }
+            | W::StructNew(_)
+            | W::ArrayGet(_)
+            | W::ArrayGetU(_)
+            | W::ArraySet(_)
+            | W::ArrayNew(_)
+            | W::ArrayLen
+            | W::RefTest(_)
+            | W::RefCast(_)
+            | W::RefNull(_)
+            | W::RefAsNonNull
+            | W::RefI31
+            | W::I31GetS
+            | W::I31GetU => bytes += 4,
+            W::I32Load(_)
+            | W::I32Load8U(_)
+            | W::I32Load16U(_)
+            | W::I32Store(_)
+            | W::I32Store8(_)
+            | W::I32Store16(_)
+            | W::F64Load(_)
+            | W::F64Store(_)
+            | W::I64Const(_) => bytes += 3,
+            // `localize` expands `$fs_number_to_int32` inline (~40 encoded bytes)
+            // in both generic and specialized copies; count its true post-localize
+            // size so bitwise-heavy loops (e.g. crypto `am3`) get an accurate budget.
+            W::Call(name) if name == "$fs_number_to_int32" => bytes += 40,
+            W::Call(_) | W::ReturnCall(_) => bytes += 3,
+            W::I32Const(v) => {
+                let mag = (*v as i64).unsigned_abs();
+                bytes += if mag < 64 {
+                    2
+                } else if mag < (1 << 13) {
+                    3
+                } else if mag < (1 << 20) {
+                    4
+                } else {
+                    5
+                };
+            }
+            W::LocalGet(_)
+            | W::LocalSet(_)
+            | W::LocalTee(_)
+            | W::GlobalGet(_)
+            | W::GlobalSet(_)
+            | W::Br(_)
+            | W::BrIf(_) => bytes += 2,
+            _ => bytes += 1,
+        }
+    }
+    bytes
+}
+
 /// Inlines the fast paths of `helpers`' calls in `function`
-/// (`addition_pairs::inline_calls`); returns how many.
-fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>, whole: bool) -> usize {
+/// (`addition_pairs::inline_calls`); returns how many. When `budget` is set,
+/// inlining prioritizes deeper loops first and never exceeds the remaining
+/// effective-instruction budget.
+fn inline_pair_calls(
+    function: &mut WatFunction,
+    helpers: &BTreeSet<PairHelper>,
+    whole: bool,
+    inline_splits: bool,
+    mut budget: Option<usize>,
+) -> usize {
     let helpers: std::collections::BTreeMap<String, PairHelper> =
         helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
     let mut locals = std::collections::BTreeMap::new();
@@ -2874,7 +3186,9 @@ fn inline_pair_calls(function: &mut WatFunction, helpers: &BTreeSet<PairHelper>,
         &mut locals,
         &mut count,
         whole,
+        inline_splits,
         crate::type_hints::TYPED_COPY,
+        budget.as_mut(),
     );
     if let Some(body) = rewritten {
         function.set_body(body);
@@ -3408,4 +3722,27 @@ pub(crate) fn localize(module: &mut WatModule, optimized_strings: bool) -> usize
         module.add_function(copy);
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn estimated_wasm_bytes_counts_identifier_opcodes_and_gc_widths() {
+        let single_call = vec![W::call("$fs_element_split_index")];
+        assert_eq!(estimated_wasm_bytes(&single_call), 3);
+        let snippet = vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $x
+             br_on_cast $arr anyref (ref $Array)
+             struct.get $Array $length
+             array.get $F64Array
+             f64.const 1.0
+             f64.add
+             end",
+        ))];
+        // local.get(2) + br_on_cast(4) + struct.get(4) + array.get(4) + f64.const(9) + f64.add(1) + end(1) = 25
+        assert_eq!(estimated_wasm_bytes(&snippet), 25);
+        assert!(estimated_wasm_bytes(&snippet) > tarnik_ast::instruction_count(&snippet) * 10);
+    }
 }

@@ -93,6 +93,7 @@ mod numeric_locals;
 mod numeric_returns;
 mod wide_calls;
 mod parallel;
+pub(crate) mod param_feedback;
 mod early_errors;
 mod preparation_memory;
 mod function_catalog;

@@ -3805,6 +3805,13 @@ pub struct DynamicRequest {
     pub names_start: Option<u32>,
     /// The code tables' current length.
     pub table_length: usize,
+    /// Optional per-function parameter-kind feedback (by source byte span)
+    /// carried from `TierUpHistory` into whole-script precompile.
+    /// Excluded from `DynamicRequest`'s positional postcard wire format so
+    /// pre-change `ScriptSnapshot` blobs remain decodable; `ScriptSnapshot::encode`
+    /// appends a tagged extension after the binding key when non-empty.
+    #[serde(skip)]
+    pub param_feedback: crate::param_feedback::ScriptTable,
 }
 
 pub struct DynamicUnit {
@@ -4564,7 +4571,15 @@ fn compile_dynamic_unit(
                 Ok(())
             }
             else if let Some(emit) = native_module { emit(&mut translator) }
-            else if let Some((mut script, arena)) = native_script { script.translate_showing(&mut translator, arena, text.shown) }
+            else if let Some((mut script, arena)) = native_script {
+                if lazy.is_none() && !request.param_feedback.is_empty() {
+                    translator.function_hints =
+                        crate::param_feedback::attach_oxc_spans(&script.program, &request.param_feedback);
+                }
+                let result = script.translate_showing(&mut translator, arena, text.shown);
+                translator.function_hints.clear();
+                result
+            }
             else {
                 unreachable!("unit has an Oxc script or module")
             }
@@ -5185,6 +5200,18 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 function.candidate.start, function.candidate.end))?;
             let table = program.free(id).iter()
                 .filter_map(|(key, placed)| placed.get(key).map(|binding| (key, binding))).collect();
+            if let Some(params) = request.param_feedback.get(&id)
+                && let Some(hint) = crate::param_feedback::function_hint(
+                    params,
+                    matches!(
+                        function.candidate.kind,
+                        jawsm::lazy::LazyKind::BaseConstructor
+                            | jawsm::lazy::LazyKind::DerivedConstructor
+                    ),
+                )
+            {
+                translator.translated_function_hints.insert(wat.clone(), hint);
+            }
             frame_roots.push((identity, frame.displayed_unit(frame_start)));
             if frame.class_prefix != 0 { class_prefixes.insert(wat.clone(), frame.class_prefix); }
             outer.insert(wat.clone(), table);
@@ -5743,7 +5770,7 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
             option_bits(options),
             format!("{}{}{}",if crate::wasm_names::keep_all() { "-names" } else { "" },
                 if variant==Variant::Browser {crate::browser::page::binding_key()}else{String::new()},
-                format!("{}{}", crate::call_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }))
+                format!("{}{}{}", crate::call_feedback::cache_tag(), crate::param_feedback::cache_tag(), if crate::tier0::scope_stats::enabled() { "-scope-stats-v1" } else { "" }))
         ),
         owner,
         current,
@@ -5784,8 +5811,9 @@ fn unit_tokens() -> Option<(String, String)> {
     let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
     let frontend = "-eager-oxc-v3";
     let direct = crate::call_feedback::cache_tag();
+    let params = crate::param_feedback::cache_tag();
     let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
-    Some((owner, format!("{current}{names}{frontend}{direct}{zero}")))
+    Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.
@@ -7852,7 +7880,7 @@ mod tests {
                 assert_eq!(&crate::lazy::encode(&program)[..8], if coalesced { b"FSLAZY02" } else { b"FSLAZY01" });
                 let name = runtime.manifest.data_end + 64;
                 let bytes: Vec<_> = "lazyRecordExternal".encode_utf16().flat_map(u16::to_le_bytes).collect();
-                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
+                let request = crate::lazy::LazyRequest { call_feedback: Default::default(), param_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
                     id_base: 0,
                     batch: program.function_batch(0).unwrap(),
                     names_key: (program.key, 1),
@@ -8014,7 +8042,7 @@ print('later lexical records ok');
             let artifact = runtime.compile_lazy_program(&[source, "__fsDrain();"], &crate::lazy::LazyOptions::default())?;
             let program = artifact.lazy_program.context("deferred property body")?;
             assert_eq!(program.functions(), 1);
-            let request = crate::lazy::LazyRequest { call_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
+            let request = crate::lazy::LazyRequest { call_feedback: Default::default(), param_feedback: Default::default(), compiled_call_targets: Default::default(), compiled_construct_targets: Default::default(),
                     id_base: 0,
                 batch: program.function_batch(0).unwrap(),
                 program,

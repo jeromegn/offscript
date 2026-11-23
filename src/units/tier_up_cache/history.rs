@@ -3,6 +3,7 @@
 //! handle is retained, including when the originating visit is gone.
 use super::Entry;
 use crate::dynamic::ScriptUnit;
+use crate::param_feedback::{ParamKind, ScriptTable};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -11,6 +12,8 @@ use wasmtime::{Engine, Module};
 
 const BYTES: usize = 32 << 20;
 const BATCHES: usize = 128;
+const FEEDBACK_BYTES: usize = crate::param_feedback::MAX_FEEDBACK_BYTES;
+const FEEDBACK_SCRIPTS: usize = 64;
 
 #[derive(Clone, Default)]
 pub struct TierUpHistory(Arc<Mutex<History>>);
@@ -19,12 +22,25 @@ pub struct TierUpHistory(Arc<Mutex<History>>);
 struct History {
     batches: VecDeque<Batch>,
     bytes: usize,
+    feedback: VecDeque<ScriptFeedback>,
+    feedback_bytes: usize,
+}
+
+struct ScriptFeedback {
+    source_hash: [u8; 32],
+    functions: ScriptTable,
+    bytes: usize,
+}
+
+fn feedback_entry_bytes(functions: &ScriptTable) -> usize {
+    size_of::<ScriptFeedback>() + crate::param_feedback::table_bytes(functions)
 }
 
 struct Batch {
     stem: String,
     source: (u64, u32),
     full: bool,
+    param_digest: [u8; 32],
     entry: Entry,
     unit: Arc<ScriptUnit>,
     module: Module,
@@ -65,24 +81,28 @@ impl TierUpHistory {
         stem: &str,
         ids: &[u32],
         full: bool,
+        param_digest: [u8; 32],
         engine: &Engine,
     ) -> Option<(Arc<ScriptUnit>, Module)> {
         let history = self.0.lock().unwrap();
         let b = history.batches.iter().rev().find(|b| {
             b.stem == stem
                 && b.full == full
+                && b.param_digest == param_digest
                 && b.entry.ids == ids
                 && Engine::same(b.module.engine(), engine)
         })?;
         Some((b.unit.clone(), b.module.clone()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn insert(
         &self,
         stem: &str,
         source: (u64, u32),
         entry: &Entry,
         full: bool,
+        param_digest: [u8; 32],
         unit: &Arc<ScriptUnit>,
         module: &Module,
     ) {
@@ -109,6 +129,7 @@ impl TierUpHistory {
             b.stem == stem
                 && b.entry.ids == entry.ids
                 && b.full == full
+                && b.param_digest == param_digest
                 && Engine::same(b.module.engine(), module.engine())
         }) {
             history.bytes -= history.batches.remove(at).unwrap().bytes;
@@ -122,9 +143,202 @@ impl TierUpHistory {
             source,
             entry: entry.clone(),
             full,
+            param_digest,
             unit: unit.clone(),
             module: module.clone(),
             bytes,
         });
+    }
+
+    /// Accounted parameter-feedback bytes and script count in this history.
+    pub fn feedback_usage(&self) -> (usize, usize) {
+        let history = self.0.lock().unwrap();
+        (history.feedback_bytes, history.feedback.len())
+    }
+
+    /// Read recorded parameter feedback for `source_hash` from this history.
+    pub(crate) fn param_feedback(&self, source_hash: [u8; 32]) -> ScriptTable {
+        let history = self.0.lock().unwrap();
+        history
+            .feedback
+            .iter()
+            .rev()
+            .find(|entry| entry.source_hash == source_hash)
+            .map(|entry| entry.functions.clone())
+            .unwrap_or_default()
+    }
+
+    /// Monotonically merge observed parameter kinds for `source_hash`.
+    /// Never wipes an existing entry when incoming spans exceed `FEEDBACK_BYTES`;
+    /// updates to already-recorded spans always merge while new spans past the
+    /// byte budget are skipped.
+    pub(crate) fn record_param_feedback(
+        &self,
+        source_hash: [u8; 32],
+        entries: impl IntoIterator<Item = ((u32, u32), Vec<ParamKind>)>,
+    ) {
+        let mut incoming = entries.into_iter().peekable();
+        if incoming.peek().is_none() {
+            return;
+        }
+        let mut history = self.0.lock().unwrap();
+        let existing_pos = history
+            .feedback
+            .iter()
+            .position(|entry| entry.source_hash == source_hash);
+        let mut functions = existing_pos
+            .map(|at| history.feedback[at].functions.clone())
+            .unwrap_or_default();
+        let mut cur_bytes = feedback_entry_bytes(&functions);
+        for (span, params) in incoming {
+            if let Some(existing) = functions.get_mut(&span) {
+                let extra = params.len().saturating_sub(existing.len()) * size_of::<ParamKind>();
+                if cur_bytes + extra <= FEEDBACK_BYTES && existing.len() < params.len() {
+                    existing.resize(params.len(), ParamKind::default());
+                    cur_bytes += extra;
+                }
+                for (slot, observed) in existing.iter_mut().zip(params.iter().copied()) {
+                    slot.merge(observed);
+                }
+            } else {
+                let entry_cost = 32 + params.len() * size_of::<ParamKind>();
+                if cur_bytes + entry_cost <= FEEDBACK_BYTES {
+                    functions.insert(span, params);
+                    cur_bytes += entry_cost;
+                }
+            }
+        }
+        if functions.is_empty() {
+            return;
+        }
+        let bytes = feedback_entry_bytes(&functions);
+        if bytes > FEEDBACK_BYTES {
+            return;
+        }
+        if let Some(at) = existing_pos {
+            let removed = history.feedback.remove(at).unwrap();
+            history.feedback_bytes -= removed.bytes;
+        }
+        while history.feedback_bytes + bytes > FEEDBACK_BYTES
+            || history.feedback.len() >= FEEDBACK_SCRIPTS
+        {
+            if let Some(evicted) = history.feedback.pop_front() {
+                history.feedback_bytes -= evicted.bytes;
+            } else {
+                break;
+            }
+        }
+        history.feedback_bytes += bytes;
+        history.feedback.push_back(ScriptFeedback {
+            source_hash,
+            functions,
+            bytes,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::param_feedback::{
+        KIND_NULL, KIND_NUMBER, KIND_OBJECT, KIND_SMALL_INT, KIND_STRING, SHAPE_MULTI, SHAPE_NONE,
+    };
+
+    #[test]
+    fn param_feedback_merges_monotonically_and_evicts_lru() {
+        let history = TierUpHistory::default();
+        let hash = [7u8; 32];
+        history.record_param_feedback(
+            hash,
+            [((10, 40), vec![
+                ParamKind { kinds: KIND_SMALL_INT, shape: SHAPE_NONE },
+                ParamKind { kinds: KIND_OBJECT, shape: 42 },
+            ])],
+        );
+        history.record_param_feedback(
+            hash,
+            [((10, 40), vec![
+                ParamKind { kinds: KIND_NUMBER, shape: SHAPE_NONE },
+                ParamKind { kinds: KIND_NULL, shape: SHAPE_NONE },
+            ])],
+        );
+        let merged = history.param_feedback(hash);
+        assert_eq!(
+            merged[&(10, 40)],
+            vec![
+                ParamKind { kinds: KIND_SMALL_INT | KIND_NUMBER, shape: SHAPE_NONE },
+                ParamKind { kinds: KIND_OBJECT | KIND_NULL, shape: 42 },
+            ]
+        );
+        // Second object shape transitions to SHAPE_MULTI, never shrinks back.
+        history.record_param_feedback(
+            hash,
+            [((10, 40), vec![
+                ParamKind { kinds: KIND_STRING, shape: SHAPE_NONE },
+                ParamKind { kinds: KIND_OBJECT, shape: 99 },
+            ])],
+        );
+        let merged = history.param_feedback(hash);
+        assert_eq!(
+            merged[&(10, 40)],
+            vec![
+                ParamKind { kinds: KIND_SMALL_INT | KIND_NUMBER | KIND_STRING, shape: SHAPE_NONE },
+                ParamKind { kinds: KIND_OBJECT | KIND_NULL, shape: SHAPE_MULTI },
+            ]
+        );
+        let (bytes, scripts) = history.feedback_usage();
+        assert_eq!(scripts, 1);
+        assert!(bytes > 0);
+
+        // Eviction respects FEEDBACK_SCRIPTS cap.
+        for i in 0..(FEEDBACK_SCRIPTS + 5) {
+            let mut h = [0u8; 32];
+            h[..8].copy_from_slice(&(i as u64 + 100).to_le_bytes());
+            history.record_param_feedback(
+                h,
+                [((0, 10), vec![ParamKind { kinds: KIND_SMALL_INT, shape: SHAPE_NONE }])],
+            );
+        }
+        let (_, scripts) = history.feedback_usage();
+        assert_eq!(scripts, FEEDBACK_SCRIPTS);
+        assert!(history.param_feedback(hash).is_empty(), "oldest script evicted");
+    }
+
+    #[test]
+    fn param_feedback_byte_cap_preserves_existing_and_merges_known_spans() {
+        let history = TierUpHistory::default();
+        let hash = [9u8; 32];
+        // Seed one span cleanly under the cap.
+        history.record_param_feedback(
+            hash,
+            [((0, 10), vec![ParamKind { kinds: KIND_SMALL_INT, shape: SHAPE_NONE }])],
+        );
+        assert_eq!(history.param_feedback(hash).len(), 1);
+
+        // Push a huge batch that would exceed FEEDBACK_BYTES (256 KiB), plus an
+        // update to the already-recorded span (0, 10) widening it with KIND_STRING.
+        let mut huge: Vec<((u32, u32), Vec<ParamKind>)> = Vec::with_capacity(4000);
+        huge.push(((0, 10), vec![ParamKind { kinds: KIND_STRING, shape: SHAPE_NONE }]));
+        for i in 1..4000u32 {
+            huge.push((
+                (i * 10, i * 10 + 5),
+                vec![ParamKind { kinds: KIND_SMALL_INT, shape: SHAPE_NONE }; 8],
+            ));
+        }
+        history.record_param_feedback(hash, huge);
+
+        let stored = history.param_feedback(hash);
+        assert!(!stored.is_empty(), "existing script feedback must not be wiped at cap");
+        assert_eq!(
+            stored.get(&(0, 10)),
+            Some(&vec![ParamKind {
+                kinds: KIND_SMALL_INT | KIND_STRING,
+                shape: SHAPE_NONE,
+            }]),
+            "existing span must still merge monotonically at byte cap"
+        );
+        let (bytes, scripts) = history.feedback_usage();
+        assert_eq!(scripts, 1);
+        assert!(bytes <= FEEDBACK_BYTES, "usage {bytes} exceeded cap {FEEDBACK_BYTES}");
     }
 }

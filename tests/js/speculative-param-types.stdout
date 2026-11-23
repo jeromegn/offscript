@@ -1,0 +1,14 @@
+warm 155200
+edges true true 3.75 1000000000005
+reassign 33 done:15 a:0aa
+captured 12,14 0xx,x10
+args 6,8,8 6,3,8 0pp,p5,p5
+defaults 6 6 d1|d2:2
+guard-fail 15 hi3 3n 21 10 A,B,A,A,A,N,N,N
+elem-num 15 12 101.5 28
+elem-boxed 3x4 3x4
+elem-hole true true
+elem-proto 107 107 2
+elem-oob true true
+elem-proxy 60 60 6
+elem-key 10 18 2

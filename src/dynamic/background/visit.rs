@@ -216,11 +216,39 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
         {
             continue;
         }
-        let Some((unit, module)) =
-            index
-                .identity
-                .load(store.engine(), e, program.batch_full_tier(e.batches[0]))
-        else {
+        let history_digest = if crate::param_feedback::enabled() {
+            let mut snap = crate::param_feedback::Snapshot::new();
+            let mut tables: std::collections::HashMap<u32, crate::param_feedback::ScriptTable> =
+                std::collections::HashMap::new();
+            let history = &queue.manual.as_ref().unwrap().history;
+            for &id in &e.ids {
+                if let Some(function) = program.function(id as usize)
+                    && let Some(script) = program.scripts.get(function.candidate.script as usize)
+                {
+                    let table = tables.entry(function.candidate.script).or_insert_with(|| {
+                        history.param_feedback(crate::param_feedback::source_hash(&script.text))
+                    });
+                    if let Some(params) =
+                        table.get(&(function.candidate.start, function.candidate.end))
+                    {
+                        snap.insert(id, params.clone());
+                    }
+                }
+            }
+            (!snap.is_empty()).then(|| crate::param_feedback::hint_digest_snapshot(&snap))
+        } else {
+            None
+        };
+        // Distinguish "history observed polymorphic/non-numeric calls for e.ids"
+        // (`Some([0; 32])`) from "history has no feedback yet, e.g. cold restart"
+        // (`None`, where the warm disk entry's own `e.param_digest` applies).
+        let param_digest = history_digest.unwrap_or(e.param_digest);
+        let Some((unit, module)) = index.identity.load(
+            store.engine(),
+            e,
+            program.batch_full_tier(e.batches[0]),
+            param_digest,
+        ) else {
             continue;
         };
         let image = module.image_range();

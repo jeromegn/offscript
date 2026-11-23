@@ -41,6 +41,7 @@ impl Cache {
         batch: u32,
         data_start: u32,
         table_length: usize,
+        param_digest: [u8; 32],
     ) -> Option<Self> {
         if !enabled() { return None; }
         let files = FileStore::open()?;
@@ -51,12 +52,16 @@ impl Cache {
         digest.update(crate::browser::typed::cache_key(variant));
         digest.update(super::option_bits(options).to_le_bytes());
         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
-        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline())]);
+        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline()), u8::from(crate::param_feedback::enabled()), u8::from(crate::param_feedback::collecting())]);
         digest.update(batch.to_le_bytes());
         digest.update(data_start.to_le_bytes());
         digest.update((table_length as u64).to_le_bytes());
         let full_tier = program.batch_full_tier(batch);
         digest.update([u8::from(full_tier)]);
+        if param_digest != [0u8; 32] {
+            digest.update(b"pf2");
+            digest.update(param_digest);
+        }
         digest.update(super::engine_hash(engine).to_le_bytes());
         // The engine's compatibility hash intentionally omits quick compiler
         // optimization/regalloc, since they do not affect module compatibility.

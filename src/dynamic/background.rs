@@ -134,6 +134,12 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn history(&self) -> Option<&TierUpHistory> {
+        self.manual.as_ref().map(|manual| &manual.history)
+    }
+}
+
+impl Queue {
     pub(super) fn checkpoints(&self) -> bool { self.manual.is_some() }
     pub(super) fn acknowledge(&self) -> wasmtime::Func { self.acknowledge } }
 
@@ -197,8 +203,9 @@ impl TierUpRequest {
     /// A previous run's batch: its relocatable unit and mapped native code.
     fn load_cached(&self, engine: &wasmtime::Engine) -> Option<CompiledTierUp> {
         let cache = self.cache.as_ref().filter(|_| self.cached)?;
-        let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat };
-        let (unit, module) = cache.load(engine, &entry, self.full_tier())?;
+        let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
+        let entry = crate::units::tier_up_cache::Entry { ids: self.ids.clone(), batches: self.batches.clone(), heat: self.heat, param_digest };
+        let (unit, module) = cache.load(engine, &entry, self.full_tier(), param_digest)?;
         if tier_stats() {
             eprintln!("ferroscript-tier-up-cached: {}", serde_json::json!({
                 "ticket": self.ticket.serial, "functions": self.ids.len(), "ids": self.ids,
@@ -267,8 +274,9 @@ impl TierUpRequest {
             dependencies,
         });
         if let Some(cache) = &self.cache {
-            let entry = crate::units::tier_up_cache::Entry { heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone() };
-            cache.store(&entry, self.full_tier(), &unit, &module);
+            let param_digest = crate::param_feedback::hint_digest_snapshot(&self.request.param_feedback);
+            let entry = crate::units::tier_up_cache::Entry { heat: self.heat, ids: self.ids.clone(), batches: self.batches.clone(), param_digest };
+            cache.store(&entry, self.full_tier(), param_digest, &unit, &module);
         }
         Ok(CompiledTierUp { ticket: self.ticket, module, unit, cached: false })
     }
@@ -643,6 +651,39 @@ fn take_requests<T: crate::embedding::Host>(
             }));
         }
         let call_feedback = crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids);
+        let param_feedback = crate::param_feedback::snapshot(data, directory, pending.base, &ids);
+        if let Some(manual) = &queue.manual {
+            if !param_feedback.is_empty() {
+                let mut by_script: std::collections::BTreeMap<u32, Vec<((u32, u32), Vec<crate::param_feedback::ParamKind>)>> =
+                    std::collections::BTreeMap::new();
+                for (&id, params) in &param_feedback {
+                    if let Some(function) = pending.program.function(id as usize) {
+                        by_script
+                            .entry(function.candidate.script)
+                            .or_default()
+                            .push(((function.candidate.start, function.candidate.end), params.clone()));
+                    }
+                }
+                for (script_index, entries) in by_script {
+                    if let Some(script) = pending.program.scripts.get(script_index as usize) {
+                        manual.history.record_param_feedback(
+                            crate::param_feedback::source_hash(&script.text),
+                            entries,
+                        );
+                    }
+                }
+            }
+        }
+        if crate::param_feedback::stats() && !param_feedback.is_empty() {
+            let num_fns = param_feedback.values().filter(|p| p.iter().any(|k| k.is_number())).count();
+            eprintln!(
+                "ferroscript-param-feedback: base={} batch_ids={} recorded={} numeric_fns={}",
+                pending.base,
+                ids.len(),
+                param_feedback.len(),
+                num_fns,
+            );
+        }
         let installed = |target: &u32| {
             if *target >= 0x8000_0000 {return false;}
             let header = read_u32(data, directory + (pending.base + target) as usize * 4).unwrap_or(0);
@@ -664,6 +705,7 @@ fn take_requests<T: crate::embedding::Host>(
             request: crate::lazy::LazyRequest {
                 compiled_construct_targets: call_feedback.values().flatten().filter(|s| s.construct && crate::call_feedback::constructs()).map(|s| s.target).filter(installed).collect(),
                 call_feedback,
+                param_feedback,
                 compiled_call_targets,
                 id_base: pending.base,
                 program: pending.program.clone(),
@@ -1665,6 +1707,548 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
         assert!(
             !install_tier_up(&mut new_store, compiled).unwrap(),
             "foreign realm is ignored"
+        );
+    }
+
+    #[test]
+    fn param_feedback_records_all_kinds_and_flows_through_history_and_snapshot() {
+        use crate::param_feedback::{
+            KIND_ARRAY, KIND_BOOLEAN, KIND_FUNCTION, KIND_NULL, KIND_NUMBER, KIND_OBJECT,
+            KIND_SMALL_INT, KIND_STRING, KIND_TYPED_ARRAY, KIND_UNDEFINED, SHAPE_MULTI, SHAPE_NONE,
+        };
+        let options = crate::JavascriptOptions::default();
+        let (mut store, _) = setup(options, 64);
+        let history = crate::units::tier_up_cache::TierUpHistory::default();
+        enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+
+        let source = r#"
+function allKinds1(a, b, c, d, e, f, g, h) {
+  let s = 0;
+  for (let i = 0; i < 60; i++) s += i;
+  return s;
+}
+function allKinds2(a, b, c, d) {
+  let s = 0;
+  for (let i = 0; i < 60; i++) s += i;
+  return s;
+}
+function hotNumeric(arr, n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += arr[i & 3];
+  return s;
+}
+function unhinted(o) {
+  let s = 0;
+  for (let i = 0; i < 60; i++) s += o.x;
+  return s;
+}
+const s1 = { a: 1, b: 2 };
+const s2 = { a: 3, b: 4 };
+const diff = { z: 9 };
+const ta = new Float32Array([1, 2, 3, 4]);
+const arr = [1, 2, 3, 4];
+const fnVal = () => 1;
+for (let i = 0; i < 30; i++) {
+  allKinds1(42, 3.5, "hi", i % 2 === 0 ? s1 : s2, arr, ta, true, null);
+  allKinds2(undefined, fnVal, i % 2 === 0 ? s1 : diff, i % 2 === 0 ? 1 : "x");
+  hotNumeric(ta, 60);
+  unhinted(s1);
+}
+"#;
+        let policy = crate::lazy::LazyOptions {
+            tier_threshold: Some(2),
+            batch_bytes: 8192,
+            ..Default::default()
+        };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+
+        let requests = take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty(), "expected tier-up requests");
+        let mut by_span = std::collections::BTreeMap::new();
+        for req in &requests {
+            for (&id, params) in &req.request.param_feedback {
+                if let Some(f) = req.request.program.function(id as usize) {
+                    by_span.insert((f.candidate.start, f.candidate.end), params.clone());
+                }
+            }
+        }
+        let span_of = |needle: &str| {
+            let start = source.find(needle).unwrap() as u32;
+            let rest = &source[start as usize..];
+            let end = start + rest.find("\n}").unwrap() as u32 + 2;
+            (start, end)
+        };
+        let k1 = by_span
+            .get(&span_of("function allKinds1"))
+            .expect("allKinds1 feedback");
+        assert_eq!(k1.len(), 8);
+        assert_eq!(k1[0].kinds, KIND_SMALL_INT);
+        assert_eq!(k1[1].kinds, KIND_NUMBER);
+        assert_eq!(k1[2].kinds, KIND_STRING);
+        assert_eq!(k1[3].kinds, KIND_OBJECT);
+        assert!(
+            k1[3].shape != SHAPE_NONE && k1[3].shape != SHAPE_MULTI,
+            "single shape preserved: {:?}",
+            k1[3]
+        );
+        assert_eq!(k1[4].kinds, KIND_ARRAY);
+        assert_eq!(k1[5].kinds, KIND_TYPED_ARRAY);
+        assert_eq!(k1[6].kinds, KIND_BOOLEAN);
+        assert_eq!(k1[7].kinds, KIND_NULL);
+
+        let k2 = by_span
+            .get(&span_of("function allKinds2"))
+            .expect("allKinds2 feedback");
+        assert_eq!(k2.len(), 4);
+        assert_eq!(k2[0].kinds, KIND_UNDEFINED);
+        assert_eq!(k2[1].kinds, KIND_FUNCTION);
+        assert_eq!(k2[2].kinds, KIND_OBJECT);
+        assert_eq!(k2[2].shape, SHAPE_MULTI, "two distinct shapes => SHAPE_MULTI");
+        assert_eq!(k2[3].kinds, KIND_SMALL_INT | KIND_STRING, "mixed kinds recorded");
+
+        // History recorded the feedback during take_tier_up_requests.
+        let hash = crate::param_feedback::source_hash(source);
+        let stored = history.param_feedback(hash);
+        assert!(stored.contains_key(&span_of("function hotNumeric")));
+        assert!(stored.contains_key(&span_of("function unhinted")));
+
+        // ScriptSnapshot::independent never pulls ambient history; feedback
+        // enters only via explicit `with_history`, partitions
+        // cache_bucket_material when numeric hints are present, and round-trips
+        // through encode/decode.
+        let snap_plain = crate::dynamic::ScriptSnapshot::independent(
+            crate::units::Variant::Script,
+            options,
+            source.to_owned(),
+        );
+        let snap_explicit = crate::dynamic::ScriptSnapshot::independent(
+            crate::units::Variant::Script,
+            options,
+            source.to_owned(),
+        )
+        .with_history(&history);
+        let snap_empty = crate::dynamic::ScriptSnapshot::independent(
+            crate::units::Variant::Script,
+            options,
+            source.to_owned(),
+        )
+        .with_history(&crate::units::tier_up_cache::TierUpHistory::default());
+        assert_eq!(
+            snap_plain.cache_bucket_material().unwrap(),
+            snap_empty.cache_bucket_material().unwrap(),
+            "independent snapshot without history must match empty history"
+        );
+        assert_ne!(
+            snap_explicit.cache_bucket_material().unwrap(),
+            snap_empty.cache_bucket_material().unwrap(),
+            "numeric feedback must partition cache bucket to prevent pinning"
+        );
+        let decoded =
+            crate::dynamic::ScriptSnapshot::decode(&snap_explicit.encode().unwrap()).unwrap();
+        let compiled_with = crate::dynamic::compile_script_snapshot(&decoded).unwrap();
+        let compiled_without = crate::dynamic::compile_script_snapshot(&snap_empty).unwrap();
+        let wat_with = wasmprinter::print_bytes(&compiled_with.wasm).unwrap();
+        let wat_without = wasmprinter::print_bytes(&compiled_without.wasm).unwrap();
+        let body_of = |wat: &str, name: &str| {
+            wat.split("\n  (func ")
+                .find(|body| body.lines().next().is_some_and(|l| l.contains(name)))
+                .map(|body| body.lines().skip(1).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        assert_ne!(
+            body_of(&wat_with, "hotNumeric"),
+            body_of(&wat_without, "hotNumeric"),
+            "hotNumeric must be specialized by ScriptSnapshot feedback"
+        );
+        assert_eq!(
+            body_of(&wat_with, "unhinted"),
+            body_of(&wat_without, "unhinted"),
+            "unhinted neighbor must compile identically under speculative feedback"
+        );
+    }
+
+    #[test]
+    fn polymorphic_history_overrides_numeric_disk_replay() {
+        use crate::param_feedback::{KIND_SMALL_INT, KIND_STRING, ParamKind, SHAPE_NONE, source_hash};
+        let dir = std::env::temp_dir().join(format!(
+            "ferro-poly-replay-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::units::tier_up_cache::TEST_STORE.with(|c| *c.borrow_mut() = Some((dir.clone(), "test".into())));
+
+        let source = "function f(x) { let s = 0; for (let i = 0; i < 40; i++) s = s + x; return s; }\nfor (let k = 0; k < 5; k++) f(1);\n";
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let snapshot = LazyScriptSnapshot::independent(Variant::Script, Default::default(), source.into(), 0, policy);
+        let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+
+        // Visit 1: warm disk cache with numeric-specialized batch for `f`.
+        let (mut s1, _) = setup(Default::default(), 64);
+        let h1 = TierUpHistory::default();
+        let reqs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reqs_cb = reqs.clone();
+        enable_tier_up_checkpoints(&mut s1, h1.clone(), move |mut store| {
+            reqs_cb.lock().unwrap().extend(take_tier_up_requests(&mut store)?);
+            Ok(())
+        }).unwrap();
+        let entry = link_lazy_script_unit(&mut s1, &unit, &module).unwrap();
+        entry.call(&mut s1, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let first = std::mem::take(&mut *reqs.lock().unwrap());
+        assert!(!first.is_empty());
+        for req in first {
+            let _ = req.compile(testing::engine(), crate::units::script_module).unwrap();
+        }
+
+        // Visit 2a: cold restart (empty history) MUST replay the warm numeric disk batch.
+        let (mut s2, _) = setup(Default::default(), 64);
+        let replayed_empty = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = replayed_empty.clone();
+        enable_tier_up_checkpoints(&mut s2, TierUpHistory::default(), move |mut store| {
+            for r in take_cached_tier_ups(&mut store, usize::MAX) {
+                if install_tier_up(&mut store, r)? {
+                    c2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Ok(())
+        }).unwrap();
+        let _ = link_lazy_script_unit(&mut s2, &unit, &module).unwrap();
+        assert_eq!(replayed_empty.load(std::sync::atomic::Ordering::Relaxed), 1, "empty history must replay warm disk batch");
+
+        // Visit 2b: history explicitly observed polymorphic (int | string) for `f`
+        // (`hint_digest == [0; 32]`, non-empty snap): must NOT replay stale numeric batch.
+        let (mut s3, _) = setup(Default::default(), 64);
+        let h_poly = TierUpHistory::default();
+        let f_span = unit.program.function_span(0).unwrap();
+        h_poly.record_param_feedback(
+            source_hash(source),
+            [(f_span, vec![ParamKind { kinds: KIND_SMALL_INT | KIND_STRING, shape: SHAPE_NONE }])],
+        );
+        let replayed_poly = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c3 = replayed_poly.clone();
+        enable_tier_up_checkpoints(&mut s3, h_poly, move |mut store| {
+            for r in take_cached_tier_ups(&mut store, usize::MAX) {
+                if install_tier_up(&mut store, r)? {
+                    c3.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            Ok(())
+        }).unwrap();
+        let _ = link_lazy_script_unit(&mut s3, &unit, &module).unwrap();
+        assert_eq!(replayed_poly.load(std::sync::atomic::Ordering::Relaxed), 0, "polymorphic history must not replay stale numeric disk batch");
+
+        crate::units::tier_up_cache::TEST_STORE.with(|c| *c.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speculative_growth_bound_holds_for_generated_functions() {
+        fn wasm_func_sizes(wasm: &[u8]) -> Vec<usize> {
+            let mut sizes = Vec::new();
+            for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+                if let Ok(wasmparser::Payload::CodeSectionEntry(body)) = payload {
+                    sizes.push(body.get_binary_reader().bytes_remaining());
+                }
+            }
+            sizes
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn gen_case(
+            name: &'static str,
+            props_out: usize,
+            props_in: usize,
+            stores_in: usize,
+            elem_out: usize,
+            elem_in: usize,
+            depth: usize,
+            iters: usize,
+            num_param: bool,
+            ta: bool,
+            use_offset: bool,
+            already_unboxed: bool,
+            nonarith_elem: bool,
+        ) -> (&'static str, String) {
+            let mut setup = Vec::new();
+            let mut params = Vec::new();
+            let mut args = Vec::new();
+            let max_props = props_out.max(props_in).max(stores_in);
+            if max_props > 0 {
+                let fields: Vec<String> = (0..max_props).map(|i| format!("p{i}: {}", i + 1)).collect();
+                setup.push(format!("var obj = {{{}}};", fields.join(", ")));
+                params.push("obj");
+                args.push("obj".to_string());
+            }
+            if elem_out > 0 || elem_in > 0 || ta {
+                if ta {
+                    setup.push("var arr = new Float64Array(128); for (var _i = 0; _i < 128; _i++) arr[_i] = _i + 0.5;".into());
+                } else {
+                    setup.push("var arr = new Array(128); for (var _i = 0; _i < 128; _i++) arr[_i] = _i + 0.5;".into());
+                }
+                params.push("arr");
+                args.push("arr".to_string());
+            }
+            if num_param && use_offset {
+                params.push("off");
+                args.push("1".to_string());
+            }
+            if num_param {
+                params.push("n");
+                args.push(iters.to_string());
+            }
+            let mut lines = vec!["var acc = 0;".to_string()];
+            for i in 0..props_out {
+                lines.push(format!("acc += obj.p{i};"));
+            }
+            for i in 0..elem_out {
+                if num_param && use_offset {
+                    lines.push(format!("acc += arr[off + {i}];"));
+                } else {
+                    lines.push(format!("acc += arr[{i}];"));
+                }
+            }
+            let bound = if num_param && !already_unboxed { "n".to_string() } else { iters.to_string() };
+            if depth == 0 {
+                if num_param {
+                    lines.push("acc += n * 2 + 1;".into());
+                }
+            } else {
+                for d in 0..depth {
+                    let b = if d == 0 { bound.clone() } else if iters > 0 { "2".into() } else { "0".into() };
+                    lines.push(format!("for (var i{d} = 0; i{d} < {b}; i{d}++) {{"));
+                }
+                let idx = if num_param && use_offset && !already_unboxed {
+                    if depth == 1 { "off + i0".into() } else { format!("off + i0 + i{}", depth - 1) }
+                } else if already_unboxed {
+                    "(i0 & 31)".into()
+                } else if depth == 1 {
+                    "i0".into()
+                } else {
+                    format!("i0 + i{}", depth - 1)
+                };
+                for i in 0..props_in {
+                    lines.push(format!("  acc += obj.p{i};"));
+                }
+                for i in 0..stores_in {
+                    lines.push(format!("  obj.p{i} = acc + {i};"));
+                }
+                for i in 0..elem_in {
+                    if nonarith_elem {
+                        lines.push(format!("  var v{i} = arr[{idx} + {i}]; if (v{i} !== undefined) acc += 1;"));
+                    } else {
+                        lines.push(format!("  acc += arr[{idx} + {i}];"));
+                    }
+                }
+                if elem_in == 0 && props_in == 0 && stores_in == 0 {
+                    if num_param && use_offset {
+                        lines.push("  acc += off + i0;".into());
+                    } else {
+                        lines.push("  acc += i0 * 3 + 1;".into());
+                    }
+                }
+                for _ in 0..depth {
+                    lines.push("}".into());
+                }
+            }
+            lines.push("return acc;".into());
+            let src = format!(
+                "{}\nfunction target({}) {{\n  {}\n}}\nvar total = 0;\nfor (var r = 0; r < 6; r++) total += target({});\n",
+                setup.join("\n"),
+                params.join(", "),
+                lines.join("\n  "),
+                args.join(", "),
+            );
+            (name, src)
+        }
+
+        let mut cases: Vec<(&'static str, String)> = vec![
+            // Straight-line (depth 0)
+            gen_case("d0_props40_num", 40, 0, 0, 0, 0, 0, 1, true, false, false, false, false),
+            gen_case("d0_elem24_arr_num", 0, 0, 0, 24, 0, 0, 1, true, false, true, false, false),
+            gen_case("d0_elem24_ta_num", 0, 0, 0, 24, 0, 0, 1, true, true, true, false, false),
+            gen_case("d0_tiny_num", 0, 0, 0, 0, 0, 0, 1, true, false, false, false, false),
+            // 0-iteration loops
+            gen_case("d1_it0_props40_num", 40, 0, 0, 0, 0, 1, 0, true, false, true, false, false),
+            gen_case("d1_it0_elem16_arr", 0, 0, 0, 0, 16, 1, 0, true, false, true, false, false),
+            gen_case("d1_it0_props20in_elem16in_ta", 0, 20, 0, 0, 16, 1, 0, true, true, true, false, false),
+            // 1-iteration loops
+            gen_case("d1_it1_props40out_num", 40, 0, 0, 0, 0, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props40out_elem8out", 40, 0, 0, 8, 0, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props5in_elem4in", 0, 5, 0, 0, 4, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props7in_elem4in", 0, 7, 0, 0, 4, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props8in_elem4in", 0, 8, 0, 0, 4, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props6_stores6_elem4", 0, 6, 6, 0, 4, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_props20in_elem8in", 0, 20, 0, 0, 8, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_elem20in_arr", 0, 0, 0, 0, 20, 1, 1, true, false, true, false, false),
+            gen_case("d1_it1_elem20in_ta", 0, 0, 0, 0, 20, 1, 1, true, true, true, false, false),
+            gen_case("d1_it1_already_unboxed_16", 30, 0, 0, 0, 16, 1, 1, true, false, false, true, false),
+            // Many-iteration loops (depth 1, 2, 3)
+            gen_case("d1_it10_props40out_elem8in_arr", 40, 0, 0, 0, 8, 1, 10, true, false, true, false, false),
+            gen_case("d1_it10_props40out_elem8in_ta", 40, 0, 0, 0, 8, 1, 10, true, true, true, false, false),
+            gen_case("d1_it10_elem24in_arr", 0, 0, 0, 0, 24, 1, 10, true, false, true, false, false),
+            gen_case("d1_it10_elem24in_ta", 0, 0, 0, 0, 24, 1, 10, true, true, true, false, false),
+            gen_case("d1_it10_elem24out_elem4in", 0, 0, 0, 24, 4, 1, 10, true, false, true, false, false),
+            gen_case("d2_it4_elem16in_arr", 0, 0, 0, 0, 16, 2, 4, true, false, true, false, false),
+            gen_case("d3_it3_elem16in_arr", 0, 0, 0, 0, 16, 3, 3, true, false, true, false, false),
+            gen_case("d2_it4_elem8in_nonarith", 0, 0, 0, 0, 8, 2, 4, true, false, true, false, true),
+            // Without numeric parameter
+            gen_case("d1_it10_nonum_props20_elem8_arr", 20, 0, 0, 0, 8, 1, 10, false, false, false, false, false),
+            gen_case("d1_it10_nonum_props20_elem8_ta", 20, 0, 0, 0, 8, 1, 10, false, true, false, false, false),
+            gen_case("d2_it4_nonum_elem16_ta", 0, 0, 0, 0, 16, 2, 4, false, true, false, false, false),
+            // Tiny costBetween-like function
+            ("tiny_costBetween", r#"
+                function cb(m, from, to) {
+                    if (from >= m.length || from == to) return 0;
+                    return m[from][to - from - 1];
+                }
+                var m = [];
+                for (var i = 0; i < 10; i++) { var r = new Float32Array(10); for (var j=0;j<10;j++) r[j]=i+j; m.push(r); }
+                var s = 0;
+                for (var k = 0; k < 6; k++) s += cb(m, k % 5, (k % 5) + 2);
+            "#.into()),
+            // Real Perf-Dashboard findOptimalSegmentationInternal
+            ("perf_dashboard_segmentation", r#"
+                function findOptimalSegmentationInternal(cost, previousNode, values, costMatrix, segmentCount) {
+                    cost[0] = new Float32Array([0]);
+                    previousNode[0] = [-1];
+                    for (var segmentStart = 0; segmentStart < values.length; segmentStart++) {
+                        var costOfOptimalSegmentationThatEndAtCurrentStart = cost[segmentStart];
+                        for (var k = 0; k < segmentCount; k++) {
+                            var noSegmentationOfLenghtKEndsAtCurrentStart = previousNode[segmentStart][k] === undefined;
+                            if (noSegmentationOfLenghtKEndsAtCurrentStart) continue;
+                            for (var segmentEnd = segmentStart + 1; segmentEnd < values.length; segmentEnd++) {
+                                var costOfOptimalSegmentationOfLengthK = costOfOptimalSegmentationThatEndAtCurrentStart[k];
+                                var costOfCurrentSegment = costMatrix.costBetween(segmentStart, segmentEnd);
+                                var totalCost = costOfOptimalSegmentationOfLengthK + costOfCurrentSegment;
+                                if (previousNode[segmentEnd][k + 1] === undefined || totalCost < cost[segmentEnd][k + 1]) {
+                                    cost[segmentEnd][k + 1] = totalCost;
+                                    previousNode[segmentEnd][k + 1] = segmentStart;
+                                }
+                            }
+                        }
+                    }
+                }
+                var values = [10, 12, 11, 15, 14, 13];
+                var cost = [], prev = [];
+                for (var i = 0; i < values.length; i++) { cost.push(new Float32Array(4)); prev.push(new Array(4)); }
+                var mat = { costBetween: function(a, b) { return b - a; } };
+                for (var r = 0; r < 6; r++) findOptimalSegmentationInternal(cost, prev, values, mat, 3);
+            "#.into()),
+        ];
+        // Include both reviewer reproducers verbatim.
+        cases.push((
+            "revtypes1_loop_spec_bloat",
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js/revtypes-loop-spec-code-bloat.js")).unwrap(),
+        ));
+        cases.push((
+            "revtypes2_elem_bonus_bloat",
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/js/revtypes2-elem-bonus-bloat.js")).unwrap(),
+        ));
+
+        let mut max_fn_ratio = (0.0_f64, "", 0usize, 0usize);
+        let mut max_unit_ratio = (0.0_f64, "", 0usize, 0usize);
+        let mut saw_pd_specialized = false;
+
+        for (name, source) in &cases {
+            let policy = crate::lazy::LazyOptions {
+                tier_threshold: Some(2),
+                batch_bytes: 1,
+                ..Default::default()
+            };
+            let snapshot = LazyScriptSnapshot::independent(
+                Variant::Script,
+                Default::default(),
+                source.clone(),
+                0,
+                policy,
+            );
+            let unit = compile_lazy_script_snapshot(&snapshot).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            let (mut store, _) = setup(Default::default(), 64);
+            let reqs = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let reqs_cb = reqs.clone();
+            enable_tier_up_checkpoints(&mut store, TierUpHistory::default(), move |mut store| {
+                reqs_cb.lock().unwrap().extend(take_tier_up_requests(&mut store)?);
+                Ok(())
+            })
+            .unwrap();
+            let entry = link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            let batch_reqs = std::mem::take(&mut *reqs.lock().unwrap());
+            assert!(!batch_reqs.is_empty(), "{name}: expected at least one tier-up request");
+
+            for mut req in batch_reqs {
+                let (spec_unit, _) = crate::units::on_compiler_thread(|| {
+                    req.frontend(&*crate::units::runtime_metadata(req.variant, req.options)?)
+                })
+                .unwrap();
+                req.request.param_feedback = Default::default();
+                let (gen_unit, _) = crate::units::on_compiler_thread(|| {
+                    req.frontend(&*crate::units::runtime_metadata(req.variant, req.options)?)
+                })
+                .unwrap();
+
+                let gen_fns = wasm_func_sizes(&gen_unit.wasm);
+                let spec_fns = wasm_func_sizes(&spec_unit.wasm);
+                let gen_fn = *gen_fns.iter().max().unwrap_or(&0);
+                let spec_fn = *spec_fns.iter().max().unwrap_or(&0);
+                let fn_ratio = spec_fn as f64 / gen_fn.max(1) as f64;
+                let unit_ratio = spec_unit.wasm.len() as f64 / gen_unit.wasm.len().max(1) as f64;
+
+                eprintln!(
+                    "{name:32} | fn {gen_fn:5} -> {spec_fn:5} ({fn_ratio:4.2}x) | unit {:6} -> {:6} ({unit_ratio:4.2}x)",
+                    gen_unit.wasm.len(),
+                    spec_unit.wasm.len(),
+                );
+
+                if fn_ratio > max_fn_ratio.0 {
+                    max_fn_ratio = (fn_ratio, name, gen_fn, spec_fn);
+                }
+                if unit_ratio > max_unit_ratio.0 {
+                    max_unit_ratio = (unit_ratio, name, gen_unit.wasm.len(), spec_unit.wasm.len());
+                }
+
+                // Independent hard bound: no speculative function may exceed 4.75x
+                // its generic Wasm code bytes (enforced by the 4.0x estimated-byte
+                // cap in `numeric_locals`) or 2.5x per-unit Wasm bytes.
+                assert!(
+                    fn_ratio <= 4.75,
+                    "{name}: per-function Wasm growth {fn_ratio:.2}x ({gen_fn} -> {spec_fn} B) exceeded 4.75x cap",
+                );
+                assert!(
+                    unit_ratio <= 2.50,
+                    "{name}: per-unit Wasm growth {unit_ratio:.2}x ({} -> {} B) exceeded 2.50x cap",
+                    gen_unit.wasm.len(),
+                    spec_unit.wasm.len(),
+                );
+                if *name == "revtypes1_loop_spec_bloat" || *name == "revtypes2_elem_bonus_bloat" {
+                    assert_eq!(spec_fn, gen_fn, "{name}: bloat reproducer must not specialize");
+                    assert_eq!(spec_unit.wasm.len(), gen_unit.wasm.len(), "{name}: bloat reproducer must stay byte-identical");
+                }
+                if *name == "perf_dashboard_segmentation" && gen_fn >= 600 {
+                    assert!(
+                        spec_fn > gen_fn * 2,
+                        "findOptimalSegmentationInternal must keep speculative specialization + in-loop fast paths (got {gen_fn} -> {spec_fn})",
+                    );
+                    saw_pd_specialized = true;
+                }
+            }
+        }
+        assert!(saw_pd_specialized, "perf_dashboard_segmentation must tier up and specialize");
+        eprintln!(
+            "MAX PER-FUNCTION WASM GROWTH: {:.2}x ({}: {} -> {} B)",
+            max_fn_ratio.0, max_fn_ratio.1, max_fn_ratio.2, max_fn_ratio.3
+        );
+        eprintln!(
+            "MAX PER-UNIT WASM GROWTH:     {:.2}x ({}: {} -> {} B)",
+            max_unit_ratio.0, max_unit_ratio.1, max_unit_ratio.2, max_unit_ratio.3
         );
     }
 }

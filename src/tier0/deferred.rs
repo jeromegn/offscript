@@ -692,6 +692,7 @@ pub(crate) fn storage_bound(body: &Body) -> usize {
             .map(|s| (s.len() * 2).next_multiple_of(4))
             .sum::<usize>()
         + body.scope_keys.len() * 8
+        + crate::param_feedback::max_trailer_len(body.parameters, body.no_tierup, body.suspension)
         + super::call_sites_len(&body.call_sites)
         + body
             .layouts
@@ -763,17 +764,38 @@ pub(crate) fn place(
         | (u32::from(body.arrow) << 2)
         | (u32::from(body.release_arguments) << 3)
         | (u32::from(body.release.iter().any(|&r| r)) << 4);
+    let threshold = u32::from_le_bytes(code[12..16].try_into().unwrap());
+    let has_param_feedback = crate::param_feedback::recorded_params(
+        body.parameters,
+        body.no_tierup,
+        body.suspension,
+        threshold,
+    ) != 0;
     let flags = flags | body.register_inputs.flags(flags);
     let flags = flags | super::return_flag(&code, flags, body.parameters);
+    let flags = flags
+        | if has_param_feedback {
+            super::HAS_PARAM_FEEDBACK | super::PARAM_FEEDBACK_OPEN
+        } else {
+            0
+        };
     code[20..24].copy_from_slice(&flags.to_le_bytes());
     code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
     code[32..36].fill(255);
-    let threshold = u32::from_le_bytes(code[12..16].try_into().unwrap());
     super::prepare_call_sites(&mut code, &body.call_sites, threshold, body.no_tierup);
     super::append_call_sites(&mut code, &body.call_sites, body.call_anchor.and_then(|anchor| body.source_end.checked_sub(anchor)));
     let scope_at = code.len();
     code[24..28].copy_from_slice(&(start + scope_at as u32).to_le_bytes());
     code.resize(code.len() + body.scope_keys.len() * 8, 0);
+    if has_param_feedback {
+        crate::param_feedback::append_trailer(
+            &mut code,
+            body.parameters,
+            body.no_tierup,
+            body.suspension,
+            threshold,
+        );
+    }
     let mut layouts = Vec::with_capacity(body.layouts.len());
     for layout in &body.layouts {
         layouts.push(code.len());

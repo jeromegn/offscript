@@ -1,0 +1,825 @@
+diff --git a/src/dynamic.rs b/src/dynamic.rs
+index 1b19c426..1a92a8e6 100644
+--- a/src/dynamic.rs
++++ b/src/dynamic.rs
+@@ -4008,10 +4008,14 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
+     store:&mut impl wasmtime::AsContextMut<Data=T>)->Result<usize> {
+     ensure!(wasmtime::WasmBacktrace::force_capture(&*store).frames().is_empty(),"script release is only allowed between guest turns");
+     let mut context=store.as_context_mut();let store=&mut context;
+-    let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
+-    let runtime=state.runtime;
+-    let has_units=!state.script_instances.is_empty();
+-    if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
++    let (runtime, has_units) = {
++        let state=store.data_mut().ferroscript_mut().dynamic.as_mut().context("dynamic state")?;
++        if let Some(history)=state.lazy_diagnostic.as_mut(){history.begin();}
++        (state.runtime, !state.script_instances.is_empty())
++    };
++    if crate::tier0::probe::enabled() {
++        let _ = crate::tier0::probe::dump_store(store, runtime);
++    }
+     // A zero-key operation can need this scratch root across an in-guest
+     // collection. Between turns even the most recent computed key is dead
+     // here, including a slice of the document being retired.
+diff --git a/src/host.rs b/src/host.rs
+index f9daad91..bc955251 100644
+--- a/src/host.rs
++++ b/src/host.rs
+@@ -904,6 +904,7 @@ fn run_module_preloaded(
+             // Settle completed guest turns even on an uncaught error, before
+             // the CLI may retain the Store for process exit.
+             settle_tier_up(&mut store);
++            crate::tier0::probe::dump_store(&mut store, runtime).map_err(|e| wasmtime::format_err!("{e:#}"))?;
+             let code = result?;
+             crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+             // No guest code runs on this store after its page has finished,
+diff --git a/src/tier0.rs b/src/tier0.rs
+index efad9040..72fd6e80 100644
+--- a/src/tier0.rs
++++ b/src/tier0.rs
+@@ -27,6 +27,7 @@ mod class_recipes;
+ mod recipes;
+ mod islands;
+ mod runtime;
++pub(crate) mod probe;
+ mod leaf_reads;
+ pub(crate) mod profiling;
+ pub(crate) mod linked;
+diff --git a/src/tier0/probe.rs b/src/tier0/probe.rs
+new file mode 100644
+index 00000000..91520d45
+--- /dev/null
++++ b/src/tier0/probe.rs
+@@ -0,0 +1,473 @@
++//! Local diagnostic probe for Speedometer Step-1 census (`FERROSCRIPT_SPEC_PROBE_DIR`).
++//! Gated completely behind `FERROSCRIPT_SPEC_PROBE_DIR`; zero overhead when unset.
++use anyhow::Result;
++use std::sync::atomic::{AtomicUsize, Ordering};
++use tarnik_ast::{Global, WasmType as T, WatInstruction as W, WatModule};
++
++pub(crate) fn enabled() -> bool {
++    std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR").is_some()
++}
++
++pub(super) fn install(m: &mut WatModule) -> Result<()> {
++    for n in [
++        "probe_hash",
++        "probe_head",
++        "probe_next",
++        "probe_end",
++        "probe_sites",
++        "probe_fn_hash",
++        "probe_fn_head",
++        "probe_fns",
++        "probe_overflow",
++    ] {
++        m.globals.insert(
++            format!("${n}"),
++            Global {
++                name: format!("${n}"),
++                ty: T::I32,
++                mutable: true,
++                init: vec![W::i32_const(0)],
++            },
++        );
++    }
++
++    crate::ecmascript::raw(
++        m,
++        "probe_alloc_128",
++        &[],
++        Some(T::I32),
++        &[("$row", T::I32)],
++        r#"
++        global.get $probe_next global.get $probe_end i32.ge_u if
++          i32.const 1 memory.grow local.tee $row i32.const -1 i32.eq if unreachable end
++          local.get $row i32.const 16 i32.shl global.set $probe_next
++          global.get $probe_next i32.const 65536 i32.add global.set $probe_end
++        end
++        global.get $probe_next local.tee $row i32.const 128 i32.add global.set $probe_next
++        local.get $row
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_site",
++        &[("$pc", T::I32), ("$record", T::I32), ("$id", T::I32), ("$op", T::I32)],
++        Some(T::I32),
++        &[("$key", T::I32), ("$row", T::I32)],
++        r#"
++        global.get $probe_hash i32.eqz if
++          i32.const 4 memory.grow local.tee $row i32.const -1 i32.eq if unreachable end
++          local.get $row i32.const 16 i32.shl global.set $probe_hash
++        end
++        global.get $probe_hash local.get $pc i32.const -1640531535 i32.mul i32.const 16 i32.shr_u i32.const 2 i32.shl i32.add local.set $key
++        local.get $key i32.load local.set $row
++        block $found loop $find
++          local.get $row i32.eqz br_if $found
++          local.get $row i32.load offset=8 local.get $pc i32.eq
++          local.get $row i32.load offset=12 local.get $record i32.eq i32.and
++          local.get $row i32.load offset=20 local.get $op i32.eq i32.and
++          if local.get $row return end
++          local.get $row i32.load local.set $row br $find
++        end end
++        global.get $probe_sites i32.const 524288 i32.ge_u if
++          global.get $probe_overflow i32.eqz if call $probe_alloc_128 global.set $probe_overflow end
++          global.get $probe_overflow return
++        end
++        global.get $probe_sites i32.const 1 i32.add global.set $probe_sites
++        call $probe_alloc_128 local.set $row
++        local.get $row local.get $key i32.load i32.store
++        local.get $key local.get $row i32.store
++        local.get $row global.get $probe_head i32.store offset=4
++        local.get $row global.set $probe_head
++        local.get $row local.get $pc i32.store offset=8
++        local.get $row local.get $record i32.store offset=12
++        local.get $row local.get $id i32.store offset=16
++        local.get $row local.get $op i32.store offset=20
++        local.get $row
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_bump",
++        &[("$at", T::I32)],
++        None,
++        &[],
++        "local.get $at local.get $at i64.load i64.const 1 i64.add i64.store",
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_type",
++        &[("$v", T::Anyref)],
++        Some(T::I32),
++        &[("$f", T::F64)],
++        r#"
++        local.get $v call $fs_is_small_integer if i32.const 0 return end
++        local.get $v ref.test (ref $Number) if
++          local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++          local.get $f f64.const -1073741824 f64.ge local.get $f f64.const 1073741824 f64.lt i32.and
++          local.get $f f64.trunc local.get $f f64.eq i32.and
++          local.get $f i64.reinterpret_f64 i64.const -9223372036854775808 i64.ne i32.and
++          if i32.const 0 return end
++          i32.const 1 return
++        end
++        local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or
++        if i32.const 2 return end
++        i32.const 3
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_pair",
++        &[("$row", T::I32), ("$l", T::Anyref), ("$r", T::Anyref)],
++        None,
++        &[("$bit", T::I32)],
++        r#"
++        i32.const 1 local.get $l call $probe_type i32.const 2 i32.shl local.get $r call $probe_type i32.add i32.shl local.set $bit
++        local.get $row local.get $row i32.load offset=32 local.get $bit i32.or i32.store offset=32
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_pair_str",
++        &[("$row", T::I32), ("$l", T::Anyref)],
++        None,
++        &[("$bit", T::I32)],
++        r#"
++        i32.const 1 local.get $l call $probe_type i32.const 2 i32.shl i32.const 2 i32.add i32.shl local.set $bit
++        local.get $row local.get $row i32.load offset=32 local.get $bit i32.or i32.store offset=32
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_result",
++        &[("$row", T::I32), ("$v", T::Anyref)],
++        None,
++        &[("$f", T::F64)],
++        r#"
++        local.get $v call $fs_is_small_integer if return end
++        local.get $v ref.test (ref $Number) if
++          local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++          local.get $f f64.trunc local.get $f f64.eq if
++            local.get $f f64.const -1073741824 f64.lt local.get $f f64.const 1073741824 f64.ge i32.or
++            if local.get $row i32.const 40 i32.add call $probe_bump end
++            local.get $f f64.const -2147483648 f64.lt local.get $f f64.const 2147483648 f64.ge i32.or
++            if local.get $row i32.const 48 i32.add call $probe_bump end
++          end
++        end
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_index",
++        &[("$v", T::Anyref)],
++        Some(T::I32),
++        &[("$f", T::F64)],
++        r#"
++        local.get $v call $fs_is_small_integer if
++          local.get $v call $fs_small_integer_value i32.const 0 i32.ge_s
++          if i32.const 0 return end
++          i32.const 1 return
++        end
++        local.get $v ref.test (ref $Number) if
++          local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++          local.get $f f64.const 0 f64.ge local.get $f f64.const 4294967295 f64.lt i32.and
++          local.get $f f64.trunc local.get $f f64.eq i32.and
++          if i32.const 0 return end
++          i32.const 1 return
++        end
++        local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or
++        if i32.const 2 return end
++        i32.const 3
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_element",
++        &[("$row", T::I32), ("$v", T::Anyref), ("$key", T::Anyref)],
++        None,
++        &[],
++        r#"
++        local.get $v ref.test (ref $Array) if
++          local.get $row local.get $v ref.cast (ref $Array) struct.get $Array $numbers ref.is_null
++          if (result i32) i32.const 96 else i32.const 88 end i32.add call $probe_bump
++          local.get $key call $probe_index i32.eqz
++          if local.get $row i32.const 64 i32.add call $probe_bump
++          else local.get $row i32.const 80 i32.add call $probe_bump end
++          return
++        end
++        local.get $v ref.test (ref $Object) if
++          local.get $v ref.cast (ref $Object) struct.get $Object $value ref.test (ref $Uint8ArrayRecord) if
++            local.get $key call $probe_index i32.eqz
++            if local.get $row i32.const 72 i32.add call $probe_bump
++            else local.get $row i32.const 80 i32.add call $probe_bump end
++            return
++          end
++        end
++        local.get $row i32.const 80 i32.add call $probe_bump
++        "#,
++    );
++
++    crate::ecmascript::raw(
++        m,
++        "probe_entry",
++        &[("$record", T::I32), ("$id", T::I32), ("$args", T::r#ref("$JSArgs"))],
++        None,
++        &[
++            ("$key", T::I32),
++            ("$row", T::I32),
++            ("$n", T::I32),
++            ("$argc", T::I32),
++            ("$p", T::I32),
++            ("$v", T::Anyref),
++            ("$f", T::F64),
++            ("$bit", T::I32),
++            ("$sid", T::I32),
++            ("$prev", T::I32),
++            ("$at", T::I32),
++            ("$obj", T::ref_null("$Object")),
++            ("$shape", T::ref_null("$PropertyShape")),
++        ],
++        r#"
++        global.get $probe_fn_hash i32.eqz if
++          i32.const 1 memory.grow local.tee $row i32.const -1 i32.eq if unreachable end
++          local.get $row i32.const 16 i32.shl global.set $probe_fn_hash
++        end
++        global.get $probe_fn_hash local.get $record i32.const -1640531535 i32.mul i32.const 18 i32.shr_u i32.const 2 i32.shl i32.add local.set $key
++        local.get $key i32.load local.set $row
++        block $found
++          loop $find
++            local.get $row i32.eqz br_if $found
++            local.get $row i32.load offset=8 local.get $record i32.eq
++            local.get $row i32.load offset=12 local.get $id i32.eq i32.and
++            br_if $found
++            local.get $row i32.load local.set $row br $find
++          end
++        end
++        local.get $row i32.eqz if
++          global.get $probe_fns i32.const 131072 i32.ge_u if return end
++          global.get $probe_fns i32.const 1 i32.add global.set $probe_fns
++          call $probe_alloc_128 local.set $row
++          local.get $row local.get $key i32.load i32.store
++          local.get $key local.get $row i32.store
++          local.get $row global.get $probe_fn_head i32.store offset=4
++          local.get $row global.set $probe_fn_head
++          local.get $row local.get $record i32.store offset=8
++          local.get $row local.get $id i32.store offset=12
++          local.get $row local.get $record i32.load offset=4 i32.store offset=16
++        end
++        local.get $row i32.const 24 i32.add call $probe_bump
++        local.get $record i32.load offset=4 local.set $n
++        local.get $n i32.const 8 i32.gt_u if i32.const 8 local.set $n end
++        local.get $args array.len local.set $argc
++        i32.const 0 local.set $p
++        block $done loop $each
++          local.get $p local.get $n i32.ge_u br_if $done
++          local.get $p local.get $argc i32.lt_u
++          if (result anyref) local.get $args local.get $p array.get $JSArgs else ref.null any end
++          local.set $v
++          block $classified
++            local.get $v ref.is_null if i32.const 16 local.set $bit br $classified end
++            local.get $v call $fs_is_small_integer if i32.const 1 local.set $bit br $classified end
++            local.get $v ref.test (ref i31) if
++              local.get $v ref.cast (ref i31) i31.get_u i32.const 2 i32.eq
++              if i32.const 64 local.set $bit else i32.const 32 local.set $bit end
++              br $classified
++            end
++            local.get $v ref.test (ref $Number) if
++              local.get $v ref.cast (ref $Number) struct.get $Number $value local.set $f
++              local.get $f f64.const -1073741824 f64.ge local.get $f f64.const 1073741824 f64.lt i32.and
++              local.get $f f64.trunc local.get $f f64.eq i32.and
++              local.get $f i64.reinterpret_f64 i64.const -9223372036854775808 i64.ne i32.and
++              if i32.const 1 local.set $bit else i32.const 2 local.set $bit end
++              br $classified
++            end
++            local.get $v ref.test (ref $String) local.get $v ref.test (ref $StaticString) i32.or if
++              i32.const 4 local.set $bit br $classified
++            end
++            local.get $v ref.test (ref $Array) if i32.const 128 local.set $bit br $classified end
++            local.get $v ref.test (ref $Function) if i32.const 256 local.set $bit br $classified end
++            local.get $v ref.test (ref $Object) if
++              i32.const 8 local.set $bit
++              local.get $v ref.cast (ref $Object) local.set $obj
++              local.get $obj struct.get $Object $value ref.is_null if
++                local.get $obj struct.get $PropertyMap $shape local.tee $shape ref.is_null if
++                  i32.const -1 local.set $sid
++                else
++                  local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $sid
++                end
++              else
++                local.get $obj struct.get $Object $value ref.test (ref $Uint8ArrayRecord) if
++                  local.get $row i32.const 96 i32.add local.get $p i32.const 2 i32.shl i32.add local.tee $at
++                  local.get $at i32.load i32.const 1 i32.or i32.store
++                end
++                i32.const -1 local.set $sid
++              end
++              local.get $row i32.const 64 i32.add local.get $p i32.const 2 i32.shl i32.add local.set $at
++              local.get $at i32.load local.set $prev
++              local.get $prev i32.eqz if
++                local.get $at local.get $sid i32.store
++              else
++                local.get $prev local.get $sid i32.ne if
++                  local.get $at i32.const -1 i32.store
++                end
++              end
++              br $classified
++            end
++            i32.const 512 local.set $bit
++          end
++          local.get $row i32.const 32 i32.add local.get $p i32.const 2 i32.shl i32.add local.tee $at
++          local.get $at i32.load local.get $bit i32.or i32.store
++          local.get $p i32.const 1 i32.add local.set $p br $each
++        end end
++        "#,
++    );
++
++    Ok(())
++}
++
++static DUMP_SEQ: AtomicUsize = AtomicUsize::new(0);
++
++pub(crate) fn dump_store<T: crate::embedding::Host>(
++    store: &mut impl wasmtime::AsContextMut<Data = T>,
++    runtime: wasmtime::Instance,
++) -> Result<()> {
++    let Some(dir) = std::env::var_os("FERROSCRIPT_SPEC_PROBE_DIR") else {
++        return Ok(());
++    };
++    let mut store = store.as_context_mut();
++    let Some(g_head) = runtime.get_global(&mut store, "global/probe_head") else {
++        return Ok(());
++    };
++    let head = g_head.get(&mut store).i32().unwrap_or(0) as usize;
++    let fn_head = runtime
++        .get_global(&mut store, "global/probe_fn_head")
++        .and_then(|g| g.get(&mut store).i32())
++        .unwrap_or(0) as usize;
++    if head == 0 && fn_head == 0 {
++        return Ok(());
++    }
++    let Some(mem) = runtime.get_memory(&mut store, "memory") else {
++        return Ok(());
++    };
++    let bytes = mem.data(&store);
++    let word = |at: usize| -> u32 {
++        if at + 4 <= bytes.len() {
++            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
++        } else {
++            0
++        }
++    };
++    let mut rows = Vec::new();
++    let mut records = std::collections::BTreeSet::new();
++    let mut row = head;
++    while row != 0 && row + 128 <= bytes.len() {
++        let r = word(row + 12) as usize;
++        if r != 0 {
++            records.insert(r);
++        }
++        rows.push(serde_json::json!({
++            "words": (0..32).map(|i| word(row + i * 4)).collect::<Vec<_>>()
++        }));
++        row = word(row + 4) as usize;
++    }
++    let mut fn_rows = Vec::new();
++    let mut frow = fn_head;
++    while frow != 0 && frow + 128 <= bytes.len() {
++        let r = word(frow + 8) as usize;
++        if r != 0 {
++            records.insert(r);
++        }
++        fn_rows.push(serde_json::json!({
++            "words": (0..32).map(|i| word(frow + i * 4)).collect::<Vec<_>>()
++        }));
++        frow = word(frow + 4) as usize;
++    }
++    let mut code = Vec::new();
++    for r in records {
++        if r + 36 > bytes.len() {
++            continue;
++        }
++        let end = word(r + 24) as usize;
++        if end < r + 36 || end > bytes.len() {
++            continue;
++        }
++        let mut code_end = end;
++        if code_end >= 8 && word(code_end - 4) == crate::tier0::CALL_SITES_MAGIC {
++            let n_sites = word(code_end - 8) as usize;
++            let meta = 8 + 8 * n_sites;
++            if code_end >= r + 36 + meta {
++                code_end -= meta;
++            }
++        }
++        code.push(serde_json::json!({
++            "record": r,
++            "header": (0..9).map(|i| word(r + i * 4)).collect::<Vec<_>>(),
++            "bytecode": &bytes[r + 36..code_end],
++        }));
++    }
++    let mut names = Vec::new();
++    if let Some(d) = &store.data().ferroscript().dynamic {
++        let mut programs = Vec::new();
++        if let Some(p) = &d.lazy {
++            programs.push((0u32, p));
++        }
++        for s in &d.lazy_scripts {
++            programs.push((s.base, &s.program));
++        }
++        for (base, p) in programs {
++            for i in 0..p.functions() {
++                if let Some(f) = p.function(i) {
++                    let c = &f.candidate;
++                    let text: &str = &p.scripts[c.script as usize].text;
++                    let fragment = text.get(c.start as usize..c.end as usize).unwrap_or("");
++                    let mut preview = String::new();
++                    for ch in fragment.chars().take(160) {
++                        preview.push(ch);
++                    }
++                    let mut head_preview = String::new();
++                    for ch in text.chars().take(120) {
++                        head_preview.push(ch);
++                    }
++                    names.push(serde_json::json!({
++                        "id": base + i as u32,
++                        "base": base,
++                        "start": c.start,
++                        "end": c.end,
++                        "script_bytes": text.len(),
++                        "text": preview,
++                        "script_head": head_preview,
++                    }));
++                }
++            }
++        }
++    }
++    let dir = std::path::PathBuf::from(dir);
++    std::fs::create_dir_all(&dir)?;
++    let seq = DUMP_SEQ.fetch_add(1, Ordering::Relaxed);
++    let payload = serde_json::to_vec(&serde_json::json!({
++        "seq": seq,
++        "ops": super::Op::NAMES,
++        "rows": rows,
++        "fn_rows": fn_rows,
++        "code": code,
++        "names": names,
++    }))?;
++    let path = dir.join(format!("dump-{seq:04}.json"));
++    std::fs::write(&path, &payload)?;
++    std::fs::write(dir.join("feedback.json"), &payload)?;
++    eprintln!(
++        "SPEC_PROBE_DUMPED seq={seq} sites={} fns={} names={} path={}",
++        rows.len(),
++        fn_rows.len(),
++        names.len(),
++        path.display()
++    );
++    Ok(())
++}
+diff --git a/src/tier0/runtime.rs b/src/tier0/runtime.rs
+index 311722ef..aeb11f14 100644
+--- a/src/tier0/runtime.rs
++++ b/src/tier0/runtime.rs
+@@ -10,6 +10,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+            if i32.const -3 i32.const 0 i32.const 0 i32.const 0 global.get $fs_dynamic_compiler
+               ref.cast (ref $fs_dynamic_compile_type) call_ref $fs_dynamic_compile_type drop end end";
+     use super::profiling;
++    let probe = super::probe::enabled();
++    if probe {
++        super::probe::install(module)?;
++    }
+ 
+     crate::call_feedback::install(module);
+     profiling::install(module);
+@@ -769,8 +773,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
+         context_flags=!((super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) as i32 | 4), actual=super::Op::ActualProperty.primary(), leaf=super::Op::LeafParameterDescriptor.primary(), kinds=(super::Op::LeafBinding.primary() - super::Op::LeafParameterDescriptor.primary() + 1),
+         load_get=super::Op::LoadForGet.primary(), capture=super::Op::ReadSlot.primary(), get=super::Op::Get.primary(), get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load.primary(), ret=super::Op::Return.primary(), first=rd(5));
+-    let register_return = if profiling::enabled() { "" } else { &register_return };
++    let register_return = if probe || profiling::enabled() { "" } else { &register_return };
+     let sample = profiling::argument("local.get $csource");
++    let direct_window_cond = if probe {
++        "i32.const 0".to_string()
++    } else {
++        format!("local.get $crecord i32.load offset=20 local.tee $index i32.const {} i32.and
++               local.get $pc i32.load8_u offset=7 i32.eqz local.get $index i32.const 33 i32.and i32.eqz i32.and i32.or", super::REGISTER_INPUTS)
++    };
+     let direct_call = if function_tables {
+         format!(
+             "block $ordinary_call
+@@ -793,8 +803,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+                if local.get $crecord call $fs_tier0_cold i32.eqz br_if $ordinary_call end
+                {register_return}
+                ref.null $Object local.set $prop_object
+-               local.get $crecord i32.load offset=20 local.tee $index i32.const {window} i32.and
+-               local.get $pc i32.load8_u offset=7 i32.eqz local.get $index i32.const 33 i32.and i32.eqz i32.and i32.or
++               {direct_window_cond}
+                if ref.null $JSArgs local.set $args else {copy_args} end
+                local.get $crecord i32.load offset=20 i32.const {unused_this} i32.and
+                if ref.null any local.set $call_this
+@@ -851,7 +860,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+                ref.null $Function local.set $callee ref.null any local.set $call_this ref.null $JSArgs local.set $args
+                local.get $pc i32.const 12 i32.add local.set $pc br $dispatch
+                end drop
+-             end", window=super::REGISTER_INPUTS, unused_this=super::UNOBSERVED_RECEIVER, ineligible=!(127 | (super::REGISTER_INPUTS | super::SIMPLE_RETURN | super::DEFAULT_NUMBER_RETURN | super::UNOBSERVED_RECEIVER) as i32), first=rd(5),
++             end", unused_this=super::UNOBSERVED_RECEIVER, ineligible=!(127 | (super::REGISTER_INPUTS | super::SIMPLE_RETURN | super::DEFAULT_NUMBER_RETURN | super::UNOBSERVED_RECEIVER) as i32), first=rd(5),
+             callee = get(1), this = call_receiver)
+     } else {
+         String::new()
+@@ -929,8 +938,10 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // Keep these byte lengths in lockstep with the compact emitter.
+     // A back-edge counts heat inline (fs_tier0_backedge's test), without a
+     // call per iteration.
++    let probe_back = if probe { "local.get $probe_row i32.const 56 i32.add call $probe_bump" } else { "" };
+     let branch = format!("local.get $pc local.get $pc i32.load offset=1 local.tee $pc i32.gt_u
+                   if
++                    {probe_back}
+                     local.get $record i32.load offset=12 local.tee $count i32.const -1 i32.ne
+                     if
+                       local.get $record i32.load offset=8 local.tee $index local.get $count i32.lt_u
+@@ -2012,9 +2023,14 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // The inner Get remains a valid entry with exactly the same site address.
+     for consumer in [super::Op::Get, super::Op::GetKey] {
+         let consumer = consumer as usize;
+-        let read = handlers[consumer].replace("local.get $pc", "local.get $pc i32.const 3 i32.add");
+-        handlers.push(format!("{} local.set $acc {read}", get(1)));
+-        lengths.push(3 + lengths[consumer]);
++        if probe {
++            handlers.push(format!("{} local.set $acc local.get $pc i32.const 3 i32.add local.set $pc br $dispatch", get(1)));
++            lengths.push(3);
++        } else {
++            let read = handlers[consumer].replace("local.get $pc", "local.get $pc i32.const 3 i32.add");
++            handlers.push(format!("{} local.set $acc {read}", get(1)));
++            lengths.push(3 + lengths[consumer]);
++        }
+     }
+     handlers.push("local.get $pc i32.const 8 i32.add local.set $pc".into());
+     lengths.push(8);
+@@ -2069,11 +2085,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+                 {} end", get(1), rd(1), handlers[op]);
+         }
+     }
+-    for op in [super::Op::IncrementLocal, super::Op::IncrementFrame, super::Op::DecrementLocal, super::Op::DecrementFrame] {
+-        let i = op as usize;
+-        let len = lengths[i];
+-        handlers[i].push_str(&format!(" local.get $pc i32.load8_u offset={len} i32.const {} i32.eq
+-            if local.get $pc i32.const {len} i32.add local.set $pc {branch} end", super::Op::Jump.primary()));
++    if !probe {
++        for op in [super::Op::IncrementLocal, super::Op::IncrementFrame, super::Op::DecrementLocal, super::Op::DecrementFrame] {
++            let i = op as usize;
++            let len = lengths[i];
++            handlers[i].push_str(&format!(" local.get $pc i32.load8_u offset={len} i32.const {} i32.eq
++                if local.get $pc i32.const {len} i32.add local.set $pc {branch} end", super::Op::Jump.primary()));
++        }
+     }
+     // After one ordinary call, try a scope-free parameter return while the
+     // freshly evaluated callee is still in the accumulator. A miss restores
+@@ -2083,7 +2101,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // crossing temporarily needs ordinary Call. Stage the operands but keep
+     // ProbeCallee so a queued background install can finish on a later turn.
+     let store_callee = format!("{} local.get $acc table.set $fs_tier0_registers", rd(1));
+-    let (prime, probe) = if function_tables && !profiling::enabled() && !crate::call_feedback::full_recording() {
++    let (prime, probe_callee_code) = if !probe && function_tables && !profiling::enabled() && !crate::call_feedback::full_recording() {
+         let probe = format!("block $stage block $miss
+             local.get $pc i32.load8_u offset=3 i32.const {call} i32.ne br_if $miss
+             (block $typed (result (ref $Function)) local.get $acc br_on_cast $typed anyref (ref $Function)
+@@ -2132,9 +2150,11 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+             i32.lt_s ref.i31 local.set $acc br $compared
+             end {} end", get(1), handlers[less]);
+     }
+-    handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
+-        if local.get $acc ref.cast (ref i31) i31.get_u
+-           if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse.primary()));
++    if !probe {
++        handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
++            if local.get $acc ref.cast (ref i31) i31.get_u
++               if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse.primary()));
++    }
+     debug_assert_eq!(handlers.len(), super::Op::ApplyLiteral as usize);
+     // The following instruction is the original Call or TailCall, including
+     // its feedback cell. On a miss fill its last argument and let it run.
+@@ -2234,7 +2254,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     handlers.push("local.get $acc local.get $pc i32.load offset=1 local.get $pc i32.const 5 i32.add call $fs_query_in_at local.set $acc".into());
+     lengths.push(5 + crate::lookups::SITE_BYTES);
+     debug_assert_eq!(handlers.len(), super::Op::PrimeCallee as usize);
+-    handlers.extend([prime, probe]);
++    handlers.extend([prime, probe_callee_code]);
+     lengths.extend([3, 3]);
+     debug_assert_eq!(handlers.len(), super::Op::RepeatArgument as usize);
+     handlers.push(format!("{} {} local.get $pc i32.load8_u offset=5 table.fill $fs_tier0_registers", rd(3), get(1)));
+@@ -2288,19 +2308,23 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // All mixed pairs and taken backedges enter the original comparison
+     // with the RHS in the accumulator, including at its original throw PC.
+     let index = super::Op::LoadForLess as usize;
+-    handlers[index] = format!(
+-        "{right} local.set $acc
+-         block $ordinary_less
+-           local.get $pc i32.load8_u offset=6 i32.const {jump_false} i32.ne br_if $ordinary_less
+-           local.get $acc call $fs_is_small_integer i32.eqz br_if $ordinary_less
+-           {left} local.tee $lhs call $fs_is_small_integer i32.eqz br_if $ordinary_less
+-           local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value i32.lt_s
+-           if i32.const 1 ref.i31 local.set $acc local.get $pc i32.const 11 i32.add local.set $pc br $dispatch end
+-           local.get $pc i32.load offset=7 local.tee $index local.get $pc i32.const 6 i32.add i32.lt_u
+-           br_if $ordinary_less
+-           i32.const 0 ref.i31 local.set $acc local.get $index local.set $pc br $dispatch
+-         end local.get $pc i32.const 3 i32.add local.set $pc",
+-         right=get(1), left=get(4), jump_false=super::Op::JumpFalse.primary());
++    handlers[index] = if probe {
++        format!("{} local.set $acc local.get $pc i32.const 3 i32.add local.set $pc", get(1))
++    } else {
++        format!(
++            "{right} local.set $acc
++             block $ordinary_less
++               local.get $pc i32.load8_u offset=6 i32.const {jump_false} i32.ne br_if $ordinary_less
++               local.get $acc call $fs_is_small_integer i32.eqz br_if $ordinary_less
++               {left} local.tee $lhs call $fs_is_small_integer i32.eqz br_if $ordinary_less
++               local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value i32.lt_s
++               if i32.const 1 ref.i31 local.set $acc local.get $pc i32.const 11 i32.add local.set $pc br $dispatch end
++               local.get $pc i32.load offset=7 local.tee $index local.get $pc i32.const 6 i32.add i32.lt_u
++               br_if $ordinary_less
++               i32.const 0 ref.i31 local.set $acc local.get $index local.set $pc br $dispatch
++             end local.get $pc i32.const 3 i32.add local.set $pc",
++             right=get(1), left=get(4), jump_false=super::Op::JumpFalse.primary())
++    };
+     lengths[index] = 3;
+     let write = super::Op::WriteSaved as usize;
+     crate::ecmascript::raw(module, "fs_tier0_put_saved",
+@@ -2320,17 +2344,60 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+     // are followed by one (docs/tier0-direct-calls.md): these handlers look
+     // at the next opcode and do its store themselves. Executing the next
+     // instruction early is the same program, wherever jumps land.
+-    for opcode in [1usize, 6, 8, 9, 11, 53, super::Op::ReadSlot as usize,
+-        super::Op::ReadFrame as usize, super::Op::ReadVarSlot as usize, super::Op::PutNamedSite as usize,
+-        super::Op::Resolve as usize, super::Op::GetRegisterKey as usize,
+-        super::Op::LoadForGet as usize, super::Op::LoadForGetKey as usize] {
+-        let length = lengths[opcode];
+-        handlers[opcode].push_str(&format!(
+-            " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
+-              if
+-                local.get $pc i32.load16_u offset={} local.get $base i32.add local.get $acc table.set $fs_tier0_registers
+-                local.get $pc i32.const 3 i32.add local.set $pc
+-              end", length + 1));
++    if !probe {
++        for opcode in [1usize, 6, 8, 9, 11, 53, super::Op::ReadSlot as usize,
++            super::Op::ReadFrame as usize, super::Op::ReadVarSlot as usize, super::Op::PutNamedSite as usize,
++            super::Op::Resolve as usize, super::Op::GetRegisterKey as usize,
++            super::Op::LoadForGet as usize, super::Op::LoadForGetKey as usize] {
++            let length = lengths[opcode];
++            handlers[opcode].push_str(&format!(
++                " local.get $pc i32.load8_u offset={length} i32.const 7 i32.eq
++                  if
++                    local.get $pc i32.load16_u offset={} local.get $base i32.add local.get $acc table.set $fs_tier0_registers
++                    local.get $pc i32.const 3 i32.add local.set $pc
++                  end", length + 1));
++        }
++    }
++    if probe {
++        use super::Op;
++        for op in [
++            Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Rem, Op::Exp,
++            Op::Equal, Op::NotEqual, Op::LooseEqual, Op::LooseNotEqual,
++            Op::Less, Op::LessEqual, Op::Greater, Op::GreaterEqual,
++            Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr, Op::Ushr,
++        ] {
++            let i = op as usize;
++            handlers[i] = format!(
++                "local.get $probe_row {} local.get $acc call $probe_pair {} local.get $probe_row local.get $acc call $probe_result",
++                get(1), handlers[i]
++            );
++        }
++        for op in [Op::Neg, Op::Plus, Op::BitNot, Op::Increment, Op::Decrement, Op::Numeric, Op::Int32, Op::Uint32] {
++            let i = op as usize;
++            handlers[i] = format!(
++                "local.get $probe_row local.get $acc local.get $acc call $probe_pair {} local.get $probe_row local.get $acc call $probe_result",
++                handlers[i]
++            );
++        }
++        for op in [Op::IncrementLocal, Op::DecrementLocal, Op::IncrementFrame, Op::DecrementFrame] {
++            let i = op as usize;
++            handlers[i] = format!(
++                "local.get $probe_row {} {} call $probe_pair {} local.get $probe_row local.get $acc call $probe_result",
++                get(1), get(1), handlers[i]
++            );
++        }
++        {
++            let i = Op::EmptyStringAdd as usize;
++            handlers[i] = format!("local.get $probe_row local.get $acc call $probe_pair_str {}", handlers[i]);
++        }
++        for op in [Op::GetKey, Op::SuperGetKey] {
++            let i = op as usize;
++            handlers[i] = format!("local.get $probe_row {} local.get $acc call $probe_element {}", get(1), handlers[i]);
++        }
++        {
++            let i = Op::GetRegisterKey as usize;
++            handlers[i] = format!("local.get $probe_row local.get $acc {} call $probe_element {}", get(1), handlers[i]);
++        }
+     }
+     let dispatch = if tarnik_ast::keep_body("fs_tier0_loop") {
+         use super::Op;
+@@ -2415,12 +2482,21 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+                     // Both pages' handlers address operands relative to the last opcode byte.
+                     dispatch.push_str("local.get $pc i32.const 1 i32.add local.set $pc ");
+                 }
++                if super::probe::enabled() {
++                    write!(dispatch, "local.get $pc local.get $record local.get $identity i32.const {i} call $probe_site local.tee $probe_row i32.const 24 i32.add call $probe_bump ").unwrap();
++                }
+                 dispatch.push_str(&handlers[i]);
+-                if ![tail, global, Op::Jump as usize, Op::SkipToReadSlot as usize, Op::LoadForLess as usize].contains(&i) {
+-                    let next = match Op::ALL[i] {
+-                        Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual |
+-                        Op::Not | Op::TypeofLiteral | Op::TestNamedFunction => "$after_predicate",
+-                        _ => "$dispatch",
++                if ![tail, global, Op::Jump as usize, Op::SkipToReadSlot as usize, Op::LoadForLess as usize].contains(&i)
++                    && !(super::probe::enabled() && matches!(Op::ALL[i], Op::LoadForGet | Op::LoadForGetKey))
++                {
++                    let next = if super::probe::enabled() {
++                        "$dispatch"
++                    } else {
++                        match Op::ALL[i] {
++                            Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual |
++                            Op::Not | Op::TypeofLiteral | Op::TestNamedFunction => "$after_predicate",
++                            _ => "$dispatch",
++                        }
+                     };
+                     write!(dispatch, " local.get $pc i32.const {} i32.add local.set $pc br {next}", lengths[i]).unwrap();
+                 }
+@@ -2468,6 +2544,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+             ("$prop_entries", T::ref_null("$EntriesArray")),
+             ("$dense", T::ref_null("$Array")),
+             ("$prop_shape", T::ref_null("$PropertyShape")),
++            ("$probe_row", T::I32),
+             ("$acc", T::Anyref),
+             ("$args", T::ref_null("$JSArgs")),
+             ("$count", T::I32),
+@@ -2522,8 +2599,13 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+              local.get $base local.get $record i32.load i32.add local.get $handler_slot i32.const 3 i32.add i32.sub table.fill $fs_tier0_registers
+              local.get $record i32.load offset=20 i32.const 32 i32.and if {save_scope} end
+              local.get $handler local.set $pc br $dispatch"));
++        let probe_entry = if probe {
++            "local.get $frame ref.is_null if local.get $record local.get $identity local.get $original_arguments call $probe_entry end\n"
++        } else {
++            ""
++        };
+         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::Identifier(crate::allocator::flat_body(
+-            "local.get $record i32.load offset=20 i32.const 5120 i32.and i32.eqz local.set $initialized
++            &format!("{probe_entry}local.get $record i32.load offset=20 i32.const 5120 i32.and i32.eqz local.set $initialized
+              local.get $record i32.load offset=20 i32.const 4096 i32.and if
+                local.get $this ref.cast (ref $JSArgs) local.set $cell
+                local.get $cell i32.const 0 array.get $JSArgs local.set $this
+@@ -2532,7 +2614,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
+              local.get $frame ref.is_null i32.eqz if
+                local.get $frame struct.get $fs_tier0_frame $handler local.set $handler
+                local.get $frame struct.get $fs_tier0_frame $handler_slot local.get $base i32.add local.set $handler_slot
+-             end")));
++             end"))));
+         module.get_function_mut("fs_tier0_loop").unwrap().add_instruction(W::block("$bad", Default::default(), vec![
+             W::r#loop("$dispatch", vec![W::r#try(
+                 vec![W::Identifier(crate::allocator::flat_body(&dispatch))],

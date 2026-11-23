@@ -34,4 +34,7 @@ pub struct FunctionHint {
     /// The body's top-level `const` declarations with a testable type, in
     /// source order (a snapshot such as `const data = this.data`).
     pub locals: Vec<(String, Fact)>,
+    /// Derived from runtime parameter feedback rather than TypeScript types:
+    /// specialize only this function and do not expand unhinted neighbors.
+    pub speculative: bool,
 }

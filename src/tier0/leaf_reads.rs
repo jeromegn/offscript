@@ -6,7 +6,13 @@ use super::{Op, T, WatModule};
 
 pub(super) fn mark(code: &mut [u8]) {
     let Some(flags) = code.get(20..24) else { return };
-    if u32::from_le_bytes(flags.try_into().unwrap()) & !(super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) != 4 {
+    if u32::from_le_bytes(flags.try_into().unwrap())
+        & !(super::REGISTER_INPUTS
+            | super::UNOBSERVED_RECEIVER
+            | super::HAS_PARAM_FEEDBACK
+            | super::PARAM_FEEDBACK_OPEN)
+        != 4
+    {
         return;
     }
     let ops = &mut code[36..];

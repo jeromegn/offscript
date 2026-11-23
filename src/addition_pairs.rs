@@ -444,44 +444,399 @@ fn inline_element(locals: &mut std::collections::BTreeMap<String, T>) -> Instruc
     ]
 }
 
+/// `$fs_element_split_index`'s fast hits inside loops of a typed copy,
+/// `(target, index)` on the stack, leaving `(f64, anyref)` (`Repr::Element`):
+/// numeric Arrays (`$F64Array`), boxed Number Arrays (`$AnyrefArray`), and
+/// fixed-length Float32Array / Float64Array views (`$I32Array`, `$I64Array`,
+/// `$LinearBytes`). Any other case calls `$fs_element_split_index`.
+fn inline_element_split(locals: &mut std::collections::BTreeMap<String, T>) -> InstructionsList {
+    use tarnik_ast::Signature;
+    for (local, ty) in [
+        ("$fs_inline_element_target", T::Anyref),
+        ("$fs_inline_element_index", T::F64),
+        ("$fs_inline_element_array", T::ref_null("$Array")),
+        ("$fs_inline_element_slot", T::I32),
+        ("$fs_inline_element_f", T::F64),
+        ("$fs_inline_element_other", T::Anyref),
+        ("$fs_inline_element_view", T::ref_null("$Uint8ArrayRecord")),
+        ("$fs_inline_element_flags", T::I32),
+        ("$fs_inline_element_storage", T::Anyref),
+    ] {
+        locals.insert(local.into(), ty);
+    }
+    const ARRAY_HOLE: i64 = 0x7FF4_0000_0000_0001;
+    let hit = crate::allocator::flat_body(&format!(
+        "local.get $fs_inline_element_index i32.trunc_sat_f64_s local.tee $fs_inline_element_slot
+         f64.convert_i32_s local.get $fs_inline_element_index f64.ne br_if $fs_es_miss
+         block $fs_es_not_array
+           block $fs_es_arr (result (ref $Array))
+             local.get $fs_inline_element_target br_on_cast $fs_es_arr anyref (ref $Array)
+             drop br $fs_es_not_array
+           end
+           local.tee $fs_inline_element_array
+           struct.get $Array $length local.get $fs_inline_element_slot i32.le_u br_if $fs_es_miss
+           block $fs_es_boxed
+             local.get $fs_inline_element_array ref.as_non_null
+             struct.get $Array $numbers br_on_null $fs_es_boxed
+             local.get $fs_inline_element_slot array.get $F64Array local.tee $fs_inline_element_f
+             i64.reinterpret_f64 i64.const {ARRAY_HOLE} i64.eq br_if $fs_es_miss
+             ref.null any local.set $fs_inline_element_other
+             br $fs_es_done
+           end
+           block $fs_es_num (result (ref $Number))
+             local.get $fs_inline_element_array ref.as_non_null
+             struct.get $Array $array local.get $fs_inline_element_slot array.get $AnyrefArray
+             br_on_cast $fs_es_num anyref (ref $Number)
+             drop br $fs_es_miss
+           end
+           struct.get $Number $value local.set $fs_inline_element_f
+           ref.null any local.set $fs_inline_element_other
+           br $fs_es_done
+         end
+         block $fs_es_obj (result (ref $Object))
+           local.get $fs_inline_element_target br_on_cast $fs_es_obj anyref (ref $Object)
+           drop br $fs_es_miss
+         end
+         struct.get $Object $value
+         block $fs_es_rec (param anyref) (result (ref $Uint8ArrayRecord))
+           br_on_cast $fs_es_rec anyref (ref $Uint8ArrayRecord)
+           drop br $fs_es_miss
+         end
+         local.tee $fs_inline_element_view
+         struct.get $Uint8ArrayRecord $length_tracking local.tee $fs_inline_element_flags
+         i32.const 777 i32.and br_if $fs_es_miss
+         local.get $fs_inline_element_view ref.as_non_null
+         struct.get $Uint8ArrayRecord $owner br_on_null $fs_es_miss
+         struct.get $ArrayBufferRecord $storage local.set $fs_inline_element_storage
+         local.get $fs_inline_element_flags i32.const 64 i32.and
+         if
+           local.get $fs_inline_element_slot
+           local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_length
+           i32.const 2 i32.shr_u i32.ge_u br_if $fs_es_miss
+           block $fs_es_f32_not_gc
+             block $fs_es_i32arr (result (ref $I32Array))
+               local.get $fs_inline_element_storage br_on_cast $fs_es_i32arr anyref (ref $I32Array)
+               drop br $fs_es_f32_not_gc
+             end
+             local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_offset
+             i32.const 2 i32.shr_u local.get $fs_inline_element_slot i32.add
+             array.get $I32Array f32.reinterpret_i32 f64.promote_f32 local.set $fs_inline_element_f
+             ref.null any local.set $fs_inline_element_other
+             br $fs_es_done
+           end
+           block $fs_es_f32_lin (result (ref $LinearBytes))
+             local.get $fs_inline_element_storage br_on_cast $fs_es_f32_lin anyref (ref $LinearBytes)
+             drop br $fs_es_miss
+           end
+           struct.get $LinearBytes $address
+           local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_offset i32.add
+           local.get $fs_inline_element_slot i32.const 2 i32.shl i32.add
+           f32.load f64.promote_f32 local.set $fs_inline_element_f
+           ref.null any local.set $fs_inline_element_other
+           br $fs_es_done
+         end
+         local.get $fs_inline_element_flags i32.const 128 i32.and
+         if
+           local.get $fs_inline_element_slot
+           local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_length
+           i32.const 3 i32.shr_u i32.ge_u br_if $fs_es_miss
+           block $fs_es_f64_not_gc
+             block $fs_es_i64arr (result (ref $I64Array))
+               local.get $fs_inline_element_storage br_on_cast $fs_es_i64arr anyref (ref $I64Array)
+               drop br $fs_es_f64_not_gc
+             end
+             local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_offset
+             i32.const 3 i32.shr_u local.get $fs_inline_element_slot i32.add
+             array.get $I64Array f64.reinterpret_i64 local.set $fs_inline_element_f
+             ref.null any local.set $fs_inline_element_other
+             br $fs_es_done
+           end
+           block $fs_es_f64_lin (result (ref $LinearBytes))
+             local.get $fs_inline_element_storage br_on_cast $fs_es_f64_lin anyref (ref $LinearBytes)
+             drop br $fs_es_miss
+           end
+           struct.get $LinearBytes $address
+           local.get $fs_inline_element_view ref.as_non_null struct.get $Uint8ArrayRecord $byte_offset i32.add
+           local.get $fs_inline_element_slot i32.const 3 i32.shl i32.add
+           f64.load local.set $fs_inline_element_f
+           ref.null any local.set $fs_inline_element_other
+           br $fs_es_done
+         end"
+    ));
+    vec![
+        W::local_set("$fs_inline_element_index"),
+        W::local_set("$fs_inline_element_target"),
+        W::block(
+            "$fs_es_done",
+            Signature::default(),
+            vec![
+                W::block("$fs_es_miss", Signature::default(), vec![W::Identifier(hit)]),
+                W::local_get("$fs_inline_element_target"),
+                W::local_get("$fs_inline_element_index"),
+                W::call("$fs_element_split_index"),
+                W::local_set("$fs_inline_element_other"),
+                W::local_set("$fs_inline_element_f"),
+            ],
+        ),
+        W::local_get("$fs_inline_element_f"),
+        W::local_get("$fs_inline_element_other"),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlinePhase {
+    All,
+    Small,
+    Splits,
+    Elements,
+}
+
 /// Replaces calls to `helpers` in `list` and its blocks with their inline
 /// fast paths (`Helper::inline`). Rewritten blocks get new lists: unchanged
 /// child lists may be shared with other bodies. Returns the new list when
 /// anything changed.
 /// Only inside a block labelled `typed_copy` unless `within`.
+/// When `budget` is `Some`, speculative inlining runs in ROI order (cheap
+/// arithmetic/box helpers first, then in-loop split element reads, then dense
+/// element reads), deeper loops first within each tier, stopping once the
+/// remaining estimated-byte budget is exhausted.
 pub(crate) fn inline_calls(
     list: &[W],
     helpers: &std::collections::BTreeMap<String, Helper>,
     locals: &mut std::collections::BTreeMap<String, T>,
     count: &mut usize,
     within: bool,
+    inline_splits: bool,
     typed_copy: &str,
+    budget: Option<&mut usize>,
+) -> Option<InstructionsList> {
+    let Some(remaining) = budget else {
+        return inline_calls_depth(
+            list,
+            helpers,
+            locals,
+            count,
+            within,
+            0,
+            None,
+            InlinePhase::All,
+            inline_splits,
+            typed_copy,
+            None,
+        );
+    };
+    let max_depth = max_loop_depth(list, within, 0, typed_copy);
+    let mut current: Option<InstructionsList> = None;
+    let phases: &[InlinePhase] = if inline_splits {
+        &[InlinePhase::Small, InlinePhase::Splits, InlinePhase::Elements]
+    } else {
+        &[InlinePhase::Small, InlinePhase::Elements]
+    };
+    for &phase in phases {
+        let min_depth = if phase == InlinePhase::Splits { 1 } else { 0 };
+        for target in (min_depth..=max_depth).rev() {
+            if *remaining == 0 {
+                break;
+            }
+            let source = current.as_deref().unwrap_or(list);
+            if let Some(next) = inline_calls_depth(
+                source,
+                helpers,
+                locals,
+                count,
+                within,
+                0,
+                Some(target),
+                phase,
+                inline_splits,
+                typed_copy,
+                Some(remaining),
+            ) {
+                current = Some(next);
+            }
+        }
+    }
+    current
+}
+
+fn max_loop_depth(list: &[W], within: bool, depth: usize, typed_copy: &str) -> usize {
+    let mut best = if within { depth } else { 0 };
+    for instruction in list {
+        match instruction {
+            W::Block { label, instructions, .. } => {
+                best = best.max(max_loop_depth(
+                    &instructions.borrow(),
+                    within || label == typed_copy,
+                    depth,
+                    typed_copy,
+                ));
+            }
+            W::Loop { instructions, .. } => {
+                best = best.max(max_loop_depth(&instructions.borrow(), within, depth + 1, typed_copy));
+            }
+            W::If { then, r#else } => {
+                best = best.max(max_loop_depth(&then.borrow(), within, depth, typed_copy));
+                if let Some(other) = r#else {
+                    best = best.max(max_loop_depth(&other.borrow(), within, depth, typed_copy));
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                best = best.max(max_loop_depth(&try_block.borrow(), within, depth, typed_copy));
+                for (_, body) in catches {
+                    best = best.max(max_loop_depth(&body.borrow(), within, depth, typed_copy));
+                }
+                if let Some(body) = catch_all {
+                    best = best.max(max_loop_depth(&body.borrow(), within, depth, typed_copy));
+                }
+            }
+            _ => {}
+        }
+    }
+    best
+}
+
+fn inline_calls_depth(
+    list: &[W],
+    helpers: &std::collections::BTreeMap<String, Helper>,
+    locals: &mut std::collections::BTreeMap<String, T>,
+    count: &mut usize,
+    within: bool,
+    depth: usize,
+    target_depth: Option<usize>,
+    phase: InlinePhase,
+    inline_splits: bool,
+    typed_copy: &str,
+    mut budget: Option<&mut usize>,
 ) -> Option<InstructionsList> {
     use std::{cell::RefCell, rc::Rc};
     let mut output: Option<InstructionsList> = None;
+    let in_loop = depth > 0;
+    let active_depth = target_depth.is_none_or(|d| d == depth);
     for (index, instruction) in list.iter().enumerate() {
         // `call $box; return` and `call $pair_value; return` stay calls:
         // numeric returns (src/numeric_returns.rs) return their pair unboxed.
-        let call = within && list.get(index + 1) != Some(&W::Return);
-        let nested = |inner: &tarnik_ast::InstructionsListWrapped, count: &mut usize, locals: &mut std::collections::BTreeMap<String, T>, within: bool| {
-            inline_calls(&inner.borrow(), helpers, locals, count, within, typed_copy).map(|new| Rc::new(RefCell::new(new)))
-        };
+        let call = within && active_depth && list.get(index + 1) != Some(&W::Return);
         let replacement: Option<InstructionsList> = match instruction {
-            W::Call(name) if call && (name == "$fs_pair_local_box" || name == "$fs_lazy_box") => {
-                Some(inline_box(name.as_str(), locals))
+            W::Call(name) if call => {
+                let mut site_locals = std::collections::BTreeMap::new();
+                let candidate = match phase {
+                    InlinePhase::Small => {
+                        if name == "$fs_pair_local_box" || name == "$fs_lazy_box" {
+                            Some(inline_box(name.as_str(), &mut site_locals))
+                        } else {
+                            helpers.get(name.as_str()).and_then(|helper| helper.inline(&mut site_locals))
+                        }
+                    }
+                    InlinePhase::Splits => {
+                        (in_loop && inline_splits && name == "$fs_element_split_index")
+                            .then(|| inline_element_split(&mut site_locals))
+                    }
+                    InlinePhase::Elements => {
+                        (name == "$fs_get_numeric_index").then(|| inline_element(&mut site_locals))
+                    }
+                    InlinePhase::All => {
+                        if name == "$fs_pair_local_box" || name == "$fs_lazy_box" {
+                            Some(inline_box(name.as_str(), &mut site_locals))
+                        } else if name == "$fs_get_numeric_index" {
+                            Some(inline_element(&mut site_locals))
+                        } else if in_loop && inline_splits && name == "$fs_element_split_index" {
+                            Some(inline_element_split(&mut site_locals))
+                        } else {
+                            helpers.get(name.as_str()).and_then(|helper| helper.inline(&mut site_locals))
+                        }
+                    }
+                };
+                if let Some(code) = candidate {
+                    let allowed = match budget.as_deref_mut() {
+                        Some(rem) => {
+                            let added = crate::numeric_locals::estimated_wasm_bytes(&code)
+                                .saturating_sub(3);
+                            if added <= *rem {
+                                *rem -= added;
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        None => true,
+                    };
+                    if allowed {
+                        locals.extend(site_locals);
+                        Some(code)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             }
-            W::Call(name) if call && name == "$fs_get_numeric_index" => Some(inline_element(locals)),
-            W::Call(name) if call => helpers.get(name.as_str()).and_then(|helper| helper.inline(locals)),
-            W::Block { label, signature, instructions } => {
-                nested(instructions, count, locals, within || label == typed_copy).map(|instructions| {
-                    vec![W::Block { label: label.clone(), signature: signature.clone(), instructions }]
-                })
-            }
-            W::Loop { label, instructions } => nested(instructions, count, locals, within)
-                .map(|instructions| vec![W::Loop { label: label.clone(), instructions }]),
+            W::Block { label, signature, instructions } => inline_calls_depth(
+                &instructions.borrow(),
+                helpers,
+                locals,
+                count,
+                within || label == typed_copy,
+                depth,
+                target_depth,
+                phase,
+                inline_splits,
+                typed_copy,
+                budget.as_deref_mut(),
+            )
+            .map(|new| {
+                vec![W::Block {
+                    label: label.clone(),
+                    signature: signature.clone(),
+                    instructions: Rc::new(RefCell::new(new)),
+                }]
+            }),
+            W::Loop { label, instructions } => inline_calls_depth(
+                &instructions.borrow(),
+                helpers,
+                locals,
+                count,
+                within,
+                depth + 1,
+                target_depth,
+                phase,
+                inline_splits,
+                typed_copy,
+                budget.as_deref_mut(),
+            )
+            .map(|new| {
+                vec![W::Loop { label: label.clone(), instructions: Rc::new(RefCell::new(new)) }]
+            }),
             W::If { then, r#else } => {
-                let new_then = nested(then, count, locals, within);
-                let new_else = r#else.as_ref().and_then(|other| nested(other, count, locals, within));
+                let new_then = inline_calls_depth(
+                    &then.borrow(),
+                    helpers,
+                    locals,
+                    count,
+                    within,
+                    depth,
+                    target_depth,
+                    phase,
+                    inline_splits,
+                    typed_copy,
+                    budget.as_deref_mut(),
+                )
+                .map(|new| Rc::new(RefCell::new(new)));
+                let new_else = r#else.as_ref().and_then(|other| {
+                    inline_calls_depth(
+                        &other.borrow(),
+                        helpers,
+                        locals,
+                        count,
+                        within,
+                        depth,
+                        target_depth,
+                        phase,
+                        inline_splits,
+                        typed_copy,
+                        budget.as_deref_mut(),
+                    )
+                    .map(|new| Rc::new(RefCell::new(new)))
+                });
                 (new_then.is_some() || new_else.is_some()).then(|| {
                     vec![W::If {
                         then: new_then.unwrap_or_else(|| then.clone()),
@@ -490,9 +845,55 @@ pub(crate) fn inline_calls(
                 })
             }
             W::Try { try_block, catches, catch_all } => {
-                let new_try = nested(try_block, count, locals, within);
-                let new_catches: Vec<_> = catches.iter().map(|(_, body)| nested(body, count, locals, within)).collect();
-                let new_all = catch_all.as_ref().and_then(|body| nested(body, count, locals, within));
+                let new_try = inline_calls_depth(
+                    &try_block.borrow(),
+                    helpers,
+                    locals,
+                    count,
+                    within,
+                    depth,
+                    target_depth,
+                    phase,
+                    inline_splits,
+                    typed_copy,
+                    budget.as_deref_mut(),
+                )
+                .map(|new| Rc::new(RefCell::new(new)));
+                let mut new_catches = Vec::with_capacity(catches.len());
+                for (_, body) in catches {
+                    new_catches.push(
+                        inline_calls_depth(
+                            &body.borrow(),
+                            helpers,
+                            locals,
+                            count,
+                            within,
+                            depth,
+                            target_depth,
+                            phase,
+                            inline_splits,
+                            typed_copy,
+                            budget.as_deref_mut(),
+                        )
+                        .map(|new| Rc::new(RefCell::new(new))),
+                    );
+                }
+                let new_all = catch_all.as_ref().and_then(|body| {
+                    inline_calls_depth(
+                        &body.borrow(),
+                        helpers,
+                        locals,
+                        count,
+                        within,
+                        depth,
+                        target_depth,
+                        phase,
+                        inline_splits,
+                        typed_copy,
+                        budget.as_deref_mut(),
+                    )
+                    .map(|new| Rc::new(RefCell::new(new)))
+                });
                 (new_try.is_some() || new_all.is_some() || new_catches.iter().any(Option::is_some)).then(|| {
                     vec![W::Try {
                         try_block: new_try.unwrap_or_else(|| try_block.clone()),

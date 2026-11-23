@@ -424,6 +424,9 @@ impl RegisterInputs {
 
 const SIMPLE_RETURN: u32 = 1 << 14;
 const DEFAULT_NUMBER_RETURN: u32 = 1 << 15;
+pub(crate) const PARAM_FEEDBACK_OPEN: u32 = 1 << 17;
+pub(crate) const HAS_PARAM_FEEDBACK: u32 = 1 << 18;
+pub(crate) const PARAM_FEEDBACK_SECOND: u32 = 1 << 19;
 
 /// Certify the first instructions of a fully placed body. Deferred and eager
 /// placement use the same proof. Keep the original bytecode for ordinary entry.
@@ -498,7 +501,9 @@ impl Body {
     }
     fn heap_layouts(&self) -> bool { self.layouts.iter().any(|layout| layout.frame.is_none()) }
     fn placed_code_len(&self) -> usize {
-        self.code.len() + self.scope_keys.len() * 8 + call_sites_len(&self.call_sites)
+        self.code.len() + self.scope_keys.len() * 8
+            + crate::param_feedback::max_trailer_len(self.parameters, self.no_tierup, self.suspension)
+            + call_sites_len(&self.call_sites)
             + self.layouts.iter().map(LexicalLayout::encoded_len).sum::<usize>()
     }
     fn preparation_cost(&self) -> usize { self.deferred.unwrap_or(self.code.len()) }
@@ -5081,10 +5086,19 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         let scope_flags = scope_flags | body.register_inputs.flags(scope_flags);
         let scope_flags = scope_flags | if body.deferred.is_some() { deferred::FLAG } else { 0 };
         let scope_flags = scope_flags | return_flag(&body.code, scope_flags, body.parameters);
+        let has_param_feedback = body.deferred.is_none()
+            && crate::param_feedback::recorded_params(body.parameters, body.no_tierup, body.suspension, threshold) != 0;
+        let scope_flags = scope_flags
+            | if has_param_feedback { HAS_PARAM_FEEDBACK | PARAM_FEEDBACK_OPEN } else { 0 };
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
+        let param_trailer = if has_param_feedback {
+            crate::param_feedback::trailer_len(body.parameters, body.no_tierup, body.suspension, threshold)
+        } else {
+            0
+        };
         ensure!(
-            at.checked_add(body.code.len() + body.scope_keys.len() * 8)
+            at.checked_add(body.code.len() + body.scope_keys.len() * 8 + param_trailer)
                 .is_some_and(|end| end <= i32::MAX as usize),
             "tier0 bytecode exceeds address space"
         );
@@ -5130,6 +5144,9 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             if relocatable { module.unit_data_relocations.push((at + body.code.len(), 0x8000_0000)); }
             body.code.extend((key | release).to_le_bytes());
             body.code.extend(body.binding_flags[slot].to_le_bytes());
+        }
+        if has_param_feedback {
+            crate::param_feedback::append_trailer(&mut body.code, body.parameters, body.no_tierup, body.suspension, threshold);
         }
         layouts.clear();
         layouts.reserve(body.layouts.len());

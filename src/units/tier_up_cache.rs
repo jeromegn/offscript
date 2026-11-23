@@ -25,7 +25,7 @@ use super::{FileStore, Variant};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"fstierU4";
-const INDEX_MAGIC: &[u8; 8] = b"fstierI4";
+const INDEX_MAGIC: &[u8; 8] = b"fstierI5";
 const RECORD_LIMIT: u64 = 64 << 20;
 const INDEX_LIMIT: u64 = 4 << 20;
 pub(crate) const INDEX_ENTRIES: usize = 4096;
@@ -51,12 +51,14 @@ pub(crate) struct Identity {
     history: Option<TierUpHistory>,
 }
 
-/// A batch the index lists: its function ids (sorted) and program batches.
+/// A batch the index lists: its function ids (sorted), program batches, and
+/// specialization-affecting parameter-feedback digest.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Entry {
     pub heat: u64,
     pub ids: Vec<u32>,
     pub batches: Vec<u32>,
+    pub param_digest: [u8; 32],
 }
 
 impl Entry {
@@ -145,7 +147,7 @@ impl Identity {
         digest.update(crate::browser::typed::cache_key(variant));
         digest.update(super::option_bits(options).to_le_bytes());
         digest.update([u8::from(std::env::var_os("FERROSCRIPT_ENVIRONMENTS").is_none_or(|value| value != "0"))]);
-        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline())]);
+        digest.update([u8::from(crate::call_feedback::enabled()), u8::from(crate::call_feedback::stats()), u8::from(crate::call_feedback::full_recording()), u8::from(crate::call_feedback::collecting()), u8::from(crate::call_feedback::constructs()), u8::from(crate::call_feedback::construct_outline()), u8::from(crate::param_feedback::enabled()), u8::from(crate::param_feedback::collecting())]);
         digest.update(super::engine_content_hash(engine).as_bytes());
         let digest = digest.finalize();
         // The build token also lets `FileStore::retire` drop older builds' entries.
@@ -153,10 +155,14 @@ impl Identity {
         Some(Self { stem, source: program.scripts.first()?.identity, files, history })
     }
 
-    fn record_name(&self, ids: &[u32], full: bool) -> String {
+    fn record_name(&self, ids: &[u32], full: bool, param_digest: [u8; 32]) -> String {
         let mut digest = Sha256::new();
         digest.update([u8::from(full)]);
         for id in ids { digest.update(id.to_le_bytes()); }
+        if param_digest != [0u8; 32] {
+            digest.update(b"pf2");
+            digest.update(param_digest);
+        }
         format!("{}-{}.tier", self.stem, hex(&digest.finalize()))
     }
 
@@ -167,7 +173,7 @@ impl Identity {
         let mut entries = self.disk_index();
         if let Some(history) = &self.history {
             for entry in history.index(&self.stem, engine) {
-                entries.retain(|e| e.ids != entry.ids);
+                entries.retain(|e| e.ids != entry.ids || e.param_digest != entry.param_digest);
                 entries.push(entry);
             }
         }
@@ -180,24 +186,28 @@ impl Identity {
     }
 
     /// The batch's link record and native code, if stored and loadable.
-    pub(crate) fn load(&self, engine: &wasmtime::Engine, entry: &Entry, full: bool) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
+    pub(crate) fn load(&self, engine: &wasmtime::Engine, entry: &Entry, full: bool, param_digest: [u8; 32]) -> Option<(Arc<crate::dynamic::ScriptUnit>, wasmtime::Module)> {
         let ids = entry.ids.as_slice();
-        if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, engine)) { return Some(hit); }
+        if let Some(hit) = self.history.as_ref().and_then(|h| h.load(&self.stem, ids, full, param_digest, engine)) { return Some(hit); }
         let files = self.files.as_ref()?;
-        let bytes = files.read(&self.record_name(ids, full), RECORD_LIMIT)?;
+        let bytes = files.read(&self.record_name(ids, full, param_digest), RECORD_LIMIT)?;
         let (native, stored_ids, metadata, wasm) = decode_record(&bytes)?;
         if stored_ids != ids { return None; }
         let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
         if !unit.position_independent { return None; }
         let module = super::map_native(engine, files, &format!("{}-{}.cwasm", self.stem, hex(&native)))?;
         let unit = Arc::new(unit);
-        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, &unit, &module); }
+        if let Some(history) = &self.history {
+            let mut stored = entry.clone();
+            stored.param_digest = param_digest;
+            history.insert(&self.stem, self.source, &stored, full, param_digest, &unit, &module);
+        }
         Some((unit, module))
     }
 
     /// Store a freshly compiled batch, then list it in the program's index.
-    pub(crate) fn store(&self, entry: &Entry, full: bool, unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module) {
-        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, unit, module); }
+    pub(crate) fn store(&self, entry: &Entry, full: bool, param_digest: [u8; 32], unit: &Arc<crate::dynamic::ScriptUnit>, module: &wasmtime::Module) {
+        if let Some(history) = &self.history { history.insert(&self.stem, self.source, entry, full, param_digest, unit, module); }
         let Some(files) = &self.files else { return };
         let Ok(native) = module.serialize() else { return };
         if native.len() as u64 > super::NATIVE_LIMIT { return; }
@@ -208,13 +218,13 @@ impl Identity {
         // The record names immutable native content: concurrent writers
         // cannot pair one compile's code with another's link metadata.
         if files.write(&format!("{}-{}.cwasm", self.stem, hex(&hash)), &native).is_err() { return; }
-        if files.write(&self.record_name(&entry.ids, full), &record).is_err() { return; }
+        if files.write(&self.record_name(&entry.ids, full, param_digest), &record).is_err() { return; }
         // Independent workers in this process must publish both index entries.
         // Writers in different processes can still race, costing a later miss.
         static INDEX_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _writer = INDEX_WRITE.lock().unwrap();
         let mut index = self.disk_index();
-        index.retain(|stored| stored.ids != entry.ids);
+        index.retain(|stored| stored.ids != entry.ids || stored.param_digest != entry.param_digest);
         index.push(entry.clone());
         if index.len() > INDEX_ENTRIES { index.drain(..index.len() - INDEX_ENTRIES); }
         let _ = files.write(&self.index_name(), &encode_index(&index));
@@ -296,7 +306,7 @@ mod tests {
         let unit = Arc::new(crate::dynamic::ScriptUnit { cache_ownership: None, position_independent: true,
             wasm: vec![], data: vec![], names: vec![], data_start: 0, table_length: 0,
             names_digest: [0; 32], dependencies: vec![] });
-        let entry = Entry { heat: 32, ids: vec![0], batches: vec![0] };
+        let entry = Entry { heat: 32, ids: vec![0], batches: vec![0], param_digest: [0; 32] };
         let history = TierUpHistory::default();
         // Hold the source, build token, engine and executable digest constant.
         // Only the dispatch ABI in the shared history key changes.
@@ -310,18 +320,40 @@ mod tests {
             options, &compiled.program, None, None).unwrap();
         let suffix = current.stem.strip_prefix(&format!("unit-v{}-", super::super::VERSION)).unwrap();
         for old in [19, 20, 21, 22, 23] {
-            history.insert(&format!("unit-v{old}-{suffix}"), current.source, &entry, true, &unit, &module);
+            history.insert(&format!("unit-v{old}-{suffix}"), current.source, &entry, true, [0; 32], &unit, &module);
         }
         assert!(history.may_contain(current.source));
         assert!(current.index(engine).is_empty());
-        assert!(current.load(engine, &entry, true).is_none());
-        for id in 0..2048u64 { history.insert(&id.to_string(), (id, 1), &entry, true, &unit, &module); }
+        assert!(current.load(engine, &entry, true, [0; 32]).is_none());
+        for id in 0..2048u64 { history.insert(&id.to_string(), (id, 1), &entry, true, [0; 32], &unit, &module); }
         assert_eq!(history.usage().1, 128);
         assert!(!history.may_contain((0, 1)));
-        assert!(history.load("0", &[0], true, engine).is_none());
-        let (shared, code) = history.load("2047", &[0], true, engine).unwrap();
+        assert!(history.load("0", &[0], true, [0; 32], engine).is_none());
+        let (shared, code) = history.load("2047", &[0], true, [0; 32], engine).unwrap();
         assert!(Arc::ptr_eq(&shared, &unit) && wasmtime::Module::same(&code, &module));
-        assert!(history.load("2047", &[0], true, &wasmtime::Engine::default()).is_none());
+        assert!(history.load("2047", &[0], true, [1; 32], engine).is_none(), "distinct param digest must miss");
+        assert!(history.load("2047", &[0], true, [0; 32], &wasmtime::Engine::default()).is_none());
+
+        // Disk load overridden with a different param_digest must store the
+        // loaded param_digest on Entry in TierUpHistory (no stale digest).
+        let dir = std::env::temp_dir().join(format!("ferro-tier-cache-digest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let files = FileStore::for_test(&dir).unwrap();
+        let writer = Identity::identity(Some(files), None, "-test", engine, Variant::Script,
+            options, &compiled.program, None, None).unwrap();
+        let d_disk = [42u8; 32];
+        let d_stale = [99u8; 32];
+        let stored_entry = Entry { heat: 10, ids: vec![0], batches: vec![0], param_digest: d_disk };
+        writer.store(&stored_entry, true, d_disk, &unit, &module);
+        let fresh_history = TierUpHistory::default();
+        let reader = Identity::identity(Some(FileStore::for_test(&dir).unwrap()), Some(fresh_history.clone()), "-test", engine, Variant::Script,
+            options, &compiled.program, None, None).unwrap();
+        let stale_query = Entry { heat: 10, ids: vec![0], batches: vec![0], param_digest: d_stale };
+        assert!(reader.load(engine, &stale_query, true, d_disk).is_some());
+        let indexed = fresh_history.index(&reader.stem, engine);
+        assert_eq!(indexed.len(), 1);
+        assert_eq!(indexed[0].param_digest, d_disk, "history Entry must record the loaded param_digest");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -335,7 +367,7 @@ mod tests {
             assert!(decode_record(&corrupt).is_none(), "corruption at {at}");
         }
         assert!(decode_record(&record[..record.len() - 1]).is_none());
-        let entries = vec![Entry { heat: 1, ids: vec![1, 2], batches: vec![1, 2] }, Entry { heat: 1, ids: vec![4], batches: vec![4] }];
+        let entries = vec![Entry { heat: 1, ids: vec![1, 2], batches: vec![1, 2], param_digest: [0; 32] }, Entry { heat: 1, ids: vec![4], batches: vec![4], param_digest: [2; 32] }];
         assert_eq!(decode_index(&encode_index(&entries)).unwrap(), entries);
         // A previous writer produced a valid checksum for its own version.
         // Even placed under today's filename, neither old record can be used.
@@ -344,11 +376,11 @@ mod tests {
             payload[..8].copy_from_slice(tag);
             checked(payload)
         };
-        for (unit, index) in [(b"fstierU1", b"fstierI1"), (b"fstierU3", b"fstierI3")] {
+        for (unit, index) in [(b"fstierU1", b"fstierI1"), (b"fstierU3", b"fstierI3"), (b"fstierU3", b"fstierI4")] {
             assert!(decode_record(&legacy(&record, unit)).is_none());
             assert!(decode_index(&legacy(&encode_index(&entries), index)).is_none());
         }
-        let unsorted = vec![Entry { heat: 1, ids: vec![2, 1], batches: vec![2, 1] }];
+        let unsorted = vec![Entry { heat: 1, ids: vec![2, 1], batches: vec![2, 1], param_digest: [0; 32] }];
         assert!(decode_index(&encode_index(&unsorted)).is_none());
     }
 }

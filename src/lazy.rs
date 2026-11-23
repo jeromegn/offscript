@@ -2138,6 +2138,8 @@ pub(crate) fn relocate_stub_ids(module: &mut WatModule) -> Result<()> {
 pub struct LazyRequest {
     /// Immutable, non-rooting call-site snapshot from the Store thread.
     pub call_feedback: crate::call_feedback::Snapshot,
+    /// Immutable, non-rooting parameter-kind snapshot from the Store thread.
+    pub param_feedback: crate::param_feedback::Snapshot,
     /// Namespace-relative callees already installed when this batch drained.
     pub compiled_call_targets: std::collections::BTreeSet<u32>,
     /// Published scalar entries whose constructor call must install the protocol.

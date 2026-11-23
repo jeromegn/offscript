@@ -311,8 +311,182 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
              local.get $count",
         )));
     }
-    let recording = function_tables && crate::call_feedback::collecting();
-    let windowed = recording && !crate::call_feedback::full_recording();
+    let call_windowed = function_tables
+        && crate::call_feedback::collecting()
+        && !crate::call_feedback::full_recording();
+    let param_recording = function_tables && crate::param_feedback::collecting();
+    let windowed = call_windowed || param_recording;
+    if param_recording {
+        let clear_mask = !((crate::tier0::PARAM_FEEDBACK_OPEN | crate::tier0::PARAM_FEEDBACK_SECOND) as i32);
+        let has_or_deferred = (crate::tier0::HAS_PARAM_FEEDBACK | crate::tier0::deferred::FLAG) as i32;
+        crate::ecmascript::raw(
+            module,
+            "fs_tier0_record_params",
+            &[("$record", T::I32), ("$arguments", T::r#ref("$JSArgs"))],
+            None,
+            &[
+                ("$ptr", T::I32),
+                ("$pcount", T::I32),
+                ("$argc", T::I32),
+                ("$i", T::I32),
+                ("$slot", T::I32),
+                ("$kind", T::I32),
+                ("$shape", T::I32),
+                ("$cur", T::I32),
+                ("$ival", T::I32),
+                ("$f", T::F64),
+                ("$val", T::Anyref),
+                ("$obj", T::ref_null("$Object")),
+                ("$inner", T::Anyref),
+            ],
+            &format!(
+                "local.get $record i32.load offset=20 local.tee $cur
+                 i32.const {has_or_deferred} i32.and i32.const {has_bit} i32.ne
+                 if
+                   local.get $record local.get $cur i32.const {clear_mask} i32.and i32.store offset=20
+                   return
+                 end
+                 local.get $record i32.load offset=4 local.tee $pcount
+                 i32.eqz
+                 if
+                   local.get $record local.get $cur i32.const {clear_mask} i32.and i32.store offset=20
+                   return
+                 end
+                 local.get $pcount i32.const {max_params} i32.gt_u
+                 if i32.const {max_params} local.set $pcount end
+                 local.get $record i32.load offset=24
+                 local.get $record i32.load offset=28 i32.const 3 i32.shl i32.add
+                 local.set $ptr
+                 local.get $arguments array.len local.set $argc
+                 block $done loop $next
+                   local.get $i local.get $pcount i32.ge_u br_if $done
+                   local.get $i local.get $argc i32.lt_u
+                   if (result anyref)
+                     local.get $arguments local.get $i array.get $JSArgs
+                   else
+                     ref.null any
+                   end
+                   local.set $val
+                   i32.const 0 local.set $shape
+                   block $classified
+                     local.get $val ref.is_null
+                     if i32.const {k_undef} local.set $kind br $classified end
+                     local.get $val ref.test (ref $Number)
+                     if
+                       i32.const {k_num} local.set $kind
+                       local.get $val ref.cast (ref $Number) struct.get $Number $value local.tee $f
+                       f64.const -536870912 f64.ge
+                       local.get $f f64.const 536870912 f64.lt i32.and
+                       if
+                         local.get $f i32.trunc_sat_f64_s local.tee $ival
+                         f64.convert_i32_s local.get $f f64.eq
+                         if
+                           local.get $ival i32.eqz
+                           if
+                             f64.const 1 local.get $f f64.div f64.const 0 f64.gt
+                             if i32.const {k_si} local.set $kind end
+                           else
+                             i32.const {k_si} local.set $kind
+                           end
+                         end
+                       end
+                       br $classified
+                     end
+                     local.get $val ref.test (ref $String)
+                     local.get $val ref.test (ref $StaticString) i32.or
+                     if i32.const {k_str} local.set $kind br $classified end
+                     local.get $val ref.test (ref $Object)
+                     if
+                       local.get $val ref.cast (ref $Object) local.tee $obj
+                       struct.get $Object $value local.tee $inner ref.is_null
+                       if
+                         i32.const {k_obj} local.set $kind
+                         i32.const {shape_multi} local.set $shape
+                         local.get $obj ref.as_non_null struct.get $PropertyMap $shape
+                         ref.is_null i32.eqz
+                         if
+                           local.get $obj ref.as_non_null struct.get $PropertyMap $shape
+                           ref.as_non_null struct.get $PropertyShape $id i32.const 1 i32.add
+                           local.set $shape
+                         end
+                       else
+                         local.get $inner ref.test (ref $Uint8ArrayRecord)
+                         if
+                           local.get $inner ref.cast (ref $Uint8ArrayRecord)
+                           struct.get $Uint8ArrayRecord $length_tracking i32.const 776 i32.and i32.eqz
+                           if i32.const {k_ta} local.set $kind
+                           else i32.const {k_other} local.set $kind end
+                         else
+                           i32.const {k_other} local.set $kind
+                         end
+                       end
+                       br $classified
+                     end
+                     local.get $val ref.test (ref $Array)
+                     if i32.const {k_arr} local.set $kind br $classified end
+                     local.get $val ref.test (ref $Function)
+                     if i32.const {k_fn} local.set $kind br $classified end
+                     local.get $val ref.test (ref i31)
+                     if
+                       local.get $val ref.cast (ref i31) i31.get_u local.tee $ival
+                       i32.const 2 i32.eq
+                       if i32.const {k_null} local.set $kind
+                       else
+                         local.get $ival i32.const 2 i32.lt_u
+                         if i32.const {k_bool} local.set $kind
+                         else i32.const {k_other} local.set $kind end
+                       end
+                       br $classified
+                     end
+                     i32.const {k_other} local.set $kind
+                   end
+                   local.get $ptr local.get $i i32.const 3 i32.shl i32.add local.tee $slot
+                   local.get $slot i32.load local.get $kind i32.or i32.store
+                   local.get $kind i32.const {k_obj} i32.eq
+                   if
+                     local.get $slot i32.load offset=4 local.tee $cur i32.eqz
+                     if
+                       local.get $slot local.get $shape i32.store offset=4
+                     else
+                       local.get $cur local.get $shape i32.ne
+                       if local.get $slot i32.const {shape_multi} i32.store offset=4 end
+                     end
+                   end
+                   local.get $i i32.const 1 i32.add local.set $i
+                   br $next
+                 end end
+                 local.get $record i32.load offset=20 local.tee $cur
+                 i32.const {second_bit} i32.and
+                 if
+                   local.get $record
+                   local.get $cur i32.const {clear_second} i32.and
+                   i32.store offset=20
+                 else
+                   local.get $record
+                   local.get $cur i32.const {clear_mask} i32.and
+                   i32.store offset=20
+                 end",
+                has_or_deferred = has_or_deferred,
+                has_bit = crate::tier0::HAS_PARAM_FEEDBACK,
+                max_params = crate::param_feedback::MAX_PARAMS,
+                clear_mask = clear_mask,
+                second_bit = crate::tier0::PARAM_FEEDBACK_SECOND,
+                clear_second = !(crate::tier0::PARAM_FEEDBACK_SECOND as i32),
+                k_si = crate::param_feedback::KIND_SMALL_INT,
+                k_num = crate::param_feedback::KIND_NUMBER,
+                k_str = crate::param_feedback::KIND_STRING,
+                k_obj = crate::param_feedback::KIND_OBJECT,
+                k_arr = crate::param_feedback::KIND_ARRAY,
+                k_ta = crate::param_feedback::KIND_TYPED_ARRAY,
+                k_bool = crate::param_feedback::KIND_BOOLEAN,
+                k_null = crate::param_feedback::KIND_NULL,
+                k_undef = crate::param_feedback::KIND_UNDEFINED,
+                k_fn = crate::param_feedback::KIND_FUNCTION,
+                k_other = crate::param_feedback::KIND_OTHER,
+                shape_multi = crate::param_feedback::SHAPE_MULTI as i32,
+            ),
+        );
+    }
     if windowed {
         // No roots, allocations or host crossings: patch the bounded site's
         // dispatch byte using the already-present source/pc footer.
@@ -320,23 +494,60 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
             "local.get $op i32.const {op} i32.eq if local.get $pc i32.const {} i32.store8 end", crate::tier0::FEEDBACK_CALL as usize + i)).collect::<Vec<_>>().join(" ");
         let closes = crate::tier0::CALL_OPS.iter().enumerate().map(|(i, op)| format!(
             "local.get $op i32.const {} i32.eq if local.get $pc i32.const {op} i32.store8 end", crate::tier0::FEEDBACK_CALL as usize + i)).collect::<Vec<_>>().join(" ");
-        crate::ecmascript::raw(module, "fs_tier0_feedback_window", &[("$record", T::I32), ("$close", T::I32)], None,
+        let param_toggle = if param_recording {
+            let has_or_deferred = (crate::tier0::HAS_PARAM_FEEDBACK | crate::tier0::deferred::FLAG) as i32;
+            format!(
+                "local.get $close if
+                   local.get $record
+                   local.get $record i32.load offset=20 i32.const {clear_mask} i32.and
+                   i32.store offset=20
+                 else
+                   local.get $record i32.load offset=20 local.tee $op
+                   i32.const {has_or_deferred} i32.and i32.const {has_bit} i32.eq
+                   if
+                     local.get $record
+                     local.get $op i32.const {open_bits} i32.or
+                     i32.store offset=20
+                   end
+                 end ",
+                clear_mask = !((crate::tier0::PARAM_FEEDBACK_OPEN | crate::tier0::PARAM_FEEDBACK_SECOND) as i32),
+                has_or_deferred = has_or_deferred,
+                has_bit = crate::tier0::HAS_PARAM_FEEDBACK,
+                open_bits = crate::tier0::PARAM_FEEDBACK_OPEN | crate::tier0::PARAM_FEEDBACK_SECOND,
+            )
+        } else {
+            String::new()
+        };
+        let call_patch = if call_windowed {
+            format!(
+                "local.get $record i32.load offset=24 local.tee $end i32.const 8 i32.lt_u if return end
+                 local.get $end i32.const 4 i32.sub i32.load i32.const {magic} i32.ne if return end
+                 local.get $end i32.const 8 i32.sub local.tee $end
+                 local.get $end i32.load i32.const 8 i32.mul i32.sub local.set $at
+                 local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.and if return end
+                 local.get $close if
+                   local.get $at i32.const 4 i32.sub
+                   local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.or i32.store
+                 end
+                 block $done loop $next
+                   local.get $at local.get $end i32.ge_u br_if $done
+                   local.get $record local.get $at i32.load i32.add local.tee $pc i32.load8_u local.set $op
+                   local.get $close if {closes} else {opens} end
+                   local.get $at i32.const 8 i32.add local.set $at br $next
+                 end end",
+                magic = crate::tier0::CALL_SITES_MAGIC,
+            )
+        } else {
+            String::new()
+        };
+        crate::ecmascript::raw(
+            module,
+            "fs_tier0_feedback_window",
+            &[("$record", T::I32), ("$close", T::I32)],
+            None,
             &[("$end", T::I32), ("$at", T::I32), ("$pc", T::I32), ("$op", T::I32)],
-            &format!("local.get $record i32.load offset=24 local.tee $end i32.const 8 i32.lt_u if return end
-              local.get $end i32.const 4 i32.sub i32.load i32.const {magic} i32.ne if return end
-              local.get $end i32.const 8 i32.sub local.tee $end
-              local.get $end i32.load i32.const 8 i32.mul i32.sub local.set $at
-              local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.and if return end
-              local.get $close if
-                local.get $at i32.const 4 i32.sub
-                local.get $at i32.const 4 i32.sub i32.load i32.const -2147483648 i32.or i32.store
-              end
-              block $done loop $next
-                local.get $at local.get $end i32.ge_u br_if $done
-                local.get $record local.get $at i32.load i32.add local.tee $pc i32.load8_u local.set $op
-                local.get $close if {closes} else {opens} end
-                local.get $at i32.const 8 i32.add local.set $at br $next
-              end end", magic=crate::tier0::CALL_SITES_MAGIC));
+            &format!("{param_toggle}{call_patch}"),
+        );
     }
     let heat_window = |count: &str, threshold: &str| if windowed {
         format!("local.get {count} i32.const 64 i32.add {threshold} i32.eq
@@ -767,7 +978,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         {record_entry}
         ref.null $Function local.set $callee
         local.get $pc i32.const 12 i32.add local.set $pc br $dispatch end",
-        context_flags=!((super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER) as i32 | 4), actual=super::Op::ActualProperty.primary(), leaf=super::Op::LeafParameterDescriptor.primary(), kinds=(super::Op::LeafBinding.primary() - super::Op::LeafParameterDescriptor.primary() + 1),
+        context_flags=!((super::REGISTER_INPUTS | super::UNOBSERVED_RECEIVER | super::HAS_PARAM_FEEDBACK) as i32 | 4), actual=super::Op::ActualProperty.primary(), leaf=super::Op::LeafParameterDescriptor.primary(), kinds=(super::Op::LeafBinding.primary() - super::Op::LeafParameterDescriptor.primary() + 1),
         load_get=super::Op::LoadForGet.primary(), capture=super::Op::ReadSlot.primary(), get=super::Op::Get.primary(), get_len=5+crate::lookups::SITE_BYTES, load=super::Op::Load.primary(), ret=super::Op::Return.primary(), first=rd(5));
     let register_return = if profiling::enabled() { "" } else { &register_return };
     let sample = profiling::argument("local.get $csource");
@@ -851,7 +1062,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                ref.null $Function local.set $callee ref.null any local.set $call_this ref.null $JSArgs local.set $args
                local.get $pc i32.const 12 i32.add local.set $pc br $dispatch
                end drop
-             end", window=super::REGISTER_INPUTS, unused_this=super::UNOBSERVED_RECEIVER, ineligible=!(127 | (super::REGISTER_INPUTS | super::SIMPLE_RETURN | super::DEFAULT_NUMBER_RETURN | super::UNOBSERVED_RECEIVER) as i32), first=rd(5),
+             end", window=super::REGISTER_INPUTS, unused_this=super::UNOBSERVED_RECEIVER, ineligible=!(127 | (super::REGISTER_INPUTS | super::SIMPLE_RETURN | super::DEFAULT_NUMBER_RETURN | super::UNOBSERVED_RECEIVER | super::HAS_PARAM_FEEDBACK) as i32), first=rd(5),
             callee = get(1), this = call_receiver)
     } else {
         String::new()
@@ -2637,6 +2848,15 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          if local.get $base local.get $size i32.add i32.const 1 i32.sub local.get $scope table.set $fs_tier0_registers end
  local.get $scope"));
     let cleanup = "local.get $record i32.load offset=20 i32.const 32 i32.and if local.get $base local.get $size i32.add i32.const 1 i32.sub table.get $fs_tier0_registers ref.cast (ref $Scope) local.set $current_scope block $done loop $unwind local.get $current_scope local.get $scope ref.eq br_if $done local.get $current_scope call $fs_tier0_leave_scope local.set $current_scope br $unwind end end end local.get $record i32.load offset=20 i32.const 24 i32.and if local.get $scope local.get $record call $fs_tier0_release end local.get $base local.get $size call $fs_tier0_pop";
+    let record_params = if param_recording {
+        format!(
+            "local.get $record i32.load offset=20 i32.const {} i32.and
+             if local.get $record local.get $arguments call $fs_tier0_record_params end",
+            crate::tier0::PARAM_FEEDBACK_OPEN
+        )
+    } else {
+        String::new()
+    };
     crate::ecmascript::raw(module, "fs_tier0_run",
         &[("$record", T::I32), ("$scope", T::r#ref("$Scope")), ("$this", T::Anyref), ("$arguments", T::r#ref("$JSArgs")), ("$identity", T::I32), ("$meta", T::Anyref)], Some(T::Anyref),
         &[("$base", T::I32), ("$size", T::I32), ("$index", T::I32), ("$count", T::I32), ("$result", T::Anyref), ("$function", T::Anyref), ("$parent", T::r#ref("$Scope")), ("$tail_args", T::ref_null("$JSArgs")), ("$tail_this", T::Anyref), ("$current_scope", T::r#ref("$Scope")), ("$binding", T::I32), ("$flags", T::I32), ("$frame", T::ref_null("$fs_tier0_frame")), ("$promise", T::Anyref), ("$initialized", T::I32), ("$descriptor", T::I32)],
@@ -2648,6 +2868,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
          local.get $record i32.load offset=20 i32.const 8 i32.shr_u i32.const 3 i32.and i32.const 2 i32.eq
          if local.get $meta call $is_new_target call $fs_async_start local.set $promise end
          {record_entry}
+         {record_params}
          i32.const -1 local.set $descriptor
          local.get $function ref.test (ref $Function)
          if
