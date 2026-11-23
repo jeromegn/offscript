@@ -1717,8 +1717,10 @@ mod tests {
 
     #[test]
     fn ordinary_small_dynamic_calls_eliminate_per_call_argument_allocations() {
+        // The callee has a loop so that guarded leaf inlining leaves the call
+        // in place; inlined, neither configuration allocates for it.
         let source = r#"
-            function scalarArgumentIdentity(value){return value;}
+            function scalarArgumentIdentity(value){for(var once=0;once<1;once++);return value;}
             function scalarArgumentAllocationRun(){
                 var value=0;for(var i=0;i<1000;i++)value=scalarArgumentIdentity(42);return value;
             }

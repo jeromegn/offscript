@@ -432,9 +432,11 @@ pub(crate) mod tests {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(|| {
+                // `mix` has a loop so that guarded leaf inlining leaves the
+                // call in place; inlined, the plain call boxes no argument either.
                 let source = |n: usize| {
                     format!(
-                        "function mix(a: number, b: number): number {{ return a * b + 1; }}\n\
+                        "function mix(a: number, b: number): number {{ for (var once = 0; once < 1; once++); return a * b + 1; }}\n\
                          function run(n: number): number {{ var t = 0; for (var i = 0; i < n; i++) {{ t = mix(i, 0.5); }} return t; }}\n\
                          console.log(run({n}));"
                     )
