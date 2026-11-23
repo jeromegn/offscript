@@ -122,6 +122,8 @@ pub(crate) struct Linked {
     pub script_index: usize,
     pub promotion: Option<Vec<u64>>,
     pub dynamic_key: Option<[u8; 32]>,
+    pub call_feedback_key: Option<[u8; 32]>,
+    pub share_history: bool,
 }
 
 impl LazyScriptSnapshot {
@@ -502,11 +504,12 @@ pub(super) fn pin<T: crate::embedding::Host>(
     store.as_context_mut().data_mut().ferroscript_mut().dynamic.as_mut().unwrap().tiered |= program.tiered;
     if program.functions() == 0 { return; }
     let mut context = store.as_context_mut();
+    let share_history = context.data().share_tier_up_history();
     let host = context.data_mut().ferroscript_mut();
     let promotion = host.lazy_promotion_enabled().then(Vec::new);
     let state = host.dynamic.as_mut().unwrap();
     state.lazy_next = base + program.functions() as u32;
-    state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None });
+    state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None, call_feedback_key: None, share_history });
     if let Some(history)=state.lazy_diagnostic.as_mut(){history.record(base,state.lazy_next-base,super::lazy_diagnostic::Action::Registered);}
 }
 

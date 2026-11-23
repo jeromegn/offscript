@@ -4,6 +4,8 @@
 //! Workers receive only namespace-relative function ids and source offsets.
 use std::collections::BTreeMap;
 
+pub(crate) mod script;
+
 // Private native function source encodes -(external-slot + 1) * 8.
 // Three low bits are reserved for typed Wasm signature kinds. Ordinary
 // native code feedback is tagged near 0x80000000 and never enters this range.
@@ -94,16 +96,23 @@ fn word(data: &[u8], at: usize) -> Option<u32> {
 }
 
 pub(crate) fn snapshot(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: &[u32]) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids.iter().copied(), false)
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, None)
 }
 
 /// The synchronous compiler only consumes native intrinsic hints. The taken
 /// scalar call already recorded its code index; no additional sampling sites.
 pub(crate) fn native_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>) -> Snapshot {
-    snapshot_calls(data, directory, base, program, ids, true)
+    snapshot_calls(data, directory, base, program, ids, true, None)
 }
 
-fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool) -> Snapshot {
+pub(crate) fn snapshot_with_script(
+    data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program,
+    ids: &[u32], observations: &mut script::Capture,
+) -> Snapshot {
+    snapshot_calls(data, directory, base, program, ids.iter().copied(), false, Some(observations))
+}
+
+fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::lazy::Program, ids: impl Iterator<Item=u32>, native_only: bool, mut observations: Option<&mut script::Capture>) -> Snapshot {
     if !enabled() { return Snapshot::new(); }
     let mut out = Snapshot::new();
     let profile = std::env::var_os("FERROSCRIPT_DIRECT_CALL_PROFILE").is_some();
@@ -116,9 +125,14 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
         let Some(distance) = start.checked_sub(4).and_then(|at| word(data, at)) else { continue };
         let Some(caller) = program.function(id as usize) else { continue };
         let Some(anchor) = caller.candidate.end.checked_sub(distance & 0x7fff_ffff) else { continue };
+        let script_caller = observations.is_some()
+            && word(data, header as usize + 20).is_some_and(|flags| flags & crate::tier0::HAS_SCRIPT_CALL_FEEDBACK != 0)
+            && caller.candidate.script == 0
+            && anchor == caller.candidate.start;
         for at in (start..end - 8).step_by(8) {
             let Some(pc) = word(data, at).map(|pc| header as usize + pc as usize) else { continue };
             let raw = word(data, pc + 8).unwrap_or(0);
+            if raw == 0 && !profile { continue; }
             let native = native_code(raw).is_some();
             if native_only && !native { continue; }
             let offset = word(data, at + 4).and_then(|offset| anchor.checked_add(offset))
@@ -137,25 +151,38 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                     || word(data, script_header) != Some(script.identity.0 as u32)
                     || word(data, script_header + 4) != Some((script.identity.0 >> 32) as u32)
                     || word(data, script_header + 8) != Some(script.identity.1) { return None; }
-                Some((target, flags, function.candidate.kind.clone(), function.expected_arguments))
+                let span = (function.candidate.script == 0)
+                    .then_some((function.candidate.start, function.candidate.end));
+                Some((target, flags, function.candidate.kind.clone(), function.expected_arguments, span))
             })();
-            let selected = observed.filter(|(_, flags, _, _)| flags & 0x300 == 0).filter(|_| offset.is_some());
+            let selected = observed.as_ref().filter(|(_, flags, _, _, _)| flags & 0x300 == 0).filter(|_| offset.is_some());
+            let opcode = data.get(pc).copied().map(|op| op.checked_sub(crate::tier0::FEEDBACK_CALL)
+                .and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(op));
+            if script_caller && raw != 0
+                && matches!(opcode, Some(op) if crate::tier0::ordinary_feedback_call(op))
+                && let Some(offset) = offset.filter(|offset| *offset < caller.candidate.end - caller.candidate.start)
+            {
+                let target = selected.and_then(|(_, _, kind, _, span)| {
+                    use jawsm::lazy::LazyKind::{Declaration, Expression, Method};
+                    matches!(kind, Declaration | Expression | Method).then_some(*span).flatten()
+                });
+                observations.as_deref_mut().unwrap().observe(
+                    (caller.candidate.start, caller.candidate.end, offset), target);
+            }
             if profile {
-                let opcode = data.get(pc).copied().map(|op| op.checked_sub(crate::tier0::FEEDBACK_CALL)
-                    .and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(op));
                 eprintln!("ferroscript-call-profile: {}", serde_json::json!({"caller": id, "site": offset,
                     "opcode": opcode, "state": if raw == 0 { "unseen" } else if raw == u32::MAX { "poly" } else if raw >= 0x8000_0000 { "native" } else { "mono" },
-                    "target": selected.map(|(target, _, _, _)| target), "observed_target": observed.map(|(target, _, _, _)| target),
-                    "kind": observed.map(|(_, _, kind, _)| format!("{kind:?}")),
-                    "arity": observed.map(|(_, _, _, arity)| arity), "suspended": observed.is_some_and(|(_, flags, _, _)| flags & 0x300 != 0)}));
+                    "target": selected.map(|(target, _, _, _, _)| target), "observed_target": observed.as_ref().map(|(target, _, _, _, _)| target),
+                    "kind": observed.as_ref().map(|(_, _, kind, _, _)| format!("{kind:?}")),
+                    "arity": observed.as_ref().map(|(_, _, _, arity, _)| arity), "suspended": observed.as_ref().is_some_and(|(_, flags, _, _, _)| flags & 0x300 != 0)}));
             }
             if let Some(offset)=offset.filter(|_|wasm_source(raw) || native) {
-                let opcode=data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i|crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);
-                if !matches!(opcode,63|89) {out.entry(id).or_insert_with(Vec::new).push(Site {offset,target:raw,construct:false});}
+                if matches!(opcode, Some(op) if !matches!(op, 63 | 89)) {
+                    out.entry(id).or_insert_with(Vec::new).push(Site { offset, target: raw, construct: false });
+                }
             }
-            if let (Some(offset), Some((target, _, _, _))) = (offset, selected) {
-                let opcode = data[pc].checked_sub(crate::tier0::FEEDBACK_CALL).and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(data[pc]);
-                out.entry(id).or_insert_with(Vec::new).push(Site { offset, target, construct: matches!(opcode, 63 | 89) });
+            if let (Some(offset), Some((target, _, _, _, _)), Some(opcode)) = (offset, selected, opcode) {
+                out.entry(id).or_insert_with(Vec::new).push(Site { offset, target: *target, construct: matches!(opcode, 63 | 89) });
             }
         }
     }

@@ -1,0 +1,65 @@
+sloppyRecv r0 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:true:[object Object] | object:false:true:1 | object:false:false:1
+sloppyRecv r1 object:true:false:1 | object:true:false:1 | object:true:false:1 | object:true:false:1 | object:true:false:1 | object:false:true:5 | object:false:true:1 | object:true:false:1
+sloppyRecv r2 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:true:s | object:false:true:1 | object:false:false:1
+sloppyRecv r3 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:true:true | object:false:true:1 | object:false:false:1
+sloppyRecv r4 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:true:1 | object:false:true:1 | object:false:false:1
+sloppyRecv r5 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | !TypeError | object:false:true:1 | object:false:false:1
+sloppyRecv r6 !TypeError | undefined | !TypeError | !TypeError | !TypeError | object:false:true:null | !TypeError | object:false:true:1
+sloppyRecv r7 !TypeError | undefined | !TypeError | !TypeError | !TypeError | object:false:true:undefined | !TypeError | object:false:true:1
+sloppyRecv r8 object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:false:1 | object:false:true:1 | object:false:true:1 | object:false:false:1
+sloppyRecv r9 function:false:false:1 | function:false:false:1 | function:false:false:1 | function:false:false:1 | function:false:false:1 | object:false:true:function () {} | object:false:true:1 | function:false:false:1
+strictRecv r0 object:false:1 | object:false:1 | object:false:1 | object:false:1 | object:false:1 | undefined:true:[object Object] | undefined:true:1 | object:false:1
+strictRecv r1 number:false:1 | number:false:1 | number:false:1 | number:false:1 | number:false:1 | undefined:true:5 | undefined:true:1 | number:false:1
+strictRecv r2 string:false:1 | string:false:1 | string:false:1 | string:false:1 | string:false:1 | undefined:true:s | undefined:true:1 | string:false:1
+strictRecv r3 boolean:false:1 | boolean:false:1 | boolean:false:1 | boolean:false:1 | boolean:false:1 | undefined:true:true | undefined:true:1 | boolean:false:1
+strictRecv r4 bigint:false:1 | bigint:false:1 | bigint:false:1 | bigint:false:1 | bigint:false:1 | undefined:true:1 | undefined:true:1 | bigint:false:1
+strictRecv r5 symbol:false:1 | symbol:false:1 | symbol:false:1 | symbol:false:1 | symbol:false:1 | !TypeError | undefined:true:1 | symbol:false:1
+strictRecv r6 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined:true:null | !TypeError | object:false:1
+strictRecv r7 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined:true:undefined | !TypeError | undefined:true:1
+strictRecv r8 object:false:1 | object:false:1 | object:false:1 | object:false:1 | object:false:1 | undefined:true:1 | undefined:true:1 | object:false:1
+strictRecv r9 function:false:1 | function:false:1 | function:false:1 | function:false:1 | function:false:1 | undefined:true:function () {} | undefined:true:1 | function:false:1
+leafSloppy r0 object | object | object | object | object | object | object | object
+leafSloppy r1 object | object | object | object | object | object | object | object
+leafSloppy r2 object | object | object | object | object | object | object | object
+leafSloppy r3 object | object | object | object | object | object | object | object
+leafSloppy r4 object | object | object | object | object | object | object | object
+leafSloppy r5 object | object | object | object | object | object | object | object
+leafSloppy r6 !TypeError | undefined | !TypeError | !TypeError | !TypeError | object | !TypeError | object
+leafSloppy r7 !TypeError | undefined | !TypeError | !TypeError | !TypeError | object | !TypeError | object
+leafSloppy r8 object | object | object | object | object | object | object | object
+leafSloppy r9 function | function | function | function | function | object | object | function
+leafStrict r0 object | object | object | object | object | undefined | undefined | object
+leafStrict r1 number | number | number | number | number | undefined | undefined | number
+leafStrict r2 string | string | string | string | string | undefined | undefined | string
+leafStrict r3 boolean | boolean | boolean | boolean | boolean | undefined | undefined | boolean
+leafStrict r4 bigint | bigint | bigint | bigint | bigint | undefined | undefined | bigint
+leafStrict r5 symbol | symbol | symbol | symbol | symbol | undefined | undefined | symbol
+leafStrict r6 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined | !TypeError | object
+leafStrict r7 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined | !TypeError | undefined
+leafStrict r8 object | object | object | object | object | undefined | undefined | object
+leafStrict r9 function | function | function | function | function | undefined | undefined | function
+leafThisProp r0 obj | obj | obj | obj | obj | undefined | undefined | obj
+leafThisProp r1 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r2 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r3 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r4 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r5 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r6 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined | !TypeError | undefined
+leafThisProp r7 !TypeError | undefined | !TypeError | !TypeError | !TypeError | undefined | !TypeError | undefined
+leafThisProp r8 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+leafThisProp r9 undefined | undefined | undefined | undefined | undefined | undefined | undefined | undefined
+divePlain RangeError n
+divePlain RangeError n
+divePlain RangeError n
+diveNumber RangeError n
+diveNumber RangeError n
+diveNumber RangeError n
+divePlus RangeError n
+divePlus RangeError n
+divePlus RangeError n
+diveMethod RangeError n
+diveMethod RangeError n
+diveMethod RangeError n
+diveMutual RangeError n
+diveMutual RangeError n
+diveMutual RangeError n

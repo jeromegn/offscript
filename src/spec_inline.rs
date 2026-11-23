@@ -1350,7 +1350,7 @@ mod tests {
         let wat = wasmprinter::print_bytes(&artifact.wasm).unwrap();
         let add_caller = function_wat(&wat, "$fs_scalar_body_runAdd");
         assert!(add_caller.contains("f64.add"), "leafAdd should inline f64.add:\n{add_caller}");
-        assert!(add_caller.contains("call $fs_scalar_body_leafAdd"), "leafAdd bail-out fallback should call scalar body directly:\n{add_caller}");
+        assert!(add_caller.contains("call $fs_scalar_body_leafAdd"), "leafAdd bailout must call the proven scalar body:\n{add_caller}");
 
         let clamp_caller = function_wat(&wat, "$fs_scalar_body_runClamp");
         assert!(clamp_caller.contains("f64.lt") && clamp_caller.contains("f64.gt"), "clamp should inline f64.lt/gt:\n{clamp_caller}");

@@ -427,6 +427,7 @@ const DEFAULT_NUMBER_RETURN: u32 = 1 << 15;
 pub(crate) const PARAM_FEEDBACK_OPEN: u32 = 1 << 17;
 pub(crate) const HAS_PARAM_FEEDBACK: u32 = 1 << 18;
 pub(crate) const PARAM_FEEDBACK_SECOND: u32 = 1 << 19;
+pub(crate) const HAS_SCRIPT_CALL_FEEDBACK: u32 = 1 << 20;
 
 /// Certify the first instructions of a fully placed body. Deferred and eager
 /// placement use the same proof. Keep the original bytecode for ordinary entry.
@@ -4716,6 +4717,21 @@ pub(crate) const CALL_OPS: [u8; CALL_HANDLERS.len()] = {
 
 /// Only low thresholds start recording immediately. Infinite thresholds never
 /// record. The heat path patches these same bytes once on opening/closing.
+fn script_call_feedback_flag(body: &Body, threshold: u32) -> u32 {
+    if crate::call_feedback::script::enabled() && crate::call_feedback::collecting()
+        && threshold != u32::MAX && !body.no_tierup && body.deferred.is_none()
+        && body.call_anchor.is_some()
+    {
+        HAS_SCRIPT_CALL_FEEDBACK
+    } else {
+        0
+    }
+}
+
+pub(crate) fn ordinary_feedback_call(opcode: u8) -> bool {
+    opcode == Op::Call.primary() || opcode == Op::TailCall.primary()
+}
+
 fn prepare_call_sites(code: &mut [u8], sites: &[(u32, u32)], threshold: u32, disabled: bool) {
     for &(pc, at) in sites {
         if disabled || at == u32::MAX { code[pc as usize + 8..pc as usize + 12].fill(255); }
@@ -4997,6 +5013,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
         if native && body.is_none() { continue; }
         let body = body.context("tier0 stub without bytecode")?;
         let mut body = body.into_body();
+        let call_feedback_flag = script_call_feedback_flag(&body, threshold);
         let final_code_len = body.placed_code_len();
         let lexical = stub.context().is_some_and(|c| c.lexical_cell);
         if lexical {
@@ -5090,6 +5107,7 @@ fn place_inner<B: PlacementBody, P: PlacementStub>(translator: &mut jawsm::WasmT
             && crate::param_feedback::recorded_params(body.parameters, body.no_tierup, body.suspension, threshold) != 0;
         let scope_flags = scope_flags
             | if has_param_feedback { HAS_PARAM_FEEDBACK | PARAM_FEEDBACK_OPEN } else { 0 };
+        let scope_flags = scope_flags | call_feedback_flag;
         body.code[20..24].copy_from_slice(&scope_flags.to_le_bytes());
         body.code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
         let param_trailer = if has_param_feedback {

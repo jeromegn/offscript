@@ -82,7 +82,12 @@ fn prune_selected_names(mut module: Vec<u8>, runtime: bool) -> Result<Vec<u8>> {
 /// (`fs_async_f-1_b3`, `fs_async_f-1_b0_resume`, `fs_async_f-1_settle`) and
 /// the continuations of an await (`fc-f-1-2`).
 pub(crate) fn derived_base(name: &str) -> Option<&str> {
-    let name = name.strip_prefix("fs_scalar_body_").unwrap_or(name);
+    let name = if let Some(scalar) = name.strip_prefix("fs_scalar_body_") {
+        let scalar = scalar.strip_suffix("_numbers").unwrap_or(scalar);
+        scalar.strip_suffix("_numeric_return").unwrap_or(scalar)
+    } else {
+        name
+    };
     // Only the copied source body is a JS frame. Its budget/strictness
     // wrapper remains internal, avoiding a duplicate frame if not inlined.
     let name = name.strip_suffix("_wasm_numbers_body").unwrap_or(name);
@@ -288,22 +293,35 @@ pub(crate) fn locate_batch_frames(
             0 => {}
             1 => {
                 let bytes = &module[body..offset];
-                let (count, mut at) = read_u32(bytes)?;
-                leb(&mut functions, count);
-                for _ in 0..count {
-                    let (index, length) = read_u32(&bytes[at..])?;
-                    at += length;
-                    let (name_length, length) = read_u32(&bytes[at..])?;
-                    at += length;
-                    let name = std::str::from_utf8(&bytes[at..at + name_length as usize])
-                        .context("function name")?;
-                    at += name_length as usize;
+                let names = wasmparser::NameMap::new(wasmparser::BinaryReader::new(bytes, body as u64))?;
+                let mut boxed = std::collections::HashMap::new();
+                for name in names.clone() {
+                    let name = name?;
+                    if let Some(adapter) = name.name.strip_suffix("_numeric_return")
+                        && adapter.starts_with("fs_scalar_body_")
+                    {
+                        boxed.insert(adapter, None);
+                    }
+                }
+                if !boxed.is_empty() {
+                    for name in names.clone() {
+                        let name = name?;
+                        if let Some(index) = boxed.get_mut(name.name) {
+                            *index = Some(name.index);
+                        }
+                    }
+                }
+                leb(&mut functions, read_u32(bytes)?.0);
+                for named in names {
+                    let wasmparser::Naming { index, name } = named?;
                     leb(&mut functions, index);
-                    let site = sites.get_key_value(name).or_else(|| {
+                    // The boxed entry just invokes the moved body and boxes
+                    // its result. It isn't another JavaScript activation.
+                    let site = (!boxed.contains_key(name)).then(|| sites.get_key_value(name).or_else(|| {
                         let base = derived_base(name)?;
                         // A continuation of a piece: `fc-fs_async_f-1_b2-1`.
                         sites.get_key_value(base).or_else(|| sites.get_key_value(derived_base(base)?))
-                    });
+                    })).flatten();
                     match site {
                         Some((&owner, &(identity, position))) => {
                             let script = scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
@@ -311,6 +329,11 @@ pub(crate) fn locate_batch_frames(
                                 scripts.len() - 1
                             });
                             let mut located_name = format!("{name}@{script}.{position}");
+                            if let Some(Some(adapter)) = name.strip_suffix("_numeric_return").and_then(|name| boxed.get(name)) {
+                                // Native inlining can fold the boxed entry
+                                // and its body together into the caller.
+                                located_name.push_str(&format!("#{adapter}"));
+                            }
                             // The function's call sites: `~` and triples of
                             // VLQ numbers: differences of the instruction
                             // offset and of the text offset, and the callee
@@ -333,7 +356,7 @@ pub(crate) fn locate_batch_frames(
                             located += 1;
                         }
                         None => {
-                            leb(&mut functions, name_length);
+                            leb(&mut functions, name.len() as u32);
                             functions.extend_from_slice(name.as_bytes());
                         }
                     }

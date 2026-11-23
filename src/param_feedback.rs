@@ -84,6 +84,11 @@ pub type Snapshot = BTreeMap<u32, Vec<ParamKind>>;
 /// `TierUpHistory` and `ScriptSnapshot`).
 pub type ScriptTable = BTreeMap<(u32, u32), Vec<ParamKind>>;
 
+pub(crate) fn numeric_hint_count(table: &ScriptTable) -> u32 {
+    if !enabled() { return 0; }
+    table.values().flatten().filter(|kind| kind.is_number()).count() as u32
+}
+
 pub(crate) fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {

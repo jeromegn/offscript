@@ -173,7 +173,7 @@ pub(in crate::dynamic) fn linked<T: crate::embedding::Host>(
     let Some(script) = state
         .lazy_scripts
         .last()
-        .filter(|s| s.base == base && s.program.tiered)
+        .filter(|s| s.base == base && s.program.tiered && s.share_history)
     else {
         return Ok(());
     };

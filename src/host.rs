@@ -30,11 +30,15 @@ pub(crate) struct Host {
     pub fetch_probe: Option<crate::host_fetch::Probe>,
     #[cfg(test)]
     pub compilation_policy: Option<Box<dyn Fn(crate::embedding::RealmId, Option<crate::units::DynamicKind>) -> bool + Send>>,
+    #[cfg(test)]
+    pub deny_tier_up_history: bool,
 }
 
 impl crate::embedding::Host for Host {
     fn ferroscript(&self) -> &crate::embedding::State { &self.embedded }
     fn ferroscript_mut(&mut self) -> &mut crate::embedding::State { &mut self.embedded }
+    #[cfg(test)]
+    fn share_tier_up_history(&self) -> bool { !self.deny_tier_up_history }
     fn shared_memory_state(&mut self) -> &mut crate::embedding::SharedMemoryState { &mut self.shared }
     fn runtime_charge(&mut self, _: usize) -> wasmtime::Result<()> { self.import_calls += 1; Ok(()) }
     #[cfg(test)]

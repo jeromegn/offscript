@@ -159,6 +159,7 @@ pub(crate) struct Frames {
 fn parse_function_name(name: &str) -> Option<(usize, u32, &str)> {
     let name = name.split_once('~').map_or(name, |(name, _)| name);
     let (head, tail) = name.rsplit_once('@')?;
+    let tail = tail.split_once('#').map_or(tail, |(site, _)| site);
     let (script, start) = tail.split_once('.')?;
     let head = crate::wasm_names::derived_base(head).unwrap_or(head);
     let head = match head.rsplit_once('-') {
@@ -180,12 +181,12 @@ fn call_site(name: &str, offset: u32) -> u32 {
 /// call sites, plus 1, when they all have the same one; else 0. A frame whose
 /// instruction comes from a function Cranelift inlined has no offset of its
 /// own (`frame_names`): the inlined function is the callee of its call.
-fn callee_site(name: &str, callee: u32) -> u32 {
+fn callee_site(name: &str, callee: u32, adapter: Option<u32>) -> u32 {
     let mut found: Option<u32> = None;
     let mut unique = true;
     let Some((_, table)) = name.split_once('~') else { return 0 };
     for_sites(table, |_, text, entry| {
-        if entry == i64::from(callee) + 1 {
+        if entry == i64::from(callee) + 1 || adapter.is_some_and(|index| entry == i64::from(index) + 1) {
             let at = u32::try_from(text + 1).unwrap_or(0);
             if found.is_some_and(|found| found != at) { unique = false; }
             found = Some(at);
@@ -325,13 +326,19 @@ impl Frames {
                 let (inlined, inlined_site) = frame.inlined.as_ref().map_or((NOT_JAVASCRIPT, 0), |(name, offset)| {
                     (located(frame.module.as_deref(), name), call_site(name, *offset))
                 });
-                // Inside inlined code, the call is the inlined function's.
-                // Inside inlined code the frame's own call is the one to the
-                // inlined function, when that is the only callee it calls.
-                let site = match (frame.offset, frame.inlined_index) {
-                    (Some(offset), _) => call_site(&frame.function, offset),
-                    (None, Some(callee)) => callee_site(&frame.function, callee),
-                    (None, None) => 0,
+                // Native inlining can fold the numeric body through its
+                // boxed adapter. Either entry can account for the call.
+                let site = if let Some(offset) = frame.offset {
+                    call_site(&frame.function, offset)
+                } else if let Some(callee) = frame.inlined_index {
+                    let adapter = frame.inlined.as_ref().and_then(|(name, _)| {
+                        let (_, location) = name.rsplit_once('@')?;
+                        let (_, adapter) = location.split_once('#')?;
+                        adapter.split('~').next()?.parse().ok()
+                    });
+                    callee_site(&frame.function, callee, adapter)
+                } else {
+                    0
                 };
                 Pc { id: located(frame.module.as_deref(), &frame.function), function: hash, site, inlined, inlined_site }
             }

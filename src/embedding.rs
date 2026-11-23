@@ -419,6 +419,11 @@ pub trait Host: 'static {
     /// records. Checkpoint-enabled hosts can share an in-memory TierUpHistory
     /// independently of this policy. Module units use `module_cache`.
     fn dynamic_disk_cache(&self) -> bool { true }
+    /// May the active document use this Store's checkpoint history?
+    /// A multi-document host should return false for an origin outside the
+    /// history's partition. The decision is pinned to each linked namespace.
+    /// A drain also checks the current policy before recording observations.
+    fn share_tier_up_history(&self) -> bool { true }
     /// Whether module units are cached (units::module_cache): compiled
     /// native code and link records derived from fetched module source,
     /// written to Ferroscript's private cache directory
@@ -831,7 +836,7 @@ pub fn clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::
     Ok(())
 }
 
-pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity};
+pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity, ScriptFeedbackSummary};
 
 #[cfg(test)]
 mod module_host_tests;

@@ -179,6 +179,14 @@ impl SourceTable {
         }
     }
 
+    /// Original spans associated with body names during lowering.
+    pub fn function_ranges(&self) -> impl Iterator<Item = (&str, (u64, u32), u32, u32)> + '_ {
+        self.functions.iter().map(|(name, index)| {
+            let site = &self.sites[*index];
+            (name.as_str(), self.scripts[site.script], site.start, site.end)
+        })
+    }
+
     /// Wasm names and original script ranges (UTF-16 units), without nesting
     /// expansion. These are diagnostic metadata, never used for execution.
     pub fn function_origins(&self) -> Vec<(String, usize, u32, u32)> {

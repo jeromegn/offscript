@@ -3,6 +3,7 @@
 //! handle is retained, including when the originating visit is gone.
 use super::Entry;
 use crate::dynamic::ScriptUnit;
+use crate::call_feedback::script::{self, Observations, ScriptTable as CallTable};
 use crate::param_feedback::{ParamKind, ScriptTable};
 use std::{
     collections::VecDeque,
@@ -24,6 +25,20 @@ struct History {
     bytes: usize,
     feedback: VecDeque<ScriptFeedback>,
     feedback_bytes: usize,
+    script_calls: VecDeque<ScriptCalls>,
+    script_call_bytes: usize,
+}
+
+struct ScriptCalls {
+    source_hash: [u8; 32],
+    observations: Arc<Observations>,
+}
+
+impl ScriptCalls {
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + size_of::<Observations>() + 2 * size_of::<usize>()
+            + self.observations.allocated_bytes()
+    }
 }
 
 struct ScriptFeedback {
@@ -148,6 +163,71 @@ impl TierUpHistory {
             module: module.clone(),
             bytes,
         });
+    }
+
+    /// Monomorphic call sites, in canonical source-position order.
+    pub(crate) fn script_calls(&self, source_hash: [u8; 32]) -> CallTable {
+        let history = self.0.lock().unwrap();
+        history.script_calls.iter().find(|entry| entry.source_hash == source_hash)
+            .map(|entry| entry.observations.iter().filter_map(|&(site, target)| {
+                Some(script::Site { site, target: target? })
+            }).collect())
+            .unwrap_or_default()
+    }
+
+    /// Count source feedback without cloning a table or hashing the source.
+    pub fn script_feedback_summary(&self, source_hash: [u8; 32]) -> crate::dynamic::ScriptFeedbackSummary {
+        let history = self.0.lock().unwrap();
+        let call_sites = if script::enabled() {
+            history.script_calls.iter().find(|entry| entry.source_hash == source_hash)
+                .map_or(0, |entry| entry.observations.iter().filter(|(_, target)| target.is_some()).count() as u32)
+        } else { 0 };
+        let numeric_parameters = history.feedback.iter().find(|entry| entry.source_hash == source_hash)
+            .map_or(0, |entry| crate::param_feedback::numeric_hint_count(&entry.functions));
+        crate::dynamic::ScriptFeedbackSummary { call_sites, numeric_parameters }
+    }
+
+    /// Borrow the tracked site set for an unlocked guest-memory capture.
+    pub(crate) fn tracked_script_calls(&self, source_hash: [u8; 32]) -> Option<Arc<Observations>> {
+        let history = self.0.lock().unwrap();
+        history.script_calls.iter().find(|entry| entry.source_hash == source_hash)
+            .map(|entry| entry.observations.clone())
+    }
+
+    pub(crate) fn merge_script_calls(&self, source_hash: [u8; 32], observations: script::Captured) {
+        if observations.is_empty() { return; }
+        self.record_script_calls(source_hash, |tracked| {
+            observations.merge_into(tracked);
+        });
+    }
+
+    /// Merge straight into the retained table. Even when it is full, the
+    /// reader must see every known site's new observation.
+    pub(crate) fn record_script_calls<T>(
+        &self,
+        source_hash: [u8; 32],
+        read: impl FnOnce(&mut Observations) -> T,
+    ) -> T {
+        const CALL_BYTES: usize = 512 << 10;
+        let mut history = self.0.lock().unwrap();
+        let pos = history.script_calls.iter().position(|entry| entry.source_hash == source_hash);
+        let mut entry = if let Some(at) = pos {
+            let entry = history.script_calls.remove(at).unwrap();
+            history.script_call_bytes -= entry.bytes();
+            entry
+        } else {
+            ScriptCalls { source_hash, observations: Arc::new(Observations::new()) }
+        };
+        let snapshot = read(Arc::make_mut(&mut entry.observations));
+        if !entry.observations.is_empty() {
+            let bytes = entry.bytes();
+            while history.script_call_bytes + bytes > CALL_BYTES || history.script_calls.len() >= FEEDBACK_SCRIPTS {
+                history.script_call_bytes -= history.script_calls.pop_front().unwrap().bytes();
+            }
+            history.script_call_bytes += bytes;
+            history.script_calls.push_back(entry);
+        }
+        snapshot
     }
 
     /// Accounted parameter-feedback bytes and script count in this history.

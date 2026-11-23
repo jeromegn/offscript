@@ -1774,6 +1774,11 @@ impl State {
 impl State {
     pub(crate) fn is_tiered(&self) -> bool { self.tiered }
 
+    fn namespace_shares_history(&self, base: u32) -> bool {
+        self.lazy_scripts.binary_search_by_key(&base, |script| script.base)
+            .ok().is_none_or(|at| self.lazy_scripts[at].share_history)
+    }
+
     fn eval_key(&self, base: u32) -> Option<[u8; 32]> {
         let at = self.lazy_scripts.partition_point(|script| script.base < base);
         self.lazy_scripts.get(at).filter(|script| script.base == base)?.dynamic_key
@@ -2722,6 +2727,7 @@ fn compile<T: crate::embedding::Host>(
             names_start: None,
             table_length,
             param_feedback: Default::default(),
+            script_call_feedback: Default::default(),
         };
     let threshold = if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval | DynamicKind::Function | DynamicKind::Generator | DynamicKind::AsyncFunction | DynamicKind::AsyncGenerator) && options.optimize_function_tables && caller.data().ferroscript().dynamic.as_ref().unwrap().tiered {
         let eval_threshold = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_threshold;
@@ -4315,7 +4321,7 @@ fn link_state<T: crate::embedding::Host>(
 /// current link state, without linking or running it.
 /// Trusted link-state snapshot for a compiler worker of this build. No live
 /// store handles or browser capabilities cross this boundary.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSnapshot {
     position_independent:bool,
     variant: Variant,
@@ -4335,7 +4341,43 @@ pub struct ScriptCacheIdentity {
     pub name_count: usize,
     pub source_bytes: usize,
 }
-const SNAPSHOT_PARAM_FEEDBACK_EXT: &[u8; 4] = b"PFB\x01";
+
+/// Bounded counts of source feedback available to an eager compile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ScriptFeedbackSummary {
+    pub call_sites: u32,
+    pub numeric_parameters: u32,
+}
+
+// Compiler policy is process configuration, like the cached switch readers
+// in the optimizer. Include the environment conservatively: new optimizer
+// switches must not silently share an existing eager artifact.
+fn script_compiler_policy() -> &'static [u8; 32] {
+    static POLICY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    POLICY.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let mut options: Vec<_> = std::env::vars_os().filter(|(name, _)| {
+            let name = name.as_encoded_bytes();
+            name.starts_with(b"FERROSCRIPT_") && !matches!(name,
+                b"FERROSCRIPT_CACHE_DIR" | b"FERROSCRIPT_TEST262_CACHE_DIR"
+                | b"FERROSCRIPT_TIMINGS" | b"FERROSCRIPT_UNITS_WASM_DUMP" | b"FERROSCRIPT_UNITS_DUMP"
+                | b"FERROSCRIPT_PARAM_FEEDBACK" | b"FERROSCRIPT_PARAM_FEEDBACK_STATS"
+                | b"FERROSCRIPT_LOAD_TIMINGS" | b"FERROSCRIPT_LOAD_CPU" | b"FERROSCRIPT_LOAD_SMAPS_DIR")
+        }).collect();
+        options.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        let mut key = Sha256::new();
+        key.update([u8::from(crate::param_feedback::enabled())]);
+        for (name, value) in options {
+            for bytes in [name.as_encoded_bytes(), value.as_encoded_bytes()] {
+                key.update((bytes.len() as u64).to_le_bytes());
+                key.update(bytes);
+            }
+        }
+        key.finalize().into()
+    })
+}
+
+pub(crate) const SNAPSHOT_PARAM_FEEDBACK_EXT: &[u8; 4] = b"PFB\x01";
 
 impl ScriptSnapshot {
     /// Prepare a source-only unit without constructing or borrowing a realm.
@@ -4345,16 +4387,20 @@ impl ScriptSnapshot {
             in_derived_constructor:false,in_field_initializer:false,has_new_target:false,
             in_method:false,in_class:false,in_with:false,in_parameter_expressions:false,
             parameters:String::new(),body:source,names:Default::default(),names_key:(0,0),data_start:0,names_start:None,table_length:0,
-            param_feedback:Default::default(),
+            param_feedback:Default::default(), script_call_feedback:Default::default(),
         })}
     }
-    /// Attach parameter feedback recorded in `history` for this script's source.
+    /// Attach feedback recorded in `history` for this script's source.
     pub fn with_history(mut self, history: &crate::units::tier_up_cache::TierUpHistory) -> Self {
-        if crate::param_feedback::enabled() {
-            let feedback = history.param_feedback(crate::param_feedback::source_hash(&self.request.body));
-            let mut request = (*self.request).clone();
-            request.param_feedback = feedback;
-            self.request = std::sync::Arc::new(request);
+        if crate::param_feedback::enabled() || crate::call_feedback::script::enabled() {
+            let hash = crate::param_feedback::source_hash(&self.request.body);
+            let request = std::sync::Arc::make_mut(&mut self.request);
+            if crate::param_feedback::enabled() {
+                request.param_feedback = history.param_feedback(hash);
+            }
+            if crate::call_feedback::script::enabled() {
+                request.script_call_feedback = history.script_calls(hash);
+            }
         }
         self
     }
@@ -4368,21 +4414,51 @@ impl ScriptSnapshot {
             name_count:self.request.names.len(),source_bytes:self.request.body.len(),
         })
     }
-    /// Candidate identity: source, compiler flags, specialization-affecting
-    /// parameter feedback digest, and absolute placement.
-    /// A matching candidate still requires `adopt_cached` before use.
-    pub fn cache_bucket_material(&self)->Result<Vec<u8>> {
-        let r=&self.request;
-        let mut bytes = self.with_binding_key(postcard::to_allocvec(&(self.variant,self.options,
+    /// Feedback attached when requesting this eager compilation.
+    pub fn feedback_summary(&self) -> ScriptFeedbackSummary {
+        ScriptFeedbackSummary {
+            call_sites: if crate::call_feedback::script::enabled() { self.request.script_call_feedback.len() as u32 } else { 0 },
+            numeric_parameters: crate::param_feedback::numeric_hint_count(&self.request.param_feedback),
+        }
+    }
+
+    /// Source and compiler-policy identity for an automatic precompile slot.
+    /// Use an origin partition and call `adopt_cached` before use.
+    pub fn cache_reuse_material(&self) -> Result<Vec<u8>> {
+        let mut bytes = self.cache_bucket_source_material()?;
+        bytes.extend_from_slice(b"script-precompile-reuse-v2");
+        bytes.extend_from_slice(script_compiler_policy());
+        Ok(bytes)
+    }
+
+    fn cache_bucket_source_material(&self) -> Result<Vec<u8>> {
+        let r = &self.request;
+        Ok(self.with_binding_key(postcard::to_allocvec(&(self.variant, self.options,
             (r.kind,r.strict_caller,r.in_function,r.in_parameters,r.in_derived_constructor,r.in_field_initializer,r.has_new_target,r.in_method,r.in_class,r.in_with,r.in_parameter_expressions),
-            (&r.parameters,&r.body,self.position_independent,if self.position_independent {None}else{Some((r.data_start,r.table_length))})))?);
-        let pf = crate::param_feedback::hint_digest_table(&r.param_feedback);
+            (&r.parameters,&r.body,self.position_independent,if self.position_independent {None}else{Some((r.data_start,r.table_length))})))?))
+    }
+
+    /// Candidate identity for an explicit snapshot. The key includes any
+    /// nominations that might change code, without lowering two scripts.
+    pub fn cache_bucket_material(&self) -> Result<Vec<u8>> {
+        let mut bytes = self.cache_bucket_source_material()?;
+        self.extend_feedback_cache_key(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn extend_feedback_cache_key(&self, bytes: &mut Vec<u8>) -> Result<()> {
+        let request = &self.request;
+        let pf = crate::param_feedback::hint_digest_table(&request.param_feedback);
         if pf != [0u8; 32] {
             bytes.extend_from_slice(SNAPSHOT_PARAM_FEEDBACK_EXT);
             bytes.extend_from_slice(&pf);
         }
-        Ok(bytes)
+        let digest = crate::call_feedback::script::cache_digest(&request.body, &request.script_call_feedback);
+        bytes.extend_from_slice(script_compiler_policy());
+        crate::call_feedback::script::extend_cache_key(bytes, digest);
+        Ok(())
     }
+
     /// Validate used canonical names and previous negative lookups before
     /// adopting a native candidate from an otherwise different realm context.
     pub fn adopt_cached(&self,unit:&mut ScriptUnit)->bool {
@@ -4412,6 +4488,7 @@ impl ScriptSnapshot {
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = self.with_binding_key(postcard::to_allocvec(self)?);
+        crate::call_feedback::script::append_extension(&mut bytes, &self.request.script_call_feedback)?;
         if !self.request.param_feedback.is_empty() {
             bytes.extend_from_slice(SNAPSHOT_PARAM_FEEDBACK_EXT);
             bytes.extend_from_slice(&postcard::to_allocvec(&self.request.param_feedback)?);
@@ -4429,11 +4506,7 @@ impl ScriptSnapshot {
              r.in_method, r.in_class, r.in_with, r.in_parameter_expressions),
             (&r.parameters, &r.body, &r.names, r.data_start, r.table_length),
             self.names_digest))?);
-        let pf = crate::param_feedback::hint_digest_table(&r.param_feedback);
-        if pf != [0u8; 32] {
-            bytes.extend_from_slice(SNAPSHOT_PARAM_FEEDBACK_EXT);
-            bytes.extend_from_slice(&pf);
-        }
+        self.extend_feedback_cache_key(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -4443,6 +4516,9 @@ impl ScriptSnapshot {
         let tail = rest
             .strip_prefix(expected)
             .ok_or_else(|| anyhow::anyhow!("snapshot page host declaration mismatch"))?;
+        let (calls, tail) = crate::call_feedback::script::decode_extension(tail, &snapshot.request.body)?;
+        let request = std::sync::Arc::make_mut(&mut snapshot.request);
+        request.script_call_feedback = calls;
         if !tail.is_empty() {
             let ext = tail
                 .strip_prefix(SNAPSHOT_PARAM_FEEDBACK_EXT)
@@ -4472,9 +4548,7 @@ impl ScriptSnapshot {
                     <= crate::param_feedback::MAX_FEEDBACK_BYTES,
                 "snapshot parameter feedback exceeds memory budget"
             );
-            let mut request = (*snapshot.request).clone();
             request.param_feedback = feedback;
-            snapshot.request = std::sync::Arc::new(request);
         }
         Ok(snapshot)
     }
@@ -4565,17 +4639,6 @@ fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMu
     let names = if position_independent {Default::default()}else{link_names(store, runtime, memory)?};
     let state = store.as_context().data().ferroscript().dynamic.as_ref().context("dynamic state")?;
     let names_key = (state.id, state.names_generation);
-    let param_feedback = if crate::param_feedback::enabled() {
-        let hash = crate::param_feedback::source_hash(source);
-        state
-            .background
-            .as_ref()
-            .and_then(|q| q.history())
-            .map(|h| h.param_feedback(hash))
-            .unwrap_or_default()
-    } else {
-        Default::default()
-    };
         let request = DynamicRequest {
             kind: DynamicKind::Script,
             strict_caller: false,
@@ -4595,10 +4658,18 @@ fn snapshot_unit<T:crate::embedding::Host>(store:&mut impl wasmtime::AsContextMu
             data_start,
             names_start: None,
             table_length: table_length as usize,
-            param_feedback,
+            param_feedback: Default::default(),
+            script_call_feedback: Default::default(),
         };
 
-    Ok(ScriptSnapshot { variant, options, request: request.into(), names_digest,position_independent })
+    let snapshot = ScriptSnapshot { variant, options, request: request.into(), names_digest,position_independent };
+    Ok(if let Some(history) = state.background.as_ref().and_then(|q| q.history())
+        && store.as_context().data().share_tier_up_history()
+    {
+        snapshot.with_history(history)
+    } else {
+        snapshot
+    })
 }
 
 /// A source-only compilation snapshot. Realm addresses are bound by the linker,
@@ -5140,6 +5211,7 @@ fn module_unit<T: crate::embedding::Host>(
                     in_class: false, in_with: false, in_parameter_expressions: false,
                     parameters: String::new(), body: source.to_owned(), names: Default::default(), names_key: Default::default(),
                     data_start, names_start: None, table_length, param_feedback: Default::default(),
+                    script_call_feedback: Default::default(),
                 };
                 Ok((compiler.compile_dynamic_tracked(&request, true, true, None), data_start, table_length))
             })?;

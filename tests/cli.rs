@@ -834,6 +834,15 @@ fn error_stacks_of_pages_and_bundled_module_graphs() {
 }
 
 #[test]
+fn whole_module_stack_reports_a_numeric_return_once() {
+    let dir = Directory::new();
+    let script = "revcallfb2-duplicate-frame.js";
+    fs::write(dir.0.join(script), include_str!("js/revcallfb2-duplicate-frame.js")).unwrap();
+    let stdout = success(dir.call(&["run", script, "--link", "whole"]));
+    assert_eq!(stdout, include_str!("js/revcallfb2-duplicate-frame.stdout"));
+}
+
+#[test]
 fn error_stacks_through_module_graphs() {
     let dir = Directory::new();
     let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();

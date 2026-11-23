@@ -515,7 +515,9 @@ fn cached_batch<T: crate::embedding::Host>(
     if !known {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
         let dynamic = state.eval_key(base);
-        let identity = if let Some(manual) = &state.background.as_ref().unwrap().manual {
+        let identity = if !state.namespace_shares_history(base) {
+                None
+            } else if let Some(manual) = &state.background.as_ref().unwrap().manual {
                 crate::units::tier_up_cache::Identity::for_visit(manual.history.clone(), caller.data().dynamic_disk_cache(), caller.engine(), state.variant, state.options, program, dynamic)
             } else if dynamic.is_none() && caller.data().dynamic_disk_cache() {
                 crate::units::tier_up_cache::Identity::new(caller.engine(), state.variant, state.options, program, base)
@@ -596,6 +598,7 @@ fn take_requests<T: crate::embedding::Host>(
         .get_cached_memory(&mut store, export_key!("memory"))
         .context("runtime memory")?;
     let queue = store.data().ferroscript().dynamic.as_ref().unwrap().background.as_ref().unwrap();
+    let capture_allowed = queue.manual.is_some() && store.data().share_tier_up_history();
     let stable = queue.manual.is_none().then(|| queue.stable_names.clone()).flatten();
     let (names, names_generation) = match stable {
         Some(stable) => stable,
@@ -650,9 +653,29 @@ fn take_requests<T: crate::embedding::Host>(
                 "base":pending.base, "ids":ids, "spans":spans, "cached":pending.cached, "finish":finish,
             }));
         }
-        let call_feedback = crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids);
+        let linked_at = state.lazy_scripts.binary_search_by_key(&pending.base, |s| s.base).ok();
+        let history = queue.manual.as_ref().map(|manual| &manual.history)
+            .filter(|_| capture_allowed && linked_at.is_none_or(|at| state.lazy_scripts[at].share_history));
+        let source_hash = pending.program.scripts.first().and_then(|script| {
+            if !crate::call_feedback::script::enabled() || history.is_none()
+                || pending.program.scripts.len() != 1
+            {
+                return None;
+            }
+            let linked = &mut state.lazy_scripts[linked_at?];
+            linked.dynamic_key.is_none().then(|| *linked.call_feedback_key
+                .get_or_insert_with(|| crate::param_feedback::source_hash(&script.text)))
+        });
+        let call_feedback = if let Some((history, hash)) = history.zip(source_hash) {
+            let mut capture = crate::call_feedback::script::Capture::new(history.tracked_script_calls(hash));
+            let batch = crate::call_feedback::snapshot_with_script(data, directory, pending.base, &pending.program, &ids, &mut capture);
+            history.merge_script_calls(hash, capture.finish());
+            batch
+        } else {
+            crate::call_feedback::snapshot(data, directory, pending.base, &pending.program, &ids)
+        };
         let param_feedback = crate::param_feedback::snapshot(data, directory, pending.base, &ids);
-        if let Some(manual) = &queue.manual {
+        if let Some(history) = history {
             if !param_feedback.is_empty() {
                 let mut by_script: std::collections::BTreeMap<u32, Vec<((u32, u32), Vec<crate::param_feedback::ParamKind>)>> =
                     std::collections::BTreeMap::new();
@@ -666,8 +689,8 @@ fn take_requests<T: crate::embedding::Host>(
                 }
                 for (script_index, entries) in by_script {
                     if let Some(script) = pending.program.scripts.get(script_index as usize) {
-                        manual.history.record_param_feedback(
-                            crate::param_feedback::source_hash(&script.text),
+                        history.record_param_feedback(
+                            source_hash.unwrap_or_else(|| crate::param_feedback::source_hash(&script.text)),
                             entries,
                         );
                     }
@@ -1711,6 +1734,116 @@ for (var i = 0; i < 30; i++) { feedbackCaller(feedbackTarget, i); new FeedbackCt
     }
 
     #[test]
+    fn script_call_feedback_crosses_stores_and_keeps_conflicting_sites_polymorphic() {
+        use crate::call_feedback::script;
+        use crate::dynamic::ScriptSnapshot;
+        use crate::param_feedback::source_hash;
+
+        let source = include_str!("../../tests/js/script-call-feedback.js");
+        let options = crate::JavascriptOptions::default();
+        let history = TierUpHistory::default();
+        let train = |mode: u32| {
+            let (mut store, _) = setup(options, 64);
+            enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+            turn(&mut store, &format!("globalThis.callFeedbackMode = {mode};"));
+            let policy = crate::lazy::LazyOptions {
+                tier_threshold: Some(2), batch_bytes: 1, ..Default::default()
+            };
+            let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            assert!(!take_tier_up_requests(&mut store).unwrap().is_empty());
+        };
+        let snapshot = || ScriptSnapshot::independent(Variant::Script, options, source.to_owned());
+        let caller = source.find("function callFeedbackCallback").unwrap() as u32;
+        let callee = source.find("function callFeedbackAdd").unwrap() as u32;
+        let hash = source_hash(source);
+        let callback_record = || history.script_calls(hash).into_iter().find(|entry| entry.site.0 == caller);
+
+        train(0);
+        let recorded = callback_record().expect("callback site recorded in the source-keyed history");
+        assert_eq!(recorded.site.2, source.find("fn(x, 1)").unwrap() as u32 - caller);
+        assert_eq!(recorded.target.0, callee);
+        let trained = snapshot().with_history(&history);
+        let empty = snapshot().with_history(&TierUpHistory::default());
+        assert!(empty.request.script_call_feedback.is_empty());
+        assert_eq!(empty.encode().unwrap(), snapshot().encode().unwrap());
+        assert_ne!(trained.cache_key_material().unwrap(), empty.cache_key_material().unwrap());
+        assert_ne!(trained.cache_bucket_material().unwrap(), empty.cache_bucket_material().unwrap());
+        let encoded = trained.encode().unwrap();
+        let transferred = ScriptSnapshot::decode(&encoded).unwrap();
+        let mut param_only = ScriptSnapshot::decode(&encoded).unwrap();
+        Arc::make_mut(&mut param_only.request).script_call_feedback.clear();
+        assert_ne!(param_only.cache_key_material().unwrap(), transferred.cache_key_material().unwrap());
+        assert_ne!(param_only.cache_bucket_material().unwrap(), transferred.cache_bucket_material().unwrap());
+        assert_eq!(transferred.request.script_call_feedback, trained.request.script_call_feedback);
+        assert_eq!(transferred.request.param_feedback, trained.request.param_feedback);
+        let unit = crate::dynamic::compile_script_snapshot(&transferred).unwrap();
+        let wat = wasmprinter::print_bytes(&unit.wasm).unwrap();
+        for (caller, callee) in [
+            ("callFeedbackCallback", "callFeedbackAdd"),
+            ("callFeedbackMethod", "callFeedbackAdd"),
+            ("callFeedbackStored", "callFeedbackAdd"),
+            ("callFeedbackDirect", "callFeedbackThrow"),
+        ] {
+            assert!(wat.split("\n  (func ").any(|body|
+                body.lines().next().is_some_and(|name| name.contains(&format!("fs_scalar_body_{caller}")))
+                    && (body.contains(&format!("call $fs_scalar_body_{callee}"))
+                        || body.contains("call_indirect")
+                        || (caller != "callFeedbackDirect" && body.contains("ref.test (ref $Function)")))),
+                "{caller} did not emit a direct or inline guard for {callee}");
+        }
+        // Stale feedback nominates Add, but most calls here pass Subtract.
+        // The actual Add is called once with a coercion that throws.
+        let (mut fresh, _) = setup(options, 64);
+        turn(&mut fresh, "globalThis.callFeedbackMode = 2;");
+        let module = crate::units::script_module(testing::engine(), &unit.wasm, true).unwrap();
+        let entry = link_script_unit(&mut fresh, &unit, &module).unwrap();
+        entry.call(&mut fresh, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+
+        train(1);
+        assert!(callback_record().is_none(), "a new target invalidates the old one");
+        train(0);
+        assert!(callback_record().is_none(), "a conflicting site stays polymorphic");
+
+        let mut malformed = empty.encode().unwrap();
+        malformed.extend_from_slice(script::EXTENSION);
+        malformed.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(ScriptSnapshot::decode(&malformed).is_err());
+        // Equal source positions in a trailer are malformed, even when
+        // both nominated spans are individually valid.
+        let mut duplicate = empty.encode().unwrap();
+        script::append_extension(&mut duplicate, &vec![recorded, recorded]).unwrap();
+        assert!(ScriptSnapshot::decode(&duplicate).is_err());
+    }
+
+    #[test]
+    fn linked_namespace_can_decline_origin_feedback() {
+        let source = "function leaf(x) { return x + 1; } function call(f, x) { return f(x); }
+for (var i = 0; i < 40; i++) call(leaf, i);";
+        let policy = crate::lazy::LazyOptions {
+            tier_threshold: Some(2), batch_bytes: 1, ..Default::default()
+        };
+        let hash = crate::param_feedback::source_hash(source);
+        for (at_link, at_capture) in [(true, true), (false, true), (true, false)] {
+            let (mut store, _) = setup(Default::default(), 64);
+            let history = TierUpHistory::default();
+            enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+            let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+            let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+            store.data_mut().deny_tier_up_history = !at_link;
+            let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+            entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            store.data_mut().deny_tier_up_history = !at_capture;
+            assert!(!take_tier_up_requests(&mut store).unwrap().is_empty());
+            let permitted = at_link && at_capture;
+            assert_eq!(!history.script_calls(hash).is_empty(), permitted);
+            assert_eq!(!history.param_feedback(hash).is_empty(), permitted);
+        }
+    }
+
+    #[test]
     fn param_feedback_records_all_kinds_and_flows_through_history_and_snapshot() {
         use crate::param_feedback::{
             KIND_ARRAY, KIND_BOOLEAN, KIND_FUNCTION, KIND_NULL, KIND_NUMBER, KIND_OBJECT,
@@ -2250,5 +2383,780 @@ for (let i = 0; i < 30; i++) {
             "MAX PER-UNIT WASM GROWTH:     {:.2}x ({}: {} -> {} B)",
             max_unit_ratio.0, max_unit_ratio.1, max_unit_ratio.2, max_unit_ratio.3
         );
+    }
+
+    // ---- Reviewer (revcallfb) differential harness and reproducers ----
+
+    fn revcallfb_train(history: &TierUpHistory, source: &str, prelude: &str) {
+        let options = crate::JavascriptOptions::default();
+        let (mut store, _) = setup(options, 64);
+        enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+        turn(&mut store, prelude);
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        for _ in 0..64 { if take_tier_up_requests(&mut store).unwrap().is_empty() { break; } }
+    }
+
+    /// Compile the snapshot after a wire round trip and run it in a fresh
+    /// Store. Returns the output (plus any error) and the Wasm size.
+    fn revcallfb_run(snapshot: &crate::dynamic::ScriptSnapshot, prelude: &str) -> (String, usize) {
+        let options = crate::JavascriptOptions::default();
+        let encoded = snapshot.encode().unwrap();
+        let decoded = match crate::dynamic::ScriptSnapshot::decode(&encoded) {
+            Ok(decoded) => decoded,
+            Err(error) => return (format!("DECODE ERROR {error:#}"), 0),
+        };
+        let unit = match crate::dynamic::compile_script_snapshot(&decoded) {
+            Ok(unit) => unit,
+            Err(error) => return (format!("COMPILE ERROR {error:#}"), 0),
+        };
+        let (mut fresh, _) = setup(options, 64);
+        turn(&mut fresh, prelude);
+        let module = match crate::units::script_module(testing::engine(), &unit.wasm, true) {
+            Ok(module) => module,
+            Err(error) => return (format!("MODULE ERROR {error:#}"), unit.wasm.len()),
+        };
+        let entry = link_script_unit(&mut fresh, &unit, &module).unwrap();
+        let result = entry.call(&mut fresh, &[], &mut [wasmtime::Val::AnyRef(None)]);
+        let mut output = String::from_utf8_lossy(&fresh.data().stdout).into_owned();
+        if let Err(error) = result { output.push_str(&format!("\nRUN ERROR {error:#}")); }
+        (output, unit.wasm.len())
+    }
+
+    fn revcallfb_diff(label: &str, expected: &str, actual: &str) -> usize {
+        if expected == actual { return 0; }
+        let mut count = 0;
+        let (a, b): (Vec<_>, Vec<_>) = (expected.lines().collect(), actual.lines().collect());
+        for i in 0..a.len().max(b.len()) {
+            let (x, y) = (a.get(i).copied().unwrap_or("<none>"), b.get(i).copied().unwrap_or("<none>"));
+            if x == y { continue; }
+            let (xs, ys): (Vec<_>, Vec<_>) = (x.split(" | ").collect(), y.split(" | ").collect());
+            if xs.len() == ys.len() && xs.len() > 1 {
+                for (p, q) in xs.iter().zip(&ys) {
+                    if p != q { count += 1; if count <= 12 { eprintln!("REVDIFF {label} line {i} [{}]: plain `{p}` fed `{q}`", xs[0].split(' ').next().unwrap_or("")); } }
+                }
+            } else {
+                count += 1;
+                if count <= 12 { eprintln!("REVDIFF {label} line {i}: plain `{}` fed `{}`", &x[..x.len().min(300)], &y[..y.len().min(300)]); }
+            }
+        }
+        count
+    }
+
+    fn revcallfb_with_table(source: &str, table: crate::call_feedback::script::ScriptTable) -> crate::dynamic::ScriptSnapshot {
+        let mut snapshot = crate::dynamic::ScriptSnapshot::independent(Variant::Script, crate::JavascriptOptions::default(), source.to_owned());
+        Arc::make_mut(&mut snapshot.request).script_call_feedback = table;
+        snapshot
+    }
+
+    /// Trained and injected tables against a plain compile of the same source.
+    /// Each training mode runs with the history (parameter and call feedback)
+    /// and with the call table alone; then every recorded site is nominated
+    /// to every known span in turn.
+    fn revcallfb_matrix(source: &str, modes: u32) -> usize {
+        use crate::call_feedback::script::Site;
+        use crate::dynamic::ScriptSnapshot;
+        let options = crate::JavascriptOptions::default();
+        let plain = || ScriptSnapshot::independent(Variant::Script, options, source.to_owned());
+        let hash = crate::param_feedback::source_hash(source);
+        let run_modes: Vec<u32> = std::env::var("REVCALLFB_RUN_MODES").ok()
+            .map(|v| v.split(',').filter_map(|m| m.parse().ok()).collect()).unwrap_or_else(|| vec![0, 6]);
+        let train_modes: Vec<u32> = std::env::var("REVCALLFB_TRAIN_MODES").ok()
+            .map(|v| v.split(',').filter_map(|m| m.parse().ok()).collect()).unwrap_or_else(|| (0..modes).collect());
+        let stacks = std::env::var_os("REVCALLFB_NO_STACK").is_none();
+        let prelude = |mode: u32| format!("globalThis.revMode = {mode}; globalThis.revDepth = true; globalThis.revStack = {stacks};");
+        let mut baseline = std::collections::BTreeMap::new();
+        for &mode in &run_modes { baseline.insert(mode, revcallfb_run(&plain(), &prelude(mode))); }
+        let mut differences = 0;
+        let mut spans = std::collections::BTreeSet::new();
+        let mut sites = std::collections::BTreeSet::new();
+        for &train in &train_modes {
+            let history = TierUpHistory::default();
+            revcallfb_train(&history, source, &prelude(train));
+            let table = history.script_calls(hash);
+            for site in &table { spans.insert((site.site.0, site.site.1)); spans.insert(site.target); sites.insert(site.site); }
+            if std::env::var_os("REVCALLFB_VERBOSE").is_some() { eprintln!("REVTRAIN mode {train}: {} sites: {}", table.len(), revcallfb_describe(source, &table)); }
+            for (kind, fed) in [("history", plain().with_history(&history)), ("table", revcallfb_with_table(source, table.clone()))] {
+                for &mode in &run_modes {
+                    let (output, size) = revcallfb_run(&fed, &prelude(mode));
+                    let (expected, plain_size) = &baseline[&mode];
+                    eprintln!("REVRUN trained {train} ({} sites, {kind}) run {mode}: wasm {plain_size} -> {size}", table.len());
+                    differences += revcallfb_diff(&format!("trained {train} {kind} run {mode}"), expected, &output);
+                }
+            }
+        }
+        let spans: Vec<_> = spans.into_iter().collect();
+        let sites: Vec<_> = sites.into_iter().collect();
+        eprintln!("REVINJECT {} sites, {} spans", sites.len(), spans.len());
+        if std::env::var_os("REVCALLFB_NO_INJECT").is_none() {
+            let only: Option<Vec<usize>> = std::env::var("REVCALLFB_ROTATIONS").ok().map(|v| v.split(',').filter_map(|m| m.parse().ok()).collect());
+            for rotation in 0..spans.len() {
+                if only.as_ref().is_some_and(|only| !only.contains(&rotation)) { continue; }
+                let table: Vec<Site> = sites.iter().enumerate().map(|(i, &site)| Site { site, target: spans[(i + rotation) % spans.len()] }).collect();
+                if only.is_some() { eprintln!("REVROT {rotation}: {}", revcallfb_describe(source, &table)); }
+                let fed = revcallfb_with_table(source, table);
+                let mode = run_modes[rotation % run_modes.len()];
+                let (output, size) = revcallfb_run(&fed, &prelude(mode));
+                let (expected, plain_size) = &baseline[&mode];
+                eprintln!("REVRUN rotation {rotation} run {mode}: wasm {plain_size} -> {size}");
+                differences += revcallfb_diff(&format!("rotation {rotation} run {mode}"), expected, &output);
+            }
+        }
+        differences
+    }
+
+    #[test]
+    fn revcallfb_differential() {
+        assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-kinds.js"), 22), 0, "feedback changed observable output");
+    }
+
+    /// Direct eval and `with` around trained sites (the regression runner
+    /// cannot compile direct eval, so this source lives here).
+    #[test]
+    fn revcallfb_eval_differential() {
+        let source = "var revMode = globalThis.revMode || 0;\n\
+function evTarget(a, b) { return evId(a) + b; }\n\
+function evOther(a, b) { return evId(a) - b; }\n\
+function evId(x) { return x; }\n\
+function evCall(f, a) { eval(\"var evShadow = 1\"); return f(a, 1); }\n\
+function evLocal(f, a) { eval(revMode ? \"var f = evOther\" : \"0\"); return f(a, 1); }\n\
+function evName(a) { eval(revMode ? \"var evTarget = evOther\" : \"0\"); return evTarget(a, 1); }\n\
+function evWith(o, a) { with (o) { return evTarget(a, 1); } }\n\
+function evWithLocal(o, f, a) { with (o) { return f(a, 1); } }\n\
+var out = [];\n\
+for (var i = 0; i < 40; i++) { evCall(evTarget, i); evLocal(evTarget, i); evName(i); evWith({}, i); evWithLocal({}, evTarget, i); }\n\
+out.push(evCall(evTarget, 7), evCall(evOther, 7), evLocal(evTarget, 7), evName(7), evWith({}, 7), evWith({ evTarget: evOther }, 7),\n\
+  evWithLocal({}, evTarget, 7), evWithLocal({ f: evOther }, evTarget, 7));\n\
+print(out.join());\n";
+        assert_eq!(revcallfb_matrix(source, 2), 0, "feedback changed observable output");
+    }
+
+    #[test]
+    fn revcallfb_misc_differential() {
+        assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-misc.js"), 5), 0, "feedback changed observable output");
+    }
+
+    #[test]
+    fn revcallfb_leaves_differential() {
+        assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-leaves.js"), 43), 0, "feedback changed observable output");
+    }
+
+    fn revcallfb_plain(source: &str) -> crate::dynamic::ScriptSnapshot {
+        crate::dynamic::ScriptSnapshot::independent(Variant::Script, crate::JavascriptOptions::default(), source.to_owned())
+    }
+
+    fn revcallfb_describe(source: &str, table: &crate::call_feedback::script::ScriptTable) -> String {
+        let name = |span: (u32, u32)| source.get(span.0 as usize..span.1 as usize).unwrap_or("<bad span>").chars().take(24).collect::<String>().replace(['\n', '\r'], " ");
+        table.iter().map(|s| format!("[{}+{} -> {}]", name((s.site.0, s.site.1)), s.site.2, name(s.target))).collect::<Vec<_>>().join(" ")
+    }
+
+    /// A strict tail call through a trained site must stay a tail call.
+    #[test]
+    fn revcallfb_tail_calls() {
+        let source = "function tailId(x) { return x; }\n\
+function tailLoop(self, n, acc) { \"use strict\"; if (n === 0) return acc; return self(self, n - 1, acc + 1); }\n\
+function tailVia(f, n) { \"use strict\"; return f(n); }\n\
+var total = 0;\n\
+for (var i = 0; i < 40; i++) total += tailVia(tailId, i);\n\
+var depth = globalThis.revDeep ? 300000 : 50;\n\
+try { print(tailLoop(tailLoop, depth, 0), total); } catch (e) { print(e.name); }\n";
+        let history = TierUpHistory::default();
+        revcallfb_train(&history, source, "globalThis.revDeep = false;");
+        let table = history.script_calls(crate::param_feedback::source_hash(source));
+        eprintln!("REVTAIL table: {}", revcallfb_describe(source, &table));
+        let (expected, plain_size) = revcallfb_run(&revcallfb_plain(source), "globalThis.revDeep = true;");
+        let (actual, size) = revcallfb_run(&revcallfb_plain(source).with_history(&history), "globalThis.revDeep = true;");
+        eprintln!("REVTAIL plain `{}` fed `{}` wasm {plain_size} -> {size}", expected.trim(), actual.trim());
+        assert_eq!(expected, actual);
+    }
+
+    /// Byte positions with a BOM, a hashbang, CRLF and non-ASCII text.
+    #[test]
+    fn revcallfb_positions() {
+        let body = "/* é😀 */ function posAdd(a, b) { return posId(a) + b; }\n\
+function posId(x) { return x; }\n\
+function posCall(f, x) { var s = \"ééé😀\"; return f(x, 1) + s.length; }\n\
+var o = { \"ключ\": function (f, x) { return f(x, 2) /* é */ + f(x, 3); } };\n\
+var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"](posAdd, i); print(t);\n";
+        let variants = [
+            ("plain", body.to_owned()),
+            ("bom", format!("\u{feff}{body}")),
+            ("hashbang", format!("#!/usr/bin/env é\n{body}")),
+            ("crlf", body.replace('\n', "\r\n")),
+            ("ls", body.replace('\n', "\u{2028}")),
+            ("bom+crlf", format!("\u{feff}{body}").replace('\n', "\r\n")),
+            ("hashbang+crlf", format!("#!x é\n{body}").replace('\n', "\r\n")),
+        ];
+        let mut failures = 0;
+        for (name, source) in &variants {
+            let history = TierUpHistory::default();
+            revcallfb_train(&history, source, "0;");
+            let table = history.script_calls(crate::param_feedback::source_hash(source));
+            let (expected, plain_size) = revcallfb_run(&revcallfb_plain(source), "0;");
+            let (actual, size) = revcallfb_run(&revcallfb_with_table(source, table.clone()), "0;");
+            eprintln!("REVPOS {name}: {} sites {} | plain `{}` fed `{}` wasm {plain_size} -> {size}", table.len(),
+                revcallfb_describe(source, &table), expected.trim(), actual.trim());
+            if expected != actual || table.len() != 4 || size <= plain_size { failures += 1; eprintln!("REVPOS {name}: UNEXPECTED"); }
+        }
+        assert_eq!(failures, 0);
+    }
+
+    fn revcallfb_guards(wat: &str, function: Option<&str>) -> usize {
+        wat.split("\n  (func ").filter(|body| function.is_none_or(|name|
+            body.lines().next().is_some_and(|line| line.split_whitespace().next().is_some_and(|n| n.trim_start_matches('$').trim_start_matches("fs_scalar_body_") == name))))
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum()
+    }
+
+    /// Four per caller and 256 per unit.
+    #[test]
+    fn revcallfb_caps() {
+        for singles in [20usize, 300] {
+        let mut source = String::from("function capId(x) { return x; }\nfunction capTarget(a, b) { return capId(a) + b; }\n");
+        source.push_str("function capMany(f, x) {");
+        for i in 0..10 { source.push_str(&format!(" var r{i} = f(x, 1);")); }
+        source.push_str(" return r0 + r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9; }\n");
+        source.push_str("function capSum(f, x) { var r = 0;");
+        for _ in 0..3 { source.push_str(" r += f(x, 1);"); }
+        source.push_str(" return r; }\n");
+        for i in 0..singles { source.push_str(&format!("function cap{i}(f, x) {{ return f(x, 1); }}\n")); }
+        source.push_str("var sum = 0;\nfor (var i = 0; i < 6; i++) { sum += capMany(capTarget, i); sum += capSum(capTarget, i);");
+        for i in 0..singles { source.push_str(&format!(" sum += cap{i}(capTarget, i);")); }
+        source.push_str(" }\nprint(sum);\n");
+        // Every caller's sites, nominated to capTarget, as training would
+        // (the test queue only promotes 64 functions per Store).
+        let line = |needle: &str| { let start = source.find(needle).unwrap(); (start as u32, (start + source[start..].find('\n').unwrap()) as u32) };
+        let target = line("function capTarget(");
+        let mut table = Vec::new();
+        let many = line("function capMany(");
+        for (at, _) in source[many.0 as usize..many.1 as usize].match_indices("f(x, 1)") {
+            table.push(crate::call_feedback::script::Site { site: (many.0, many.1, at as u32), target });
+        }
+        let sum = line("function capSum(");
+        for (at, _) in source[sum.0 as usize..sum.1 as usize].match_indices("f(x, 1)") {
+            table.push(crate::call_feedback::script::Site { site: (sum.0, sum.1, at as u32), target });
+        }
+        for i in 0..singles {
+            let caller = line(&format!("function cap{i}("));
+            let at = source[caller.0 as usize..caller.1 as usize].find("f(x, 1)").unwrap() as u32;
+            table.push(crate::call_feedback::script::Site { site: (caller.0, caller.1, at), target });
+        }
+        table.sort_by_key(|site| site.site);
+        let history = TierUpHistory::default();
+        revcallfb_train(&history, &source, "0;");
+        let trained = history.script_calls(crate::param_feedback::source_hash(&source));
+        assert!(trained.iter().filter(|site| site.target == target).count() > 20 && trained.iter().filter(|site| site.target == target).all(|site| table.contains(site)), "hand-made sites differ from recorded ones");
+        eprintln!("REVCAPS {} trained sites all appear in the {} hand-made ones", trained.len(), table.len());
+        let fed = revcallfb_with_table(&source, table.clone());
+        let plain_unit = crate::dynamic::compile_script_snapshot(&revcallfb_plain(&source)).unwrap();
+        let fed_unit = crate::dynamic::compile_script_snapshot(&fed).unwrap();
+        let plain_wat = wasmprinter::print_bytes(&plain_unit.wasm).unwrap();
+        let fed_wat = wasmprinter::print_bytes(&fed_unit.wasm).unwrap();
+        let unit = revcallfb_guards(&fed_wat, None) as isize - revcallfb_guards(&plain_wat, None) as isize;
+        let count = |wat: &str| wat.split("\n  (func ").filter(|body| body.lines().next().is_some_and(|l| l.contains("capMany")))
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum::<usize>() as isize;
+        let many = count(&fed_wat) - count(&plain_wat);
+        eprintln!("REVCAPS {singles} single callers: table {} sites, extra guards: unit {unit}, capMany {many}, wasm {} -> {}", table.len(), plain_unit.wasm.len(), fed_unit.wasm.len());
+        let (expected, _) = revcallfb_run(&revcallfb_plain(&source), "0;");
+        let (actual, _) = revcallfb_run(&fed, "0;");
+        assert_eq!(expected, actual);
+        let many_body = fed_wat.split("\n  (func ").find(|body| body.lines().next().is_some_and(|l| l.contains("capMany"))).map(|body| body.lines().next().unwrap().to_owned());
+        let _ = many_body;
+        let sum_count = |wat: &str| wat.split("\n  (func ").filter(|body| body.lines().next().is_some_and(|l| l.contains("capSum")))
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum::<usize>() as isize;
+        eprintln!("REVCAPS capSum (r += f(x, 1), three nominated sites) extra guards {}", sum_count(&fed_wat) - sum_count(&plain_wat));
+        assert_eq!(many, 4, "priority protects the caller with more recorded sites");
+        if singles == 300 { assert_eq!(unit, 256, "unit guards"); }
+        }
+    }
+
+    /// Sites that can never be used (native or arrow targets) take the
+    /// 1,024 slots in drain order; a later hot same-script site is not kept.
+    #[test]
+    fn revcallfb_table_fills_with_unusable_sites() {
+        let mut missing = Vec::new();
+        for (name, callee, setup) in [("native", "Math.abs", ""), ("arrow", "arrowFn", "var arrowFn = (x) => x;\n")] {
+            let mut source = String::from(setup);
+            for f in 0..11 {
+                source.push_str(&format!("function noisy{f}(x) {{ var r = 0;"));
+                for _ in 0..100 { source.push_str(&format!(" r += {callee}(x);")); }
+                source.push_str(" return r; }\n");
+            }
+            source.push_str("function hotTarget(a, b) { return a + b; }\nfunction hot(f, x) { return f(x, 1); }\nvar t = 0;\n");
+            source.push_str("for (var i = 0; i < 4; i++) {");
+            for f in 0..11 { source.push_str(&format!(" t += noisy{f}(i);")); }
+            source.push_str(" }\nfor (var j = 0; j < 100000; j++) t += hot(hotTarget, j);\nprint(t);\n");
+            let history = TierUpHistory::default();
+            revcallfb_train(&history, &source, "0;");
+            let hash = crate::param_feedback::source_hash(&source);
+            let table = history.script_calls(hash);
+            let total = history.record_script_calls(hash, |observations| observations.len());
+            let (_, plain_size) = revcallfb_run(&revcallfb_plain(&source), "0;");
+            let (_, size) = revcallfb_run(&revcallfb_with_table(&source, table.clone()), "0;");
+            eprintln!("REVFULL {name}: {total} retained observations, {} usable: {} | wasm {plain_size} -> {size}", table.len(), revcallfb_describe(&source, &table));
+            if !table.iter().any(|site| source[site.site.0 as usize..].starts_with("function hot(")) {
+                missing.push(format!("{name}: the hot monomorphic site was not recorded: {total} retained observations, {} usable", table.len()));
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    /// 64 scripts and 512 KiB: what a full table costs its neighbours.
+    #[test]
+    fn revcallfb_history_budget_evicts_other_scripts() {
+        let history = TierUpHistory::default();
+        let fill = |seed: u8, sites: u32| history.record_script_calls([seed; 32], |observations| {
+            for i in 0..sites { observations.insert((i * 10, i * 10 + 5, 1), Some((0, 1))); }
+        });
+        // One small script with a conflict the design says is remembered.
+        history.record_script_calls([100; 32], |observations| {
+            crate::call_feedback::script::observe(observations, (0, 9, 1), Some((20, 30)));
+            crate::call_feedback::script::observe(observations, (0, 9, 1), Some((40, 50)));
+            crate::call_feedback::script::observe(observations, (10, 19, 1), Some((20, 30)));
+        });
+        assert_eq!(history.script_calls([100; 32]).len(), 1);
+        let mut kept = Vec::new();
+        for seed in 1..=6u8 {
+            fill(seed, 1024);
+            kept.push((1..=seed).filter(|s| !history.script_calls([*s; 32]).is_empty()).count());
+        }
+        let small = history.script_calls([100; 32]).len();
+        // The block is forgotten with the entry: the same site is admitted again.
+        history.record_script_calls([100; 32], |observations| {
+            crate::call_feedback::script::observe(observations, (0, 9, 1), Some((20, 30)));
+        });
+        let readmitted = history.script_calls([100; 32]).iter().any(|site| site.site == (0, 9, 1));
+        eprintln!("REVBUDGET full scripts retained after each of six: {kept:?}; small script's usable sites after: {small}; blocked site readmitted: {readmitted}");
+        assert_eq!(kept, vec![1, 2, 3, 4, 5, 6], "a full table evicts other scripts' tables well below 64 scripts");
+    }
+
+    /// The cache identity follows the table, not the code it produces.
+    #[test]
+    fn revcallfb_cache_key_changes_without_code_change() {
+        use crate::call_feedback::script::Site;
+        let source = include_str!("../../tests/js/revcallfb-kinds.js");
+        let line = |needle: &str| { let start = source.find(needle).unwrap(); (start as u32, (start + source[start..].find('\n').unwrap()) as u32) };
+        let c6 = line("function c6(");
+        let decl = line("function decl(");
+        let offset = source[c6.0 as usize..].find("f(a, 1, 2").unwrap() as u32;
+        let table = vec![Site { site: (c6.0, c6.1, offset), target: decl }];
+        let plain = revcallfb_plain(source);
+        let fed = revcallfb_with_table(source, table);
+        let plain_unit = crate::dynamic::compile_script_snapshot(&plain).unwrap();
+        let fed_unit = crate::dynamic::compile_script_snapshot(&crate::dynamic::ScriptSnapshot::decode(&fed.encode().unwrap()).unwrap()).unwrap();
+        let same_code = plain_unit.wasm == fed_unit.wasm;
+        let same_key = plain.cache_key_material().unwrap() == fed.cache_key_material().unwrap();
+        let same_bucket = plain.cache_bucket_material().unwrap() == fed.cache_bucket_material().unwrap();
+        eprintln!("REVKEY same code {same_code}, same key {same_key}, same bucket {same_bucket}");
+        assert!(same_code, "the six-argument site is expected to be left alone");
+        assert!(same_key && same_bucket, "identical code is filed under a different cache identity");
+    }
+
+    /// Truncations and byte flips of the trailers never panic.
+    #[test]
+    fn revcallfb_decoder_fuzz() {
+        use crate::dynamic::ScriptSnapshot;
+        let source = include_str!("../../tests/js/revcallfb-kinds.js");
+        let history = TierUpHistory::default();
+        revcallfb_train(&history, source, "0;");
+        let fed = revcallfb_plain(source).with_history(&history);
+        let encoded = fed.encode().unwrap();
+        let start = revcallfb_plain(source).encode().unwrap().len();
+        assert_eq!(&encoded[start..start + 4], b"CFB\x01");
+        let calls = fed.request.script_call_feedback.len();
+        let params_at = start + 8 + calls * 20;
+        eprintln!("REVFUZZ {calls} call sites, trailer {} bytes, params trailer {} bytes", encoded.len() - start, encoded.len() - params_at);
+        let (mut ok, mut err, mut panics) = (0, 0, Vec::<String>::new());
+        let decode = |bytes: &[u8]| -> u8 {
+            match std::panic::catch_unwind(|| ScriptSnapshot::decode(bytes).map(|snapshot| {
+                let table = &snapshot.request.script_call_feedback;
+                assert!(table.len() <= 1024);
+                snapshot.encode().unwrap().len()
+            })) {
+                Ok(Ok(_)) => 0,
+                Ok(Err(_)) => 1,
+                Err(_) => 2,
+            }
+        };
+        macro_rules! check {
+            ($label:expr, $bytes:expr) => {{
+                let outcome = decode($bytes);
+                match outcome { 0 => ok += 1, 1 => err += 1, _ => panics.push($label) }
+                outcome
+            }};
+        }
+        for length in start..encoded.len() { check!(format!("truncate {length}"), &encoded[..length]); }
+        for at in (start..(start + 8 + 60).min(encoded.len())).chain(params_at..(params_at + 24).min(encoded.len())) {
+            for value in [0u8, 1, 0x7f, 0x80, 0xff] {
+                let mut bytes = encoded.clone();
+                if bytes[at] == value { continue; }
+                bytes[at] = value;
+                check!(format!("flip {at}={value}"), &bytes);
+            }
+        }
+        // Hand-made tables: spans past the end, zero length, unsorted, mid-character, count overflow.
+        let plain = encoded[..start].to_vec();
+        let end = source.len() as u32;
+        let mid = source.find('é').unwrap() as u32 + 1;
+        let record = |words: [u32; 5]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        for (label, records) in [
+            ("past end", vec![record([0, end + 1, 0, 0, 1])]),
+            ("target past end", vec![record([0, 1, 0, 0, end + 1])]),
+            ("zero caller", vec![record([5, 5, 0, 0, 1])]),
+            ("zero target", vec![record([0, 5, 0, 7, 7])]),
+            ("offset at end", vec![record([0, 5, 5, 0, 1])]),
+            ("offset overflow", vec![record([u32::MAX - 1, u32::MAX, u32::MAX, 0, 1])]),
+            ("mid character", vec![record([0, mid, 0, 0, 1])]),
+            ("unsorted", vec![record([10, 20, 1, 0, 1]), record([0, 5, 1, 0, 1])]),
+            ("duplicate", vec![record([0, 5, 1, 0, 1]), record([0, 5, 1, 0, 2])]),
+            ("empty", vec![]),
+            ("whole source", vec![record([0, end, end - 1, 0, end])]),
+        ] {
+            let mut bytes = plain.clone();
+            bytes.extend_from_slice(b"CFB\x01");
+            bytes.extend_from_slice(&((records.len() * 20) as u32).to_le_bytes());
+            for r in &records { bytes.extend_from_slice(r); }
+            let outcome = check!(label.to_owned(), &bytes);
+            eprintln!("REVFUZZ {label}: {}", ["accepted", "rejected", "PANIC"][outcome as usize]);
+        }
+        // 1,025 records and a huge declared length.
+        let mut bytes = plain.clone();
+        bytes.extend_from_slice(b"CFB\x01");
+        bytes.extend_from_slice(&(1025u32 * 20).to_le_bytes());
+        for i in 0..1025u32 { bytes.extend_from_slice(&record([0, 5, i % 5, 0, 1])); }
+        check!("1025 records".to_owned(), &bytes);
+        eprintln!("REVFUZZ ok {ok}, rejected {err}, panics {panics:?}");
+        assert!(panics.is_empty());
+    }
+
+    /// Error.stack must not depend on call feedback. Fails on the branch:
+    /// (A) a leaf inlined at a trained site whose result is used as a number
+    /// loses its own frame when it throws; (B) a function that is a trained
+    /// site's target reports its own call sites at the function's start.
+    #[test]
+    fn revcallfb_stack_through_feedback_sites() {
+        let source = include_str!("../../tests/js/revcallfb-stack.js");
+        let history = TierUpHistory::default();
+        revcallfb_train(&history, source, "0;");
+        let table = history.script_calls(crate::param_feedback::source_hash(source));
+        eprintln!("REVSTACK table: {}", revcallfb_describe(source, &table));
+        let (expected, _) = revcallfb_run(&revcallfb_plain(source), "0;");
+        let (table_only, _) = revcallfb_run(&revcallfb_with_table(source, table.clone()), "0;");
+        let (with_history, _) = revcallfb_run(&revcallfb_plain(source).with_history(&history), "0;");
+        for (plain, fed) in expected.lines().zip(table_only.lines()) {
+            if plain != fed { eprintln!("REVSTACK plain: {plain}\nREVSTACK fed:   {fed}"); }
+        }
+        assert_eq!(expected, with_history, "plain against trained history");
+        assert_eq!(expected, table_only, "plain against the call table alone");
+    }
+
+    /// Reproduces the author's callback kernel: user instructions of one
+    /// million calls through a trained site, plain against the call table.
+    #[test]
+    #[ignore = "measurement; needs the PMU"]
+    fn revcallfb_kernel_instructions() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let kernels = [
+            ("callback", "function kAdd(a, b) { return a + b; }\nfunction kCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kAdd, i);\nprint(t);\n"),
+            ("method", "function kAdd(a, b) { return a + b; }\nfunction kCall(obj, x) { var result = obj.run(x, 1); return result; }\nvar o = {}; o.run = kAdd;\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(o, i);\nprint(t);\n"),
+            ("stored", "function kAdd(a, b) { return a + b; }\nfunction kCall(obj, x) { var fn = obj.fn; var result = fn(x, 1); return result; }\nvar o = { fn: kAdd };\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(o, i);\nprint(t);\n"),
+        ];
+        let count = |snapshot: &crate::dynamic::ScriptSnapshot, n: u32| -> (u64, String, usize) {
+            let options = crate::JavascriptOptions::default();
+            let unit = crate::dynamic::compile_script_snapshot(snapshot).unwrap();
+            let (mut fresh, _) = setup(options, 64);
+            turn(&mut fresh, &format!("globalThis.revN = {n};"));
+            let module = crate::units::script_module(testing::engine(), &unit.wasm, true).unwrap();
+            let entry = link_script_unit(&mut fresh, &unit, &module).unwrap();
+            let mut attr = [0u64; 8];
+            attr[0] = 64u64 << 32;
+            attr[1] = 1;
+            attr[5] = (1 << 5) | (1 << 6);
+            let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) };
+            assert!(fd >= 0, "perf_event_open: {}", std::io::Error::last_os_error());
+            let mut counter = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+            let mut read = || { let mut bytes = [0; 8]; counter.read_exact(&mut bytes).unwrap(); u64::from_ne_bytes(bytes) };
+            let before = read();
+            entry.call(&mut fresh, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            let after = read();
+            (after - before, String::from_utf8_lossy(&fresh.data().stdout).trim().to_owned(), unit.wasm.len())
+        };
+        for (name, source) in kernels {
+            let history = TierUpHistory::default();
+            revcallfb_train(&history, source, "0;");
+            let table = history.script_calls(crate::param_feedback::source_hash(source));
+            let plain = revcallfb_plain(source);
+            let fed = revcallfb_with_table(source, table.clone());
+            let both = revcallfb_plain(source).with_history(&history);
+            let per_million = |snapshot: &crate::dynamic::ScriptSnapshot| {
+                let (zero, _, size) = count(snapshot, 0);
+                let mut samples: Vec<u64> = (0..5).map(|_| count(snapshot, 1_000_000).0.saturating_sub(zero)).collect();
+                samples.sort();
+                (samples[2], size)
+            };
+            let (p, p_size) = per_million(&plain);
+            let (f, f_size) = per_million(&fed);
+            let (b, b_size) = per_million(&both);
+            eprintln!("REVKERNEL {name}: {} sites; plain {p} ({p_size} B), call table {f} ({f_size} B, {:+.1}%), table and parameters {b} ({b_size} B, {:+.1}%)",
+                table.len(), 100.0 * (f as f64 / p as f64 - 1.0), 100.0 * (b as f64 / p as f64 - 1.0));
+        }
+    }
+
+    /// The automatic precompile slot survives changes to both feedback tables.
+    #[test]
+    fn revcallfb_key_follows_every_observation() {
+        let source = include_str!("../../tests/js/revcallfb-kinds.js");
+        let history = TierUpHistory::default();
+        let hash = crate::param_feedback::source_hash(source);
+        let digest = |bytes: Vec<u8>| { use sha2::{Digest, Sha256}; format!("{:x}", Sha256::digest(&bytes))[..8].to_owned() };
+        let mut keys = Vec::new();
+        let mut base_keys = Vec::new();
+        for (load, mode) in [0u32, 0, 1, 1, 0, 2, 2].into_iter().enumerate() {
+            let snapshot = revcallfb_plain(source).with_history(&history);
+            let mut without = revcallfb_plain(source).with_history(&history);
+            Arc::make_mut(&mut without.request).script_call_feedback.clear();
+            keys.push(digest(snapshot.cache_reuse_material().unwrap()));
+            base_keys.push(digest(without.cache_bucket_material().unwrap()));
+            eprintln!("REVLOAD {load} (mode {mode}): key {} with {} call sites; key without the call table {}", keys[load],
+                history.script_calls(hash).len(), base_keys[load]);
+            revcallfb_train(&history, source, &format!("globalThis.revMode = {mode};"));
+        }
+        let changes = |keys: &[String]| keys.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        eprintln!("REVLOAD key changes over seven loads: {} with the call table, {} without", changes(&keys), changes(&base_keys));
+        assert_eq!(changes(&keys), 0, "automatic precompile loses its slot");
+    }
+
+    /// Wasm bytes and compile time with a full 1,024-entry table.
+    #[test]
+    #[ignore = "measurement"]
+    fn revcallfb_full_table_cost() {
+        let mut source = String::from("function fullId(x) { return x; }\nfunction fullTarget(a, b) { return fullId(a) + b; }\n");
+        for i in 0..1024 { source.push_str(&format!("function full{i}(f, x) {{ return f(x, 1); }}\n")); }
+        source.push_str("var sum = 0;\n");
+        for i in 0..1024 { source.push_str(&format!("sum += full{i}(fullTarget, {i});\n")); }
+        source.push_str("print(sum);\n");
+        let line = |needle: &str| { let start = source.find(needle).unwrap(); (start as u32, (start + source[start..].find('\n').unwrap()) as u32) };
+        let target = line("function fullTarget(");
+        let mut table: Vec<_> = (0..1024).map(|i| {
+            let caller = line(&format!("function full{i}("));
+            crate::call_feedback::script::Site { site: (caller.0, caller.1, source[caller.0 as usize..caller.1 as usize].find("f(x, 1)").unwrap() as u32), target }
+        }).collect();
+        table.sort_by_key(|site| site.site);
+        let time = |snapshot: &crate::dynamic::ScriptSnapshot| {
+            let mut best = std::time::Duration::MAX;
+            let mut size = 0;
+            for _ in 0..3 {
+                let start = std::time::Instant::now();
+                size = crate::dynamic::compile_script_snapshot(snapshot).unwrap().wasm.len();
+                best = best.min(start.elapsed());
+            }
+            (best, size)
+        };
+        let plain = revcallfb_plain(&source);
+        let fed = revcallfb_with_table(&source, table);
+        let encoded = fed.encode().unwrap().len() - plain.encode().unwrap().len();
+        let (plain_time, plain_size) = time(&plain);
+        let (fed_time, fed_size) = time(&fed);
+        eprintln!("REVCOST 1,024 sites: trailer {encoded} B; wasm {plain_size} -> {fed_size} B ({:+.2}%); frontend compile best of three {:.1} ms -> {:.1} ms ({:+.1}%)",
+            100.0 * (fed_size as f64 / plain_size as f64 - 1.0), plain_time.as_secs_f64() * 1e3, fed_time.as_secs_f64() * 1e3,
+            100.0 * (fed_time.as_secs_f64() / plain_time.as_secs_f64() - 1.0));
+        let (expected, _) = revcallfb_run(&plain, "0;");
+        let (actual, _) = revcallfb_run(&fed, "0;");
+        assert_eq!(expected, actual);
+    }
+
+    /// A compile given one table must not leave anything behind for a
+    /// compile given another table or none, in the same process.
+    #[test]
+    fn revcallfb_tables_do_not_leak_between_compiles() {
+        let source = "function isoAdd(a, b) { return isoId(a) + b; }\nfunction isoSub(a, b) { return isoId(a) - b; }\nfunction isoId(x) { return x; }\n\
+function isoCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < 50; i++) t += isoCall(globalThis.isoMode ? isoSub : isoAdd, i);\nprint(t);\n";
+        let hash = crate::param_feedback::source_hash(source);
+        let (a, b) = (TierUpHistory::default(), TierUpHistory::default());
+        revcallfb_train(&a, source, "globalThis.isoMode = 0;");
+        revcallfb_train(&b, source, "globalThis.isoMode = 1;");
+        let (table_a, table_b) = (a.script_calls(hash), b.script_calls(hash));
+        assert!(table_a != table_b && !table_a.is_empty() && !table_b.is_empty());
+        let compile = |table: Option<&crate::call_feedback::script::ScriptTable>| {
+            let snapshot = table.map_or_else(|| revcallfb_plain(source), |table| revcallfb_with_table(source, table.clone()));
+            crate::dynamic::compile_script_snapshot(&snapshot).unwrap().wasm
+        };
+        // Fed first, in a process (test binary invocation) that may not have compiled the plain form.
+        let fed_a = compile(Some(&table_a));
+        let plain_after = compile(None);
+        let fed_b = compile(Some(&table_b));
+        let plain_again = compile(None);
+        let fed_a_again = compile(Some(&table_a));
+        let none = TierUpHistory::default();
+        let empty = crate::dynamic::compile_script_snapshot(&revcallfb_plain(source).with_history(&none)).unwrap().wasm;
+        eprintln!("REVISO sizes: fed A {}, plain {}, fed B {}, plain again {}, empty history {}", fed_a.len(), plain_after.len(), fed_b.len(), plain_again.len(), empty.len());
+        assert!(plain_after == plain_again && plain_after == empty, "plain compile changed");
+        assert!(fed_a == fed_a_again && fed_a != fed_b && fed_a != plain_after && fed_b != plain_after);
+        let guards = |wasm: &[u8]| revcallfb_guards(&wasmprinter::print_bytes(wasm).unwrap(), None);
+        assert!(guards(&plain_after) < guards(&fed_a), "plain {} fed {}", guards(&plain_after), guards(&fed_a));
+    }
+
+    // ---- Second reviewer (revcallfb2) reproducers ----
+
+    #[test]
+    fn revcallfb2_slot_distinguishes_param_feedback_policy() {
+        const CHILD: &str = "CALLFB_SLOT_KEY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let snapshot = revcallfb_plain("function probe(x) { return x + 1; }");
+            println!("SLOT_KEY={:x?}", snapshot.cache_reuse_material().unwrap());
+            return;
+        }
+        let key = |setting| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "dynamic::background::tests::revcallfb2_slot_distinguishes_param_feedback_policy", "--nocapture"])
+                .env(CHILD, "1").env("FERROSCRIPT_PARAM_FEEDBACK", setting).output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap().lines().find(|line| line.starts_with("SLOT_KEY=")).unwrap().to_owned()
+        };
+        assert_ne!(key("0"), key("1"));
+    }
+
+    /// Error.stack with line and column of every frame: getters, captured
+    /// stacks, numeric sites, more sites than guards, methods, misses,
+    /// generators, try/finally and recursion ending in a RangeError. Trained
+    /// with only the warm-up loop observed.
+    #[test]
+    fn revcallfb2_stack_matrix() {
+        let source = include_str!("../../tests/js/revcallfb2-stack.js");
+        let history = TierUpHistory::default();
+        revcallfb_train(&history, source, "globalThis.revTrain = true;");
+        let table = history.script_calls(crate::param_feedback::source_hash(source));
+        eprintln!("REV2STACK table ({} sites): {}", table.len(), revcallfb_describe(source, &table));
+        let (expected, plain_size) = revcallfb_run(&revcallfb_plain(source), "0;");
+        let (table_only, table_size) = revcallfb_run(&revcallfb_with_table(source, table.clone()), "0;");
+        let (with_history, history_size) = revcallfb_run(&revcallfb_plain(source).with_history(&history), "0;");
+        eprintln!("REV2STACK wasm plain {plain_size}, table {table_size}, history {history_size}");
+        for line in expected.lines() { eprintln!("REV2STACK plain: {line}"); }
+        assert!(expected.contains("R ping RangeError depth") && table.len() >= 12, "fixture did not run or was not trained");
+        let a = revcallfb_diff("table", &expected, &table_only);
+        let b = revcallfb_diff("history", &expected, &with_history);
+        assert_eq!((a, b), (0, 0), "Error.stack differs with call feedback");
+    }
+
+    /// A frame must appear once. Plain compiles only: no feedback anywhere.
+    #[test]
+    fn revcallfb2_no_duplicate_frames_without_feedback() {
+        let source = include_str!("../../tests/js/revcallfb2-stack.js");
+        let (output, _) = revcallfb_run(&revcallfb_plain(source), "0;");
+        let mut doubled = Vec::new();
+        for line in output.lines().filter(|line| !line.starts_with("R ")) {
+            let frames: Vec<&str> = line.split(" < ").collect();
+            for pair in frames.windows(2) {
+                if pair[0].trim_start_matches(|c| c != 'a') == pair[1] && pair[1].starts_with("at ") { doubled.push(line.to_owned()); break; }
+            }
+        }
+        for line in &doubled { eprintln!("REV2DUP {line}"); }
+        assert!(doubled.is_empty(), "{} lines repeat a frame", doubled.len());
+    }
+
+    /// Two Stores of one origin drain the same script. What the table keeps
+    /// for one site must not depend on how the drains interleave.
+    #[test]
+    fn revcallfb2_capture_conflict_depends_on_interleaving() {
+        use crate::call_feedback::script::Capture;
+        let hash = [7u8; 32];
+        let site = (0u32, 9u32, 1u32);
+        let usable = |history: &TierUpHistory| history.script_calls(hash).iter().any(|entry| entry.site == site);
+        // Sequential: the Store that saw a same-script target drains first,
+        // then the Store that saw a native (unusable) target at the site.
+        let sequential = TierUpHistory::default();
+        let mut b = Capture::new(sequential.tracked_script_calls(hash));
+        b.observe(site, Some((20, 30)));
+        sequential.merge_script_calls(hash, b.finish());
+        let mut a = Capture::new(sequential.tracked_script_calls(hash));
+        a.observe(site, None);
+        sequential.merge_script_calls(hash, a.finish());
+        // Overlapping: the second Store borrowed the tracked sites before the
+        // first one merged (the capture runs outside the lock).
+        let overlapping = TierUpHistory::default();
+        let mut a = Capture::new(overlapping.tracked_script_calls(hash));
+        let mut b = Capture::new(overlapping.tracked_script_calls(hash));
+        b.observe(site, Some((20, 30)));
+        overlapping.merge_script_calls(hash, b.finish());
+        a.observe(site, None);
+        overlapping.merge_script_calls(hash, a.finish());
+        // Reversed sequential order: the unusable observation comes first.
+        let reversed = TierUpHistory::default();
+        let mut a = Capture::new(reversed.tracked_script_calls(hash));
+        a.observe(site, None);
+        reversed.merge_script_calls(hash, a.finish());
+        let mut b = Capture::new(reversed.tracked_script_calls(hash));
+        b.observe(site, Some((20, 30)));
+        reversed.merge_script_calls(hash, b.finish());
+        eprintln!("REV2CAPTURE site nominated: sequential {}, overlapping {}, unusable first {}",
+            usable(&sequential), usable(&overlapping), usable(&reversed));
+        // The bound: two overlapping captures of 1,024 new sites each.
+        let bound = TierUpHistory::default();
+        let mut x = Capture::new(bound.tracked_script_calls([8; 32]));
+        let mut y = Capture::new(bound.tracked_script_calls([8; 32]));
+        for i in 0..1100u32 { x.observe((i * 10, i * 10 + 5, 1), Some((0, 1))); y.observe((100_000 + i * 10, 100_005 + i * 10, 1), Some((0, 1))); }
+        bound.merge_script_calls([8; 32], x.finish());
+        bound.merge_script_calls([8; 32], y.finish());
+        let retained = bound.record_script_calls([8; 32], |observations| observations.len());
+        eprintln!("REV2CAPTURE retained after two overlapping 1,100-site captures: {retained}");
+        assert_eq!(retained, 1024);
+        assert!(!usable(&sequential), "a conflict seen after the site was tracked must block it");
+        assert_eq!(usable(&overlapping), usable(&sequential), "an overlapping drain lost the conflict");
+    }
+
+    /// What the indexed scalar entry costs: a target that may throw (it reads
+    /// a property) against one that cannot, plain against the call table.
+    #[test]
+    #[ignore = "measurement; needs the PMU"]
+    fn revcallfb2_indexed_entry_cost() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        let kernels = [
+            ("cannot throw, value", "function kAdd(a, b) { return a + b; }\nfunction kCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kAdd, i);\nprint(t);\n"),
+            ("may throw, value", "function kGet(o, b) { return o.x + b; }\nfunction kCall(fn, o, x) { var result = fn(o, x); return result; }\nvar o = { x: 1 };\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kGet, o, i);\nprint(t);\n"),
+            ("may throw, number site", "function kGet(o, b) { return o.x + b; }\nfunction kCall(fn, o, x) { return fn(o, x) * 2; }\nvar o = { x: 1 };\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kGet, o, i);\nprint(t);\n"),
+            ("may throw, loop in caller", "function kGet(o, b) { return o.x + b; }\nfunction kCall(fn, o, n) { var s = 0; for (var i = 0; i < n; i++) s += fn(o, i); return s; }\nvar o = { x: 1 };\nvar t = 0;\nfor (var i = 0; i < 40; i++) t += kCall(kGet, o, 3);\nt += kCall(kGet, o, globalThis.revN || 100);\nprint(t);\n"),
+            ("static call, may throw", "function kGet(o, b) { return o.x + b; }\nfunction kCall(o, n) { var s = 0; for (var i = 0; i < n; i++) s += kGet(o, i); return s; }\nvar o = { x: 1 };\nvar t = 0;\nfor (var i = 0; i < 40; i++) t += kCall(o, 3);\nt += kCall(o, globalThis.revN || 100);\nprint(t);\n"),
+        ];
+        let count = |snapshot: &crate::dynamic::ScriptSnapshot, n: u32| -> (u64, usize) {
+            let options = crate::JavascriptOptions::default();
+            let unit = crate::dynamic::compile_script_snapshot(snapshot).unwrap();
+            let (mut fresh, _) = setup(options, 64);
+            turn(&mut fresh, &format!("globalThis.revN = {n};"));
+            let module = crate::units::script_module(testing::engine(), &unit.wasm, true).unwrap();
+            let entry = link_script_unit(&mut fresh, &unit, &module).unwrap();
+            let mut attr = [0u64; 8];
+            attr[0] = 64u64 << 32;
+            attr[1] = 1;
+            attr[5] = (1 << 5) | (1 << 6);
+            let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, attr.as_ptr(), 0, -1, -1, 8) };
+            assert!(fd >= 0, "perf_event_open: {}", std::io::Error::last_os_error());
+            let mut counter = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+            let mut read = || { let mut bytes = [0; 8]; counter.read_exact(&mut bytes).unwrap(); u64::from_ne_bytes(bytes) };
+            let before = read();
+            entry.call(&mut fresh, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+            let after = read();
+            (after - before, unit.wasm.len())
+        };
+        for (name, source) in kernels {
+            let history = TierUpHistory::default();
+            revcallfb_train(&history, source, "0;");
+            let table = history.script_calls(crate::param_feedback::source_hash(source));
+            let per_million = |snapshot: &crate::dynamic::ScriptSnapshot| {
+                let (zero, size) = count(snapshot, 0);
+                let mut samples: Vec<u64> = (0..5).map(|_| count(snapshot, 1_000_000).0.saturating_sub(zero)).collect();
+                samples.sort();
+                (samples[2], size)
+            };
+            let (p, p_size) = per_million(&revcallfb_plain(source));
+            let (f, f_size) = per_million(&revcallfb_with_table(source, table.clone()));
+            let fed_wat = wasmprinter::print_bytes(&crate::dynamic::compile_script_snapshot(&revcallfb_with_table(source, table.clone())).unwrap().wasm).unwrap();
+            let indirect = fed_wat.split("\n  (func ").filter(|body| body.lines().next().is_some_and(|l| l.contains("kCall"))).map(|body| body.matches("call_indirect").count()).sum::<usize>();
+            eprintln!("REV2KERNEL {name}: {} sites; plain {p} ({p_size} B), call table {f} ({f_size} B, {:+.1}%, {:+} per call), call_indirect in kCall {indirect}",
+                table.len(), 100.0 * (f as f64 / p as f64 - 1.0), (f as i64 - p as i64) / 1_000_000);
+        }
     }
 }

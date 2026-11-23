@@ -779,6 +779,7 @@ pub(crate) fn place(
         } else {
             0
         };
+    let flags = flags | super::script_call_feedback_flag(&body, threshold);
     code[20..24].copy_from_slice(&flags.to_le_bytes());
     code[28..32].copy_from_slice(&(body.scope_keys.len() as u32).to_le_bytes());
     code[32..36].fill(255);

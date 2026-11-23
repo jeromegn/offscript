@@ -1,0 +1,15 @@
+A number TypeError @ at leafOr (F:14:1) < at useNumber (F:15:38) < at F:45:41 < at report (F:9:41)
+A plus TypeError @ at leafOr (F:14:1) < at usePlus (F:16:40) < at F:46:39 < at report (F:9:41)
+A value TypeError @ at leafOr (F:14:1) < at useValue (F:17:37) < at F:47:40 < at report (F:9:41)
+B static Error @ at innerThrow (F:21:48) < at viaStatic (F:22:33) < at site1 (F:26:31) < at F:48:41
+B number Error @ at innerThrow (F:21:48) < at viaNumber (F:23:35) < at site2 (F:27:34) < at F:49:41
+B loop Error @ at innerThrow (F:21:48) < at viaLoop (F:24:70) < at site3 (F:28:34) < at F:50:39
+B plain Error @ at innerThrow (F:21:48) < at viaPlain (F:25:34) < at site4 (F:29:34) < at F:51:40
+B direct static Error @ at innerThrow (F:21:48) < at viaStatic (F:22:33) < at F:53:48 < at report (F:9:41)
+B direct number Error @ at innerThrow (F:21:48) < at viaNumber (F:23:35) < at F:54:48 < at report (F:9:41)
+B direct loop Error @ at innerThrow (F:21:48) < at viaLoop (F:24:70) < at F:55:46 < at report (F:9:41)
+C number Error @ at innerThrow (F:21:48) < at numTargetA (F:33:36) < at numSite (F:36:36) < at F:56:41
+C plus Error @ at innerThrow (F:21:48) < at loopTarget (F:35:73) < at plusSite (F:37:41) < at F:57:39
+C sum Error @ at innerThrow (F:21:48) < at numTargetB (F:34:36) < at sumSite (F:38:73) < at F:58:38
+C direct number Error @ at innerThrow (F:21:48) < at numTargetA (F:33:36) < at F:59:48 < at report (F:9:41)
+C direct loop Error @ at innerThrow (F:21:48) < at loopTarget (F:35:73) < at F:60:46 < at report (F:9:41)

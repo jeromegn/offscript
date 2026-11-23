@@ -1685,11 +1685,12 @@ fn unit_passes(
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
 fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize, native_wasm: bool) -> Result<()> {
-    lower_tables_with_feedback(module, runtime, base, None, None, native_wasm)
+    lower_tables_with_feedback(module, runtime, base, None, None, native_wasm, false).map(|_| ())
 }
 
-fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool) -> Result<()> {
-    if script_record::recipe_only(module) { return Ok(()); }
+fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: usize, feedback: Option<&crate::call_feedback::Bodies>, constructors: Option<&std::collections::BTreeSet<String>>, native_wasm: bool, whole_script: bool) -> Result<crate::call_protocol::Stats> {
+    let mut stats = crate::call_protocol::Stats::default();
+    if script_record::recipe_only(module) { return Ok(stats); }
     use crate::timings::time;
     let options = runtime.options;
     time("configuration", || crate::lookups::specialize_configuration(module))?;
@@ -1698,7 +1699,9 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             time("scalar call arguments", || crate::call_arguments::lower(module, Some(base), None))?;
         }
-        if let Some(feedback) = feedback { crate::call_feedback::external_entries(module, feedback); }
+        if let Some(feedback) = feedback.filter(|_| !whole_script) {
+            crate::call_feedback::external_entries(module, feedback);
+        }
         crate::intrinsics::localize_strings(module, runtime.code_entries()?);
         crate::intrinsics::localize_object_calls(module, runtime.code_entries()?);
         // Reuse basic-block temporaries before direct-call fast paths add
@@ -1709,10 +1712,10 @@ fn lower_tables_with_feedback(module: &mut WatModule, runtime: &Runtime, base: u
         // compile lookups. Warm cached units never compile, so they keep the
         // compact manifest text mapped without allocating this name set.
         let context = runtime.call_context();
-        time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors, native_wasm))?;
+        stats = time("call protocol", || crate::call_protocol::mark_with_feedback(module, Some(base), &runtime.manifest.call_observers, Some(context), helpers, None, feedback, constructors, native_wasm, whole_script))?;
     }
     crate::wasm_import_entries::scalar_bridges(module);
-    Ok(())
+    Ok(stats)
 }
 
 /// Grow each code table the unit adds to and copy its functions in, after
@@ -2181,6 +2184,7 @@ fn lazy_identity_for_policy(variant: Variant, sources: &[&str], options: crate::
     digest.update(b" constructor-site-eligibility-v1\0");
     digest.update(b" scalar-bound-construction-v1\0");
     digest.update(b" direct-agnostic-method-call-guard-v2\0");
+    digest.update([u8::from(crate::call_feedback::script::enabled())]);
     digest.update([
         u8::from(crate::call_feedback::enabled()),
         u8::from(crate::call_feedback::full_recording()),
@@ -3818,6 +3822,9 @@ pub struct DynamicRequest {
     /// appends a tagged extension after the binding key when non-empty.
     #[serde(skip)]
     pub param_feedback: crate::param_feedback::ScriptTable,
+    /// Optional same-script call targets. Serialized only by ScriptSnapshot.
+    #[serde(skip)]
+    pub script_call_feedback: crate::call_feedback::script::ScriptTable,
 }
 
 pub struct DynamicUnit {
@@ -4203,8 +4210,14 @@ impl Runtime {
                 let text = Text { parsed: &source, shown: shown.as_ref().map(|text| jawsm::ShownSource {
                     text, at: (2 + request.kind.prefix().len()) as u32, inserted: "anonymous".len() as u32,
                 }) };
-                return compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
-                    Interner::default(), track, relocatable, lazy).map_err(unsupported);
+                let result = compile_dynamic_unit(self, request, Unit::OxcScript(script, &arena), text,
+                    Interner::default(), track, relocatable, lazy);
+                if result.as_ref().is_err_and(|error| error.is::<crate::call_feedback::script::CodeBudgetExceeded>()) {
+                    let mut plain = request.clone();
+                    plain.script_call_feedback.clear();
+                    return self.compile_dynamic_tracked(&plain, track, relocatable, lazy);
+                }
+                return result.map_err(unsupported);
             }
             crate::early_errors::validate(&source, false, Default::default())
                 .map_err(DynamicError::Syntax)?;
@@ -4452,6 +4465,7 @@ fn compile_dynamic_unit(
     let mut web_assembly_extension=false;
     let mut native_names = None;
     let mut fingerprints = None;
+    let mut script_call_sites = Vec::new();
     let caller_private = request.kind == DynamicKind::DirectEval && !request.parameters.is_empty();
     let mut inherit_private = false;
     match unit {
@@ -4461,6 +4475,9 @@ fn compile_dynamic_unit(
         }
         Unit::OxcScript(mut script, arena) => {
             inherit_private = caller_private && script.catalog.functions.iter().any(|function| function.direct_eval);
+            if request.kind == DynamicKind::Script && lazy.is_none() {
+                script_call_sites = crate::call_feedback::script::source_sites(text.parsed, &request.script_call_feedback, Some(&script.program));
+            }
             if crate::layout::active() {
                 fingerprints = Some(crate::layout::source_fingerprints([(text.parsed, &script.program)]));
             }
@@ -4667,7 +4684,19 @@ fn compile_dynamic_unit(
         (end, site_bytes + (end - sites_end))
     } else { (sites_end, site_bytes) };
     module.data_offset = sites_end;
-    lower_tables(&mut module, runtime, request.table_length, false)?;
+    if request.kind == DynamicKind::Script && lazy.is_none() {
+        let feedback = crate::call_feedback::script::bodies(text.parsed, &script_call_sites, &translator.source_table);
+        let stats = lower_tables_with_feedback(&mut module, runtime, request.table_length,
+            (!feedback.is_empty()).then_some(&feedback), None, false, true)?;
+        if stats.script_code_bytes > crate::call_feedback::script::UNIT_CODE_BUDGET {
+            return Err(crate::call_feedback::script::CodeBudgetExceeded.into());
+        }
+        if crate::call_feedback::stats() {
+            stats.log_calls("script", [text.parsed]);
+        }
+    } else {
+        lower_tables(&mut module, runtime, request.table_length, false)?;
+    }
     if options.optimize_function_tables { crate::tier0::place_creator_codes(&mut module)?; }
     // Classic scripts linked through the embedding API run their own functions
     // repeatedly, just like eager CLI units. Share the global object's live
@@ -5280,8 +5309,11 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         .filter(|(id, _)| program.function(**id as usize).is_some_and(|f| matches!(f.candidate.kind,
             jawsm::lazy::LazyKind::Declaration | jawsm::lazy::LazyKind::Expression | jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor)))
         .map(|(_, name)| name.clone()).collect());
-    time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
-        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false))?;
+    let stats = time("lazy tables and call protocol", || lower_tables_with_feedback(&mut module, runtime, table_length,
+        (!feedback.is_empty()).then_some(&feedback), constructors.as_ref(), false, false))?;
+    if crate::call_feedback::stats() {
+        stats.log_calls("batch", program.scripts.iter().map(|script| &*script.text));
+    }
     if runtime.options.optimize_function_tables {
         crate::lazy::compact_body_installs(&mut module, installs.len(), program.tiered && crate::call_feedback::enabled(), table_length)?;
     }
@@ -5821,6 +5853,9 @@ fn unit_tokens() -> Option<(String, String)> {
     let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
     let leaf = crate::call_protocol::leaf_budget_cache_tag();
     let spec_inline = crate::spec_inline::cache_tag();
+    // Lazy artifact and batch identities already include the call-feedback
+    // placement switch in their digests. Eager linked filenames also carry
+    // source and type-hint digests, and must fit the filesystem name limit.
     Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}{leaf}{spec_inline}")))
 }
 

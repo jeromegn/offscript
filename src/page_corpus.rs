@@ -537,9 +537,14 @@ fn dynamic_exclusion(file: &str, mode: &str) -> Option<&'static str> {
                 | "leaf-stack-frames"
                 | "revinline-stack-bailout-line"
                 | "revinline2-leaf-stack-frame-dropped"
+                | "revcallfb-kinds"
+                | "revcallfb-stack"
                 | "startup-encoded-descriptors",
         ) => {
             Some("asserts absolute source lines and stack frames changed by the Function wrapper")
+        }
+        ("Function", "revcallfb2-duplicate-frame") => {
+            Some("the Function constructor adds an anonymous frame to the expected stack")
         }
         ("Function", "with-statement-scopes") => {
             Some("an arrow at script level has no enclosing arguments object")
