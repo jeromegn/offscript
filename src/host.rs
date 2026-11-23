@@ -24,6 +24,7 @@ pub(crate) struct Host {
     /// `Host::load_module`), and its `Host::module_cache` answer.
     pub module_loader: Option<Box<dyn FnMut(crate::embedding::RealmId, &str, &str, crate::embedding::ModuleKind) -> crate::embedding::ModuleAnswer + Send>>,
     pub module_cache: Option<bool>,
+    pub(crate) module_lazy: Option<std::sync::Arc<crate::lazy::LazyOptions>>,
     /// A test's `allow_dynamic(ModuleLoad)` answer (a browser refuses it).
     pub allow_module_load: Option<bool>,
     #[cfg(test)]
@@ -32,6 +33,8 @@ pub(crate) struct Host {
     pub compilation_policy: Option<Box<dyn Fn(crate::embedding::RealmId, Option<crate::units::DynamicKind>) -> bool + Send>>,
     #[cfg(test)]
     pub deny_tier_up_history: bool,
+    #[cfg(test)]
+    pub module_precompiles: Option<Vec<crate::embedding::ModulePrecompile<'static>>>,
 }
 
 impl crate::embedding::Host for Host {
@@ -86,6 +89,28 @@ impl crate::embedding::Host for Host {
     fn allow_local_fetch(&self,realm:u64,_:&str)->bool {self.fetch_probe.as_ref().is_none_or(|p|p.deny_local!=Some(realm))}
     // The CLI's answer is its switch, FERROSCRIPT_MODULE_CACHE.
     fn module_cache(&self) -> bool { self.module_cache.unwrap_or_else(crate::units::module_cache::enabled) }
+    fn module_policy(&self, _: crate::embedding::RealmId, _: &str, _: &str) -> crate::embedding::ModulePolicy {
+        use crate::embedding::ModulePolicy;
+        #[cfg(test)]
+        if self.module_precompiles.is_some() {
+            return self.module_lazy.as_deref().cloned().map_or(ModulePolicy::Eager, ModulePolicy::FirstVisit);
+        }
+        static MODULES: std::sync::OnceLock<Option<crate::lazy::LazyOptions>> = std::sync::OnceLock::new();
+        self.module_lazy.as_deref().or_else(|| MODULES.get_or_init(|| {
+            // Allow the shared CLI host to test modules through the Test262
+            // adapter, which has no run flags. Require a positive threshold.
+            if std::env::var("FERROSCRIPT_TIERED_MODULES").as_deref() != Ok("1") { return None; }
+            crate::lazy::LazyOptions::from_env().ok().filter(|policy| {
+                policy.tier_threshold.is_some_and(|threshold| threshold != 0)
+            })
+        }).as_ref()).cloned().map_or(ModulePolicy::Eager, ModulePolicy::Lazy)
+    }
+    #[cfg(test)]
+    fn precompile_module(&mut self, job: crate::embedding::ModulePrecompile<'_>) -> bool {
+        let Some(jobs) = &mut self.module_precompiles else { return false };
+        jobs.push(job.into_owned());
+        true
+    }
     fn allow_dynamic(&self, realm: crate::embedding::RealmId, kind: crate::units::DynamicKind) -> bool {
         #[cfg(test)]
         if let Some(policy) = &self.compilation_policy { if !policy(realm, Some(kind)) { return false; } }
@@ -375,7 +400,7 @@ fn run_native_program_with_link(source: &str, linked: Option<bool>, options: Run
         let (module, runtime) = crate::units::native_program_module(&engine, source, linked)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("program native");
-        run_module_preloaded(&engine, &module, options, None, runtime, false, None, None)
+        run_module_preloaded(&engine, &module, options, None, runtime, false, None, None, None)
     })().map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
@@ -538,7 +563,7 @@ fn run_lazy_source_with_identity(
                 crate::units::tier0_program_script_fresh(&engine, &text, js, lazy).map_err(|error| wasmtime::format_err!("{error:#}"))
             };
             let output = run_module_preloaded(&engine, &shell, options, Some((unit, module)), None, true,
-                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20), Some(&recompile));
+                release_native_view_memory.filter(|_| prepared && source_len >= 1 << 20), Some(&recompile), None);
             if output.is_ok() { crate::units::store_tier0_bodies(); }
             return output;
         }
@@ -741,7 +766,21 @@ fn run_module_with_script(
     tiered: bool,
     reclaim: Option<fn() -> bool>,
 ) -> Result<String> {
-    run_module_preloaded(engine, module, options, script, None, tiered, reclaim, None)
+    run_module_preloaded(engine, module, options, script, None, tiered, reclaim, None, None)
+}
+
+/// Run a linked ES-module loader entry under the requested function policy.
+pub fn run_module_graph(wasm: &[u8], options: RunOptions, lazy: crate::lazy::LazyOptions) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let engine = run_engine(&options)?;
+        let module = crate::units::cached_module_for(&engine, wasm, None)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))
+            .context("Wasmtime validation/compilation")?;
+        crate::load_timings::mark("program native");
+        let module_lazy = crate::dynamic::tiered_modules().then(|| std::sync::Arc::new(lazy));
+        let tiered = module_lazy.as_ref().is_some_and(|policy| policy.tier_threshold.is_some_and(|threshold| threshold != 0));
+        run_module_preloaded(&engine, &module, options, None, None, tiered, None, None, module_lazy)
+    })().map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
 fn run_module_preloaded(
@@ -751,6 +790,7 @@ fn run_module_preloaded(
     tiered: bool,
     reclaim: Option<fn() -> bool>,
     recompile: Option<&dyn Fn(&crate::embedding::LazyScriptUnit) -> Result<(crate::embedding::LazyScriptUnit, Module)>>,
+    module_lazy: Option<std::sync::Arc<crate::lazy::LazyOptions>>,
 ) -> Result<String> {
     // This standalone preparation batch is complete. Keep worker scratch
     // between consecutive compiles, but release it before execution allocates.
@@ -792,6 +832,7 @@ fn run_module_preloaded(
                 &engine,
                 Host {
                     stream_output: options.stream_output && page == 0,
+                    module_lazy: module_lazy.clone(),
                     ..Host::default()
                 },
             );
@@ -908,6 +949,7 @@ fn run_module_preloaded(
             // Settle completed guest turns even on an uncaught error, before
             // the CLI may retain the Store for process exit.
             settle_tier_up(&mut store);
+            crate::dynamic::flush_module_bodies(&mut store);
             let code = result?;
             crate::placed_data::runtime_intact(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
             // No guest code runs on this store after its page has finished,

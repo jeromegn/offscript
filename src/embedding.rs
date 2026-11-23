@@ -379,6 +379,15 @@ pub(crate) fn realm_id_from_globals(
 pub use crate::host_fetch::{FetchId, FetchRequest, FetchPriority, FetchHead, FetchKind, FetchEvent, FetchReply,
     deliver_fetch, retire_fetches, pull_fetch_upload, FetchUpload};
 
+/// Body compilation policy for a linked ES module. The wrapper stays native.
+pub enum ModulePolicy {
+    Eager,
+    Lazy(crate::lazy::LazyOptions),
+    /// Prefer the ordinary eager module cache. On a miss, use these options
+    /// and offer a source-only job to `Host::precompile_module`.
+    FirstVisit(crate::lazy::LazyOptions),
+}
+
 pub trait Host: 'static {
     fn ferroscript(&self) -> &State;
     fn ferroscript_mut(&mut self) -> &mut State;
@@ -435,6 +444,15 @@ pub trait Host: 'static {
     /// each load as before, and nothing about them is written or kept.
     /// `FERROSCRIPT_MODULE_CACHE=0` turns the cache off for every host.
     fn module_cache(&self) -> bool { true }
+    /// Select the body policy for this module in the given realm. The
+    /// compiler skips this hook when FERROSCRIPT_TIERED_MODULES=0.
+    fn module_policy(&self, _realm: RealmId, _key: &str, _source: &str) -> ModulePolicy {
+        ModulePolicy::Eager
+    }
+    /// Offer an eager cache fill after a miss. Hosts using `FirstVisit`
+    /// should enqueue this without waiting for compilation. Return false
+    /// to use the ordinary eager path if this source cannot be filled.
+    fn precompile_module(&mut self, _job: ModulePrecompile<'_>) -> bool { false }
     /// HostLoadImportedModule: the module `specifier` names from the module
     /// keyed `referrer` (or the script referrer, `""` unless the host set one),
     /// answered synchronously: a host fetches a page's module graphs before
@@ -465,6 +483,12 @@ pub trait Host: 'static {
         } else {
             crate::units::script_module(engine, wasm, full)
         }
+    }
+
+    /// Native code already owned by a module cache or the current Store.
+    /// A host with a separate artifact cache may skip retaining a duplicate.
+    fn compile_transient_native(&mut self, engine: &wasmtime::Engine, wasm: &[u8], full: bool) -> anyhow::Result<wasmtime::Module> {
+        self.compile_native(engine, wasm, full)
     }
 
 }
@@ -836,7 +860,8 @@ pub fn clear_kept_objects(store: &mut impl wasmtime::AsContextMut) -> wasmtime::
     Ok(())
 }
 
-pub use crate::dynamic::{enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity, ScriptFeedbackSummary};
+pub use crate::units::module_cache::ModuleCacheWriteError;
+pub use crate::dynamic::{ModulePrecompile, enable as enable_dynamic, compile_script_unit, snapshot_script_unit, snapshot_independent_script_unit, compile_script_snapshot, link_script_unit, ScriptUnit, ScriptUnitOwnership, ScriptSnapshot, ScriptCacheIdentity, ScriptFeedbackSummary};
 
 #[cfg(test)]
 mod module_host_tests;

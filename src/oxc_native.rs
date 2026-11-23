@@ -228,6 +228,7 @@ pub(crate) fn translate(
     context: Option<&jawsm::lazy::BodyContext>,
     insertion: Option<(u32, u32)>,
     undefined_constant: bool,
+    module: bool,
     outer_names: impl FnOnce() -> Option<OuterNames>,
 ) -> Result<Option<String>> {
     with_function(
@@ -236,6 +237,7 @@ pub(crate) fn translate(
         context.is_some_and(|c| c.lexical_cell),
         context.filter(|c| c.preparation.is_none()).map_or(0, |c| c.private_names.len().max(1)),
         context.and_then(|c| c.preparation),
+        module,
         |native, environment, catalog, root| {
             // Materialize the global-resolution set only after the entire native
             // guard succeeds. Missing store names keep the correct by-name path.
@@ -282,6 +284,7 @@ pub(crate) fn translate(
             let previous_class_self = std::mem::replace(&mut translator.oxc_class_self, metadata.class_self);
             // Call sites are offsets from the root's start (docs/error-stack.md).
             translator.oxc_pending_anchor = catalog.functions.get(root).map(|function| function.start.byte);
+            let previous_module = std::mem::replace(&mut translator.module_code, module);
             let name = translator.translate_oxc_body(
                 native,
                 jawsm::oxc::Environment {
@@ -303,6 +306,7 @@ pub(crate) fn translate(
                 context,
             );
             translator.oxc_class_self = previous_class_self;
+            translator.module_code = previous_module;
             if matches!(
                 function.candidate.kind,
                 jawsm::lazy::LazyKind::BaseConstructor | jawsm::lazy::LazyKind::DerivedConstructor
@@ -548,6 +552,7 @@ fn with_function<T>(
     contextual: bool,
     shells: usize,
     preparation: Option<u8>,
+    module: bool,
     emit: impl FnOnce(
         &jawsm::oxc::Function<'_, '_>,
         jawsm::oxc::Environment<'_>,
@@ -567,7 +572,8 @@ fn with_function<T>(
             ),
         ..Default::default()
     };
-    let mut parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::script())
+    let source_type = if module { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::script() };
+    let mut parsed = oxc_parser::Parser::new(&arena, source, source_type)
         .with_options(crate::early_errors::options(context))
         .parse();
     // Reject invalid wrappers before mutating native IR.
@@ -929,6 +935,7 @@ mod tests {
                             .filter(|c| !c.private_names.is_empty())
                             .count(),
                         None,
+                        false,
                         |_, _, _, _| (),
                     )
                     .unwrap()

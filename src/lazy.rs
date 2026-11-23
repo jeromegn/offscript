@@ -340,6 +340,7 @@ impl SourceIndex {
 
 /// One script of a lazily compiled program.
 pub(crate) struct ProgramScript {
+    pub(crate) module: bool,
     /// Its text, kept by the script registry (`Function.prototype.toString`).
     pub text: crate::script_sources::Registered,
     pub identity: (u64, u32),
@@ -598,7 +599,7 @@ impl Program {
         };
         let scripts = self.scripts.iter().map(|script| ProgramScript {
             text: script.text.clone(), identity: script.identity,
-            undefined_constant: script.undefined_constant, nested: script.nested,
+            undefined_constant: script.undefined_constant, nested: script.nested, module: script.module,
         }).collect();
         Ok(Arc::new(Self { key: self.key, scripts, tables: Tables::Bound { original, free, id_base },
             contexts: self.contexts.clone(), coalesced: self.coalesced, tiered: self.tiered, input_identity: None, native_digest: OnceLock::new(), source_lifetime: Default::default() }))
@@ -1080,7 +1081,7 @@ fn encode_buffered(program: &Program, pooled: bool) -> Vec<u8> {
     for script in &program.scripts {
         out.extend(script.identity.0.to_le_bytes());
         u32s(&mut out, &[script.identity.1]);
-        out.push(u8::from(script.undefined_constant) | (u8::from(script.nested) << 1));
+        out.push(u8::from(script.undefined_constant) | (u8::from(script.nested) << 1) | (u8::from(script.module) << 2));
     }
     u32s(&mut out, &[program.functions() as u32]);
     for function in program.functions_iter() {
@@ -1191,7 +1192,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Program> {
         let identity = (reader.u64()?, reader.u32()?);
         let flags = reader.u8()?;
         let text = crate::script_sources::retain(identity)?;
-        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0 });
+        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0, module: flags & 4 != 0 });
     }
     let count = reader.u32()? as usize;
     if coalesced && count > COALESCE_FUNCTIONS { return None; }
@@ -1328,7 +1329,7 @@ fn decode_cached_input(bytes: Vec<u8>, input: Option<(crate::units::LazyIdentity
         let identity = (u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?), word_at(&bytes, at + 8)?);
         let flags = *bytes.get(at + 12)?;
         let text = crate::script_sources::retain(identity)?;
-        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0 });
+        scripts.push(ProgramScript { text, identity, undefined_constant: flags & 1 != 0, nested: flags & 2 != 0, module: flags & 4 != 0 });
     }
     // All source/batch/free bounds are still checked, including UTF-8 endpoints.
     // Free records accept every bit pattern as before, so their complete bounded
@@ -2209,7 +2210,7 @@ mod tests {
             crate::JavascriptOptions::default(), &super::LazyOptions::default());
         let scripts = sources.iter().map(|source| {
             let identity = crate::script_sources::register(source);
-            super::ProgramScript { text: crate::script_sources::retain(identity).unwrap(), identity,
+            super::ProgramScript { module: false, text: crate::script_sources::retain(identity).unwrap(), identity,
                 undefined_constant: false, nested: false }
         }).collect();
         super::Program { key: identity.key() as u64, scripts, tables: super::Tables::Owned(super::OwnedTables { functions: Default::default(), free: Vec::new(), batches: Default::default() }), contexts: Default::default(), coalesced: false, tiered: false, input_identity: Some(identity), native_digest: Default::default(), source_lifetime: Default::default() }

@@ -14,6 +14,7 @@
 //! cache directory (`runtime_cache::FileStore`); a damaged or mismatched
 //! record is a miss.
 use super::{FileStore, Variant};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"fsmodU1\0";
@@ -25,8 +26,13 @@ pub(crate) fn enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_MODULE_CACHE").is_none_or(|value| value != "0"))
 }
 
+pub(crate) fn trace() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("FERROSCRIPT_MODULE_CACHE_TRACE").is_some_and(|value| value == "1"))
+}
+
 /// The content key of a module unit.
-pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate::JavascriptOptions, source: &str) -> Option<[u8; 32]> {
+pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate::JavascriptOptions, source: &str, lazy: Option<&crate::lazy::LazyOptions>) -> Option<[u8; 32]> {
     let (_, build) = super::unit_tokens()?;
     let mut digest = Sha256::new();
     digest.update(b"ferroscript module unit v1\0");
@@ -37,6 +43,13 @@ pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate
     digest.update(super::engine_hash(engine).to_le_bytes());
     digest.update((source.len() as u64).to_le_bytes());
     digest.update(source.as_bytes());
+    if let Some(policy) = lazy {
+        digest.update(b"lazy module");
+        digest.update(super::lazy_identity(variant, &[source], options, policy).bytes());
+    }
+    // Runtime compatibility alone cannot identify generator policy or passes
+    // selected by process switches.
+    digest.update(crate::dynamic::script_compiler_policy());
     Some(digest.finalize().into())
 }
 
@@ -45,23 +58,40 @@ pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate
 /// the oldest dropped first.
 const REUSE_ENTRIES: usize = 256;
 const REUSE_BYTES: usize = 64 << 20;
-type Shared = std::sync::Arc<(crate::dynamic::ScriptUnit, wasmtime::Module)>;
-static REUSE: std::sync::Mutex<Vec<([u8; 32], Shared)>> = std::sync::Mutex::new(Vec::new());
+pub(crate) enum Unit {
+    Eager(crate::dynamic::ScriptUnit),
+    Lazy(Box<crate::embedding::LazyScriptUnit>),
+}
+impl Unit {
+    pub(crate) fn script(&self) -> &crate::dynamic::ScriptUnit {
+        match self { Self::Eager(unit) => unit, Self::Lazy(unit) => &unit.unit }
+    }
+    pub(crate) fn lazy(&self) -> Option<&crate::embedding::LazyScriptUnit> {
+        match self { Self::Eager(_) => None, Self::Lazy(unit) => Some(unit) }
+    }
+    fn bytes(&self) -> usize {
+        let script = self.script();
+        script.data.len() + script.wasm.len()
+            + self.lazy().map_or(0, |lazy| lazy.program.retained_bytes())
+    }
+}
+type Shared = std::sync::Arc<(Unit, wasmtime::Module)>;
+static REUSE: std::sync::Mutex<Vec<([u8; 32], Shared, usize)>> = std::sync::Mutex::new(Vec::new());
 
 /// A unit this process holds for `digest`, compiled for `engine` (a module
 /// belongs to its engine; another engine with the same configuration has
 /// the same digest).
 pub(crate) fn reused(engine: &wasmtime::Engine, digest: &[u8; 32]) -> Option<Shared> {
     REUSE.lock().unwrap_or_else(|e| e.into_inner()).iter()
-        .find(|(key, unit)| key == digest && wasmtime::Engine::same(unit.1.engine(), engine)).map(|(_, unit)| unit.clone())
+        .find(|(key, unit, _)| key == digest && wasmtime::Engine::same(unit.1.engine(), engine)).map(|(_, unit, _)| unit.clone())
 }
 
 pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
     let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(at) = reuse.iter().position(|(key, _)| *key == digest) { reuse.remove(at); }
-    reuse.push((digest, unit));
-    let size = |unit: &Shared| unit.0.data.len() + unit.0.wasm.len();
-    while reuse.len() > REUSE_ENTRIES || reuse.iter().map(|(_, unit)| size(unit)).sum::<usize>() > REUSE_BYTES {
+    let bytes = unit.0.bytes();
+    if let Some(at) = reuse.iter().position(|(key, _, _)| *key == digest) { reuse.remove(at); }
+    reuse.push((digest, unit, bytes));
+    while reuse.len() > REUSE_ENTRIES || reuse.iter().map(|(_, _, bytes)| bytes).sum::<usize>() > REUSE_BYTES {
         reuse.remove(0);
     }
 }
@@ -70,13 +100,18 @@ pub(crate) fn keep(digest: [u8; 32], unit: Shared) {
 pub(crate) fn trim(engine: &wasmtime::Engine) -> usize {
     let Ok(mut reuse) = REUSE.try_lock() else { return 0 };
     let mut bytes = 0;
-    reuse.retain(|(_, unit)| {
+    reuse.retain(|(_, unit, size)| {
         if wasmtime::Engine::same(unit.1.engine(), engine) {
-            bytes += unit.0.data.len() + unit.0.wasm.len();
+            bytes += size;
             false
         } else { true }
     });
     bytes
+}
+
+pub(crate) fn deferred_bodies_name(digest: &[u8; 32]) -> Option<String> {
+    let (record, _) = names(digest)?;
+    Some(format!("{}.tier0-bodies", record.strip_suffix(".module")?))
 }
 
 fn names(digest: &[u8; 32]) -> Option<(String, String)> {
@@ -87,29 +122,121 @@ fn names(digest: &[u8; 32]) -> Option<(String, String)> {
 }
 
 /// The unit and native code stored for `digest`, if both load.
-pub(crate) fn load(engine: &wasmtime::Engine, digest: &[u8; 32]) -> Option<(crate::dynamic::ScriptUnit, wasmtime::Module)> {
+pub(crate) fn load(engine: &wasmtime::Engine, digest: &[u8; 32], source: &str) -> Option<(Unit, wasmtime::Module)> {
     let files = FileStore::open()?;
     let (record, native) = names(digest)?;
     let bytes = files.read(&record, RECORD_LIMIT)?;
     let (stored, metadata, wasm) = decode(&bytes)?;
     if &stored != digest { return None; }
-    let unit = crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?;
-    if !unit.position_independent { return None; }
+    let unit = if metadata.starts_with(crate::dynamic::lazy_script::LINK_MAGIC) {
+        let unit = crate::embedding::LazyScriptUnit::restore(wasm.to_vec(), metadata, source).ok()?;
+        if !unit.program.scripts.first()?.module { return None; }
+        Unit::Lazy(Box::new(unit))
+    } else {
+        Unit::Eager(crate::dynamic::ScriptUnit::restore(wasm.to_vec(), metadata).ok()?)
+    };
+    if !unit.script().position_independent { return None; }
     let module = super::map_native(engine, &files, &native)?;
     Some((unit, module))
 }
 
+pub(crate) fn find(engine: &wasmtime::Engine, digest: &[u8; 32], source: &str) -> Option<(Shared, &'static str)> {
+    reused(engine, digest).map(|unit| (unit, "reused"))
+        .or_else(|| load(engine, digest, source).map(|unit| (std::sync::Arc::new(unit), "cached")))
+}
+
+/// The compiler produced a valid unit, but the cache could not publish it.
+#[derive(Debug)]
+pub struct ModuleCacheWriteError(anyhow::Error);
+
+impl std::fmt::Display for ModuleCacheWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Could not publish module cache entry: {}", self.0)
+    }
+}
+
+impl std::error::Error for ModuleCacheWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
 /// Store a freshly compiled unit: its native code first, then the record
 /// naming it (a reader that finds the record finds its code).
-pub(crate) fn store(digest: &[u8; 32], unit: &crate::dynamic::ScriptUnit, module: &wasmtime::Module) {
-    let (Some(files), Some((record, native))) = (FileStore::open(), names(digest)) else { return };
-    let Ok(code) = module.serialize() else { return };
-    if code.len() as u64 > super::NATIVE_LIMIT { return; }
-    let Ok(metadata) = unit.link_metadata() else { return };
-    let encoded = encode(digest, &metadata, &unit.wasm);
-    if encoded.len() as u64 > RECORD_LIMIT { return; }
-    if files.write(&native, &code).is_err() { return; }
-    let _ = files.write(&record, &encoded);
+pub(crate) fn store(digest: &[u8; 32], unit: &Unit, module: &wasmtime::Module, fill: bool) -> Result<()> {
+    let files = FileStore::open().context("module cache directory unavailable").map_err(ModuleCacheWriteError)?;
+    let (record, native) = names(digest).context("module cache key unavailable")?;
+    let code = module.serialize().map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    ensure!(code.len() as u64 <= super::NATIVE_LIMIT, "module native cache entry exceeds limit");
+    let metadata = match unit {
+        Unit::Eager(unit) => unit.link_metadata(),
+        Unit::Lazy(unit) => unit.link_metadata(),
+    }?;
+    let encoded = encode(digest, &metadata, &unit.script().wasm);
+    ensure!(encoded.len() as u64 <= RECORD_LIMIT, "module link record exceeds cache limit");
+    if fill {
+        ensure!(code.len() as u64 + encoded.len() as u64 <= crate::runtime_cache::UNIT_BYTES,
+            "module pair exceeds the unit cache budget");
+    }
+    files.write(&native, &code).map_err(ModuleCacheWriteError)?;
+    Ok(files.write(&record, &encoded).map_err(ModuleCacheWriteError)?)
+}
+
+fn eager_only_name(digest: &[u8; 32]) -> Option<String> {
+    let (record, _) = names(digest)?;
+    Some(format!("{record}.eager-only"))
+}
+
+pub(crate) fn eager_only(digest: &[u8; 32]) -> bool {
+    FileStore::open().zip(eager_only_name(digest)).is_some_and(|(files, name)| {
+        files.read(&name, 32).as_deref() == Some(digest)
+    })
+}
+
+pub(crate) fn require_eager(digest: &[u8; 32]) -> Result<()> {
+    let files = FileStore::open().context("module cache directory unavailable")?;
+    let name = eager_only_name(digest).context("module cache key unavailable")?;
+    files.write(&name, digest)
+}
+
+/// Probe the committed record and its code without decoding either.
+pub(crate) fn present(files: &FileStore, digest: &[u8; 32]) -> bool {
+    names(digest).is_some_and(|(record, native)| {
+        files.open_file(&record, RECORD_LIMIT).is_some()
+            && files.open_file(&native, super::NATIVE_LIMIT).is_some()
+    })
+}
+
+/// The admission path and the worker both call this after writing. If they
+/// race, the writer that finishes last also removes the obsolete lazy pair.
+pub(crate) fn retire_if_eager(eager: &[u8; 32], lazy: &[u8; 32]) {
+    let Some(files) = FileStore::open() else { return };
+    if !present(&files, eager) { return; }
+    evict_reuse(lazy);
+    if let Some((record, native)) = names(lazy) {
+        files.remove(&record);
+        files.remove(&native);
+    }
+    if let Some(bodies) = deferred_bodies_name(lazy) {
+        files.remove(&bodies);
+    }
+}
+
+fn evict_reuse(digest: &[u8; 32]) {
+    let removed = {
+        let mut reuse = REUSE.lock().unwrap_or_else(|e| e.into_inner());
+        reuse.iter().position(|(key, _, _)| key == digest).map(|at| reuse.remove(at))
+    };
+    drop(removed);
+}
+
+#[cfg(test)]
+pub(crate) fn remove_for_test(digest: &[u8; 32]) {
+    evict_reuse(digest);
+    let files = FileStore::open().unwrap();
+    let (record, native) = names(digest).unwrap();
+    files.remove(&record);
+    files.remove(&native);
 }
 
 fn encode(digest: &[u8; 32], metadata: &[u8], wasm: &[u8]) -> Vec<u8> {

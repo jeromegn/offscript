@@ -13,7 +13,7 @@ pub(crate) fn select(
     script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection,
 ) -> HashMap<u32, OxcLazyCandidate> {
-    select_mode(program, catalog, source, script, identity, options, interner, selection, false)
+    select_mode(&program.body, catalog, source, script, identity, options, interner, selection, false, &[])
 }
 
 /// Native lazy eval bodies keep all captures in the caller's environment.
@@ -23,13 +23,21 @@ pub(crate) fn select_dynamic(
     identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
     selection: &mut Selection,
 ) -> HashMap<u32, OxcLazyCandidate> {
-    select_mode(program, catalog, source, 0, identity, options, interner, selection, true)
+    select_mode(&program.body, catalog, source, 0, identity, options, interner, selection, true, &[])
+}
+
+pub(crate) fn select_module_native(
+    statements: &[Statement<'_>], catalog: &FunctionCatalog, source: &str,
+    identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
+    selection: &mut Selection, eager: &[bool],
+) -> HashMap<u32, OxcLazyCandidate> {
+    select_mode(statements, catalog, source, 0, identity, options, interner, selection, true, eager)
 }
 
 fn select_mode(
-    program: &Program<'_>, catalog: &FunctionCatalog, source: &str,
+    statements: &[Statement<'_>], catalog: &FunctionCatalog, source: &str,
     script: usize, identity: (u64, u32), options: &LazyOptions, interner: &mut Interner,
-    selection: &mut Selection, dynamic: bool,
+    selection: &mut Selection, dynamic: bool, eager: &[bool],
 ) -> HashMap<u32, OxcLazyCandidate> {
     let static_scope = !dynamic && catalog.global_resolution();
     selection.nested.push(static_scope);
@@ -42,7 +50,7 @@ fn select_mode(
         // Walk only top-level statement structure: expressions and function
         // bodies cannot introduce another global block declaration.
         let mut blocks = GlobalBlocks { catalog, names: &mut names };
-        for statement in &program.body {
+        for statement in statements {
             if !matches!(statement, Statement::FunctionDeclaration(_)) {
                 blocks.visit_statement(statement);
             }
@@ -52,8 +60,9 @@ fn select_mode(
     // Standalone bodies must not depend on the creator's dynamic/class state.
     // Propagate subtree rejection in one reverse pass, rather than rescan every
     // enclosing function in a deeply nested script.
-    let mut unsafe_body: Vec<_> = catalog.functions.iter().map(|f|
-        f.direct_eval || f.with || f.super_property || f.super_call).collect();
+    let mut unsafe_body: Vec<_> = catalog.functions.iter().enumerate().map(|(id, f)|
+        f.direct_eval || f.with || f.super_property || f.super_call
+            || eager.get(id).copied().unwrap_or(false)).collect();
     for class in &catalog.classes {
         unsafe_body[catalog.scopes[class.scope as usize].function as usize] = true;
     }
@@ -80,7 +89,7 @@ fn select_mode(
         ranges: options.eager_profile.as_ref().and_then(|profile| profile.ranges(script, source)),
         invoked: HashSet::new(), unsafe_body, blocked: 0, candidates: HashMap::new(),
     };
-    select.visit_program(program);
+    for statement in statements { select.visit_statement(statement); }
     select.candidates
 }
 

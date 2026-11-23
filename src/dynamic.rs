@@ -8,7 +8,7 @@
 //! source as a unit against the runtime and the program's link state,
 //! places the unit's data, makes its names canonical, instantiates it in the
 //! same store and returns its entry, which the runtime calls.
-mod lazy_script;
+pub(crate) mod lazy_script;
 pub(crate) mod lazy_diagnostic;
 mod background;
 mod regions;
@@ -2676,10 +2676,25 @@ fn compile<T: crate::embedding::Host>(
         }
         _ => (kind, parameters, body),
     };
-    if kind == DynamicKind::Module && crate::units::module_cache::enabled() && caller.data().module_cache() {
-        let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body, module_realm)?;
-        caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
-        return Ok(entry);
+    if kind == DynamicKind::Module {
+        let cache = crate::units::module_cache::enabled() && caller.data().module_cache();
+        use crate::embedding::ModulePolicy;
+        let policy = if tiered_modules() {
+            caller.data().module_policy(realm, &parameters, &body)
+        } else {
+            ModulePolicy::Eager
+        };
+        let (lazy, fill) = match policy {
+            ModulePolicy::Lazy(policy) if policy.tier_threshold != Some(0) => (Some(policy), false),
+            ModulePolicy::FirstVisit(policy) if cache && policy.tier_threshold != Some(0) => (Some(policy), true),
+            _ => (None, false),
+        };
+        if cache || lazy.is_some() {
+            let entry = module_unit(caller, runtime, memory, variant, options, &parameters, &body,
+                module_realm, lazy.as_ref(), cache, fill)?;
+            caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.entry(module_realm).or_default().insert(parameters);
+            return Ok(entry);
+        }
     }
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
         if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
@@ -2972,7 +2987,7 @@ fn place_and_link<T: crate::embedding::Host>(
     if kind == DynamicKind::Module {
         let instance = instance.context("module has no native instance")?;
         track_instance(caller, instance, u32::try_from(table_length).context("module code base")?,
-            count.context("module code count")?, InstanceOwner::Module(module_realm))?;
+            count.context("module code count")?, InstanceOwner::Module(module_realm, None))?;
     }
     let sources = std::mem::take(&mut unit.sources);
     let name_bytes: usize = unit.names.iter().map(|(_, bytes)| bytes.len()).sum();
@@ -3411,34 +3426,48 @@ pub(crate) fn retention_report<T: crate::embedding::Host>(store: &mut wasmtime::
     eprintln!("{line}{arena} tier0_constants={table}");
 }
 
-/// Materialize a bounded source range on the calling thread. No compiler
-/// worker admission, runtime construction, native compilation or file I/O.
+pub(crate) fn flush_module_bodies<T: crate::embedding::Host>(store: &mut wasmtime::Store<T>) {
+    let Some(state) = store.data_mut().ferroscript_mut().dynamic.as_mut() else { return };
+    for script in &mut state.lazy_scripts {
+        if let Some(record) = &mut script.module_bodies { record.flush(); }
+    }
+}
+
+/// Materialize a bounded source range on the calling thread. Module bodies
+/// can reuse a content-addressed sidecar on the first deferred call.
 fn emit_tier0<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, id: u32, record: u32,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     let _phase = crate::timings::phase("tier0 first-call emission");
     let started = caller.data().ferroscript().lazy_profiles.is_some().then(std::time::Instant::now);
     let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
-    let (program, local_id) = {
+    let (program, local_id, linked_index) = {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
         let at = state.lazy_scripts.partition_point(|script| script.base <= id);
         if let Some(script) = at.checked_sub(1).and_then(|at| state.lazy_scripts.get(at))
             .filter(|script| (id - script.base) < script.program.functions() as u32) {
-            (script.program.clone(), id - script.base)
+            (script.program.clone(), id - script.base, Some(at - 1))
         } else {
-            (state.lazy.clone().context("deferred bytecode program")?, id)
+            (state.lazy.clone().context("deferred bytecode program")?, id, None)
         }
     };
     let function = program.function(local_id as usize).context("deferred function descriptor")?;
     let candidate = &function.candidate;
-    let source = program.scripts.get(candidate.script as usize).context("deferred script")?.text
-        .get(candidate.start as usize..candidate.end as usize).context("deferred function range")?;
+    let script = program.scripts.get(candidate.script as usize).context("deferred script")?;
+    let source = script.text.get(candidate.start as usize..candidate.end as usize).context("deferred function range")?;
     let header: [u8; 36] = memory.data(&*caller).get(record as usize..record as usize + 36)
         .context("deferred function header")?.try_into().context("deferred header length")?;
     let translation_started = started.map(|_| std::time::Instant::now());
     let dynamic = caller.data().ferroscript().dynamic.as_ref().unwrap();
     let legacy_timers = crate::web_global::legacy_timers(dynamic.variant, dynamic.options);
-    let emitted = crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope, legacy_timers);
+    let emitted = if script.module {
+        let record = linked_index.and_then(|at| {
+            caller.data_mut().ferroscript_mut().dynamic.as_mut()?.lazy_scripts.get_mut(at)?.module_bodies.as_deref_mut()
+        });
+        crate::tier0::deferred::cached_module(source, candidate.kind, legacy_timers, record)
+    } else {
+        crate::tier0::deferred::cached(source, candidate.kind, function.enclosing_strict, function.dynamic_scope, legacy_timers)
+    };
     let translation_ms = translation_started.map_or(0., |start| start.elapsed().as_secs_f64() * 1000.);
     if emitted.is_none(){lazy_diagnostic::record(caller,id,lazy_diagnostic::Action::BytecodeFallback);}
     if let Some(body) = emitted {
@@ -3562,6 +3591,7 @@ fn compile_lazy<T: crate::embedding::Host>(
             }
         } }
     };
+    let module = program.scripts.first().is_some_and(|script| script.module);
     let dynamic_eval = caller.data().ferroscript().dynamic.as_ref().unwrap().eval_key(id_base).is_some();
     let local_id = id - id_base;
     let Some(batch) = program.function_batch(local_id as usize) else {
@@ -3637,7 +3667,7 @@ fn compile_lazy<T: crate::embedding::Host>(
     let unit = loop {
         let data_start = lazy_arena(caller, memory, reserve)?;
         let lookup = std::time::Instant::now();
-        cache = if !dynamic_eval && caller.data().dynamic_disk_cache() { crate::units::lazy_native_cache::Cache::new(
+        cache = if !module && !dynamic_eval && caller.data().dynamic_disk_cache() { crate::units::lazy_native_cache::Cache::new(
             caller.engine(), variant, options, &program, batch, data_start, table_length, param_digest,
         ) } else { None };
         if crate::lazy::stats() {
@@ -3743,7 +3773,13 @@ fn compile_lazy<T: crate::embedding::Host>(
     drop(request);
     let native = std::time::Instant::now();
     let native_cpu = if profiling { crate::timings::cpu_ms() } else { 0. };
-    let module = compile_unit_module(caller, &unit, program.batch_full_tier(batch))?;
+    let full = program.batch_full_tier(batch);
+    let module = if module {
+        let engine = caller.engine().clone();
+        caller.data_mut().compile_transient_native(&engine, &unit.wasm, full).map_err(Failure::Trap)?
+    } else {
+        compile_unit_module(caller, &unit, full)?
+    };
     let native_cpu = if profiling { crate::timings::cpu_ms() - native_cpu } else { 0. };
     let native_time = native.elapsed();
     let linking = std::time::Instant::now();
@@ -3960,7 +3996,7 @@ pub(crate) fn prepare_realm_gc_caches<T:crate::embedding::Host>(
 enum InstanceOwner {
     Script,
     Lazy(u32),
-    Module(i32),
+    Module(i32, Option<u32>),
 }
 
 impl InstanceOwner {
@@ -3982,7 +4018,7 @@ pub(crate) fn diagnostic_instance<T: crate::embedding::Host>(
         .find(|(instance, _, _)| number_of(*instance) == number)
     {
         let kind = match owner {
-            InstanceOwner::Module(tag) => format!("module unit in realm {tag}"),
+            InstanceOwner::Module(tag, _) => format!("module unit in realm {tag}"),
             InstanceOwner::Script => "script unit".into(),
             InstanceOwner::Lazy(base) => {
                 let source = state.lazy_scripts.iter().find(|p| p.base == *base)
@@ -4092,8 +4128,15 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
         if !matches!(frame.field(7).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(binary_released)}
         if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,&frame,7,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(binary_released)}
     }
-    let dead:std::collections::HashSet<_>=store.data().ferroscript().dynamic.as_ref().unwrap().lazy_scripts.iter()
-        .filter(|script|script.dynamic_key.is_none() && !script.program.scripts.iter().any(|s|source_live.contains(&s.identity))).map(|script|script.base).collect();
+    let state = store.data().ferroscript().dynamic.as_ref().unwrap();
+    let retained_modules: std::collections::HashSet<u32> = state.script_instances.iter()
+        .filter_map(|(_, _, owner)| match owner {
+            InstanceOwner::Module(tag, base) if live_module_realms.as_ref().is_none_or(|tags| tags.contains(tag)) => *base,
+            _ => None,
+        }).collect();
+    let dead: std::collections::HashSet<_> = state.lazy_scripts.iter()
+        .filter(|script| script.dynamic_key.is_none() && !retained_modules.contains(&script.base)
+            && !script.program.scripts.iter().any(|s| source_live.contains(&s.identity))).map(|script| script.base).collect();
     background::retire_namespaces(store,&dead);
     let state=store.data().ferroscript().dynamic.as_ref().unwrap();
     let mut protected=std::collections::HashSet::new();let mut clear_ranges=Vec::new();
@@ -4105,7 +4148,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     // bodies stay published. `release_units` retires the whole group, reuse
     // entry included, when nothing can run it.
     for script in &state.lazy_scripts {
-        if script.dynamic_key.is_some() || script.program.scripts.iter().any(|s|source_live.contains(&s.identity)) {
+        if !dead.contains(&script.base) {
             protected.insert(script.base);
         } else {clear_ranges.push((script.base,script.program.functions() as u32));}
     }
@@ -4137,7 +4180,8 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
             // A namespace, a pending evaluation or an escaped module function
             // can still use this realm's graph. Keep all its instances unless
             // the collector has positively established that the realm is gone.
-            InstanceOwner::Module(tag) => live_module_realms.as_ref().is_none_or(|tags| tags.contains(tag)),
+            InstanceOwner::Module(tag, base) => base.is_some_and(|base| protected.contains(&base))
+                || live_module_realms.as_ref().is_none_or(|tags| tags.contains(tag)),
         };
         !kept && live.range(code.clone()).next().is_none()
     }).map(|(instance, _, _)| *instance).collect();
@@ -4352,17 +4396,18 @@ pub struct ScriptFeedbackSummary {
 // Compiler policy is process configuration, like the cached switch readers
 // in the optimizer. Include the environment conservatively: new optimizer
 // switches must not silently share an existing eager artifact.
-fn script_compiler_policy() -> &'static [u8; 32] {
+pub(crate) fn script_compiler_policy() -> &'static [u8; 32] {
     static POLICY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     POLICY.get_or_init(|| {
         use sha2::{Digest, Sha256};
         let mut options: Vec<_> = std::env::vars_os().filter(|(name, _)| {
             let name = name.as_encoded_bytes();
             name.starts_with(b"FERROSCRIPT_") && !matches!(name,
-                b"FERROSCRIPT_CACHE_DIR" | b"FERROSCRIPT_TEST262_CACHE_DIR"
+                b"FERROSCRIPT_CACHE_DIR" | b"FERROSCRIPT_TEST262_CACHE_DIR" | b"FERROSCRIPT_TIERED_MODULES"
                 | b"FERROSCRIPT_TIMINGS" | b"FERROSCRIPT_UNITS_WASM_DUMP" | b"FERROSCRIPT_UNITS_DUMP"
                 | b"FERROSCRIPT_PARAM_FEEDBACK" | b"FERROSCRIPT_PARAM_FEEDBACK_STATS"
-                | b"FERROSCRIPT_LOAD_TIMINGS" | b"FERROSCRIPT_LOAD_CPU" | b"FERROSCRIPT_LOAD_SMAPS_DIR")
+                | b"FERROSCRIPT_LOAD_TIMINGS" | b"FERROSCRIPT_LOAD_CPU" | b"FERROSCRIPT_LOAD_SMAPS_DIR"
+                | b"FERROSCRIPT_MODULE_CACHE_TRACE")
         }).collect();
         options.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut key = Sha256::new();
@@ -4390,7 +4435,7 @@ impl ScriptSnapshot {
             param_feedback:Default::default(), script_call_feedback:Default::default(),
         })}
     }
-    /// Attach feedback recorded in `history` for this script's source.
+    /// Attach feedback recorded in `history` for this source.
     pub fn with_history(mut self, history: &crate::units::tier_up_cache::TierUpHistory) -> Self {
         if crate::param_feedback::enabled() || crate::call_feedback::script::enabled() {
             let hash = crate::param_feedback::source_hash(&self.request.body);
@@ -5186,37 +5231,125 @@ fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
 /// `FERROSCRIPT_MODULE_CACHE=0`): then they compile as before, keyed and
 /// store-specific, and nothing is written or kept. Native code is compiled
 /// by the host (`Host::compile_native`).
+pub(crate) fn tiered_modules() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIERED_MODULES").is_none_or(|value| value != "0"))
+}
+
+/// A source-only eager cache fill. The exact foreground compiler options
+/// and cache key are carried across the worker boundary.
+pub struct ModulePrecompile<'a> {
+    engine: wasmtime::Engine,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    digest: [u8; 32],
+    lazy_digest: Option<[u8; 32]>,
+    source: std::borrow::Cow<'a, str>,
+}
+
+impl ModulePrecompile<'_> {
+    pub fn cache_key(&self) -> [u8; 32] { self.digest }
+
+    pub fn source_bytes(&self) -> usize { self.source.len() }
+
+    pub fn into_owned(self) -> ModulePrecompile<'static> {
+        ModulePrecompile { source: self.source.into_owned().into(), ..self }
+    }
+
+    /// Use normal eager compilation on future misses, including after restart.
+    pub fn require_eager(&self) -> Result<()> {
+        crate::units::module_cache::require_eager(&self.digest)
+    }
+
+    /// Compile the same unit the foreground loader builds and publish it.
+    /// The native callback must use the host's ordinary full native compiler.
+    pub fn compile(&self, native: impl FnOnce(&wasmtime::Engine, &[u8]) -> Result<wasmtime::Module>) -> Result<()> {
+        use crate::units::module_cache;
+        if module_cache::find(&self.engine, &self.digest, &self.source).is_none() {
+            let unit = crate::units::on_module_compiler_thread(|| {
+                compile_module_unit(self.variant, self.options, &self.source, None)
+            })?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            let module = native(&self.engine, &unit.script().wasm)?;
+            ensure!(wasmtime::Engine::same(&self.engine, module.engine()), "module compiler returned a different Engine");
+            module_cache::store(&self.digest, &unit, &module, true)?;
+        }
+        if let Some(lazy) = self.lazy_digest {
+            module_cache::retire_if_eager(&self.digest, &lazy);
+        }
+        Ok(())
+    }
+}
+
+fn compile_module_unit(
+    variant: Variant, options: crate::JavascriptOptions, source: &str,
+    lazy: Option<&crate::lazy::LazyOptions>,
+) -> Result<std::result::Result<crate::units::module_cache::Unit, DynamicError>> {
+    use crate::units::module_cache::Unit;
+    let compiler = crate::units::runtime_metadata(variant, options)?;
+    let (data_start, table_length) = compiler.independent_layout();
+    let request = DynamicRequest {
+        kind: DynamicKind::Module, strict_caller: false, in_function: false, in_parameters: false,
+        in_derived_constructor: false, in_field_initializer: false, has_new_target: false, in_method: false,
+        in_class: false, in_with: false, in_parameter_expressions: false,
+        parameters: String::new(), body: source.to_owned(), names: Default::default(), names_key: Default::default(),
+        data_start, names_start: None, table_length, param_feedback: Default::default(),
+        script_call_feedback: Default::default(),
+    };
+    let compiled = match compiler.compile_dynamic_tracked(&request, true, true, lazy) {
+        Ok(compiled) => compiled,
+        Err(error) => return Ok(Err(error)),
+    };
+    let unit = if compiled.lazy_program.is_some() {
+        Unit::Lazy(Box::new(lazy_script::LazyScriptUnit::from_compiled(
+            compiled, &compiler, data_start, table_length, true, [0; 32], 0,
+        )?))
+    } else {
+        let crate::units::CompiledLazyUnit { unit, dependencies, .. } = compiled;
+        let ownership = script_unit_ownership(&unit.wasm)?;
+        Unit::Eager(ScriptUnit {
+            cache_ownership: Some(ownership), position_independent: true, wasm: unit.wasm,
+            data: unit.data, names: unit.names, data_start, table_length: table_length as u32,
+            names_digest: [0; 32], dependencies,
+        })
+    };
+    Ok(Ok(unit))
+}
+
 fn module_unit<T: crate::embedding::Host>(
     caller: &mut wasmtime::Caller<'_, T>, runtime: wasmtime::Instance, memory: wasmtime::Memory,
     variant: Variant, options: crate::JavascriptOptions, key: &str, source: &str, module_realm: i32,
+    mut lazy: Option<&crate::lazy::LazyOptions>, cache: bool, fill: bool,
 ) -> std::result::Result<wasmtime::Func, Failure> {
     use crate::units::module_cache;
     let engine = caller.engine().clone();
-    let digest = module_cache::digest(&engine, variant, options, source);
-    let disk = true;
-    let mut found = digest.as_ref().and_then(|digest| module_cache::reused(&engine, digest)).map(|shared| (shared, "reused"));
-    if found.is_none() && disk {
-        found = digest.as_ref().and_then(|digest| module_cache::load(&engine, digest)).map(|unit| (std::sync::Arc::new(unit), "cached"));
+    let mut digest = cache.then(|| {
+        module_cache::digest(&engine, variant, options, source, if fill { None } else { lazy })
+    }).flatten();
+    let mut found = digest.as_ref().and_then(|digest| module_cache::find(&engine, digest, source));
+    let mut eager_digest = None;
+    let mut obsolete_lazy = None;
+    if fill && found.is_none() {
+        let lazy_digest = module_cache::digest(&engine, variant, options, source, lazy);
+        if let Some(eager) = digest
+            && !module_cache::eager_only(&eager)
+            && caller.data_mut().precompile_module(ModulePrecompile {
+                engine: engine.clone(), variant, options, digest: eager, lazy_digest, source: source.into(),
+            })
+        {
+            eager_digest = Some(eager);
+            digest = lazy_digest;
+            found = digest.as_ref().and_then(|digest| module_cache::find(&engine, digest, source));
+        } else {
+            lazy = None;
+            obsolete_lazy = lazy_digest;
+        }
     }
     let report = |how: &str| if crate::timings::enabled() { eprintln!("[timings] module unit {how}: {key}"); };
-    let shared = match found {
-        Some((shared, how)) => { report(how); shared }
+    let (shared, how) = match found {
+        Some(hit) => hit,
         None => {
-            let compiled = crate::units::on_compiler_thread(|| {
-                let compiler = crate::units::runtime_metadata(variant, options)?;
-                let (data_start, table_length) = compiler.independent_layout();
-                let request = DynamicRequest {
-                    kind: DynamicKind::Module, strict_caller: false, in_function: false, in_parameters: false,
-                    in_derived_constructor: false, in_field_initializer: false, has_new_target: false, in_method: false,
-                    in_class: false, in_with: false, in_parameter_expressions: false,
-                    parameters: String::new(), body: source.to_owned(), names: Default::default(), names_key: Default::default(),
-                    data_start, names_start: None, table_length, param_feedback: Default::default(),
-                    script_call_feedback: Default::default(),
-                };
-                Ok((compiler.compile_dynamic_tracked(&request, true, true, None), data_start, table_length))
-            })?;
-            let (compiled, data_start, table_length) = compiled;
-            let compiled = match compiled {
+            let compiled = crate::units::on_compiler_thread(|| compile_module_unit(variant, options, source, lazy))?;
+            let unit = match compiled {
                 Ok(compiled) => compiled,
                 Err(DynamicError::Syntax(message)) => {
                     crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
@@ -5228,24 +5361,56 @@ fn module_unit<T: crate::embedding::Host>(
                     return Err(Failure::Report(UNSUPPORTED));
                 }
             };
-            let crate::units::CompiledLazyUnit { unit, dependencies, .. } = compiled;
-            // The indices belong to the compiled unit. Resolve them once, so
-            // another realm can register its own cache cells without decoding
-            // the same Wasm name and element sections again.
-            let ownership = script_unit_ownership(&unit.wasm)?;
-            let unit = ScriptUnit { cache_ownership:Some(ownership), position_independent: true, wasm: unit.wasm, data: unit.data, names: unit.names,
-                data_start, table_length: table_length as u32, names_digest: [0; 32], dependencies };
-            let module = crate::timings::time("module unit: Wasmtime compile", || caller.data_mut().compile_native(&engine, &unit.wasm, true))
-                .map_err(Failure::Trap)?;
-            if let (true, Some(digest)) = (disk, &digest) { module_cache::store(digest, &unit, &module); }
-            report("compiled");
-            std::sync::Arc::new((unit, module))
+            let module = crate::timings::time("module unit: Wasmtime compile", || {
+                let host = caller.data_mut();
+                if eager_digest.is_some() {
+                    host.compile_transient_native(&engine, &unit.script().wasm, true)
+                } else {
+                    host.compile_native(&engine, &unit.script().wasm, true)
+                }
+            }).map_err(Failure::Trap)?;
+            if let Some(digest) = &digest { let _ = module_cache::store(digest, &unit, &module, false); }
+            (std::sync::Arc::new((unit, module)), "compiled")
         }
     };
-    if let Some(digest) = digest { module_cache::keep(digest, shared.clone()); }
+    report(how);
+    if module_cache::trace() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let tier = if shared.0.lazy().is_some() { "lazy" } else { "eager" };
+        eprintln!("ferroscript-module-cache: {now} {tier} {how} {key}");
+    }
+    if let Some(digest) = digest {
+        module_cache::keep(digest, shared.clone());
+        // The eager compiler can finish while this visit is compiling its
+        // lazy wrapper. Retire after the last cache write on either path.
+        if let Some(eager) = eager_digest {
+            module_cache::retire_if_eager(&eager, &digest);
+        } else if let Some(lazy) = obsolete_lazy {
+            module_cache::retire_if_eager(&digest, &lazy);
+        }
+    }
     let data_start = u32::try_from(memory.data_size(&*caller)).context("memory size")?;
     let table_length = runtime.get_cached_table(&mut *caller, export_key!("table/fs_js_code_table")).map_or(0, |table| table.size(&*caller) as u32);
-    let entry = link_independent_script(caller, runtime, memory, data_start, table_length, &shared.0, &shared.1, None, None, InstanceOwner::Module(module_realm))?;
+    let lazy = shared.0.lazy().map(|unit| {
+        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        let base = state.next_lazy_base();
+        ensure!(u64::from(base) + unit.program.functions() as u64 <= i32::MAX as u64, "module lazy namespace exhausted");
+        Ok((unit, base))
+    }).transpose()?;
+    let owner = InstanceOwner::Module(module_realm, lazy.map(|(_, base)| base));
+    let entry = link_independent_script(caller, runtime, memory, data_start, table_length,
+        shared.0.script(), &shared.1, lazy, None, owner)?;
+    if let Some((unit, base)) = lazy {
+        let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
+        if let Some(script) = state.lazy_scripts.last_mut().filter(|script| script.base == base) {
+            script.share_history = false;
+            if unit.program.tiered && crate::tier0::deferred::storable()
+                && let Some(filename) = digest.as_ref().and_then(module_cache::deferred_bodies_name)
+            {
+                script.module_bodies = Some(Box::new(crate::tier0::deferred::ModuleRecord::new(filename, eager_digest)));
+            }
+        }
+    }
     // Its text for Function.prototype.toString, its name for stack traces.
     let identity = jawsm::script_identity(source);
     crate::script_sources::register_identified(identity, source);

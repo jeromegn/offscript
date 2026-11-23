@@ -17,7 +17,7 @@ const STORED_FILES: usize = 48;
 const STORED_PREFIX: &str = "runtime-";
 /// Compiled program units and native code (docs/lazy-compilation.md): at most
 /// this many bytes remain after a write, least recently used removed first.
-const UNIT_BYTES: u64 = 512 << 20;
+pub(crate) const UNIT_BYTES: u64 = 512 << 20;
 const UNIT_PREFIX: &str = "unit-";
 
 fn trusted(uid: u32, mode: u32) -> bool {

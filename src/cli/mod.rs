@@ -69,8 +69,8 @@ creating a RegExp then throws an error (JavaScript-mode scripts only).
 conservative preserves capability analysis; all carries every enabled web group.
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
---tiered (run, one .js script; experimental) interprets supported straight-line
-functions and compiles them when hot. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
+--tiered (run, JavaScript; experimental) interprets supported functions and
+compiles them when hot. ES modules keep their top levels native. FERROSCRIPT_TIER_THRESHOLD=0,inf,2 selects
 eager, interpreter-only, or a low threshold. See docs/tiered-execution.md.
 
 Eval and Function constructor code starts in tier 0 by default, promoting hot
@@ -82,7 +82,9 @@ sets its promotion threshold without selecting tiering for ordinary scripts.
 --lazy (run and compile --link runtime, one .js script; experimental) compiles the
 script's top level and the functions that may run at load, and every other
 function on its first call, in batches compiled while the program runs
-(docs/lazy-compilation.md). Top-level units can be cached; batches compile per store.
+(docs/lazy-compilation.md). Running a module graph also supports --lazy.
+FERROSCRIPT_TIERED_MODULES=0 selects eager modules for both run flags.
+Top-level units can be cached; batches compile per store.
 Compiled modules hold only the position of each function in its script: the host
 supplies the text for Function.prototype.toString, and run does when it compiles
 the source itself. --embed-source adds the scripts' text to the Wasm file as a
@@ -373,10 +375,10 @@ impl Options {
             "several inputs are a page: classic .js scripts linked against the runtime"
         );
         if result.lazy {
-            ensure!(result.page.is_empty() && !result.is_wasm() && !result.is_module()
+            ensure!(result.page.is_empty() && !result.is_wasm() && (!result.is_module() || command == "run")
                 && result.language()? == Language::Js && result.runtime == Runtime::Script
                 && result.mode.is_none_or(|mode| mode == Mode::Js),
-                "--lazy supports one classic JavaScript source script");
+                "--lazy requires one JavaScript source file");
             ensure!(result.link_runtime || command == "run" && !result.link_explicit,
                 "--lazy requires linking against the runtime; use compile --link runtime");
             ensure!(result.regexp_engine.is_none() && result.normalizer.is_none(),
@@ -814,6 +816,17 @@ pub fn run() -> Result<()> {
                 } else {
                     ferroscript::run_native_program_auto(&source, run_options())
                 }.context("native TypeScript compilation/execution (use --mode js explicitly for the broader checked mode)")?;
+                return Ok(());
+            }
+            if options.lazy && options.is_module() {
+                let mut lazy = ferroscript::lazy::LazyOptions::from_env()?;
+                if options.tiered {
+                    lazy.tier_threshold = Some(lazy.tier_threshold.unwrap_or(1000));
+                    lazy.batch_bytes = 1;
+                }
+                let wasm = ferroscript::timings::time("compile", || options.wasm())?;
+                ferroscript::load_timings::mark("ferroscript");
+                ferroscript::run_module_graph(&wasm, run_options(), lazy)?;
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.

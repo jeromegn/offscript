@@ -183,6 +183,11 @@ impl TierUpRequest {
         self.ids.len()
     }
 
+    /// Whether this batch belongs to a linked ES module.
+    pub fn is_module(&self) -> bool {
+        self.request.program.scripts.first().is_some_and(|script| script.module)
+    }
+
     /// Run on a worker. Both frontend and native compilation happen here.
     /// `native` can use the embedder's cache or isolated compiler; it must return
     /// a module of the supplied Engine, compiled with the requested full tier.

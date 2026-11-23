@@ -148,6 +148,8 @@ pub(crate) struct FunctionCatalog {
     /// The program is eval code: its unresolved names may resolve in the
     /// caller's environments, which differ by call.
     pub eval_code: bool,
+    /// Detached bodies inherit strict module syntax and access the module Scope by name.
+    pub module_code: bool,
     /// The program is one function parsed alone, and some scope around it
     /// can gain bindings at run time (an enclosing direct eval or `with`):
     /// its names that it does not declare may resolve differently later.

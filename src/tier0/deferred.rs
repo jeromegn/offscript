@@ -544,12 +544,12 @@ pub(super) fn arrow_plan_scoped<'a>(
 /// A failed emission uses native compilation before entering any body code.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn emit(source: &str, kind: LazyKind, strict: bool) -> Option<Body> {
-    emit_with_checks::<true>(source, kind, strict, false, false)
+    emit_with_checks::<true>(source, kind, strict, false, false, false)
 }
 
 /// `dynamic`: an enclosing scope can gain bindings at run time
 /// (`lazy::Function::dynamic_scope`), which a body parsed alone cannot see.
-fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool) -> Option<Body> {
+fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool, module: bool) -> Option<Body> {
     if source.len() > MAX_SOURCE as usize {
         return None;
     }
@@ -557,13 +557,13 @@ fn emit_with_checks<const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, stri
     // creation plans; rebuild their scope packets without their full ASTs.
     // Keep the exact full-grammar path for contexts/unsupported packet layouts.
     if source.len() >= 2048 && matches!(kind, LazyKind::Declaration | LazyKind::Expression | LazyKind::Arrow) {
-        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, true, dynamic, legacy_timers).or_else(|| emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers))
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, true, dynamic, legacy_timers, module).or_else(|| emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers, module))
     } else {
-        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers)
+        emit_inner::<false, CHECK_SYNTAX>(source, kind, strict, false, dynamic, legacy_timers, module)
     }
 }
 
-fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool, dynamic: bool, legacy_timers: bool) -> Option<Body> {
+fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, kind: LazyKind, strict: bool, preparse: bool, dynamic: bool, legacy_timers: bool, module: bool) -> Option<Body> {
     // Borrow the same bounded, source-free scratch as script preparation rather
     // than allocate it again for every first-called function. No AST or semantic
     // ID leaves this lease.
@@ -594,7 +594,8 @@ fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, 
         }
     );
     let outer_start = (directive.len() + opening.len()) as u32;
-    let parsed = oxc_parser::Parser::new(&arena, &text, oxc_span::SourceType::cjs())
+    let source_type = if module { oxc_span::SourceType::mjs() } else { oxc_span::SourceType::cjs() };
+    let parsed = oxc_parser::Parser::new(&arena, &text, source_type)
         .with_options(oxc_parser::ParseOptions {
             preparse_function_body: preparse.then_some(super::preparse::summarize_function),
             preparse_syntax_only: preparse,
@@ -632,6 +633,7 @@ fn emit_inner<const FULL_CATALOG: bool, const CHECK_SYNTAX: bool>(source: &str, 
         crate::function_catalog::FunctionCatalog::build_deferred_emission(source, &parsed.program, scopes, &parsed.preparsed_scopes)
     };
     fields.dynamic_enclosing = dynamic;
+    fields.module_code = module;
     fields.legacy_timers = legacy_timers;
     if declaration {
         let Statement::FunctionDeclaration(f) = parsed.program.body.first()? else {
@@ -1002,8 +1004,64 @@ fn stored_index(bytes: &[u8]) -> Option<HashMap<[u8; 32], (usize, usize)>> {
 fn stored_body(key: &[u8; 32]) -> Option<Body> {
     let guard = STORED.try_lock().ok()?;
     let stored = guard.as_ref()?;
+    body_from_record(stored, key)
+}
+
+fn body_from_record(stored: &Stored, key: &[u8; 32]) -> Option<Body> {
     let &(start, len) = stored.index.get(key)?;
     postcard::from_bytes(&stored.bytes[start..start + len]).ok()
+}
+
+/// The first-call body sidecar for one content-addressed module. It is
+/// opened on the first deferred call and shares the classic record codec.
+pub(crate) struct ModuleRecord {
+    filename: String,
+    eager: Option<[u8; 32]>,
+    record: Option<Stored>,
+    fresh_bytes: usize,
+}
+impl ModuleRecord {
+    const LIMIT: u64 = 2 << 20;
+
+    pub(crate) fn new(filename: String, eager: Option<[u8; 32]>) -> Self {
+        Self { filename, eager, record: None, fresh_bytes: 0 }
+    }
+
+    fn record(&mut self) -> &mut Stored {
+        self.record.get_or_insert_with(|| {
+            crate::runtime_cache::FileStore::open()
+                .and_then(|files| files.read(&self.filename, Self::LIMIT))
+                .and_then(|bytes| {
+                    let index = stored_index(&bytes)?;
+                    Some(Stored { bytes, index, fresh: Vec::new() })
+                }).unwrap_or_default()
+        })
+    }
+
+    fn observe(&mut self, key: [u8; 32], body: &std::sync::Arc<Body>) {
+        let bytes = retained(body);
+        if self.fresh_bytes.saturating_add(bytes) > Self::LIMIT as usize { return; }
+        let record = self.record();
+        if !record.index.contains_key(&key) && !record.fresh.iter().any(|(seen, _)| *seen == key) {
+            record.fresh.push((key, body.clone()));
+            self.fresh_bytes += bytes;
+        }
+    }
+
+    pub(crate) fn flush(&mut self) {
+        let Some(mut record) = self.record.take() else { return };
+        self.fresh_bytes = 0;
+        let Some(bytes) = encode_record(&mut record, Self::LIMIT) else { return };
+        if let Some(files) = crate::runtime_cache::FileStore::open() {
+            let eager_ready = || self.eager.as_ref().is_some_and(|key| crate::units::module_cache::present(&files, key));
+            if !eager_ready() && files.write(&self.filename, &bytes).is_ok() && eager_ready() {
+                files.remove(&self.filename);
+            }
+        }
+    }
+}
+impl Drop for ModuleRecord {
+    fn drop(&mut self) { self.flush(); }
 }
 
 fn note_fresh(key: [u8; 32], body: &std::sync::Arc<Body>) {
@@ -1019,14 +1077,17 @@ fn note_fresh(key: [u8; 32], body: &std::sync::Arc<Body>) {
 /// None when it emitted none. Bodies past `STORED_LIMIT` are left out.
 pub(crate) fn stored_record() -> Option<Vec<u8>> {
     let mut guard = STORED.lock().unwrap_or_else(|e| e.into_inner());
-    let stored = guard.as_mut()?;
+    encode_record(guard.as_mut()?, STORED_LIMIT)
+}
+
+fn encode_record(stored: &mut Stored, limit: u64) -> Option<Vec<u8>> {
     if stored.fresh.is_empty() { return None; }
     let mut out = if stored.bytes.is_empty() { STORED_MAGIC.to_vec() } else { std::mem::take(&mut stored.bytes) };
     let mut seen = std::collections::HashSet::new();
     for (key, body) in std::mem::take(&mut stored.fresh) {
         if stored.index.contains_key(&key) || !seen.insert(key) { continue; }
         let Ok(encoded) = postcard::to_allocvec(&*body) else { continue };
-        if (out.len() + 36 + encoded.len()) as u64 > STORED_LIMIT { break; }
+        if (out.len() + 36 + encoded.len()) as u64 > limit { break; }
         out.extend(key);
         out.extend((encoded.len() as u32).to_le_bytes());
         out.extend(encoded);
@@ -1093,9 +1154,21 @@ fn retained(body: &Body) -> usize {
 /// First-call code for source admitted by the linked program's parser and
 /// semantic checker. Unvalidated source must use `emit` instead.
 pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool) -> Option<std::sync::Arc<Body>> {
+    cached_body(source, kind, strict, dynamic, legacy_timers, false, None)
+}
+
+pub(crate) fn cached_module(source: &str, kind: LazyKind, legacy_timers: bool, record: Option<&mut ModuleRecord>) -> Option<std::sync::Arc<Body>> {
+    cached_body(source, kind, true, false, legacy_timers, true, record)
+}
+
+fn cached_body(
+    source: &str, kind: LazyKind, strict: bool, dynamic: bool, legacy_timers: bool,
+    module: bool, mut record: Option<&mut ModuleRecord>,
+) -> Option<std::sync::Arc<Body>> {
     use sha2::Digest;
     let mut hash = sha2::Sha256::new();
     hash.update([kind as u8, u8::from(strict), u8::from(dynamic), u8::from(legacy_timers)]);
+    if module { hash.update(b"module body\0"); }
     hash.update(source.as_bytes());
     let key: [u8; 32] = hash.finalize().into();
     if let Ok(guard) = CACHE.try_lock()
@@ -1104,11 +1177,13 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool, 
     {
         return Some(body.clone());
     }
-    let stored = stored_body(&key);
+    let stored = if module {
+        record.as_mut().and_then(|record| body_from_record(record.record(), &key))
+    } else { stored_body(&key) };
     let fresh = stored.is_none();
     let body = match stored { Some(body) => std::sync::Arc::new(body), None => std::sync::Arc::new(crate::timings::time(
         "tier0 deferred parse/scopes/emission",
-        || emit_with_checks::<false>(source, kind, strict, dynamic, legacy_timers),
+        || emit_with_checks::<false>(source, kind, strict, dynamic, legacy_timers, module),
     )?) };
     if super::scope_stats::enabled() {
         eprintln!("[timings] tier0_body code_bytes={} layout_bytes={} registers={} frames={} heap_layouts={} suspension={} binding_record_bytes={} layout_record_bytes={}",
@@ -1117,7 +1192,10 @@ pub(crate) fn cached(source: &str, kind: LazyKind, strict: bool, dynamic: bool, 
             body.layouts.iter().filter(|layout| layout.frame.is_none()).count(), body.suspension,
             std::mem::size_of::<LexicalBinding>(), std::mem::size_of::<LexicalLayout>());
     }
-    if fresh { note_fresh(key, &body); }
+    if fresh {
+        if let Some(record) = record { record.observe(key, &body); }
+        else if !module { note_fresh(key, &body); }
+    }
     let bytes = retained(&body) + 64; // Arc and hash-table bookkeeping allowance.
     if bytes <= CACHE_BYTES {
         let mut evicted = Vec::new();
@@ -1176,7 +1254,7 @@ mod tests {
             hash.finalize().into()
         };
         let source = "function storedBodyProbe(a, b) { var c = a + b; return function () { return c * 2; }; }";
-        let body = emit_with_checks::<false>(source, LazyKind::Declaration, false, false, false).unwrap();
+        let body = emit_with_checks::<false>(source, LazyKind::Declaration, false, false, false, false).unwrap();
         let encoded = postcard::to_allocvec(&body).unwrap();
         let decoded: Body = postcard::from_bytes(&encoded).unwrap();
         assert_eq!(postcard::to_allocvec(&decoded).unwrap(), encoded, "a stored body decodes to the same body");
@@ -1260,12 +1338,12 @@ mod tests {
         ] {
             for strict in [false, true] {
                 for preparse in [false, true] {
-                    let full = emit_inner::<true, true>(source, kind, strict, preparse, false, false);
-                    let reduced = emit_inner::<false, true>(source, kind, strict, preparse, false, false);
+                    let full = emit_inner::<true, true>(source, kind, strict, preparse, false, false, false);
+                    let reduced = emit_inner::<false, true>(source, kind, strict, preparse, false, false, false);
                     assert_eq!(full.is_some(), reduced.is_some(), "eligibility: {source}");
                     if let (Some(full), Some(reduced)) = (full, reduced) {
                         compared += 1;
-                        let validated = emit_inner::<false, false>(source, kind, strict, preparse, false, false).expect("validated source");
+                        let validated = emit_inner::<false, false>(source, kind, strict, preparse, false, false, false).expect("validated source");
                         assert_eq!(placed(&full), placed(&validated), "validated {strict}/{preparse}: {source}");
                         assert_eq!(placed(&full), placed(&reduced), "{strict}/{preparse}: {source}");
                         assert_eq!(full.creations.iter().map(|c| (c.start, c.end, c.at, &c.environments)).collect::<Vec<_>>(),

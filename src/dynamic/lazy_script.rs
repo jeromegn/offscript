@@ -123,6 +123,7 @@ pub(crate) struct Linked {
     pub promotion: Option<Vec<u64>>,
     pub dynamic_key: Option<[u8; 32]>,
     pub call_feedback_key: Option<[u8; 32]>,
+    pub(super) module_bodies: Option<Box<crate::tier0::deferred::ModuleRecord>>,
     pub share_history: bool,
 }
 
@@ -234,26 +235,38 @@ fn compile(snapshot: &LazyScriptSnapshot) -> Result<LazyScriptUnit> {
             DynamicError::Syntax(message) => anyhow::anyhow!("SyntaxError: {message}"),
             DynamicError::Unsupported(message) => anyhow::anyhow!("unsupported: {message}"),
         })?;
-    let mut unit = compiled.unit;
-    let sources = crate::script_sources::ProgramSources(std::mem::take(&mut unit.sources));
-    let mut program = compiled.lazy_program.context("lazy script descriptors missing")?;
-    // compile_lazy_script returns a fresh, unregistered program. Bound views
-    // and Store/background owners subsequently share this same source lifetime.
-    Arc::get_mut(&mut program).context("shared lazy script preparation")?.source_lifetime = sources;
-    let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
-    Ok(LazyScriptUnit {
-        unit: ScriptUnit { cache_ownership:Some(super::script_unit_ownership(&unit.wasm)?), position_independent: snapshot.snapshot.position_independent,
-            wasm: unit.wasm, data: unit.data, names: unit.names, data_start,
-            table_length: table_length as u32, names_digest: snapshot.snapshot.names_digest,
-            dependencies: compiled.dependencies },
-        program,
-        sites: compiled.lazy_sites, tier0,
-        script_index: index, placed: None, mapped_names: None,
-        runtime_id: runtime.manifest.id.clone(), variant: snapshot.snapshot.variant, options: snapshot.snapshot.options,
-    })
+    LazyScriptUnit::from_compiled(compiled, &runtime, data_start, table_length,
+        snapshot.snapshot.position_independent, snapshot.snapshot.names_digest, index)
 }
 
 impl LazyScriptUnit {
+    pub(super) fn from_compiled(
+        compiled: crate::units::CompiledLazyUnit,
+        runtime: &crate::units::Runtime,
+        data_start: u32,
+        table_length: usize,
+        position_independent: bool,
+        names_digest: [u8; 32],
+        script_index: usize,
+    ) -> Result<Self> {
+        let mut unit = compiled.unit;
+        let sources = crate::script_sources::ProgramSources(std::mem::take(&mut unit.sources));
+        let mut program = compiled.lazy_program.context("lazy script descriptors missing")?;
+        // Bound views and Store/background owners share the source lifetime.
+        Arc::get_mut(&mut program).context("shared lazy script preparation")?.source_lifetime = sources;
+        let tier0 = crate::tier0::linked::Data::read(&unit.wasm)?;
+        Ok(Self {
+            unit: ScriptUnit { cache_ownership:Some(super::script_unit_ownership(&unit.wasm)?), position_independent,
+                wasm: unit.wasm, data: unit.data, names: unit.names, data_start,
+                table_length: table_length as u32, names_digest,
+                dependencies: compiled.dependencies },
+            program,
+            sites: compiled.lazy_sites, tier0,
+            script_index, placed: None, mapped_names: None,
+            runtime_id: runtime.manifest.id.clone(), variant: runtime.variant, options: runtime.options,
+        })
+    }
+
     pub(crate) fn name_entries(&self) -> NameEntries<'_> {
         match &self.mapped_names { Some(names) => NameEntries::Mapped(names, 0), None => NameEntries::Owned(self.unit.names.iter()) }
     }
@@ -420,7 +433,7 @@ impl LazyScriptUnit {
 
 /// A lazy script's stored link record (`encode_link_metadata`): this magic,
 /// then the header's length as a little-endian u64.
-const LINK_MAGIC: &[u8; 8] = b"fslazy5\0";
+pub(crate) const LINK_MAGIC: &[u8; 8] = b"fslazy5\0";
 const LINK_PREFIX: usize = 16;
 /// The data starts at a multiple of this in the record (a page), so that it
 /// could be mapped where it goes.
@@ -509,7 +522,7 @@ pub(super) fn pin<T: crate::embedding::Host>(
     let promotion = host.lazy_promotion_enabled().then(Vec::new);
     let state = host.dynamic.as_mut().unwrap();
     state.lazy_next = base + program.functions() as u32;
-    state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None, call_feedback_key: None, share_history });
+    state.lazy_scripts.push(Linked { program, base, script_index, promotion, dynamic_key: None, call_feedback_key: None, module_bodies: None, share_history });
     if let Some(history)=state.lazy_diagnostic.as_mut(){history.record(base,state.lazy_next-base,super::lazy_diagnostic::Action::Registered);}
 }
 

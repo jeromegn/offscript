@@ -1419,7 +1419,7 @@ fn compile_oxc_unit(runtime: &Runtime, sources: &[&str], hook: &mut impl FnMut(&
         Ok(())
     })?;
     drop(arena);
-    let lazy = policy.map(|options| LazyUnit { selection, scripts: facts, shown: None, options, identities });
+    let lazy = policy.map(|options| LazyUnit { selection, module: false, scripts: facts, shown: None, options, identities });
     finish_unit(translator, runtime, runtime.baseline_globals()?, page.then(|| sources.len() - 1), lazy, sources, None, false)
 }
 
@@ -1480,7 +1480,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
         contexts.extend(emitted.contexts);
         functions.extend(emitted.functions); free.extend(emitted.free);
         crate::script_sources::register_identified(identity, source);
-        scripts.push(crate::lazy::ProgramScript { text: crate::script_sources::retain(identity).context("direct source")?,
+        scripts.push(crate::lazy::ProgramScript { module: false, text: crate::script_sources::retain(identity).context("direct source")?,
             identity, undefined_constant: emitted.undefined_constant, nested: emitted.global_names });
         roots.push(emitted.root);
     }
@@ -1515,6 +1515,7 @@ fn compile_direct_program(runtime: &Runtime, sources: &[&str], policy: &crate::l
 /// its finish.
 struct LazyUnit<'a> {
     selection: crate::lazy::Selection,
+    module: bool,
     /// Per script: whether `undefined` reads are constant, whether it has a
     /// nested-name set.
     scripts: Vec<(bool, bool)>,
@@ -2298,7 +2299,7 @@ fn lazy_program(
             body[at] = module_code.clone();
         }
     }
-    let LazyUnit { selection, scripts: script_facts, shown, options, identities } = lazy;
+    let LazyUnit { selection, module: module_scope, scripts: script_facts, shown, options, identities } = lazy;
     let mut scripts = Vec::with_capacity(sources.len());
     for (index, source) in sources.iter().enumerate() {
         let identity = identities[index].unwrap_or_else(|| jawsm::script_identity(source));
@@ -2310,7 +2311,7 @@ fn lazy_program(
             }
         };
         let (undefined_constant, nested) = script_facts[index];
-        scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested });
+        scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested, module: module_scope });
     }
     let contexts = stubs.iter().filter_map(|stub| {
         let class_prefix = selection.constructor_prefixes.get(&stub.candidate).copied().unwrap_or(0);
@@ -2325,7 +2326,7 @@ fn lazy_program(
     let mut free = Vec::with_capacity(stubs.iter().map(|stub| stub.free_ids.len()).sum());
     for stub in &stubs {
         let candidate = selection.found[stub.candidate as usize].clone();
-        let table = resolved.get(&stub.function);
+        let table = if module_scope { None } else { resolved.get(&stub.function) };
         let start = u32::try_from(free.len())?;
         free.extend(stub.free_ids.iter().map(|id| {
             (*id, crate::lazy::Placed::new(table.and_then(|table| table.get(id)).copied()))
@@ -2344,7 +2345,16 @@ fn lazy_program(
     let mut batches = crate::lazy::form_batches(&mut functions, options, sources);
     let coalesced = crate::lazy::coalesce(&mut functions, &mut batches, options);
     // The key: what the descriptors are a function of.
-    let identity = lazy_identity(runtime.variant, sources, runtime.options, options);
+    let identity = if module_scope {
+        let mut digest = sha2::Sha256::new();
+        use sha2::Digest;
+        digest.update(b"ferroscript module lazy descriptors v1");
+        digest.update(crate::dynamic::script_compiler_policy());
+        digest.update(lazy_identity(runtime.variant, sources, runtime.options, options).bytes());
+        LazyIdentity(digest.finalize().into())
+    } else {
+        lazy_identity(runtime.variant, sources, runtime.options, options)
+    };
     if crate::lazy::stats() {
         let stats = &selection.stats;
         let deferred: usize = functions.iter().map(|function| (function.candidate.end - function.candidate.start) as usize).sum();
@@ -4164,11 +4174,10 @@ impl Runtime {
         }
         if request.kind == DynamicKind::Module {
             let text = Text { parsed: &request.body, shown: None };
-            // The loader compiles modules eagerly; tier policies apply to
-            // scripts, eval and dynamic function constructors.
-            return crate::oxc_module::with_module(&request.body, &request.parameters, |emit, fingerprints| {
+            let lazy = lazy.filter(|policy| policy.tier_threshold != Some(0));
+            return crate::oxc_module::with_module(&request.body, &request.parameters, lazy, |emit, fingerprints| {
                 compile_dynamic_unit(self, request, Unit::OxcModule(emit, fingerprints), text,
-                    Interner::default(), track, relocatable, None)
+                    Interner::default(), track, relocatable, lazy)
             }).map_err(|error| if error.is::<crate::oxc_module::Syntax>() {
                 DynamicError::Syntax(error.to_string())
             } else { unsupported(error) });
@@ -4341,7 +4350,7 @@ fn compile_direct_source(runtime: &Runtime, request: &DynamicRequest,
     emitted.free.shrink_to_fit();
     let program = std::sync::Arc::new(crate::lazy::Program {
         key: identity.key() as u64,
-        scripts: vec![crate::lazy::ProgramScript { text: script, identity: source_identity,
+        scripts: vec![crate::lazy::ProgramScript { module: false, text: script, identity: source_identity,
             undefined_constant: emitted.undefined_constant, nested: emitted.global_names }],
         tables: crate::lazy::Tables::Owned(crate::lazy::OwnedTables::new(emitted.functions, emitted.free, batches)),
         contexts: emitted.contexts.into_iter().collect(), coalesced: false, tiered: true,
@@ -4388,7 +4397,7 @@ const EVAL_ENVIRONMENT: [&str; 4] =
 enum Unit<'a> {
     NativeWebAssembly,
     OxcScript(crate::oxc_native::Script<'a>, &'a oxc_allocator::Allocator),
-    OxcModule(&'a dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>),
+    OxcModule(&'a mut crate::oxc_module::Lower<'a>, Option<crate::layout::SourceFingerprints>),
 }
 
 /// The data offsets of a store's canonical names (a request's `names`), kept
@@ -4550,9 +4559,11 @@ fn compile_dynamic_unit(
                     &script.program, &script.catalog, text.parsed, 0, source_identity, options, &mut translator.interner, &mut selection));
             }
             let facts = (selection.nested[0] && !script.catalog.bindings.iter().any(|binding| script.catalog.name(binding.name) == "undefined"), selection.nested[0]);
-            return LazyUnit { selection, scripts: vec![facts], shown: text.shown.map(|s| (jawsm::script_identity(s.text), s.at, s.inserted)), options, identities: vec![identity] };
+            return LazyUnit { selection, module: false, scripts: vec![facts], shown: text.shown.map(|s| (jawsm::script_identity(s.text), s.at, s.inserted)), options, identities: vec![identity] };
         }
-        unreachable!("modules have no lazy selection")
+        assert_eq!(request.kind, DynamicKind::Module);
+        LazyUnit { selection: Default::default(), module: true, scripts: vec![(false, false)],
+            shown: None, options, identities: vec![None] }
     });
     translator.tier0_template_context = lazy.as_ref().filter(|lazy| lazy.options.tier_threshold.is_some_and(|t| t != 0)).map(|_| (0, None));
     translator.completion = Some(COMPLETION.into());
@@ -4593,7 +4604,9 @@ fn compile_dynamic_unit(
                 init.add_instructions(vec![W::call("$fs_web_asm_ensure"),W::i32_const(0),W::call("$fs_web_asm_realm_get"),W::global_set(COMPLETION)]);
                 Ok(())
             }
-            else if let Some(emit) = native_module { emit(&mut translator) }
+            else if let Some(emit) = native_module {
+                emit(&mut translator, lazy.as_mut().map(|lazy| &mut lazy.selection))
+            }
             else if let Some((mut script, arena)) = native_script {
                 if lazy.is_none() && !request.param_feedback.is_empty() {
                     translator.function_hints =
@@ -4741,7 +4754,7 @@ fn compile_dynamic_unit(
         time("local slots", || crate::local_slots::run_final(&mut module));
         time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     }
-    let interpreted_root = if request.kind != DynamicKind::Script && shared && tier_policy.is_some() {
+    let interpreted_root = if !matches!(request.kind, DynamicKind::Script | DynamicKind::Module) && shared && tier_policy.is_some() {
         time("tier0 eval root", || crate::tier0::eval_root(&mut module))?
     } else { None };
     let eval_root = interpreted_root.filter(|_| module.unit_initializers.is_empty()
@@ -5230,7 +5243,7 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                 },
                 &function, environment, frame.shown.and_then(|(_, at, length)|
                     (start_unit < at).then(|| (prefix + at - start_unit, length))),
-                script.undefined_constant, outer_names,
+                script.undefined_constant, script.module, outer_names,
             )?.with_context(|| format!("oxc deferred function {id} (bytes {}..{}, preparation={preparation:?}) is unsupported",
                 function.candidate.start, function.candidate.end))?;
             let table = program.free(id).iter()
@@ -5283,7 +5296,13 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     let (mut module, site_functions, _, _) = time("lazy passes", || unit_passes(&mut translator, runtime.options, runtime.arities()?, &lazy, None, false))?;
     time("lazy function sources", || jawsm::resolve_function_sources(&mut module, &translator.source_table)).map_err(anyhow::Error::msg)?;
     let sites_start = module.data_offset.checked_add(3).context("data overflow")? & !3;
-    module.data_offset = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    let sites_end = crate::lookups::place_read_sites(&mut module, &site_functions, sites_start)?;
+    let module_batch = program.scripts.iter().all(|script| script.module);
+    module.data_offset = if module_batch && runtime.options.optimize_lookups {
+        // These cells cache a Scope position. The helper still follows
+        // ModuleImport through fs_scope_read and honors TDZ/write flags.
+        crate::module_sites::place(&mut module, &site_functions, sites_end, &BTreeSet::new())?
+    } else { sites_end };
     // Scalar argument lowering moves these bodies into fs_scalar_body_* and
     // leaves adapters under the original names. Install the sites first,
     // as finish_unit does, so the implementation keeps the same cache cells.
@@ -7086,8 +7105,21 @@ pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasm
 /// `IDLE_COMPILER_THREADS` stay (more run when compiles overlap, and exit
 /// when done).
 pub(crate) fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
+    compiler_dispatch(&IDLE_COMPILERS, IDLE_COMPILER_THREADS, work)
+}
+
+/// A separate pool keeps the module fill worker's scheduling priority and
+/// runtime views away from the page's ordinary compiler threads.
+pub(crate) fn on_module_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
+    static IDLE: CompilerPool = std::sync::Mutex::new(Vec::new());
+    compiler_dispatch(&IDLE, 1, work)
+}
+
+fn compiler_dispatch<R: Send>(
+    pool: &CompilerPool, idle_limit: usize, work: impl FnOnce() -> Result<R> + Send,
+) -> Result<R> {
     use std::sync::mpsc;
-    let worker = match IDLE_COMPILERS.lock().unwrap_or_else(|error| error.into_inner()).pop() {
+    let worker = match pool.lock().unwrap_or_else(|error| error.into_inner()).pop() {
         Some(worker) => worker,
         None => compiler_thread()?,
     };
@@ -7111,8 +7143,8 @@ pub(crate) fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Sen
     }
     let returned = outcome.is_some();
     if returned {
-        let mut idle = IDLE_COMPILERS.lock().unwrap_or_else(|error| error.into_inner());
-        if idle.len() < IDLE_COMPILER_THREADS {
+        let mut idle = pool.lock().unwrap_or_else(|error| error.into_inner());
+        if idle.len() < idle_limit {
             idle.push(worker);
         }
     }
@@ -7128,8 +7160,8 @@ type CompilerJob = Box<dyn FnOnce() + Send + 'static>;
 /// Compiler threads kept for the next compile (`on_compiler_thread`).
 const IDLE_COMPILER_THREADS: usize = 2;
 
-static IDLE_COMPILERS: std::sync::Mutex<Vec<std::sync::mpsc::Sender<CompilerJob>>> =
-    std::sync::Mutex::new(Vec::new());
+type CompilerPool = std::sync::Mutex<Vec<std::sync::mpsc::Sender<CompilerJob>>>;
+static IDLE_COMPILERS: CompilerPool = std::sync::Mutex::new(Vec::new());
 
 fn compiler_thread() -> Result<std::sync::mpsc::Sender<CompilerJob>> {
     let (jobs, receiver) = std::sync::mpsc::channel::<CompilerJob>();

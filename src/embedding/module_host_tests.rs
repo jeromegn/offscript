@@ -124,6 +124,144 @@ fn module_scripts_run_through_the_hosts_loader() {
     assert!(page.output().contains("after entry2 S1 lazy"), "{}", page.output());
 }
 
+#[test]
+fn module_lazy_bindings_and_stacks_match_eager() {
+    let sources: HashMap<_, _> = [
+        ("a.js", r#"
+            import { read, write, fail } from "./b.js";
+            export let value = 1;
+            for (let i = 0; i < 5; i++) {
+                value++;
+                console.log(read());
+                try { write(42); } catch (error) { console.log(error.name); }
+                try { fail(); } catch (error) { console.log(error.stack); }
+            }
+        "#),
+        ("b.js", r#"
+            import { value } from "./a.js";
+            export function read() { return value; }
+            export function write(next) { value = next; }
+            export function fail() { throw Error("stack"); }
+            try { read(); } catch (error) { console.log(error.name); }
+        "#),
+    ].into_iter().map(|(name, source)| (format!("{BASE}{name}"), source.to_owned())).collect();
+
+    let run = |threshold: Option<u32>| {
+        let mut page = Page::new("", sources.clone(), false);
+        page.store.data_mut().module_lazy = threshold.map(|threshold| {
+            std::sync::Arc::new(crate::lazy::LazyOptions {
+                tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
+            })
+        });
+        assert_eq!(page.import("./a.js"), ModuleEntry::Evaluated);
+        page.output()
+    };
+    let eager = run(None);
+    assert!(eager.starts_with("ReferenceError\n2\nTypeError\n"), "{eager}");
+    assert!(eager.contains("6\nTypeError\nError: stack"));
+    assert_eq!(run(Some(u32::MAX)), eager);
+    assert_eq!(run(Some(2)), eager);
+}
+
+#[test]
+fn module_batches_do_not_record_in_site_history() {
+    if !crate::dynamic::tiered_modules() { return; }
+
+    let source = r#"
+        function step(n) { return n + 1; }
+        function hot(functions, n) {
+            let total = 0;
+            for (let i = 0; i < n; i++) total += functions[0](i);
+            return total;
+        }
+        const functions = [step];
+        export function check() {
+            let total = 0;
+            for (let i = 0; i < 80; i++) total += hot(functions, 12);
+            return total;
+        }
+        globalThis.checkModule = check;
+        console.log(check());
+    "#;
+    let make_page = || Page::new("", [(format!("{BASE}feedback.js"), source.into())].into(), false);
+    let history = super::TierUpHistory::default();
+    let mut page = make_page();
+    page.store.data_mut().module_lazy = Some(std::sync::Arc::new(crate::lazy::LazyOptions {
+        tier_threshold: Some(64), batch_bytes: 8192, ..Default::default()
+    }));
+    super::enable_background_tier_up(&mut page.store, 32).unwrap();
+    super::enable_tier_up_checkpoints(&mut page.store, history.clone(), |_| Ok(())).unwrap();
+    assert_eq!(page.import("./feedback.js"), ModuleEntry::Evaluated);
+    let requests = super::take_tier_up_requests(&mut page.store).unwrap();
+    assert!(!requests.is_empty());
+    for request in requests {
+        let compiled = request.compile(testing::engine(), |engine, wasm, _| {
+            Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+        }).unwrap();
+        assert!(super::install_tier_up(&mut page.store, compiled).unwrap());
+    }
+    page.script("console.log(checkModule());");
+    assert_eq!(page.output(), "6240\n6240\n");
+    assert_eq!(history.script_feedback_summary(crate::param_feedback::source_hash(source)), Default::default());
+    assert!(!history.may_contain(jawsm::script_identity(source)));
+}
+
+#[test]
+fn first_visit_uses_eager_module_cache_after_publication() {
+    use crate::units::{Variant, module_cache};
+    if !crate::dynamic::tiered_modules() || !module_cache::enabled() { return; }
+
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let source = format!("export function value() {{ return '{nonce}'; }} console.log(value());");
+    let make_page = |first_visit: bool| {
+        let mut page = Page::new("", [(format!("{BASE}cached.js"), source.clone())].into(), true);
+        let host = page.store.data_mut();
+        // A present collector takes the automatic policy; a present lazy
+        // policy lets the test select the same settings on every visit.
+        host.module_precompiles = Some(Vec::new());
+        host.module_lazy = first_visit.then(|| std::sync::Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(u32::MAX), ..Default::default()
+        }));
+        assert_eq!(page.import("./cached.js"), ModuleEntry::Evaluated);
+        assert_eq!(page.output(), format!("{nonce}\n"));
+        page
+    };
+    let engine = testing::engine();
+    let digest = module_cache::digest(engine, Variant::Script, Default::default(), &source, None).unwrap();
+
+    let mut cold = make_page(true);
+    let jobs = cold.store.data_mut().module_precompiles.as_mut().unwrap();
+    assert_eq!(jobs.len(), 1);
+    let policy = crate::lazy::LazyOptions { tier_threshold: Some(u32::MAX), ..Default::default() };
+    let lazy_digest = module_cache::digest(engine, Variant::Script, Default::default(), &source, Some(&policy)).unwrap();
+    let files = crate::runtime_cache::FileStore::open().unwrap();
+    assert!(module_cache::present(&files, &lazy_digest));
+    let bodies = module_cache::deferred_bodies_name(&lazy_digest).unwrap();
+    files.write(&bodies, b"old body sidecar").unwrap();
+    let job = jobs.pop().unwrap();
+    assert_eq!(job.cache_key(), digest);
+    assert!(module_cache::find(engine, &digest, &source).is_none());
+
+    job.compile(|engine, wasm| Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))).unwrap();
+    let (background, native) = module_cache::load(engine, &digest, &source).unwrap();
+    assert!(background.lazy().is_none());
+    drop(cold);
+    assert!(module_cache::find(engine, &lazy_digest, &source).is_none());
+    assert!(!module_cache::present(&files, &lazy_digest));
+    assert!(files.open_file(&bodies, u64::MAX).is_none());
+    let warm = make_page(true);
+    assert!(warm.store.data().module_precompiles.as_ref().unwrap().is_empty());
+
+    module_cache::remove_for_test(&digest);
+    job.require_eager().unwrap();
+    let eager = make_page(true);
+    assert!(eager.store.data().module_precompiles.as_ref().unwrap().is_empty());
+    let (foreground, eager_native) = module_cache::load(engine, &digest, &source).unwrap();
+    assert_eq!(background.script().wasm, foreground.script().wasm);
+    assert_eq!(background.script().link_metadata().unwrap(), foreground.script().link_metadata().unwrap());
+    assert_eq!(native.serialize().unwrap(), eager_native.serialize().unwrap());
+}
+
 /// A host that answers false from `module_cache` compiles its modules for
 /// each load and leaves nothing behind; one that answers true reuses them.
 #[test]
@@ -133,7 +271,7 @@ fn module_cache_opt_out_keeps_no_unit() {
     for cache in [false, true] {
         let source = format!("order.push('cache {cache} {nonce}');");
         let sources: HashMap<String, String> = [(format!("{BASE}m.js"), source.clone())].into_iter().collect();
-        let digest = crate::units::module_cache::digest(testing::engine(), crate::units::Variant::Script, options, &source).unwrap();
+        let digest = crate::units::module_cache::digest(testing::engine(), crate::units::Variant::Script, options, &source, None).unwrap();
         for _ in 0..2 {
             let mut page = Page::new("var order = [];", sources.clone(), cache);
             assert_eq!(page.import(&format!("{BASE}m.js")), ModuleEntry::Evaluated);
@@ -141,7 +279,7 @@ fn module_cache_opt_out_keeps_no_unit() {
             assert_eq!(page.output(), format!("cache {cache} {nonce}\n"));
         }
         let reused = crate::units::module_cache::reused(testing::engine(), &digest).is_some();
-        let stored = crate::units::module_cache::load(testing::engine(), &digest).is_some();
+        let stored = crate::units::module_cache::load(testing::engine(), &digest, &source).is_some();
         assert_eq!((reused, stored), (cache && crate::units::module_cache::enabled(), cache && crate::units::module_cache::enabled()), "cache {cache}");
     }
 }

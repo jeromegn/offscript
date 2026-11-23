@@ -2214,6 +2214,41 @@ impl<'a> Emitter<'a, '_> {
         }
         Some(vector)
     }
+    fn import(&mut self, import: &'a ImportExpression<'a>) -> Option<()> {
+        let callee = self.temp()?;
+        let receiver = self.temp()?;
+        self.name(Op::Read, "__es");
+        self.reg_op(Op::Store, receiver);
+        self.name(Op::Get, "module_import");
+        self.reg_op(Op::Store, callee);
+        let first = self.temp()?;
+        let source = self.temp()?;
+        let with_phase = import.phase == Some(ImportPhase::Source);
+        let options = if import.options.is_some() || with_phase { Some(self.temp()?) } else { None };
+        let phase = if with_phase { Some(self.temp()?) } else { None };
+        self.name(Op::Read, "*referrer*");
+        self.reg_op(Op::Store, first);
+        self.expr(&import.source)?;
+        self.reg_op(Op::Store, source);
+        if let Some(slot) = options {
+            if let Some(expression) = &import.options { self.expr(expression)?; }
+            else { self.op(Op::Undefined); }
+            self.reg_op(Op::Store, slot);
+        }
+        if let Some(slot) = phase {
+            self.op(Op::Number);
+            self.body.code.extend_from_slice(&16f64.to_le_bytes());
+            self.reg_op(Op::Store, slot);
+        }
+        self.call_site(import.span.start);
+        self.op(Op::Call);
+        self.word(callee);
+        self.word(receiver);
+        self.word(first);
+        self.body.code.push(2 + u8::from(options.is_some()) + u8::from(phase.is_some()));
+        self.body.code.extend([0; 4]);
+        Some(())
+    }
     fn call(&mut self, c: &'a CallExpression<'a>, shorts: &mut Vec<usize>) -> Option<()> {
         if matches!(c.callee, Expression::Super(_)) { return self.super_call(c); }
         let mut name = &c.callee;
@@ -2713,6 +2748,8 @@ impl<'a> Emitter<'a, '_> {
             Expression::NullLiteral(_) => self.op(Op::Null),
             Expression::ThisExpression(_) => self.op(Op::This),
             Expression::NewTarget(_) => self.op(Op::NewTarget),
+            Expression::ImportMeta(_) if self.field_captures.module_code => self.name(Op::Read, "*import.meta*"),
+            Expression::ImportExpression(import) if self.field_captures.module_code => self.import(import)?,
             Expression::FunctionExpression(f) if self.field_captures.direct || !f.generator && !f.r#async => self.closure(f.span),
             Expression::ArrowFunctionExpression(f) if self.field_captures.direct || !f.r#async => self.closure(f.span),
             Expression::Identifier(id) => {
@@ -3777,7 +3814,17 @@ impl<'a> oxc_ast_visit::Visit<'a> for EvalBodies<'_> {
         let constructor = match self.catalog.functions[owner as usize].kind {
             crate::function_catalog::Kind::BaseConstructor => 1, crate::function_catalog::Kind::DerivedConstructor => 2, _ => 0,
         };
-        let body = emit_function(function, function.r#type != FunctionType::FunctionDeclaration, self.scopes, self.catalog, constructor, false);
+        let expression = function.r#type != FunctionType::FunctionDeclaration;
+        let f = &self.catalog.functions[owner as usize];
+        let plan = self.catalog.module_code && constructor == 0 && !f.method
+            && (expression || function.id.is_some())
+            && self.catalog.functions.get(owner as usize + 1).is_none_or(|next| next.start.byte >= f.end.byte);
+        let body = if plan {
+            emit_function(function, expression, self.scopes, self.catalog, constructor, true)
+                .or_else(|_| emit_function(function, expression, self.scopes, self.catalog, constructor, false))
+        } else {
+            emit_function(function, expression, self.scopes, self.catalog, constructor, false)
+        };
         // Object methods are keyed by the complete property, including its
         // computed key/get/set prefix, just like the native closure plan.
         self.record(owner,
@@ -3787,8 +3834,16 @@ impl<'a> oxc_ast_visit::Visit<'a> for EvalBodies<'_> {
     #[inline(never)]
     fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
         if self.failed { return; }
-        let body = emit_arrow(function, self.scopes, self.catalog, false);
         let owner = self.catalog.scopes[function.scope_id.get().unwrap().index()].function;
+        let f = &self.catalog.functions[owner as usize];
+        let plan = self.catalog.module_code
+            && self.catalog.functions.get(owner as usize + 1).is_none_or(|next| next.start.byte >= f.end.byte);
+        let body = if plan {
+            emit_arrow(function, self.scopes, self.catalog, true)
+                .or_else(|_| emit_arrow(function, self.scopes, self.catalog, false))
+        } else {
+            emit_arrow(function, self.scopes, self.catalog, false)
+        };
         self.record(owner, true, body);
         if !self.failed { oxc_ast_visit::walk::walk_arrow_function_expression(self, function); }
     }
@@ -3863,7 +3918,7 @@ fn cached_names(fields: &islands::Captures, scope: Option<oxc_syntax::scope::Sco
     if !*ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_CACHED_NAMES").is_none_or(|value| value != "0")) {
         return false;
     }
-    if fields.eval_code { return false; }
+    if fields.eval_code || fields.module_code { return false; }
     let Some(mut current) = scope.map(|id| id.index() as u32) else { return false };
     loop {
         let Some(fact) = fields.scopes.get(current as usize) else { return false };

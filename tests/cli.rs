@@ -456,6 +456,67 @@ fn run_loads_es_module_graphs_as_linked_units() {
 }
 
 #[test]
+fn module_live_bindings_across_tiers() {
+    let dir = Directory::new();
+    fs::create_dir(dir.0.join("tiered-modules")).unwrap();
+    for (path, source) in [
+        ("tiered-modules.mjs", include_str!("js/tiered-modules.mjs")),
+        ("tiered-modules/read.mjs", include_str!("js/tiered-modules/read.mjs")),
+        ("tiered-modules/reexport.mjs", include_str!("js/tiered-modules/reexport.mjs")),
+        ("tiered-modules/sibling.mjs", include_str!("js/tiered-modules/sibling.mjs")),
+    ] {
+        fs::write(dir.0.join(path), source).unwrap();
+    }
+    for (policy, threshold, enabled) in [
+        ("--lazy", None, "1"), ("--tiered", Some("inf"), "1"),
+        ("--tiered", Some("2"), "1"), ("--tiered", Some("2"), "1"),
+        ("--tiered", Some("2"), "0"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        command.current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("FERROSCRIPT_TIER_ASYNC", "0")
+            .env("FERROSCRIPT_TIERED_MODULES", enabled)
+            .env_remove("FERROSCRIPT_TIER_THRESHOLD")
+            .args(["run", policy, "tiered-modules.mjs"]);
+        if let Some(threshold) = threshold {
+            command.env("FERROSCRIPT_TIER_THRESHOLD", threshold);
+        }
+        assert_eq!(success(command.output().unwrap()), include_str!("js/tiered-modules.stdout"));
+    }
+}
+
+#[test]
+fn module_import_write_has_the_same_stack_in_every_tier() {
+    let dir = Directory::new();
+    fs::create_dir(dir.0.join("revtiermod-stack-tiers")).unwrap();
+    fs::write(dir.0.join("revtiermod-stack-tiers.mjs"), include_str!("js/revtiermod-stack-tiers.mjs")).unwrap();
+    fs::write(dir.0.join("revtiermod-stack-tiers/dep.mjs"), include_str!("js/revtiermod-stack-tiers/dep.mjs")).unwrap();
+    let expected = include_str!("js/revtiermod-stack-tiers.stdout");
+    for (policy, threshold) in [("", None), ("--lazy", None), ("--tiered", Some("inf")), ("--tiered", Some("2"))] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ferroscript"));
+        command.current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .env("FERROSCRIPT_TIERED_MODULES", "1")
+            .env("FERROSCRIPT_TIER_ASYNC", "0")
+            .env_remove("FERROSCRIPT_TIER_THRESHOLD")
+            .arg("run");
+        if !policy.is_empty() { command.arg(policy); }
+        if let Some(threshold) = threshold { command.env("FERROSCRIPT_TIER_THRESHOLD", threshold); }
+        let output = success(command.arg("revtiermod-stack-tiers.mjs").output().unwrap());
+        if threshold.is_none() {
+            assert_eq!(output, expected, "{policy}");
+        } else {
+            // Interpreter function-entry columns already differ from native
+            // call-site columns in classic scripts. Assert every other byte.
+            let actual: Vec<_> = output.lines().filter(|line| !line.contains(" readLate ")).collect();
+            let expected: Vec<_> = expected.lines().filter(|line| !line.contains(" readLate ")).collect();
+            assert_eq!(actual, expected, "{policy} {threshold:?}");
+        }
+    }
+}
+
+#[test]
 fn compile_bundles_es_module_graphs_into_one_whole_module() {
     let dir = Directory::new();
     let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();

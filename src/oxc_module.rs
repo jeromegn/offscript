@@ -68,8 +68,8 @@ pub(crate) fn translate(
     source: &str,
     key: &str,
 ) -> Result<()> {
-    with_module(source, key, |emit, _| {
-        emit(translator)?;
+    with_module(source, key, None, |emit, _| {
+        emit(translator, None)?;
         Ok(())
     })
 }
@@ -83,10 +83,37 @@ impl std::fmt::Display for Syntax {
 }
 impl std::error::Error for Syntax {}
 
+pub(crate) type Lower<'a> = dyn FnMut(&mut jawsm::WasmTranslator, Option<&mut crate::lazy::Selection>) -> Result<()> + 'a;
+
+/// Keep a callable tree in one native unit when it writes to an import.
+/// Eager lowering may inline the nested writer into its caller, so a
+/// separately compiled body would add a physical frame to the TypeError.
+fn import_write_functions(catalog: &crate::function_catalog::FunctionCatalog, scopes: &oxc_semantic::Scoping) -> Vec<bool> {
+    let mut writes = scopes.symbol_ids().filter(|&symbol| scopes.symbol_flags(symbol).is_import())
+        .flat_map(|symbol| scopes.get_resolved_references(symbol))
+        .filter(|reference| reference.is_write())
+        .map(|reference| catalog.scopes[reference.scope_id().index()].function as usize)
+        .filter(|&function| function != 0)
+        .peekable();
+    if writes.peek().is_none() { return Vec::new(); }
+
+    let mut roots = vec![0; catalog.functions.len()];
+    for (id, function) in catalog.functions.iter().enumerate().skip(1) {
+        let parent = function.parent.unwrap_or(0) as usize;
+        roots[id] = if parent == 0 { id } else { roots[parent] };
+    }
+    let mut eager = vec![false; roots.len()];
+    for function in writes {
+        eager[roots[function]] = true;
+    }
+    roots.into_iter().map(|root| eager[root]).collect()
+}
+
 pub(crate) fn with_module<T>(
     source: &str,
     key: &str,
-    emit: impl FnOnce(&dyn Fn(&mut jawsm::WasmTranslator) -> Result<()>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
+    lazy: Option<&crate::lazy::LazyOptions>,
+    emit: impl FnOnce(&mut Lower<'_>, Option<crate::layout::SourceFingerprints>) -> Result<T>,
 ) -> Result<T> {
     let arena = oxc_allocator::Allocator::default();
     let context = crate::early_errors::Context::default();
@@ -100,7 +127,7 @@ pub(crate) fn with_module<T>(
     if let Some(error) = checked.diagnostics.first() {
         return Err(Syntax(crate::early_errors::diagnostic(source, error)).into());
     }
-    let catalog = crate::function_catalog::FunctionCatalog::build(
+    let mut catalog = crate::function_catalog::FunctionCatalog::build(
         source,
         &parsed.program,
         checked.semantic.scoping(),
@@ -138,6 +165,17 @@ pub(crate) fn with_module<T>(
                 && !scoping.symbol_is_mutated(symbol)
         }).map(|symbol| symbol.index() as u32).collect()
     };
+    // Prepare interpreter recipes against the original module grammar and
+    // scopes, before the wrapper takes ownership of its declarations.
+    catalog.module_code = lazy.is_some();
+    let eager = if lazy.is_some() { import_write_functions(&catalog, checked.semantic.scoping()) } else { Vec::new() };
+    let mut tier0_bodies = lazy.filter(|policy| policy.tier_threshold.is_some()).and_then(|_| {
+        crate::tier0::eval_bodies(&parsed.program, checked.semantic.scoping(), &catalog)
+            .or_else(|| crate::tier0::eval_tree_bodies(&parsed.program, checked.semantic.scoping(), &catalog))
+    });
+    if let Some(bodies) = &mut tier0_bodies {
+        bodies.retain(|body| !eager.get(body.function as usize).copied().unwrap_or(false));
+    }
     drop(checked);
     let meta = !parsed.module_record.import_metas.is_empty();
     let import = !parsed.module_record.dynamic_imports.is_empty();
@@ -252,7 +290,7 @@ pub(crate) fn with_module<T>(
         bail!("unsupported module lowering: {}", jawsm::oxc::rejection(&function));
     }
     let record = &parsed.module_record;
-    let native = |translator: &mut jawsm::WasmTranslator| -> Result<()> {
+    let mut native = |translator: &mut jawsm::WasmTranslator, selection: Option<&mut crate::lazy::Selection>| -> Result<()> {
         // A binding's key: the name's data offset, or for a unit compiled
         // without a key (position independent, units::module_cache) the name
         // itself, which the runtime turns into its key when the record
@@ -376,6 +414,21 @@ pub(crate) fn with_module<T>(
             base_unit: 0,
             prefix_units: 0,
         };
+        if let Some((policy, selection)) = lazy.zip(selection) {
+            if let Some(bodies) = tier0_bodies.take() {
+                translator.oxc_lazy_candidates = crate::lazy::oxc::select_eval(
+                    &catalog, bodies, source, identity, policy, &mut translator.interner, selection,
+                );
+            } else if policy.tier_threshold.is_none() {
+                // The wrapper owns the transformed statements. Select from its
+                // body without manufacturing an extra program or scope.
+                translator.oxc_lazy_candidates = crate::lazy::oxc::select_module_native(
+                    &body.statements, &catalog, source, identity, policy, &mut translator.interner, selection, &eager,
+                );
+            } else {
+                selection.nested.push(false);
+            }
+        }
         if !catalog.classes.is_empty() {
             crate::oxc_native::eager_class_defaults(&mut translator.module);
         }
@@ -427,7 +480,7 @@ pub(crate) fn with_module<T>(
         }
         Ok(())
     };
-    emit(&native, fingerprints)
+    emit(&mut native, fingerprints)
 }
 
 #[cfg(test)]
