@@ -657,6 +657,8 @@ pub struct WasmTranslator {
     /// reference of the name in the module reads that binding
     /// (src/module_sites.rs keeps its value once read).
     pub module_constants: std::collections::BTreeSet<i32>,
+    /// Read helpers and disposable value globals of private eager module bindings.
+    pub module_vars: std::collections::BTreeMap<i32, (String, String)>,
     /// Those of `global_lexical_names` declared `const`: once initialized,
     /// their value never changes (src/global_records.rs caches it).
     pub global_const_names: std::collections::BTreeSet<i32>,
@@ -910,6 +912,7 @@ impl WasmTranslator {
             program_functions: None,
             global_lexical_names: Default::default(),
             module_constants: Default::default(),
+            module_vars: Default::default(),
             global_const_names: Default::default(),
             function_hints: HashMap::new(),
             translated_function_hints: HashMap::new(),

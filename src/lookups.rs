@@ -605,7 +605,7 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     let mut lengths = false;
     let mut hoisted_lengths = false;
     let mut local_string_methods = false;
-    let (mut dense_key, mut dense_number) = (false, false);
+    let mut dense = std::collections::BTreeSet::new();
     let native_lengths = crate::native_ops::enabled("LENGTH");
     let native_strings = crate::native_ops::enabled("STRING");
     let (mut local_entry, mut local_store, mut local_split, mut local_method) = (false, false, false, false);
@@ -639,7 +639,7 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             total += reads + stores;
         }
         if small && local_reads {
-            local_dense_calls(&mut function.body.borrow_mut(), &mut dense_key, &mut dense_number);
+            local_dense_calls(&mut function.body.borrow_mut(), &mut dense);
             let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits, true);
             local_entry |= reads;
             local_store |= stores;
@@ -647,8 +647,9 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             local_method |= methods;
         }
     }
-    if dense_key { crate::element_reads::local_dense(module, false); }
-    if dense_number { crate::element_reads::local_dense(module, true); }
+    if dense.remove(&(crate::element_reads::Index::Key, false)) { crate::element_reads::local_key(module); }
+    if !dense.is_empty() { crate::element_reads::typed_probe(module); }
+    for (index, split) in dense { crate::element_reads::local_dense(module, index, split); }
     if local_entry { module.add_function(local_read_entry(false)); }
     if local_method { module.add_function(local_read_entry(true)); }
     if local_split { module.add_function(local_split_entry()); }
@@ -663,22 +664,37 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     total
 }
 
-/// Lengths consumed by comparisons already use the split ABI. Keep
-/// their existing guards and fallback, but let Cranelift see across the helper
-/// calls in a loop. One copy per unit, never per site; straight-line callers
-/// retain the runtime entry and its code-size/compile-time tradeoff.
-fn local_dense_calls(list: &mut [W], key: &mut bool, number: &mut bool) {
-    for instruction in list {
-        match instruction {
-            W::Call(name) if name == "$get_property_or_array_value" => {
-                *key = true; *instruction = W::call("$fs_unit_dense_key");
+fn local_dense_calls(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<(crate::element_reads::Index, bool)>) {
+    use crate::element_reads::Index;
+    let mut converted = false;
+    let mut at = 0;
+    while at < list.len() {
+        let (mut index, split) = match &list[at] {
+            W::Call(name) if name == "$get_property_or_array_value" => (Index::Key, false),
+            W::Call(name) if name == "$fs_get_numeric_index" => (Index::Number, false),
+            W::Call(name) if name == "$fs_element_split_index" => (Index::Number, true),
+            instruction => {
+                crate::late_cleanup::for_each_list(instruction, |nested| local_dense_calls(nested, used));
+                at += 1;
+                continue;
             }
-            W::Call(name) if name == "$fs_get_numeric_index" => {
-                *number = true; *instruction = W::call("$fs_unit_dense_number");
+        };
+        if index == Index::Number && at > 0 {
+            index = match list[at - 1] {
+                W::F64ConvertI32S => Index::Signed,
+                W::F64ConvertI32U => Index::Unsigned,
+                _ => Index::Number,
+            };
+            if index != Index::Number {
+                list[at - 1] = W::Nop;
+                converted = true;
             }
-            _ => crate::late_cleanup::for_each_list(instruction, |nested| local_dense_calls(nested, key, number)),
         }
+        used.insert((index, split));
+        list[at] = W::call(index.helper(split));
+        at += 1;
     }
+    if converted { list.retain(|w| !matches!(w, W::Nop)); }
 }
 
 fn local_loop_lengths(list: &mut tarnik_ast::InstructionsList, looping: bool) -> bool {
@@ -846,7 +862,7 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool, store
 const LOCAL_STORE: &str = "$fs_unit_store_at";
 
 /// The unit's own store entry: an existing compact own data property at the
-/// cell's slot hint (as the runtime's entry), and the runtime's entry
+/// shape last recorded with a proven writable slot, and the runtime entry
 /// otherwise (tail call). Inlined into small functions like
 /// `local_read_entry`.
 fn local_store_entry() -> tarnik_ast::WatFunction {
@@ -858,7 +874,6 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
     // Nullable: an initialization inside `$add` does not reach its end.
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::True));
     f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::True));
-    f.add_local_exact("$slot", WasmType::I32);
     // The runtime entry's routes without its receiver test: other
     // receivers, dictionaries and non-plain shapes take its miss, other
     // compact stores its add path (`fs_set_property_add_at`).
@@ -871,12 +886,9 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
                drop br $miss)
              local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
              local.get $object struct.get $PropertyMap $shape br_on_null $miss local.set $shape
-             local.get $object struct.get $PropertyMap $size
-             local.get $site i32.load local.tee $slot i32.le_u br_if $add
-             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
-             local.get $name i32.ne br_if $add
-             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
-             local.get $object struct.get $PropertyMap $values local.get $slot
+             local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+             local.get $site i32.load offset=24 i32.ne br_if $add
+             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
              local.get $value array.set $PropertyValuesArray return)
            local.get $object ref.as_non_null local.get $shape ref.as_non_null local.get $name local.get $value local.get $site
            return_call $fs_set_property_add_at)",
@@ -1676,19 +1688,15 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     let compact_string = compact_string_holder("$string_miss");
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
-    // Warm the primary in place on a cold hint hit: calling a fill helper here
-    // would add a GC frame to every hot read.
+    // The scalar fill applies the same replacement policy on validated hint hits.
     let own_hint = "(block $hint_miss
          local.get $map struct.get $PropertyMap $size
          local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
          local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
          local.get $name i32.ne br_if $hint_miss
          local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
-         local.get $site i32.load offset=24 i32.const 1 i32.sub i32.const 65535 i32.ge_u
-         if
-           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
-           local.get $site local.get $slot i32.store offset=28
-         end
+         local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         local.get $slot call $fs_cache_own_shape
          local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
     // Keep the own-read entry within the existing inlining budget. Prototype
     // checks belong in a typed tail helper, not in every monomorphic caller.
@@ -2151,12 +2159,15 @@ pub(crate) fn install(
         .checked_add(3)
         .context("slot cache alignment overflow")?
         & !3;
-    // Two 512-entry slot caches, then the global read cache's 256 two-way
+    // Property slots, own-shape probation words and variable slots, then
+    // the global read cache's 256 two-way
     // sets of 16-byte entries, then the prototype chain cache's 4,096
     // entries of 24 bytes (fs_chain_entry), then the holder cache's 1,024
     // keys of 12 bytes (fs_read_inherited_at).
+    let property_bytes = (4096 + 256) * 4;
+    let slot_bytes = property_bytes + 512 * 4;
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
+        .checked_add(slot_bytes + 256 * 32 + CHAIN_CACHE_BYTES + HOLDER_CACHE_BYTES)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -2171,22 +2182,22 @@ pub(crate) fn install(
     constant(
         module,
         "$fs_variable_slots_offset",
-        i32::try_from(cache_start + 512 * 4)?,
+        i32::try_from(cache_start + property_bytes)?,
     );
     constant(
         module,
         "$fs_global_reads_offset",
-        i32::try_from(cache_start + 2 * 512 * 4)?,
+        i32::try_from(cache_start + slot_bytes)?,
     );
     constant(
         module,
         "$fs_chain_cache_offset",
-        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32)?,
+        i32::try_from(cache_start + slot_bytes + 256 * 32)?,
     );
     constant(
         module,
         "$fs_holder_cache_offset",
-        i32::try_from(cache_start + 2 * 512 * 4 + 256 * 32 + CHAIN_CACHE_BYTES)?,
+        i32::try_from(cache_start + slot_bytes + 256 * 32 + CHAIN_CACHE_BYTES)?,
     );
     Ok(())
 }

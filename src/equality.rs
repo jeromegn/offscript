@@ -165,6 +165,15 @@ pub(crate) fn install_linked(module: &mut WatModule) {
          end drop local.get $a local.get $b return_call $strict_equal
          end drop i32.const 0 ref.i31");
     let arg = &[("$arg", T::Anyref)];
+    crate::ecmascript::raw(module, "fs_bool_remaining", &[("$value", T::Anyref)], Some(T::I32), &[],
+        "block $not_number (result anyref)
+             local.get $value br_on_cast_fail $not_number anyref (ref $Number)
+             struct.get $Number $value f64.abs f64.const 0 f64.gt return
+         end drop
+         block $other (result anyref)
+             local.get $value br_on_cast_fail $other anyref (ref $BigInt)
+             struct.get $BigInt $digits array.len i32.const 0 i32.ne return
+         end drop i32.const 1");
     crate::ecmascript::raw(module, "cast_ref_to_i32_bool", arg, Some(T::I32), &[],
         "local.get $arg ref.is_null if i32.const 0 return end
          block $heap (result anyref)
@@ -194,6 +203,23 @@ pub(crate) fn install_linked(module: &mut WatModule) {
         "local.get $arg call $cast_ref_to_i32_bool i32.eqz ref.i31");
 }
 
+const LOCAL_EQUAL: &str = "local.get $a call $fs_is_small_integer
+             if local.get $b call $fs_is_small_integer
+                if local.get $a call $fs_small_integer_value local.get $b call $fs_small_integer_value
+                   i32.eq ref.i31 return end
+             end
+             block $general (result anyref)
+               local.get $a br_on_cast_fail $general anyref (ref null eq)
+               local.get $b br_on_cast_fail $general anyref (ref null eq)
+               ref.eq
+               if
+                 local.get $a ref.test (ref $Number) i32.eqz
+                 if i32.const 1 ref.i31 return end
+               else
+                 local.get $a ref.test (ref $Object) if i32.const 0 ref.i31 return end
+               end ref.null any
+             end drop local.get $a local.get $b return_call $fs_equal_remaining";
+
 /// The runtime's general predicates are imported calls in a linked script.
 /// Keep the common cases local to units that call them. The cold arms still
 /// use the runtime's complete operations, including host-specific typeof.
@@ -212,23 +238,7 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
             ]);
             return Some(f);
         }
-        "strict_equal" => (binary, T::I31Ref,
-            "local.get $a call $fs_is_small_integer
-             if local.get $b call $fs_is_small_integer
-                if local.get $a call $fs_small_integer_value local.get $b call $fs_small_integer_value
-                   i32.eq ref.i31 return end
-             end
-             block $general (result anyref)
-               local.get $a br_on_cast_fail $general anyref (ref null eq)
-               local.get $b br_on_cast_fail $general anyref (ref null eq)
-               ref.eq
-               if
-                 local.get $a ref.test (ref $Number) i32.eqz
-                 if i32.const 1 ref.i31 return end
-               else
-                 local.get $a ref.test (ref $Object) if i32.const 0 ref.i31 return end
-               end ref.null any
-             end drop local.get $a local.get $b return_call $fs_equal_remaining"),
+        "strict_equal" => (binary, T::I31Ref, LOCAL_EQUAL),
         "ToBoolean" | "logical_not" => {
             let mut f = WatFunction::new(name);
             f.add_param("$value", &T::Anyref);
@@ -247,7 +257,21 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
              local.get $value call $fs_is_small_integer
              if local.get $value call $fs_small_integer_value i32.const 0 i32.ne return end
              local.get $value ref.test (ref $Object) if i32.const 1 return end
-             local.get $value return_call $cast_ref_to_i32_bool"),
+             local.get $value ref.test (ref $Array) if i32.const 1 return end
+             block $not_function (result anyref)
+               local.get $value br_on_cast_fail $not_function anyref (ref $Function)
+               struct.get $Function $builtin i32.const 536870912 i32.and
+               if local.get $value return_call $cast_ref_to_i32_bool end
+               i32.const 1 return
+             end drop
+             block $not_text (result anyref)
+               local.get $value br_on_cast_fail $not_text anyref (ref $String)
+               struct.get $String $length i32.const 0 i32.ne return
+             end
+             block $not_literal (param anyref) (result anyref)
+               br_on_cast_fail $not_literal anyref (ref $StaticString)
+               struct.get $StaticString $length i32.const 0 i32.ne return
+             end return_call $fs_bool_remaining"),
         "fs_is_immediate" => (&[("$value", T::Anyref), ("$immediate", T::I32)][..], T::I32,
             "block $other (result anyref)
                local.get $value br_on_cast_fail $other anyref (ref i31)
@@ -287,6 +311,67 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
     f.add_result(result);
     f.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
     Some(f)
+}
+
+/// Specialize canonical comparison results consumed immediately by a branch.
+/// Reuse the local numeric helper's entire operand validation and slow path.
+pub(crate) fn branch_helper(module: &tarnik_ast::WatModule, original: &str) -> Option<WatFunction> {
+    let bare = original.strip_prefix('$')?;
+    let mut helper = if bare == "fs_local_strict_equal" {
+        let mut f = WatFunction::new("");
+        f.add_param("$a", &T::Anyref);
+        f.add_param("$b", &T::Anyref);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&LOCAL_EQUAL
+            .replace("ref.i31 return", "return")
+            .replace("return_call $fs_equal_remaining", "call $fs_equal_remaining i31.get_u"))));
+        f
+    } else if bare.starts_with("fs_local_fs_pair_") || bare.starts_with("fs_local_fs_unboxed_") {
+        let original = module.get_function(bare)?;
+        if original.results != [T::I31Ref] { return None; }
+        let mut f = original.clone();
+        let mut body = tarnik_ast::deep_clone_instructions(&original.body.borrow());
+        fn raw_returns(list: &mut Vec<W>) {
+            let mut out = Vec::with_capacity(list.len());
+            for w in std::mem::take(list) {
+                crate::late_cleanup::for_each_list(&w, raw_returns);
+                if let W::ReturnCall(target) = w {
+                    out.extend([W::call(target), W::I31GetU, W::Return]);
+                    continue;
+                }
+                if matches!(w, W::Return) {
+                    if matches!(out.last(), Some(W::RefI31)) { out.pop(); }
+                    else { out.push(W::I31GetU); }
+                }
+                out.push(w);
+            }
+            *list = out;
+        }
+        raw_returns(&mut body);
+        f.set_body(body);
+        f
+    } else {
+        let op = match bare {
+            "less_than" => "lt", "less_than_or_equal" => "le",
+            "greater_than" => "gt", "greater_than_or_equal" => "ge",
+            _ => return None,
+        };
+        let mut f = WatFunction::new("");
+        f.add_param("$a", &T::Anyref);
+        f.add_param("$b", &T::Anyref);
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "block $slow
+               block $a_number (result (ref $Number))
+                 local.get $a br_on_cast $a_number anyref (ref $Number) drop br $slow
+               end struct.get $Number $value
+               block $b_number (result (ref $Number))
+                 local.get $b br_on_cast $b_number anyref (ref $Number) drop br $slow
+               end struct.get $Number $value f64.{op} return
+             end local.get $a local.get $b call {original} i31.get_u"))));
+        f
+    };
+    helper.name = format!("fs_branch_{bare}").into();
+    helper.results = vec![T::I32];
+    Some(helper)
 }
 
 fn replace(module: &mut WatModule, function: WatFunction) {

@@ -37787,10 +37787,19 @@ pub fn generate_module() -> WatModule {
         // use the validated hint before general lookup; secondary tables cost
         // more on real parsers than the lookups they avoided.
         fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
-            // Once the site observes own data, keep that layout. Polymorphic
-            // inherited receivers still have the lower six words of the cell.
+            // The shared probation table records a proposed shape, never a
+            // slot. A collision affects only when a proven mapping replaces
+            // the primary. Monomorphic hits do not access the table.
             let saved: i32 = memory::<i32>[site + 24];
-            if saved > 0 && saved <= 65535 { return; }
+            if saved > 0 && saved <= 65535 {
+                if saved == shape_word { return; }
+                let candidate: i32 = fs_property_slots_offset + 16384 + ((site >> 5) & 255) * 4;
+                if memory::<i32>[candidate] != shape_word {
+                    memory::<i32>[candidate] = shape_word;
+                    return;
+                }
+                memory::<i32>[candidate] = 0;
+            }
             memory::<i32>[site + 24] = shape_word;
             memory::<i32>[site + 28] = slot;
         }
@@ -37921,11 +37930,7 @@ pub fn generate_module() -> WatModule {
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
                                     if ref_test!(shape.attributes, null) {
-                                        let saved: i32 = memory::<i32>[site + 24];
-                                        if saved <= 0 || saved > 65535 {
-                                            memory::<i32>[site + 24] = shape.id + 1;
-                                            memory::<i32>[site + 28] = slot;
-                                        }
+                                        fs_cache_own_shape(site, shape.id + 1, slot);
                                         let values: PropertyValuesArray = map.values;
                                         return values[slot];
                                     }
@@ -41400,6 +41405,8 @@ pub fn generate_module() -> WatModule {
                                         set_property_value(target, name, value);
                                         return;
                                     }
+                                    memory::<i32>[site + 24] = shape.id + 1;
+                                    memory::<i32>[site + 28] = slot;
                                     memory::<i32>[site] = slot;
                                     let values: PropertyValuesArray = map.values;
                                     values[slot] = value;
@@ -41847,7 +41854,7 @@ pub fn generate_module() -> WatModule {
             if key <= 0 || ref_test!(map.shape, null) { return -1; }
             let keys: I32Array = (map.shape as PropertyShape).keys;
             let slot: i32 = 0;
-            let cache_slot: i32 = (key ^ (key >> 9)) & 511;
+            let cache_slot: i32 = (key ^ (key >> 12) ^ ((map.shape as PropertyShape).id * 131)) & 4095;
             if fs_lookup_cache_enabled {
                 slot = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
                 if slot < map.size {
