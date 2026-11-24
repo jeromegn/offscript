@@ -5312,15 +5312,17 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
         let body = bodies.get(id)?.clone();
         let sites = sites.iter().filter_map(|site| {
             let (at, target) = (&site.offset, &site.target);
-            if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false}));}
+            if crate::call_feedback::wasm_source(*target) {return Some((*at,crate::call_feedback::Target {body:format!("fs_wasm_source_{target}"),construct:false,protocol:false,arrow:false}));}
 
-            // The scalar frontend supplies an arrow's lexical receiver.
-            // The method guard deliberately rejects it; do not emit a known
-            // failed guard for these common callback sites.
-            if program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow { return None; }
-            let name = bodies.get(target).cloned().or_else(|| (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target))
+            // The scalar frontend supplies an arrow's lexical receiver, and
+            // a guard on that bit rejects every arrow. An arrow compiled in
+            // this batch is still a target when its body does not read the
+            // receiver, which `call_protocol::direct_calls` checks; one from
+            // another batch is not, because its body is not here to check.
+            let arrow = program.function(*target as usize)?.candidate.kind == jawsm::lazy::LazyKind::Arrow;
+            let name = bodies.get(target).cloned().or_else(|| (!arrow && (request.compiled_call_targets.contains(target) || site.construct && request.compiled_construct_targets.contains(target)))
                 .then(|| format!("fs_external_body_{}", namespace + target)))?;
-            Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target) }))
+            Some((*at, crate::call_feedback::Target { body: name, construct: site.construct, protocol: site.construct && crate::call_feedback::constructs() && !request.compiled_call_targets.contains(target), arrow }))
         }).collect();
         Some((body, sites))
     }).collect();

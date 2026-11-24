@@ -1,0 +1,13 @@
+add1 2 | 3 | 4 | 5 | 6 | 7 | 12
+add2 3 | 4 | 5 | 6 | 7 | 8 | 23
+this-global object:true:undefined:1 | object:true:undefined:2 | object:true:undefined:3 | object:true:undefined:4 | object:true:undefined:5 | object:true:undefined:6 | object:true:undefined:0object:true:undefined:1
+this-holder object:false:holder:1 | object:false:holder:2 | object:false:holder:3 | object:false:holder:4 | object:false:holder:5 | object:false:holder:6 | object:false:holder:0object:false:holder:1
+args 2:x:1 | 2:x:2 | 2:x:3 | 2:x:4 | 2:x:5 | 2:x:6 | 2:x:02:x:1
+own mk1 | mk2 | mk3 | mk4 | mk5 | mk6 | mk0mk1
+target true | true | true | true | true | true | truetrue
+super 9 | 10 | 11 | 12 | 13 | 14 | 89
+me 5 | 6 | 7 | 8 | 9 | 10 | 45
+plain object:1 | object:2 | object:3 | object:4 | object:5 | object:6 | object:0object:1
+strict undefined:1 | object:2 | undefined:3 | object:4 | number:5 | undefined:6 | undefined:0undefined:1
+leaf 1 | 2 | 3 | 4 | 5 | 6 | 01
+nested 2 | 3 | 4 | 5 | 6 | 7 | 12

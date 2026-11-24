@@ -372,6 +372,8 @@ pub(crate) fn bodies(source: &str, sites: &[&Site], sources: &jawsm::SourceTable
                         body: target.trim_start_matches('$').to_owned(),
                         construct: false,
                         protocol: false,
+                        // A span does not say; the receiver guard decides.
+                        arrow: false,
                     },
                 );
         }

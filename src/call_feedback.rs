@@ -88,7 +88,15 @@ pub(crate) fn constructs() -> bool {
 pub struct Site { pub offset: u32, pub target: u32, pub construct: bool }
 pub type Snapshot = BTreeMap<u32, Vec<Site>>;
 /// The same table after re-lowering, naming this unit's Wasm bodies.
-pub(crate) struct Target { pub body: String, pub construct: bool, pub protocol: bool }
+pub(crate) struct Target {
+    pub body: String,
+    pub construct: bool,
+    pub protocol: bool,
+    /// The target is an arrow function: every arrow carries its creation
+    /// receiver (`bind_this`), so a guard on that bit never passes. It is a
+    /// direct target only when its body does not read the receiver.
+    pub arrow: bool,
+}
 pub(crate) type Bodies = BTreeMap<String, BTreeMap<u32, Target>>;
 
 fn word(data: &[u8], at: usize) -> Option<u32> {
@@ -163,8 +171,10 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                 && let Some(offset) = offset.filter(|offset| *offset < caller.candidate.end - caller.candidate.start)
             {
                 let target = selected.and_then(|(_, _, kind, _, span)| {
-                    use jawsm::lazy::LazyKind::{Declaration, Expression, Method};
-                    matches!(kind, Declaration | Expression | Method).then_some(*span).flatten()
+                    // An arrow is a target when its body does not read its
+                    // receiver, which the compiler checks at each site.
+                    use jawsm::lazy::LazyKind::{Arrow, Declaration, Expression, Method};
+                    matches!(kind, Arrow | Declaration | Expression | Method).then_some(*span).flatten()
                 });
                 observations.as_deref_mut().unwrap().observe(
                     (caller.candidate.start, caller.candidate.end, offset), target);

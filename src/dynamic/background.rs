@@ -2544,6 +2544,14 @@ print(out.join());\n";
         assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-misc.js"), 5), 0, "feedback changed observable output");
     }
 
+    /// Arrows as observed targets: direct when the body ignores its receiver,
+    /// the ordinary call when it reads `this`, `arguments`, `new.target` or
+    /// `super` lexically.
+    #[test]
+    fn revcallfb_arrows_differential() {
+        assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-arrows.js"), 13), 0, "feedback changed observable output");
+    }
+
     #[test]
     fn revcallfb_leaves_differential() {
         assert_eq!(revcallfb_matrix(include_str!("../../tests/js/revcallfb-leaves.js"), 43), 0, "feedback changed observable output");
@@ -2612,7 +2620,7 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
     fn revcallfb_guards(wat: &str, function: Option<&str>) -> usize {
         wat.split("\n  (func ").filter(|body| function.is_none_or(|name|
             body.lines().next().is_some_and(|line| line.split_whitespace().next().is_some_and(|n| n.trim_start_matches('$').trim_start_matches("fs_scalar_body_") == name))))
-            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum()
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count() + body.matches("call $fs_local_direct").count()).sum()
     }
 
     /// Four per caller and 256 per unit.
@@ -2661,7 +2669,7 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
         let fed_wat = wasmprinter::print_bytes(&fed_unit.wasm).unwrap();
         let unit = revcallfb_guards(&fed_wat, None) as isize - revcallfb_guards(&plain_wat, None) as isize;
         let count = |wat: &str| wat.split("\n  (func ").filter(|body| body.lines().next().is_some_and(|l| l.contains("capMany")))
-            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum::<usize>() as isize;
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count() + body.matches("call $fs_local_direct").count()).sum::<usize>() as isize;
         let many = count(&fed_wat) - count(&plain_wat);
         eprintln!("REVCAPS {singles} single callers: table {} sites, extra guards: unit {unit}, capMany {many}, wasm {} -> {}", table.len(), plain_unit.wasm.len(), fed_unit.wasm.len());
         let (expected, _) = revcallfb_run(&revcallfb_plain(&source), "0;");
@@ -2670,7 +2678,7 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
         let many_body = fed_wat.split("\n  (func ").find(|body| body.lines().next().is_some_and(|l| l.contains("capMany"))).map(|body| body.lines().next().unwrap().to_owned());
         let _ = many_body;
         let sum_count = |wat: &str| wat.split("\n  (func ").filter(|body| body.lines().next().is_some_and(|l| l.contains("capSum")))
-            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count()).sum::<usize>() as isize;
+            .map(|body| body.matches("call $fs_local_method").count() + body.matches("call $fs_direct_target").count() + body.matches("call $fs_local_direct").count()).sum::<usize>() as isize;
         eprintln!("REVCAPS capSum (r += f(x, 1), three nominated sites) extra guards {}", sum_count(&fed_wat) - sum_count(&plain_wat));
         assert_eq!(many, 4, "priority protects the caller with more recorded sites");
         if singles == 300 { assert_eq!(unit, 256, "unit guards"); }
@@ -2682,7 +2690,7 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
     #[test]
     fn revcallfb_table_fills_with_unusable_sites() {
         let mut missing = Vec::new();
-        for (name, callee, setup) in [("native", "Math.abs", ""), ("arrow", "arrowFn", "var arrowFn = (x) => x;\n")] {
+        for (name, callee, setup) in [("native", "Math.abs", ""), ("polymorphic", "(x & 1 ? polyA : polyB)", "function polyA(x) { return x; }\nfunction polyB(x) { return x; }\n")] {
             let mut source = String::from(setup);
             for f in 0..11 {
                 source.push_str(&format!("function noisy{f}(x) {{ var r = 0;"));
@@ -2868,6 +2876,9 @@ var t = 0; for (var i = 0; i < 40; i++) t += posCall(posAdd, i) + o[\"ключ\"
             ("callback", "function kAdd(a, b) { return a + b; }\nfunction kCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kAdd, i);\nprint(t);\n"),
             ("method", "function kAdd(a, b) { return a + b; }\nfunction kCall(obj, x) { var result = obj.run(x, 1); return result; }\nvar o = {}; o.run = kAdd;\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(o, i);\nprint(t);\n"),
             ("stored", "function kAdd(a, b) { return a + b; }\nfunction kCall(obj, x) { var fn = obj.fn; var result = fn(x, 1); return result; }\nvar o = { fn: kAdd };\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(o, i);\nprint(t);\n"),
+            // Arrows: a closure passed as a callback, and one stored as a method.
+            ("arrow callback", "function kMake(k) { return (a, b) => a + b + k; }\nvar kAdd = kMake(0);\nfunction kCall(fn, x) { var result = fn(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(kAdd, i);\nprint(t);\n"),
+            ("arrow method", "var o = { run: (a, b) => a + b };\nfunction kCall(obj, x) { var result = obj.run(x, 1); return result; }\nvar t = 0;\nfor (var i = 0; i < (globalThis.revN || 100); i++) t += kCall(o, i);\nprint(t);\n"),
         ];
         let count = |snapshot: &crate::dynamic::ScriptSnapshot, n: u32| -> (u64, String, usize) {
             let options = crate::JavascriptOptions::default();

@@ -803,6 +803,7 @@ pub(crate) fn mark_with_feedback(
     }
     let inferred = inferred_binding_targets(module, &graph, &entries, base, &marks);
     let methods = direct_method_targets(module, &graph, &entries, base, &marks);
+    let arrows = arrow_codes(&graph);
     stats.sites = crate::timings::time("call protocol: patch sites", || patch_saved(&graph, &marks, &builtins, &agnostic));
     for body in receivers {
         let function = module.get_function_mut(&body).unwrap();
@@ -837,7 +838,7 @@ pub(crate) fn mark_with_feedback(
             stats.receivers += 1;
         }
     }
-    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, inferred, &sites, feedback, native_wasm, whole_script, &graph, &mut stats));
+    crate::timings::time("call protocol: direct calls", || direct_calls(module, &entries, base, &marks, &leaf_codes, unit_helpers, program, &graph.scalar_functions, &slot_names, methods, inferred, &arrows, &sites, feedback, native_wasm, whole_script, &graph, &mut stats));
     Ok(stats)
 }
 
@@ -1091,6 +1092,31 @@ fn inferred_binding_targets(
     }).collect()
 }
 
+/// The functions this module creates as arrows: `bind_this` (or the derived
+/// constructor's cell) follows their creation. A hint only: an observed
+/// target that reads its receiver takes a guard no arrow passes, so its site
+/// is better left alone. Missing one costs that guard, never correctness.
+fn arrow_codes(graph: &Graph) -> BTreeSet<i32> {
+    let mut codes = BTreeSet::new();
+    for site in graph.facts.iter().flat_map(|facts| &facts.sites) {
+        if site.strict.is_none() { continue; }
+        let list = site.list.borrow();
+        let Some(rest) = list.get(site.at + 4..) else { continue };
+        for w in rest.iter().take(24) {
+            match w {
+                W::Call(name) if name == "$bind_this" || name == "$bind_derived_this_cell" => {
+                    codes.insert(site.code);
+                    break;
+                }
+                // The next function's creation, and its own receiver.
+                W::Call(name) if name == "$new_function" => break,
+                _ => {}
+            }
+        }
+    }
+    codes
+}
+
 /// Whether functions assigned to a named property or defined in an object
 /// literal are direct-call candidates for calls through that property name
 /// (`FERROSCRIPT_ASSIGNED_METHODS=0` turns it off for measurement).
@@ -1335,6 +1361,7 @@ fn direct_calls(
     slot_names: &std::collections::HashMap<tarnik_ast::Name, Vec<(tarnik_ast::Name, i32, i32)>>,
     mut methods: HashMap<i32, (i32, String)>,
     inferred: HashMap<i32, (i32, String)>,
+    arrows: &BTreeSet<i32>,
     strictness_sites: &BTreeMap<i32, BTreeSet<i32>>,
     feedback: Option<&crate::call_feedback::Bodies>,
     native_wasm: bool,
@@ -1605,7 +1632,20 @@ fn direct_calls(
                             hinted.is_none_or(|(hinted, ..)| hinted.0 != observed.0)
                         }
                     });
-                    let target = if use_feedback { observed.map(|target| (target, true, whole_script)) } else { hinted };
+                    // The receiver guard rejects a function that carries
+                    // its own receiver (an arrow, bit 31 of `builtin`). A
+                    // body that never reads its receiver runs the same
+                    // whatever the site passes, so it needs no such guard,
+                    // and an arrow is then a target like any other function.
+                    // An arrow that does read it would fail the guard on
+                    // every call: leave its site alone.
+                    let target = if use_feedback {
+                        observed.and_then(|target| {
+                            let reads_receiver = target.0 < 0 || graph.own(&target.1).is_none_or(|facts| facts.reads_receiver);
+                            if reads_receiver && (arrows.contains(&target.0) || observed_target.is_some_and(|observed| observed.arrow)) { return None; }
+                            Some((target, true, whole_script && reads_receiver))
+                        })
+                    } else { hinted };
                     let split = call == crate::numeric_returns::CALL;
                     if let Some(((code, scalar), method, receiver_guard)) = target {
                         // The closure still has to carry both protocol marks:
@@ -1629,7 +1669,8 @@ fn direct_calls(
                             }
                         }
                         // Only name-based method hints without a proven creation
-                        // kind need the lexical-this check. Feedback excludes arrows.
+                        // kind, and observed targets that read their receiver,
+                        // need the lexical-this check.
                         let is_leaf = *code >= 0 && leaf_codes.contains(code);
                         let spec_inlined = (is_leaf && !protocol && !construct && scalar != name.as_str()
                             && (in_loop || caller_insns <= 160))
@@ -2989,6 +3030,28 @@ mod tests {
         let reference=expected.function_keys().into_iter().map(|key|patch(&mut expected.get_function_by_key_unchecked_mut(key).body.borrow_mut(),&marks,&builtins)).sum::<usize>();
         assert_eq!(patch_saved(&graph,&marks,&builtins,&BTreeSet::new()),reference);
         assert_eq!(actual.to_string(),expected.to_string());
+    }
+
+    #[test]
+    fn arrows_are_recognised_by_the_receiver_their_creation_binds() {
+        let create = |code: i32, bind: Option<&str>| {
+            let mut site = vec![W::I32Const(code), W::ref_null_any(), W::call("$new_function"),
+                W::I32Const(1), W::call("$fs_function_with_strict")];
+            if let Some(bind) = bind { site.extend([W::local_get("$this"), W::call(bind)]); }
+            site.push(W::Drop);
+            site
+        };
+        let mut module = WatModule::new();
+        let mut function = tarnik_ast::WatFunction::new("owner");
+        function.add_param("$scope", &tarnik_ast::WasmType::Anyref);
+        function.add_param("$this", &tarnik_ast::WasmType::Anyref);
+        // 4 is a function expression followed by an arrow: the arrow's bind
+        // is not its own.
+        function.set_body([create(3, Some("$bind_this")), create(4, None), create(5, Some("$bind_this")),
+            create(6, Some("$bind_derived_this_cell")), create(7, None)].concat());
+        module.add_function(function);
+        let graph = Graph::new(&module, &BTreeSet::new(), None, false);
+        assert_eq!(arrow_codes(&graph), [3, 5, 6].into_iter().collect());
     }
 
     #[test]
