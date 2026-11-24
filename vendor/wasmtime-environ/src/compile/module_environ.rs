@@ -407,7 +407,7 @@ type Reader<'input> = gimli::EndianSlice<'input, gimli::LittleEndian>;
 
 /// Reserved codec primitive names, recorded once while reading a name section.
 /// Their signatures are checked by the native compiler before any lowering.
-pub const FERROSCRIPT_TEXT_CODEC_NAMES: [&str; 13] = [
+pub const FERROSCRIPT_TEXT_CODEC_NAMES: [&str; 17] = [
     "fs_codec_copy_from_memory",
     "fs_codec_copy_to_memory",
     "fs_codec_ascii_gc",
@@ -421,6 +421,10 @@ pub const FERROSCRIPT_TEXT_CODEC_NAMES: [&str; 13] = [
     "fs_codec_write_bytes",
     "fs_codec_write_units",
     "fs_codec_read_bytes",
+    "fs_string_narrow_from_memory",
+    "fs_string_units_from_memory",
+    "fs_regex_widen_units",
+    "fs_regex_copy_units",
 ];
 
 #[derive(Debug, Default)]
@@ -434,7 +438,7 @@ pub struct NameSection<'a> {
     /// search after checking their signatures.
     pub ferroscript_array_search: [Option<FuncIndex>; 2],
     /// Codec primitives, indexed by `FERROSCRIPT_TEXT_CODEC_NAMES`.
-    pub ferroscript_text_codec: [Option<FuncIndex>; 13],
+    pub ferroscript_text_codec: [Option<FuncIndex>; 17],
 }
 
 #[derive(Debug, Default)]

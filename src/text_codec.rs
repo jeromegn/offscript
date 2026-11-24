@@ -105,41 +105,9 @@ fn storage_specializations(module: &mut WatModule) {
         ]);
 }
 
-pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> Result<()> {
-    if module.get_function("fs_codec_text").is_none() {
-        return Ok(());
-    }
-    if !enabled && !crypto {
-        module.retain_functions(|f| {
-            !f.name.starts_with("fs_codec_")
-                || crypto
-                    && matches!(
-                        f.name.as_str(),
-                        "fs_codec_copy_from_memory" | "fs_codec_copy_to_memory"
-                    )
-        });
-        module
-            .globals
-            .retain(|name, _| !name.starts_with("$fs_codec_"));
-        module.types.retain(|ty| match ty {
-            TypeDefinition::Type(name, _) => !name.starts_with("$FsCodec"),
-            TypeDefinition::Rec(_) => true,
-        });
-        return Ok(());
-    }
-    if module.globals.contains_key("$fs_codec_texts") {
-        return Ok(());
-    }
-    // SIMD is already part of the engine's default Wasm feature set. Keep the
-    // range check in Wasm; an unaligned load is valid even for odd view offsets.
-    let mut scan = tarnik_ast::WatFunction::new("fs_codec_ascii_memory");
-    scan.add_param("$address", &T::I32);
-    scan.add_param("$length", &T::I32);
-    scan.add_result(T::I32);
-    scan.add_local_exact("$at", T::I32);
-    scan.add_local_exact("$bits", T::I32);
-    scan.add_instruction(W::Identifier(crate::allocator::flat_body(
-        r#"
+// SIMD is already part of the engine's default Wasm feature set. Keep the
+// range check in Wasm; an unaligned load is valid even for odd view offsets.
+const ASCII_MEMORY_SCAN: &str = r#"
         block $blocks_done
           loop $blocks
             local.get $length local.get $at i32.sub i32.const 64 i32.lt_u br_if $blocks_done
@@ -173,8 +141,105 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
           end
         end
         local.get $at
-    "#,
-    )));
+    "#;
+
+/// Bulk kernels that the linear-memory host bridge (`br_encode`, `br_decode`
+/// and the trusted-types encoder) shares with the codecs. The native compiler
+/// lowers calls to the first five by name and signature; their bodies here are
+/// the portable definitions, identical to the DSL ones in `jawsm::wasm`.
+const BRIDGE_KERNELS: [(&str, &str, &str); 6] = [
+    ("fs_codec_copy_to_memory", "$bytes:StringBytes $start $address $count", "local.get $address local.get $i i32.add local.get $bytes local.get $start local.get $i i32.add array.get_u $StringBytes i32.store8"),
+    ("fs_codec_copy_from_memory", "$bytes:StringBytes $start $address $count", "local.get $bytes local.get $start local.get $i i32.add local.get $address local.get $i i32.add i32.load8_u array.set $StringBytes"),
+    ("fs_codec_ascii_gc", "$bytes:ArrayBufferBytes $start $unused $count ->", "local.get $bytes local.get $start local.get $i i32.add array.get_u $ArrayBufferBytes i32.const 128 i32.ge_u br_if $done"),
+    ("fs_codec_ascii_chars", "$input:StringChars $start $unused $count ->", "local.get $input local.get $start local.get $i i32.add array.get_u $StringChars i32.const 128 i32.ge_u br_if $done"),
+    ("fs_codec_narrow_memory", "$input:StringChars $start $address $count", "local.get $address local.get $i i32.add local.get $input local.get $start local.get $i i32.add array.get_u $StringChars i32.store8"),
+    ("fs_codec_ascii_memory", "", ""),
+];
+
+/// Whether a function is one of the bridge's kernels, which `configure` keeps
+/// for a module that already has the bridge.
+fn bridge_kernel(name: &str) -> bool {
+    BRIDGE_KERNELS.iter().any(|(kernel, ..)| *kernel == name)
+}
+
+/// Define any bridge kernel that this module's codec selection removed (or
+/// never had), with its portable body. Present definitions are kept.
+pub(crate) fn ensure_bridge_kernels(module: &mut WatModule) {
+    for (name, params, step) in BRIDGE_KERNELS {
+        if module.get_function(name).is_some() {
+            continue;
+        }
+        let mut function = tarnik_ast::WatFunction::new(name);
+        if name == "fs_codec_ascii_memory" {
+            function.add_param("$address", &T::I32);
+            function.add_param("$length", &T::I32);
+            function.add_result(T::I32);
+            if tarnik_ast::keep_body(name) {
+                function.add_local_exact("$at", T::I32);
+                function.add_local_exact("$bits", T::I32);
+                function.add_instruction(W::Identifier(crate::allocator::flat_body(ASCII_MEMORY_SCAN)));
+            }
+            module.add_function(function);
+            continue;
+        }
+        let scan = params.ends_with("->");
+        for param in params.trim_end_matches(" ->").split(' ') {
+            match param.split_once(':') {
+                Some((param, ty)) => function.add_param(param, &T::r#ref(&format!("${ty}"))),
+                None => function.add_param(param, &T::I32),
+            }
+        }
+        if scan {
+            function.add_result(T::I32);
+        }
+        if tarnik_ast::keep_body(name) {
+            function.add_local_exact("$i", T::I32);
+            let body = format!(
+                "block $done loop $units local.get $i local.get $count i32.ge_s br_if $done {step} \
+                 local.get $i i32.const 1 i32.add local.set $i br $units end end{}",
+                if scan { " local.get $i" } else { "" }
+            );
+            function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+        }
+        module.add_function(function);
+    }
+}
+
+pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> Result<()> {
+    if module.get_function("fs_codec_text").is_none() {
+        return Ok(());
+    }
+    // A host boundary installed before this selection still calls its kernels.
+    let bridge = module.get_function("br_encode").is_some();
+    if !enabled && !crypto {
+        module.retain_functions(|f| {
+            !f.name.starts_with("fs_codec_")
+                || bridge && bridge_kernel(&f.name)
+                || crypto
+                    && matches!(
+                        f.name.as_str(),
+                        "fs_codec_copy_from_memory" | "fs_codec_copy_to_memory"
+                    )
+        });
+        module
+            .globals
+            .retain(|name, _| !name.starts_with("$fs_codec_"));
+        module.types.retain(|ty| match ty {
+            TypeDefinition::Type(name, _) => !name.starts_with("$FsCodec"),
+            TypeDefinition::Rec(_) => true,
+        });
+        return Ok(());
+    }
+    if module.globals.contains_key("$fs_codec_texts") {
+        return Ok(());
+    }
+    let mut scan = tarnik_ast::WatFunction::new("fs_codec_ascii_memory");
+    scan.add_param("$address", &T::I32);
+    scan.add_param("$length", &T::I32);
+    scan.add_result(T::I32);
+    scan.add_local_exact("$at", T::I32);
+    scan.add_local_exact("$bits", T::I32);
+    scan.add_instruction(W::Identifier(crate::allocator::flat_body(ASCII_MEMORY_SCAN)));
     module
         .get_function_mut("fs_codec_ascii_memory")
         .unwrap()
@@ -243,6 +308,7 @@ pub(crate) fn configure(module: &mut WatModule, enabled: bool, crypto: bool) -> 
         // WebCrypto's private JWK UTF-8 transport needs the kernels, not public codecs.
         module.retain_functions(|f| {
             !f.name.starts_with("fs_codec_")
+                || bridge && bridge_kernel(&f.name)
                 || matches!(
                     f.name.as_str(),
                     "fs_codec_error"

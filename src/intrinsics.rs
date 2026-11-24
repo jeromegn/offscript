@@ -1206,8 +1206,10 @@ pub(crate) fn localize_strings(module: &mut WatModule, entries: &crate::function
     fn visit(list: &mut Vec<W>, looping: bool, used: &mut std::collections::BTreeSet<String>) {
         for w in list {
             if let W::Call(name) = w {
-                if looping && ["$fs_intrinsic_charCodeAt_1", "$fs_intrinsic_charAt_1", "$fs_intrinsic_codePointAt_1"].iter()
-                    .any(|prefix| name.starts_with(prefix)) {
+                // charCodeAt is also hot in straight-line tokenizer code
+                // (one call per token); the others pay off only in loops.
+                if (looping && ["$fs_intrinsic_charAt_1", "$fs_intrinsic_codePointAt_1"].iter()
+                    .any(|prefix| name.starts_with(prefix))) || name.starts_with("$fs_intrinsic_charCodeAt_1") {
                     used.insert(name.to_string());
                     *name = format!("$fs_native_{}", name.trim_start_matches('$')).into();
                 }
