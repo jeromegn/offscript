@@ -647,9 +647,16 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             local_method |= methods;
         }
     }
-    if dense.remove(&(crate::element_reads::Index::Key, false)) { crate::element_reads::local_key(module); }
-    if !dense.is_empty() { crate::element_reads::typed_probe(module); }
-    for (index, split) in dense { crate::element_reads::local_dense(module, index, split); }
+    use crate::element_reads::{self, Index};
+    if dense.remove(&(Index::Key, false)) { element_reads::local_key(module); }
+    if !dense.is_empty() {
+        element_reads::typed_probe(module);
+        element_reads::local_dense(module, true);
+        if dense.iter().any(|(_, split)| !split) { element_reads::local_dense(module, false); }
+        for (index, split) in dense {
+            if index != Index::Signed { element_reads::index_adapter(module, index, split); }
+        }
+    }
     if local_entry { module.add_function(local_read_entry(false)); }
     if local_method { module.add_function(local_read_entry(true)); }
     if local_split { module.add_function(local_split_entry()); }

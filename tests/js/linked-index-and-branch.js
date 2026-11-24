@@ -10,6 +10,20 @@ for (const View of [Uint8Array, Int32Array, Float32Array, Float64Array]) {
         check(read(array, -1) === undefined && unsigned(array, -1) === undefined, "view bounds");
     }
 }
+for (const length of [16, 300000]) {
+    const view = new Float32Array(length);
+    view[0] = 5;
+    check(add(view, 0) === 5.5, "attached");
+    view.buffer.transfer();
+    check(read(view, 0) === undefined && Number.isNaN(add(view, 0)), "detached");
+}
+const buffer = new ArrayBuffer(32, {maxByteLength: 64});
+const fixed = new Int32Array(buffer, 8, 2);
+fixed[0] = 12;
+buffer.resize(8);
+check(read(fixed, 0) === undefined, "shrunk view");
+buffer.resize(32);
+check(read(fixed, 0) === 0, "regrown view");
 const floating = new Float32Array(300000);
 floating[0] = -0;
 floating[1] = NaN;

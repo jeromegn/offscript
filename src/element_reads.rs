@@ -27,9 +27,10 @@ impl Index {
     }
 }
 
-/// Probe fixed linear views. The second result distinguishes every f64
-/// (including a stored NaN) from a miss. No call can detach the buffer
-/// between reading its current storage and loading from it.
+/// A numeric view load and a hit flag, so a stored NaN is a hit.
+/// No call can detach the buffer
+/// between reading its current storage and loading from it. Detachment
+/// replaces storage with empty ArrayBufferBytes, which fails both casts.
 pub(crate) fn typed_probe(module: &mut tarnik_ast::WatModule) {
     let mut f = WatFunction::new("fs_unit_typed_number");
     f.add_param("$target", &T::Anyref);
@@ -49,7 +50,6 @@ pub(crate) fn typed_probe(module: &mut tarnik_ast::WatModule) {
            end
            local.tee $view struct.get $Uint8ArrayRecord $owner br_on_null $miss
            local.tee $owner struct.get $ArrayBufferRecord $resizable br_if $miss
-           local.get $owner struct.get $ArrayBufferRecord $detached br_if $miss
            local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $kind
            i32.const 12 i32.shr_u local.set $shift
            local.get $i local.get $view struct.get $Uint8ArrayRecord $byte_length
@@ -70,7 +70,8 @@ pub(crate) fn typed_probe(module: &mut tarnik_ast::WatModule) {
            local.get $kind i32.const 64 i32.eq if local.get $at f32.load f64.promote_f32 i32.const 1 return end
            local.get $kind i32.const 128 i32.eq if local.get $at f64.load i32.const 1 return end
            local.get $kind i32.const 34 i32.eq if local.get $at i32.load f64.convert_i32_s i32.const 1 return end
-           local.get $kind i32.eqz if local.get $at i32.load8_u f64.convert_i32_u i32.const 1 return end
+           local.get $kind br_if $miss
+           local.get $at i32.load8_u f64.convert_i32_u i32.const 1 return
          end f64.const 0 i32.const 0")));
     module.add_function(f);
 }
@@ -94,45 +95,75 @@ pub(crate) fn local_key(module: &mut tarnik_ast::WatModule) {
          hole=crate::linear_buffers::BOXED_HOLE_TEST));
 }
 
-pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, index: Index, split: bool) {
+/// Float and unsigned call sites delegate integral, signed-range indices to
+/// one shared implementation. Preserve the original key on other accesses.
+pub(crate) fn index_adapter(module: &mut tarnik_ast::WatModule, index: Index, split: bool) {
     let mut f = WatFunction::new(&index.helper(split)[1..]);
     f.add_param("$target", &T::Anyref);
-    f.add_param("$key", &match index { Index::Number => T::F64, _ => T::I32 });
+    f.add_param("$key", &if index == Index::Number { T::F64 } else { T::I32 });
     f.results = if split { vec![T::F64, T::Anyref] } else { vec![T::Anyref] };
-    for (name, ty) in [("$a", T::r#ref("$Array")), ("$i", T::I32), ("$n", T::F64), ("$value", T::Anyref)] {
-        f.add_local_exact(name, ty);
-    }
-    let integer = match index {
-        Index::Number => "local.get $key i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $key f64.ne br_if $miss",
-        _ => "local.get $key local.set $i",
+    f.add_local_exact("$i", T::I32);
+    let (check, fallback) = if index == Index::Number {
+        ("local.get $key i32.trunc_sat_f64_s local.tee $i f64.convert_i32_s local.get $key f64.ne", "local.get $key")
+    } else {
+        ("local.get $key local.tee $i i32.const 0 i32.lt_s", "local.get $key f64.convert_i32_u")
     };
-    let number = if split { "ref.null any return" } else { "struct.new $Number return" };
-    let cell = if split { split_value() } else { "" };
     let original = if split { "$fs_element_split_index" } else { "$fs_get_numeric_index" };
-    let convert = match index {
-        Index::Signed => "f64.convert_i32_s", Index::Unsigned => "f64.convert_i32_u", _ => "",
-    };
+    let entry = Index::Signed.helper(split);
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "block $miss
-           {integer}
-           block $not_array
+        "block $miss {check} br_if $miss local.get $target local.get $i return_call {entry}
+         end local.get $target {fallback} return_call {original}"))));
+    module.add_function(f);
+}
+
+pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, split: bool) {
+    let mut f = WatFunction::new(&Index::Signed.helper(split)[1..]);
+    f.add_param("$target", &T::Anyref);
+    f.add_param("$i", &T::I32);
+    f.results = if split { vec![T::F64, T::Anyref] } else { vec![T::Anyref] };
+    for (local, ty) in [("$a", T::r#ref("$Array")), ("$n", T::F64), ("$value", T::Anyref)] {
+        f.add_local_exact(local, ty);
+    }
+    // Keep allocation and multi-value calls outside the boxed reference-cell
+    // path. Its inline hit is just a bounds check, cell load and hole test.
+    let array = if split { format!(
+        "block $boxed
+           local.get $a struct.get $Array $numbers br_on_null $boxed local.get $i array.get $F64Array
+           local.tee $n i64.reinterpret_f64 i64.const {ARRAY_HOLE} i64.eq br_if $slow
+           local.get $n ref.null any return
+         end") } else { "local.get $a struct.get $Array $numbers ref.is_null i32.eqz br_if $cold".to_owned() };
+    let cell = if split { split_value() } else { "" };
+    let cold = if split {
+        "call $fs_unit_typed_number if (param f64) ref.null any return else drop end"
+    } else { "return_call $fs_unit_box_i32" };
+    let miss = if !split { "return_call $fs_get_numeric_index".into() }
+        else if module.get_function("fs_element_split_index").is_some() {
+            "return_call $fs_element_split_index".into()
+        } else {
+            format!("call $fs_get_numeric_index {}", split_value())
+        };
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "block $slow
+           block $cold
              block $array (result (ref $Array))
-               local.get $target br_on_cast $array anyref (ref $Array) drop br $not_array
+               local.get $target br_on_cast $array anyref (ref $Array) drop br $cold
              end
-             local.set $a local.get $i local.get $a struct.get $Array $length i32.ge_u br_if $miss
-             block $boxed
-               local.get $a struct.get $Array $numbers br_on_null $boxed
-               local.get $i array.get $F64Array local.tee $n i64.reinterpret_f64
-               i64.const {ARRAY_HOLE} i64.eq br_if $miss local.get $n {number}
-             end
+             local.set $a
+             local.get $i local.get $a struct.get $Array $length i32.ge_u br_if $slow
+             {array}
              local.get $a struct.get $Array $array local.get $i array.get $AnyrefArray
-             local.tee $value {hole} br_if $miss local.get $value {cell} return
-           end
-           local.get $target local.get $i call $fs_unit_typed_number
-           if (param f64) {number} else drop end
-         end local.get $target local.get $key {convert} return_call {original}",
+             local.tee $value {hole} br_if $slow local.get $value {cell} return
+           end local.get $target local.get $i {cold}
+         end local.get $target local.get $i f64.convert_i32_s {miss}",
          hole=crate::linear_buffers::BOXED_HOLE_TEST))));
     module.add_function(f);
+    if !split {
+        crate::ecmascript::raw(module, "fs_unit_box_i32", &[("$target", T::Anyref), ("$i", T::I32)],
+            Some(T::Anyref), &[("$n", T::F64), ("$other", T::Anyref)],
+            "local.get $target local.get $i call $fs_unit_split_i32 local.set $other local.set $n
+             local.get $other ref.is_null if local.get $n struct.new $Number return end
+             local.get $other return_call $fs_element_value");
+    }
 }
 
 /// The split producer for a read through `original`: `$fs_get_numeric_index`

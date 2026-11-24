@@ -561,6 +561,24 @@ fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<S
     if fused { list.retain(|w| !matches!(w, W::Nop)); }
 }
 
+/// Localized numeric/predicate helpers start out as private direct calls.
+/// Once every caller consumes the raw result, discard the boxed copy.
+fn keep_referenced(list: &[W], dead: &mut std::collections::BTreeSet<String>) {
+    for instruction in list {
+        match instruction {
+            W::Call(n) | W::ReturnCall(n) | W::RefFunc(n) => { dead.remove(n.as_str()); }
+            W::Identifier(text) if text.contains("$fs_local_") => {
+                for word in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                    dead.remove(word);
+                }
+            }
+            _ => {}
+        }
+        if dead.is_empty() { return; }
+        for_each_list(instruction, |nested| keep_referenced(nested, dead));
+    }
+}
+
 pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
@@ -609,10 +627,31 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
     }
+    let mut dead = branches.iter().filter(|n| n.starts_with("$fs_local_")).cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    // The truthiness pass may have removed the last call to this local
+    // helper when it converted a comparison's result into a branch.
+    if module.get_function("fs_local_cast_ref_to_i32_bool").is_some() {
+        dead.insert("$fs_local_cast_ref_to_i32_bool".to_owned());
+    }
     for original in branches {
         let helper = crate::equality::branch_helper(module, &original)
             .ok_or_else(|| anyhow::anyhow!("missing comparison body for {original}"))?;
         module.add_function(helper);
+    }
+    if !dead.is_empty() && module.is_frozen("new_number") {
+        for f in module.own_function_values() {
+            keep_referenced(&f.body.borrow(), &mut dead);
+            if dead.is_empty() { break; }
+        }
+        for (_, _, name) in &module.exports { dead.remove(name.as_str()); }
+        for table in module.function_tables.values() {
+            for name in &table.functions { dead.remove(name.as_str()); }
+        }
+        if !dead.is_empty() {
+            let dead: std::collections::BTreeSet<_> = dead.iter().map(|n| &n[1..]).collect();
+            module.retain_defined_functions(|f| !dead.contains(f.name.as_str()));
+        }
     }
     module.globals = globals;
     module.types = types;
