@@ -163,11 +163,14 @@ fn bridge_kernel(name: &str) -> bool {
 }
 
 /// Define any bridge kernel that this module's codec selection removed (or
-/// never had), with its portable body. Present definitions are kept.
+/// left body-stripped via `with_body_filter`), with its portable body.
+/// Present definitions with bodies are kept.
 pub(crate) fn ensure_bridge_kernels(module: &mut WatModule) {
     for (name, params, step) in BRIDGE_KERNELS {
-        if module.get_function(name).is_some() {
-            continue;
+        if let Some(existing) = module.get_function(name) {
+            if !existing.body.borrow().is_empty() || !tarnik_ast::keep_body(name) {
+                continue;
+            }
         }
         let mut function = tarnik_ast::WatFunction::new(name);
         if name == "fs_codec_ascii_memory" {
@@ -179,29 +182,32 @@ pub(crate) fn ensure_bridge_kernels(module: &mut WatModule) {
                 function.add_local_exact("$bits", T::I32);
                 function.add_instruction(W::Identifier(crate::allocator::flat_body(ASCII_MEMORY_SCAN)));
             }
-            module.add_function(function);
-            continue;
-        }
-        let scan = params.ends_with("->");
-        for param in params.trim_end_matches(" ->").split(' ') {
-            match param.split_once(':') {
-                Some((param, ty)) => function.add_param(param, &T::r#ref(&format!("${ty}"))),
-                None => function.add_param(param, &T::I32),
+        } else {
+            let scan = params.ends_with("->");
+            for param in params.trim_end_matches(" ->").split(' ') {
+                match param.split_once(':') {
+                    Some((param, ty)) => function.add_param(param, &T::r#ref(&format!("${ty}"))),
+                    None => function.add_param(param, &T::I32),
+                }
+            }
+            if scan {
+                function.add_result(T::I32);
+            }
+            if tarnik_ast::keep_body(name) {
+                function.add_local_exact("$i", T::I32);
+                let body = format!(
+                    "block $done loop $units local.get $i local.get $count i32.ge_s br_if $done {step} \
+                     local.get $i i32.const 1 i32.add local.set $i br $units end end{}",
+                    if scan { " local.get $i" } else { "" }
+                );
+                function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
             }
         }
-        if scan {
-            function.add_result(T::I32);
+        if let Some(existing) = module.get_function_mut(name) {
+            existing.replace(function);
+        } else {
+            module.add_function(function);
         }
-        if tarnik_ast::keep_body(name) {
-            function.add_local_exact("$i", T::I32);
-            let body = format!(
-                "block $done loop $units local.get $i local.get $count i32.ge_s br_if $done {step} \
-                 local.get $i i32.const 1 i32.add local.set $i br $units end end{}",
-                if scan { " local.get $i" } else { "" }
-            );
-            function.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
-        }
-        module.add_function(function);
     }
 }
 

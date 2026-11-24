@@ -41987,14 +41987,18 @@ pub fn generate_module() -> WatModule {
                     // Sharing is only with a parent. If a shape survives,
                     // its ancestors survive, so each physical array is
                     // charged to exactly one shape.
-                    if !(shape.keys == parent.keys) { words += len!(shape.keys); }
+                    let keys: I32Array = shape.keys;
+                    if !(keys == parent.keys) { words += len!(keys); }
                     if !ref_test!(shape.attributes, null) {
                         let attributes: I32Array = shape.attributes as I32Array;
                         if ref_test!(parent.attributes, null) || !(attributes == (parent.attributes as I32Array)) {
                             words += len!(attributes);
                         }
                     }
-                    if !ref_test!(shape.index, null) { words += len!(shape.index as I32Array); }
+                    if !ref_test!(shape.index, null) {
+                        let index: I32Array = shape.index as I32Array;
+                        words += len!(index);
+                    }
                 }
                 i += 1;
             }
