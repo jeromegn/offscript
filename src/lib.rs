@@ -50,6 +50,7 @@ mod frontend;
 mod function_probe;
 mod function_splitting;
 mod local_slots;
+mod loop_invariants;
 mod function_tables;
 mod host;
 mod source_identity;

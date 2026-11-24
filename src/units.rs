@@ -5874,10 +5874,11 @@ fn unit_tokens() -> Option<(String, String)> {
     let zero = if fresh_zero_enabled() { "-fresh-zero-v1" } else { "-full-zero-v1" };
     let leaf = crate::call_protocol::leaf_budget_cache_tag();
     let spec_inline = crate::spec_inline::cache_tag();
+    let invariants = crate::loop_invariants::cache_tag();
     // Lazy artifact and batch identities already include the call-feedback
     // placement switch in their digests. Eager linked filenames also carry
     // source and type-hint digests, and must fit the filesystem name limit.
-    Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}{leaf}{spec_inline}")))
+    Some((owner, format!("{current}{names}{frontend}{direct}{params}{zero}{leaf}{spec_inline}{invariants}")))
 }
 
 /// `-p<path>-` and `-p<path>-b<build>` for this executable.

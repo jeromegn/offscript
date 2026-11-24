@@ -313,6 +313,7 @@ pub(crate) fn extend_cache_key(bytes: &mut Vec<u8>, digest: Option<[u8; 32]>) {
         u8::from(super::stats()),
         u8::from(crate::spec_inline::enabled()),
     ]);
+    bytes.extend_from_slice(crate::loop_invariants::cache_tag().as_bytes());
     if let Some(digest) = digest {
         bytes.extend_from_slice(&digest);
     }

@@ -49,6 +49,10 @@ pub(crate) struct Stats {
     pub casts_to_null_tests: usize,
     pub casts_removed: usize,
     pub boolean_tests: usize,
+    /// Locals tested once before a loop, and the helper calls that then
+    /// take an unboxed arm (loop_invariants.rs).
+    pub invariant_locals: usize,
+    pub invariant_sites: usize,
 }
 
 const FUNCTION_AT: &str = "fs_new_function_at";
@@ -556,6 +560,13 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
     let named = NamedTypes { types: &types, index: Default::default() };
+    // A unit sees the runtime's functions without bodies and keeps its own
+    // copy of the test; a whole module has one for everything.
+    let invariant_test = if module.is_frozen("new_number") {
+        crate::loop_invariants::UNIT_TEST
+    } else {
+        crate::loop_invariants::MODULE_TEST
+    };
     for function in module.functions_mut() {
         let casts = narrow_casts(
             &mut function.body.borrow_mut(),
@@ -574,12 +585,19 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         // the optimization throughout.
         let within = !crate::type_hints::contains_loop(&function.body.borrow());
         stats.boolean_tests += boolean_tests_assigned(&mut function.body.borrow_mut(), &booleans, Default::default(), within);
+        // After the Boolean tests: a comparison's `i31.get_u` is in place.
+        let invariants = crate::loop_invariants::run(function, invariant_test);
+        stats.invariant_locals += invariants.locals;
+        stats.invariant_sites += invariants.sites;
         let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
     }
     module.globals = globals;
     module.types = types;
+    if stats.invariant_locals != 0 && module.get_function(invariant_test.trim_start_matches('$')).is_none() {
+        module.add_function(crate::loop_invariants::number_test(invariant_test));
+    }
     Ok(stats)
 }
 
