@@ -327,7 +327,7 @@ const LARGE_OBJECT_NURSERY_FRACTION: u32 = 4;
 /// explicit compaction can leave plenty of room, so the collection count
 /// alone does not schedule another compaction there.
 const MIN_MINORS_BEFORE_SENTINEL_COLLECTION: u32 = 16;
-const MAX_MINORS_BEFORE_SENTINEL_COLLECTION: u32 = 64;
+const MINORS_BEFORE_SENTINEL_COLLECTION_WITH_HEADROOM: u32 = 64;
 const SENTINEL_HEADROOM_NURSERIES: u32 = 4;
 
 /// A full collection also follows once this many `externref`s were promoted
@@ -1392,15 +1392,18 @@ impl MarkCompactHeap {
         let used = self.nursery_used();
         let room = n.start - n.old_end;
         let nursery_bytes = (self.space_end() - n.start).max(1);
-        let sentinels_due = n.promoted_extern_refs
-            >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
-                .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL)
-            || n.promoted_extern_refs != 0
-                && (n.minors_since_major >= MAX_MINORS_BEFORE_SENTINEL_COLLECTION
-                    || (self.capacity() < LARGE_NURSERY_EXIT_MIN_CAPACITY
-                        || room <= nursery_bytes.saturating_mul(SENTINEL_HEADROOM_NURSERIES))
-                        && n.minors_since_major
-                            >= MIN_MINORS_BEFORE_SENTINEL_COLLECTION.max(n.major_live / nursery_bytes));
+        let ample_headroom = self.capacity() >= LARGE_NURSERY_EXIT_MIN_CAPACITY
+            && room > nursery_bytes.saturating_mul(SENTINEL_HEADROOM_NURSERIES);
+        let sentinel_wait = if ample_headroom {
+            MINORS_BEFORE_SENTINEL_COLLECTION_WITH_HEADROOM
+        } else {
+            MIN_MINORS_BEFORE_SENTINEL_COLLECTION
+        };
+        let sentinels_due = n.promoted_extern_refs > 0
+            && (n.minors_since_major >= sentinel_wait.max(n.major_live / nursery_bytes)
+                || n.promoted_extern_refs
+                    >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
+                        .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL));
         !n.full_requested && n.crossing_valid && used != 0 && used <= room && !sentinels_due
     }
 
