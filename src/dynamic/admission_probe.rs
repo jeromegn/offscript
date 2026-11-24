@@ -84,6 +84,7 @@ pub(crate) fn install(module: &mut WatModule) {
         &[("$id",T::I32),("$previous",T::I32),("$owner",T::I32),("$i",T::I32)],
         &format!("global.get $fs_admit_event ref.is_null if return end
          local.get $s ref.is_null if return end local.get $s struct.get $PropertyShape $id local.tee $id i32.eqz if return end
+         local.get $id global.get $FS_SHAPE_LIMIT i32.gt_u if return end
          global.get $fs_admit_owners ref.is_null if i32.const 0 global.get $FS_SHAPE_LIMIT i32.const 1 i32.add array.new $I32Array global.set $fs_admit_owners end
          global.get $fs_admit_owners local.get $id array.get $I32Array local.tee $previous i32.const -1 i32.eq if return end
          local.get $map struct.get $PropertyMap $identity global.get $FS_MAP_ID_MASK i32.and local.tee $owner i32.eqz

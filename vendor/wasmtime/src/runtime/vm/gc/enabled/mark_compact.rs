@@ -112,13 +112,34 @@ const SURVIVAL_LIMIT_PERCENT_DEFAULT: u64 = 60;
 /// 48 MB became 88 MB). `FERROSCRIPT_GC_SURVIVAL_LIMIT` overrides either.
 const SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS: u64 = 75;
 
+fn survival_limit_override() -> Option<u64> {
+    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("FERROSCRIPT_GC_SURVIVAL_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    })
+}
+
 fn survival_limit_percent() -> u64 {
-    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *LIMIT.get_or_init(|| std::env::var("FERROSCRIPT_GC_SURVIVAL_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(if wasmtime_environ::ferroscript_small_integers() { SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS } else { SURVIVAL_LIMIT_PERCENT_DEFAULT }))
+    survival_limit_override().unwrap_or_else(|| {
+        if wasmtime_environ::ferroscript_small_integers() {
+            SURVIVAL_LIMIT_PERCENT_SMALL_INTEGERS
+        } else {
+            SURVIVAL_LIMIT_PERCENT_DEFAULT
+        }
+    })
 }
 
 /// Minor collections that measure survival before it can stop the nursery.
 const SURVIVAL_MINIMUM_MINORS: u32 = 4;
+
+/// A large heap with a sparse live set can afford to allocate directly in
+/// old space. Keep this path away from the dense heaps that rely on the
+/// normal survival threshold (and away from nursery-sized heaps).
+const LARGE_NURSERY_EXIT_MIN_CAPACITY: u32 = 32 << 20;
+const LARGE_NURSERY_EXIT_MAX_LIVE: u32 = 8 << 20;
+const LARGE_NURSERY_EXIT_MIN_SURVIVAL: u64 = 1;
 
 /// After a cycle that stopped the nursery, the nursery stays stopped for
 /// this many full collections, then is measured again. Each retry that
@@ -301,13 +322,13 @@ const RUN_SEARCH_LIMIT: usize = 64;
 /// Allocations of more than this share of the nursery go to the old space.
 const LARGE_OBJECT_NURSERY_FRACTION: u32 = 4;
 
-/// After at least this many minor collections, and as many as the last full
-/// collection's live set has nursery-fulls, a full collection follows if
-/// `externref`s were promoted since the last one: those are the sentinels of
-/// weak collections, finalization registries and large ArrayBuffers, whose
-/// deaths only a full collection finds once they are old. The bound keeps such
-/// collections' cost proportional to allocation, like a regular collection's.
+/// After at least this many minor collections, check for a pending
+/// `externref` when old space is getting full. A small live set after an
+/// explicit compaction can leave plenty of room, so the collection count
+/// alone does not schedule another compaction there.
 const MIN_MINORS_BEFORE_SENTINEL_COLLECTION: u32 = 16;
+const MAX_MINORS_BEFORE_SENTINEL_COLLECTION: u32 = 64;
+const SENTINEL_HEADROOM_NURSERIES: u32 = 4;
 
 /// A full collection also follows once this many `externref`s were promoted
 /// since the last one, or one per this many bytes of its live set if that is
@@ -446,6 +467,8 @@ struct Nursery {
     /// nursery, and promoted.
     collected_since_major: u64,
     promoted_since_major: u64,
+    /// Old-space bytes covered by dirty cards since the last full collection.
+    scanned_since_major: u64,
     /// Survival was high: until the next full collection, the nursery is all
     /// the free space, so collections are full ones.
     pretenure: bool,
@@ -506,6 +529,7 @@ impl Nursery {
             promoted_extern_refs: 0,
             collected_since_major: 0,
             promoted_since_major: 0,
+            scanned_since_major: 0,
             pretenure: false,
             high_survival: false,
             pretenure_streak: 0,
@@ -1368,12 +1392,15 @@ impl MarkCompactHeap {
         let used = self.nursery_used();
         let room = n.start - n.old_end;
         let nursery_bytes = (self.space_end() - n.start).max(1);
-        let sentinels_due = n.promoted_extern_refs > 0
-            && (n.minors_since_major
-                >= MIN_MINORS_BEFORE_SENTINEL_COLLECTION.max(n.major_live / nursery_bytes)
-                || n.promoted_extern_refs
-                    >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
-                        .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL));
+        let sentinels_due = n.promoted_extern_refs
+            >= MIN_PROMOTED_SENTINELS_BEFORE_COLLECTION
+                .max(n.major_live / LIVE_BYTES_PER_PROMOTED_SENTINEL)
+            || n.promoted_extern_refs != 0
+                && (n.minors_since_major >= MAX_MINORS_BEFORE_SENTINEL_COLLECTION
+                    || (self.capacity() < LARGE_NURSERY_EXIT_MIN_CAPACITY
+                        || room <= nursery_bytes.saturating_mul(SENTINEL_HEADROOM_NURSERIES))
+                        && n.minors_since_major
+                            >= MIN_MINORS_BEFORE_SENTINEL_COLLECTION.max(n.major_live / nursery_bytes));
         !n.full_requested && n.crossing_valid && used != 0 && used <= room && !sentinels_due
     }
 
@@ -1389,6 +1416,8 @@ impl MarkCompactHeap {
         log::trace!("Begin minor collection");
         let clock = Clock::start();
         let force_pretenure = self.sweep_policy.force_pretenure;
+        let allow_early_exit = self.sweep_policy.usable_percent != u64::MAX && survival_limit_override().is_none();
+        let previous_cards_scanned = self.stats.cards_scanned;
         let young_end = self.bump_ptr();
         let capacity = self.capacity();
         let raw = self.raw_heap(young_end);
@@ -1558,11 +1587,24 @@ impl MarkCompactHeap {
         n.minors_since_major += 1;
         n.collected_since_major += u64::from(young_end - young_start);
         n.promoted_since_major += u64::from(promoted_end - old_end);
+        n.scanned_since_major +=
+            (self.stats.cards_scanned - previous_cards_scanned) * u64::from(CARD_SIZE);
         n.high_survival =
             n.promoted_since_major * 100 > n.collected_since_major * survival_limit_percent();
+        // On a large, sparse heap, copying and rescanning as much as the
+        // last live set is a reason to try sweeping before survival reaches
+        // the ordinary threshold. Bound the trial by occupied space as well
+        // as the last live set, and keep low-survival nurseries running.
+        let costly_nursery = allow_early_exit
+            && capacity >= LARGE_NURSERY_EXIT_MIN_CAPACITY
+            && n.major_live != 0
+            && n.major_live <= LARGE_NURSERY_EXIT_MAX_LIVE
+            && promoted_end <= capacity / 2
+            && n.promoted_since_major * 100
+                > n.collected_since_major * LARGE_NURSERY_EXIT_MIN_SURVIVAL
+            && n.promoted_since_major + n.scanned_since_major >= u64::from(n.major_live);
         if force_pretenure
-            || n.minors_since_major >= SURVIVAL_MINIMUM_MINORS
-                && n.promoted_since_major * 100 > n.collected_since_major * survival_limit_percent()
+            || n.minors_since_major >= SURVIVAL_MINIMUM_MINORS && (n.high_survival || costly_nursery)
         {
             n.pretenure = true;
         }
@@ -2701,6 +2743,7 @@ unsafe impl GcHeap for MarkCompactHeap {
             n.promoted_extern_refs = 0;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
+            n.scanned_since_major = 0;
             n.pretenure = false;
             n.high_survival = false;
             n.pretenure_streak = 0;
@@ -4056,6 +4099,7 @@ impl MarkCompactCollection<'_, '_> {
             n.full_requested = false;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
+            n.scanned_since_major = 0;
             n.note_full(skipped_retry);
             debug_assert!(n.pretenure);
             n.crossing_valid = false;
@@ -4097,6 +4141,7 @@ impl MarkCompactCollection<'_, '_> {
             n.full_requested = false;
             n.collected_since_major = 0;
             n.promoted_since_major = 0;
+            n.scanned_since_major = 0;
             n.note_full(skipped_retry);
             n.crossing_valid = self.rebuild_crossing;
             n.cards.clear_range(0, capacity);

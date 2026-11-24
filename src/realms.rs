@@ -46,6 +46,7 @@ const AGENT_GLOBALS: &[&str] = &[
     "$pollables",
     "$symbols",
     "$fs_property_shape_hints",
+    "$fs_literal_shapes",
     // Ordered primitive names depend only on the Store's immutable layout.
     // Charge the single enumeration budget once for each cached layout.
     "$fs_shape_names",
@@ -3948,6 +3949,69 @@ mod tests {
         }
         f.store.gc(None).unwrap();
         assert_eq!(f.store.gc_heap_object_statistics().unwrap().iter().find(|r|r.0==map_id).map_or(0,|r|r.1),2,"one map per used realm, not per linked module");
+    }
+
+    #[test]
+    fn realm_retention_reclaims_shapes_and_preserves_sites() {
+        use wasmtime::{RootScope, Val};
+
+        let mut f = PolicyFixture::new();
+        let runtime = f.runtime;
+        f.script(include_str!("../tests/js/shape_reclamation_sites.js"));
+        let object_key = f.text("Object");
+        let shape_global = |store: &mut wasmtime::Store<crate::host::Host>, name| {
+            runtime.get_global(&mut *store, name).unwrap().get(store).unwrap_i32()
+        };
+        let census = |store: &mut wasmtime::Store<crate::host::Host>| {
+            (shape_global(store, "global/fs_property_shape_count"),
+             shape_global(store, "global/fs_property_shape_words"))
+        };
+        let mut reclaimed = 0;
+        for round in 0..8 {
+            let before_release;
+            {
+                let mut scope = RootScope::new(&mut f.store);
+                let child = crate::embedding::create_realm(&mut scope, runtime, 1000 + round).unwrap();
+                let mut object = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/get_property_value_str").unwrap()
+                    .call(&mut scope, &[Val::AnyRef(child), object_key], &mut object).unwrap();
+                let mut previous = [Val::null_any_ref()];
+                runtime.get_func(&mut scope, "func/fs_realm_enter_probe").unwrap()
+                    .call(&mut scope, &object, &mut previous).unwrap();
+
+                let make = runtime.get_func(&mut scope, "func/fs_property_transition").unwrap();
+                let root = runtime.get_global(&mut scope, "global/fs_empty_property_shape")
+                    .unwrap().get(&mut scope);
+                // Unique branches with 16 words of key storage each. Drive
+                // the bounded registry past 32768 cumulative layouts without
+                // hitting the unrelated interned-name budget.
+                let mut output = [Val::null_any_ref()];
+                for i in 0..1024 {
+                    let mut parent = root;
+                    for depth in 0..8 {
+                        let key = Val::I32((1 << 30) + i * 8 + depth);
+                        make.call(&mut scope, &[parent, key], &mut output).unwrap();
+                        parent = output[0];
+                        assert!(parent.anyref().unwrap().is_some());
+                    }
+                }
+                let read = |scope: &mut RootScope<_>, name| {
+                    runtime.get_global(&mut *scope, name).unwrap().get(scope).unwrap_i32()
+                };
+                before_release = (read(&mut scope, "global/fs_property_shape_count"),
+                                  read(&mut scope, "global/fs_property_shape_words"));
+                runtime.get_func(&mut scope, "func/fs_realm_restore").unwrap()
+                    .call(&mut scope, &previous, &mut []).unwrap();
+            }
+            unsafe { crate::embedding::release_unused_script_units(&mut f.store) }.unwrap();
+            let after_release = census(&mut f.store);
+            assert!(before_release.0 - after_release.0 >= 8192);
+            assert!(before_release.1 - after_release.1 >= 8192);
+            reclaimed += before_release.0 - after_release.0;
+            f.script("shapeReclamationSites(true);");
+        }
+        assert!(reclaimed > 32768);
+        assert!(shape_global(&mut f.store, "global/fs_property_shape_last_id") > 65535);
     }
 
     #[test]

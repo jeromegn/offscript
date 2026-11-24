@@ -4053,6 +4053,46 @@ fn track_instance<T: crate::embedding::Host>(store: &mut impl wasmtime::AsContex
     Ok(())
 }
 
+/// Collect between turns, optionally detaching the strong transition cache
+/// so the same full collection can find the live shapes across all realms.
+fn collect_retired_shapes<T: crate::embedding::Host>(
+    store: &mut wasmtime::StoreContextMut<'_, T>,
+    runtime: wasmtime::Instance,
+) -> Result<()> {
+    use wasmtime::{ArrayRef, ArrayRefPre, Collector, HeapType, RootScope, StorageType, Val, ValType};
+
+    let maintenance = (|| {
+        if !matches!(store.engine().get_collector(), Some(Collector::Copying | Collector::MarkCompact | Collector::Generational)) {
+            return None;
+        }
+        let begin = runtime.get_cached_func(&mut *store, export_key!("func/fs_shape_census_begin"))?;
+        let finish = runtime.get_cached_func(&mut *store, export_key!("func/fs_shape_census_finish"))?;
+        let ValType::Ref(array) = finish.ty(&*store).params().next()? else { return None };
+        let HeapType::ConcreteArray(array) = array.heap_type() else { return None };
+        let StorageType::ValType(ValType::Ref(element)) = array.element_type() else { return None };
+        let HeapType::ConcreteStruct(shape) = element.heap_type() else { return None };
+        Some((begin, finish, array.clone(), shape.clone()))
+    })();
+
+    let Some((begin, finish, array, shape)) = maintenance else {
+        return store.gc(None).map_err(|e| anyhow::anyhow!("{e:#}"));
+    };
+    let mut pending = [Val::I32(0)];
+    begin.call(&mut *store, &[], &mut pending).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    store.gc(None).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    if pending[0].unwrap_i32() != 0 {
+        let mut scope = RootScope::new(&mut *store);
+        let live = wasmtime::ferroscript::gc_heap_exact_struct_refs(&mut scope, &shape)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+            .context("shape census unavailable")?;
+        let alloc = ArrayRefPre::new(&mut scope, array);
+        let live = ArrayRef::new_fixed(&mut scope, &alloc, &live).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        finish.call(&mut scope, &[Val::AnyRef(Some(live.to_anyref()))], &mut [])
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    }
+    Ok(())
+}
+
 /// Retire unused ordinary script instances and the module units of collected realms. This does not reclaim canonical linear data or lazy metadata.
 ///
 /// # Safety
@@ -4077,7 +4117,7 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     if let Some(scratch) = runtime.get_global(&mut *store, "global/current_string_lookup") {
         scratch.set(&mut *store, wasmtime::Val::null_any_ref()).map_err(|e| anyhow::anyhow!("{e:#}"))?;
     }
-    store.gc(None).map_err(|e|anyhow::anyhow!("{e:#}"))?;
+    collect_retired_shapes(store, runtime)?;
     let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
     // Scalar module keys/URLs need not accumulate after their realm dies.
     // The current tag also covers the pre-record singleton state.
