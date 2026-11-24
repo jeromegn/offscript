@@ -37672,7 +37672,7 @@ pub fn generate_module() -> WatModule {
                         let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
-                            let slot: i32 = memory::<i32>[fs_compact_slot_address(shape as PropertyShape, name)];
+                            let slot: i32 = memory::<i32>[fs_compact_slot_address((shape as PropertyShape).id, name)];
                             if slot < map.size {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
@@ -41854,8 +41854,8 @@ pub fn generate_module() -> WatModule {
 
         // Both the inline named read and the general lookup train and
         // probe the same compact-layout hint. The slot is always validated.
-        fn fs_compact_slot_address(shape: PropertyShape, key: i32) -> i32 {
-            return fs_property_slots_offset + ((key ^ (key >> 12) ^ (shape.id * 131)) & 4095) * 4;
+        fn fs_compact_slot_address(shape_id: i32, key: i32) -> i32 {
+            return fs_property_slots_offset + ((key ^ (key >> 12) ^ (shape_id * 131)) & 4095) * 4;
         }
 
         // Compact maps contain only ordinary writable/enumerable/configurable
@@ -41865,7 +41865,7 @@ pub fn generate_module() -> WatModule {
             if key <= 0 || ref_test!(map.shape, null) { return -1; }
             let keys: I32Array = (map.shape as PropertyShape).keys;
             let slot: i32 = 0;
-            let address: i32 = fs_compact_slot_address(map.shape as PropertyShape, key);
+            let address: i32 = fs_compact_slot_address((map.shape as PropertyShape).id, key);
             if fs_lookup_cache_enabled {
                 slot = memory::<i32>[address];
                 if slot < map.size {
