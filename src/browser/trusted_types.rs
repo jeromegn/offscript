@@ -221,21 +221,7 @@ pub(super) fn install(m: &mut WatModule) -> Result<()> {
            local.get $n global.set $bp_tt_capacity end global.get $bp_tt_buffer"));
     // The regular bridge has a 64 KiB slot. Trusted staged HTML / prepared
     // script text needs a separately bounded encoder, never that shared slot.
-    let mut encoder = m
-        .get_function("br_encode")
-        .context("UTF-8 encoder")?
-        .clone();
-    encoder.name = "bp_tt_encode".into();
-    encoder.set_body(m.get_function("br_encode").unwrap().body.borrow().clone());
-    for w in encoder.body.borrow_mut().iter_mut() {
-        if let W::Identifier(text) = w {
-            *text = text.replace(
-                "i32.const 65536 i32.gt_u",
-                &format!("i32.const {MAX_TEXT} i32.gt_u"),
-            );
-        }
-    }
-    m.add_function(encoder);
+    super::encoder(m, "bp_tt_encode", MAX_TEXT as u32);
     raw(m,"bp_tt_text",&[("$text",T::Anyref)],Some(T::I32),&[("$n",T::I32)],&format!(
         "local.get $text call $ToString struct.get $String $length local.tee $n i32.const {MAX_TEXT} i32.gt_u if {quota} end
          local.get $n i64.extend_i32_u i64.const 3 i64.mul i64.const {MAX_TEXT} i64.gt_u

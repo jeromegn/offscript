@@ -8,6 +8,8 @@ pub(crate) struct Primitive {
     pub kind: usize,
     pub array: ModuleInternedTypeIndex,
     pub source: Option<ModuleInternedTypeIndex>,
+    /// The linear memory of a UTF-16 transfer (kinds 13 to 16).
+    pub memory: MemoryIndex,
 }
 
 /// Fixed module-lifetime identities, cached once per function environment.
@@ -16,11 +18,17 @@ pub(crate) struct Primitive {
 pub(super) struct Primitives {
     first: u32,
     last: u32,
-    entries: [Option<Primitive>; 13],
+    entries: [Option<Primitive>; KINDS],
 }
 
+/// Primitive kinds, indexed like `FERROSCRIPT_TEXT_CODEC_NAMES`. Kinds 13 and
+/// 14 fill a one-byte (low bytes) or two-byte GC string array from UTF-16 in
+/// memory 0; kinds 15 and 16 write such an array's units as UTF-16 into the
+/// memory the runtime exports for the RegExp engine.
+const KINDS: usize = 17;
+
 impl Primitives {
-    fn new(entries: [Option<Primitive>; 13]) -> Self {
+    fn new(entries: [Option<Primitive>; KINDS]) -> Self {
         let first = entries
             .iter()
             .flatten()
@@ -54,9 +62,9 @@ pub(crate) fn ferroscript_codec_bulk_enabled() -> bool {
 pub(crate) fn ferroscript_codec_functions(
     translation: &ModuleTranslation<'_>,
     types: &ModuleTypesBuilder,
-) -> [Option<Primitive>; 13] {
+) -> [Option<Primitive>; KINDS] {
     if !ferroscript_codec_bulk_enabled() {
-        return [None; 13];
+        return [None; KINDS];
     }
     let module = &translation.module;
     let array = |ty: &WasmValType, storage| {
@@ -117,21 +125,32 @@ pub(crate) fn ferroscript_codec_functions(
             };
             (array(dest, storage)?, None)
         };
-        if matches!(kind, 0 | 1 | 3 | 5 | 8 | 9) {
-            let memory = MemoryIndex::from_u32(if kind >= 8 { 1 } else { 0 });
-            if module
+        let memory = if matches!(kind, 15 | 16) {
+            // The RegExp engine's memory, by the name the runtime exports it
+            // under before (or after) deferring the engine's loading.
+            ["fs-regex:memory", "fs-engine:regex:memory"]
+                .iter()
+                .find_map(|name| match module.exports.get(&module.strings.get_atom(name)?)? {
+                    wasmtime_environ::EntityIndex::Memory(memory) => Some(*memory),
+                    _ => None,
+                })?
+        } else {
+            MemoryIndex::from_u32(if matches!(kind, 8 | 9) { 1 } else { 0 })
+        };
+        if matches!(kind, 0 | 1 | 3 | 5 | 8 | 9 | 13..=16)
+            && module
                 .memories
                 .get(memory)
                 .is_none_or(|m| m.idx_type != IndexType::I32)
-            {
-                return None;
-            }
+        {
+            return None;
         }
         Some(Primitive {
             index,
             kind,
             array: ty,
             source: source_ty,
+            memory,
         })
     };
     use WasmStorageType::{I8 as B, I16 as C};
@@ -149,6 +168,10 @@ pub(crate) fn ferroscript_codec_functions(
         find(10, "func/fs_codec_write_bytes", B, None),
         find(11, "func/fs_codec_write_units", C, None),
         find(12, "func/fs_codec_read_bytes", B, None),
+        find(13, "func/fs_string_narrow_from_memory", B, None),
+        find(14, "func/fs_string_units_from_memory", C, None),
+        find(15, "func/fs_regex_widen_units", B, None),
+        find(16, "func/fs_regex_copy_units", C, None),
     ]
 }
 
@@ -188,7 +211,7 @@ impl FuncEnvironment<'_> {
         let (array, index, address, len) = (args[0], args[1], args[2], *args.last().unwrap());
         // Word access is lowered only for its small constant widths. Other
         // calls execute the portable body, never an unchecked wider access.
-        let width = if kind >= 10 {
+        let width = if matches!(kind, 10..=12) {
             let count = Self::value_as_const_int(builder, len);
             let valid = count.is_some_and(|n| (1..=if kind == 11 { 2 } else { 4 }).contains(&n));
             if !valid {
@@ -222,6 +245,25 @@ impl FuncEnvironment<'_> {
             .with_notrap()
             .with_endianness(Endianness::Little)
             .with_alias_region(Some(region));
+        if matches!(kind, 13..=16) {
+            // Element counts below the array's length fit twice in 32 bits.
+            let bytes = builder.ins().ishl_imm(len, 1);
+            let memory = primitive.memory;
+            let mem =
+                self.translate_entity_bounds_check(builder, CheckedEntity::Memory(memory), address, bytes)?;
+            let region = self.memory_alias_region(builder.func, memory);
+            let mem_flags = ir::MemFlagsData::new()
+                .with_notrap()
+                .with_endianness(Endianness::Little)
+                .with_alias_region(Some(region));
+            match kind {
+                13 => self.codec_convert(builder, raw, mem, len, false, flags, mem_flags),
+                14 => self.codec_copy_units(builder, raw, mem, len, flags, mem_flags),
+                15 => self.codec_convert(builder, mem, raw, len, true, mem_flags, flags),
+                _ => self.codec_copy_units(builder, mem, raw, len, mem_flags, flags),
+            }
+            return Ok(None);
+        }
         if kind >= 10 {
             if kind == 12 {
                 let value = match width {
@@ -401,6 +443,62 @@ impl FuncEnvironment<'_> {
         builder.switch_to_block(done);
         builder.seal_block(done);
         Ok(Some(builder.block_params(done)[0]))
+    }
+
+    /// Copy `len` UTF-16 units, eight per vector step, then one at a time.
+    fn codec_copy_units(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        dst: ir::Value,
+        src: ir::Value,
+        len: ir::Value,
+        dst_flags: ir::MemFlagsData,
+        src_flags: ir::MemFlagsData,
+    ) {
+        let wide = builder.create_block();
+        let vector = builder.create_block();
+        let tail = builder.create_block();
+        let unit = builder.create_block();
+        let done = builder.create_block();
+        builder.append_block_param(wide, I32);
+        builder.append_block_param(tail, I32);
+        let zero = builder.ins().iconst(I32, 0);
+        builder.ins().jump(wide, &[zero.into()]);
+        builder.switch_to_block(wide);
+        let at = builder.block_params(wide)[0];
+        let left = builder.ins().isub(len, at);
+        let enough = builder
+            .ins()
+            .icmp_imm(IntCC::UnsignedGreaterThanOrEqual, left, 8);
+        builder.ins().brif(enough, vector, &[], tail, &[at.into()]);
+        builder.switch_to_block(vector);
+        builder.seal_block(vector);
+        let delta = builder.ins().uextend(self.pointer_type(), at);
+        let delta = builder.ins().ishl_imm(delta, 1);
+        let source = builder.ins().iadd(src, delta);
+        let target = builder.ins().iadd(dst, delta);
+        let value = builder.ins().load(ir::types::I16X8, src_flags, source, 0);
+        builder.ins().store(dst_flags, value, target, 0);
+        let next = builder.ins().iadd_imm(at, 8);
+        builder.ins().jump(wide, &[next.into()]);
+        builder.seal_block(wide);
+        builder.switch_to_block(tail);
+        let at = builder.block_params(tail)[0];
+        let more = builder.ins().icmp(IntCC::UnsignedLessThan, at, len);
+        builder.ins().brif(more, unit, &[], done, &[]);
+        builder.switch_to_block(unit);
+        builder.seal_block(unit);
+        let delta = builder.ins().uextend(self.pointer_type(), at);
+        let delta = builder.ins().ishl_imm(delta, 1);
+        let source = builder.ins().iadd(src, delta);
+        let target = builder.ins().iadd(dst, delta);
+        let value = builder.ins().uload16(I32, src_flags, source, 0);
+        builder.ins().istore16(dst_flags, value, target, 0);
+        let next = builder.ins().iadd_imm(at, 1);
+        builder.ins().jump(tail, &[next.into()]);
+        builder.seal_block(tail);
+        builder.switch_to_block(done);
+        builder.seal_block(done);
     }
 
     fn codec_convert(

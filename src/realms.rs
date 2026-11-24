@@ -2769,6 +2769,147 @@ mod tests {
         }
     }
 
+    /// The linear-memory bridge encoders (bulk ASCII runs, docs/strings.md)
+    /// against TextEncoder, at the slot limits, for every string storage
+    /// kind; and the decoder's ASCII path against the original text.
+    #[test]
+    fn bridge_utf8_transfer_matches_text_encoder() {
+        use wasmtime::Val;
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            const cases = [];
+            const add = (value, limit) => cases.push([value, limit]);
+            const a = n => "a".repeat(n);
+            for (const n of [0, 1, 7, 8, 15, 16, 17, 31, 63, 64, 65, 255, 256, 257, 4095, 4096, 4097]) add(a(n));
+            add(a(65535)); add(a(65536)); add(a(65537));
+            add("é".repeat(32768)); add("é".repeat(32768) + "a"); add(a(65535) + "é");
+            add("日".repeat(21845)); add("日".repeat(21845) + "a"); add("日".repeat(21845) + "é");
+            add("😀".repeat(16384)); add("😀".repeat(16384) + "a"); add(a(65533) + "😀");
+            add("café"); add("ÿ".repeat(300)); add(("abcé" + a(40)).repeat(30));
+            add("é" + a(100)); add(a(100) + "é"); add("\u0080ÿ\u0001\u007f");
+            add("日本語"); add("a—b"); add("😀x"); add("x😀");
+            add("a\ud800"); add("\ud800a"); add("\udc00"); add("\udc00\ud800"); add("\ud800𐀀");
+            add(a(40) + "\ud800" + a(40)); add(a(40) + "\udfff" + a(40) + "ࠀ߿￿");
+            add(("日" + a(50)).slice(1)); add(("é" + a(50)).slice(1)); add(("é" + a(50)).slice(1, 30));
+            add(("日" + a(50) + "é" + a(20)).slice(3, 60));
+            let rope = a(100); for (let i = 0; i < 20; i++) rope = rope + "é" + a(i) + "日";
+            add(rope); add(a(300) + a(300)); add(a(300) + "\ud83d" + "\ude00" + a(300));
+            add(12345); add({ toString() { return "objé"; } }); add(true);
+            add(a(70000), 1); add("日".repeat(30000), 1); add(a(65530) + "\ud800" + a(20), 1);
+            const encoder = new TextEncoder();
+            cases.forEach(([value, tt], i) => {
+                globalThis["__bridgeCase" + i] = value;
+                const bytes = encoder.encode(String(value));
+                globalThis["__bridgeTT" + i] = tt ? "1" : "";
+                globalThis["__bridgeExpect" + i] = bytes.length > (tt ? 1 << 27 : 65536) ? "throw" : Array.from(bytes).join(",");
+            });
+            globalThis.__bridgeCount = String(cases.length);
+        "#);
+        let scratch = f.call("page_alloc", &[Val::I32(1 << 19)])[0].unwrap_i32();
+        let p = f.call("page_alloc", &[Val::I32(1 << 19)])[0].unwrap_i32();
+        let read = |f: &mut PolicyFixture, value: Val| {
+            let p = scratch;
+            let n = f.call("func/bp_tt_encode", &[value, Val::I32(p)])[0].unwrap_i32();
+            let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+            String::from_utf8(memory.data(&f.store)[p as usize..(p + n) as usize].to_vec()).unwrap()
+        };
+        let global = f.global();
+        let count = f.get(global, "__bridgeCount");
+        let count: usize = read(&mut f, count).parse().unwrap();
+        assert!(count > 50, "{count} cases");
+        for i in 0..count {
+            let value = f.get(global, &format!("__bridgeCase{i}"));
+            let expect = f.get(global, &format!("__bridgeExpect{i}"));
+            let expect = read(&mut f, expect);
+            let tt = f.get(global, &format!("__bridgeTT{i}"));
+            let tt = !read(&mut f, tt).is_empty();
+            let name = if tt { "func/bp_tt_encode" } else { "func/br_encode" };
+            let encode = f.runtime.get_func(&mut f.store, name).unwrap();
+            let mut out = [Val::I32(0)];
+            let result = encode.call(&mut f.store, &[value, Val::I32(p)], &mut out);
+            if expect == "throw" {
+                assert!(result.is_err(), "case {i}: expected the slot limit to throw");
+                continue;
+            }
+            result.unwrap_or_else(|e| panic!("case {i}: {e:#}"));
+            let n = out[0].unwrap_i32() as usize;
+            let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+            let bytes = memory.data(&f.store)[p as usize..p as usize + n].to_vec();
+            let joined = bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+            assert!(joined == expect, "case {i}: {n} bytes differ from TextEncoder");
+            // Encoding again uses any ASCII fact the first pass retained.
+            let again = f.call(name, &[value, Val::I32(p)])[0].unwrap_i32() as usize;
+            let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+            assert_eq!(&memory.data(&f.store)[p as usize..p as usize + again], &bytes[..], "case {i}: second pass");
+            // Valid UTF-8 decodes back to the same string.
+            if let Ok(text) = std::str::from_utf8(&bytes) && !text.contains('\u{fffd}') {
+                let decoded = f.text(text);
+                f.expose("__bridgeDecoded", decoded);
+                f.script(&format!("if (__bridgeDecoded !== String(__bridgeCase{i})) throw new Error('decode {i}');"));
+            }
+        }
+        // Invalid input still takes the replacement decoder.
+        for (bytes, expect) in [(&b"a\xffb"[..], "a\u{fffd}b"), (b"\xe6\x97", "\u{fffd}"), (b"\xef\xbb\xbfab", "ab"), (b"", "")] {
+            let p = f.call("page_alloc", &[Val::I32(bytes.len().max(1) as i32)])[0].unwrap_i32();
+            f.runtime.get_memory(&mut f.store, "memory").unwrap().write(&mut f.store, p as usize, bytes).unwrap();
+            let decoded = f.call("func/br_decode", &[Val::I32(p), Val::I32(bytes.len() as i32)])[0];
+            assert_eq!(read(&mut f, decoded), expect);
+        }
+    }
+
+    /// Without text codecs or WebCrypto the bridge defines its own kernels.
+    #[test]
+    fn bridge_utf8_transfer_without_codecs() {
+        use wasmtime::Val;
+        let options = crate::JavascriptOptions { text_codecs: false, web_crypto: false, ..Default::default() };
+        let mut f = PolicyFixture::with_options(options);
+        f.script(r#"globalThis.__bridgeText = "a".repeat(40) + "café 日😀\ud800" + "b".repeat(20);"#);
+        let global = f.global();
+        let value = f.get(global, "__bridgeText");
+        let p = f.call("page_alloc", &[Val::I32(1024)])[0].unwrap_i32();
+        let n = f.call("func/br_encode", &[value, Val::I32(p)])[0].unwrap_i32() as usize;
+        let memory = f.runtime.get_memory(&mut f.store, "memory").unwrap();
+        let expect = format!("{}caf\u{e9} \u{65e5}\u{1f600}\u{fffd}{}", "a".repeat(40), "b".repeat(20));
+        assert_eq!(&memory.data(&f.store)[p as usize..p as usize + n], expect.as_bytes());
+        let decoded = f.text("plain ascii text");
+        f.expose("__bridgeDecoded", decoded);
+        f.script("if (__bridgeDecoded !== 'plain ascii text') throw new Error('decode');");
+    }
+
+    /// Bridge transfer cost probe: instructions per byte for 16 KiB of HTML.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn bridge_utf8_transfer_cost() {
+        use wasmtime::Val;
+        let mut f = PolicyFixture::new();
+        f.script(r#"
+            const row = '<li class="todo" data-id="17"><div class="view"><input class="toggle" type="checkbox"><label>Item</label></div></li>';
+            globalThis.__costAscii = row.repeat(Math.ceil(16384 / row.length)).slice(0, 16384);
+            globalThis.__costLatin = (row + "café").repeat(140).slice(0, 16384);
+            globalThis.__costWide = (row + "—").repeat(140).slice(0, 16384);
+        "#);
+        let global = f.global();
+        let p = f.call("page_alloc", &[Val::I32(1 << 17)])[0].unwrap_i32();
+        let mut counter = instruction_counter();
+        for (name, key) in [("func/br_encode", "__costAscii"), ("func/bp_tt_encode", "__costAscii"), ("func/br_encode", "__costLatin"), ("func/br_encode", "__costWide")] {
+            let value = f.get(global, key);
+            let mut n = 0;
+            let rounds = 200;
+            f.call(name, &[value, Val::I32(p)]);
+            let before = instructions(&mut counter);
+            for _ in 0..rounds { n = f.call(name, &[value, Val::I32(p)])[0].unwrap_i32(); }
+            let spent = instructions(&mut counter) - before;
+            eprintln!("{name} {key}: {n} bytes, {:.2} instructions/byte", spent as f64 / rounds as f64 / n as f64);
+        }
+        let value = f.get(global, "__costAscii");
+        let n = f.call("func/br_encode", &[value, Val::I32(p)])[0].unwrap_i32();
+        let before = instructions(&mut counter);
+        for _ in 0..200 { f.call("func/br_decode", &[Val::I32(p), Val::I32(n)]); }
+        let spent = instructions(&mut counter) - before;
+        eprintln!("func/br_decode ascii: {n} bytes, {:.2} instructions/byte", spent as f64 / 200.0 / n as f64);
+    }
+
     #[test]
     fn realm_field_run_cache_indices_and_budget() {
         use wasmtime::Val;

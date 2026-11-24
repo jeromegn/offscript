@@ -22659,51 +22659,33 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regex_write_units(text: anyref, pointer: i32, length: i32) {
-            let i: i32 = 0;
             if ref_test!(text, StaticString) {
                 // One memory.copy (src/ecmascript/strings.rs). The empty
                 // literal's offset is not an address.
                 if length != 0 { fs_regex_copy_memory(pointer, (text as StaticString).offset, length * 2); }
                 return;
             }
-            // Wasm cannot copy a GC array to memory: one 32-bit store per
-            // two units, then the odd one.
+            // One bulk transfer from the flat units (fs_regex_widen_units).
             let string: String = text as String;
             let data: anyref = fs_string_flat(string);
             let from: i32 = string.info & FS_STRING_START;
-            // Four units per step (two stores), then pairs, then the odd
-            // one: the loop's own work was half of each step's.
-            let quads: i32 = length & -4;
-            let pairs: i32 = length & -2;
             if ref_test!(data, StringBytes) {
-                let bytes: StringBytes = data as StringBytes;
-                while i < quads {
-                    let at: i32 = from + i;
-                    let to: i32 = pointer + i * 2;
-                    fs_regex_memory::<i32>[to] = bytes[at] | (bytes[at + 1] << 16);
-                    fs_regex_memory::<i32>[to + 4] = bytes[at + 2] | (bytes[at + 3] << 16);
-                    i += 4;
-                }
-                if i < pairs {
-                    fs_regex_memory::<i32>[pointer + i * 2] = bytes[from + i] | (bytes[from + i + 1] << 16);
-                    i += 2;
-                }
-                if i < length { fs_regex_memory::<u16>[pointer + i * 2] = bytes[from + i]; }
+                fs_regex_widen_units(data as StringBytes, from, pointer, length);
                 return;
             }
-            let chars: StringChars = data as StringChars;
-            while i < quads {
-                let at: i32 = from + i;
-                let to: i32 = pointer + i * 2;
-                fs_regex_memory::<i32>[to] = chars[at] | (chars[at + 1] << 16);
-                fs_regex_memory::<i32>[to + 4] = chars[at + 2] | (chars[at + 3] << 16);
-                i += 4;
-            }
-            if i < pairs {
-                fs_regex_memory::<i32>[pointer + i * 2] = chars[from + i] | (chars[from + i + 1] << 16);
-                i += 2;
-            }
-            if i < length { fs_regex_memory::<u16>[pointer + i * 2] = chars[from + i]; }
+            fs_regex_copy_units(data as StringChars, from, pointer, length);
+        }
+
+        // Portable bodies of the bulk transfers of string units into the
+        // engine's memory as UTF-16. The vendored compiler lowers direct
+        // calls to these exact signatures to one checked vector loop.
+        fn fs_regex_widen_units(bytes: StringBytes, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { fs_regex_memory::<u16>[address + i * 2] = bytes[start + i]; i += 1; }
+        }
+        fn fs_regex_copy_units(chars: StringChars, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { fs_regex_memory::<u16>[address + i * 2] = chars[start + i]; i += 1; }
         }
 
         // Copy `length` code units of engine memory into a new string.
@@ -23046,38 +23028,43 @@ pub fn generate_module() -> WatModule {
             return words;
         }
 
-        // For the non-sticky short-flat-subject path, return the 1-based
-        // offsets of up to two matches in two bytes. Test stops at the first.
-        // A third match or an unsupported backing returns -1 to the matcher.
+        // For a non-sticky subject, return the 1-based offsets of up to two
+        // matches in two bytes; test (first_only) stops at the first match
+        // and takes a subject of any length. A third match, an offset past a
+        // byte or a two-byte subject returns -1 to the matcher. The backing,
+        // its array and the class bitmap are resolved once, before the scan.
         fn fs_regex_ascii_scan(text: anyref, words: I32Array, first_only: i32) -> i32 {
             let length: i32 = fs_regex_string_length(text);
-            if length > 64 { return -1; }
+            if first_only == 0 && length > 255 { return -1; }
             let start: i32 = 0;
-            let data: Nullable<StringBytes> = null;
+            let narrow: i32 = 0;
+            let bytes: StringBytes = fs_empty_string_bytes;
             if ref_test!(text, StaticString) {
                 start = (text as StaticString).offset;
             } else {
                 let string: String = text as String;
-                if !ref_test!(string.data, StringBytes) { return -1; }
-                data = string.data as StringBytes;
+                let data: anyref = fs_string_flat(string);
+                if !ref_test!(data, StringBytes) { return -1; }
+                bytes = data as StringBytes;
                 start = string.info & FS_STRING_START;
+                narrow = 1;
             }
+            let mask32: i64 = 4294967295;
+            let low: i64 = ((words[1] as i64) << (32 as i64)) | ((words[0] as i64) & mask32);
+            let high: i64 = ((words[3] as i64) << (32 as i64)) | ((words[2] as i64) & mask32);
             let hits: i32 = 0;
             let i: i32 = 0;
             while i < length {
-                let code: i32;
-                if ref_test!(data, null) { code = memory::<u16>[start + i * 2]; }
-                else {
-                    let bytes: StringBytes = data as StringBytes;
-                    code = bytes[start + i];
-                }
-                if code < 128 {
-                    if ((words[code >> 5] >> (code & 31)) & 1) != 0 {
-                        if first_only != 0 { return 1; }
-                        if hits == 0 { hits = i + 1; }
-                        else if hits < 256 { hits = hits | ((i + 1) << 8); }
-                        else { return -1; }
-                    }
+                let code: i32 = 0;
+                if narrow { code = bytes[start + i]; }
+                else { code = memory::<u16>[start + i * 2]; }
+                let mask: i64 = low;
+                if code >= 64 { mask = high; }
+                if code < 128 && ((mask >> (code as i64)) & (1 as i64)) != (0 as i64) {
+                    if first_only != 0 { return 1; }
+                    if hits == 0 { hits = i + 1; }
+                    else if hits < 256 { hits = hits | ((i + 1) << 8); }
+                    else { return -1; }
                 }
                 i += 1;
             }
@@ -28693,52 +28680,42 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // Portable bodies of the bulk transfers from UTF-16 units in linear
+        // memory into string arrays (the low byte of each unit for one-byte
+        // arrays). The vendored compiler lowers direct calls to these exact
+        // signatures to one checked vector loop (no embedder imports).
+        fn fs_string_narrow_from_memory(bytes: StringBytes, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { bytes[start + i] = memory::<u16>[address + i * 2]; i += 1; }
+        }
+        fn fs_string_units_from_memory(chars: StringChars, start: i32, address: i32, count: i32) {
+            let i: i32 = 0;
+            while i < count { chars[start + i] = memory::<u16>[address + i * 2]; i += 1; }
+        }
+
         // UTF-16 units in linear memory at `offset`.
         fn fs_string_write_memory(output: anyref, at: i32, offset: i32, count: i32) {
-            let i: i32 = 0;
+            if count <= 0 { return; }
             if ref_test!(output, StringBytes) {
-                let bytes: StringBytes = output as StringBytes;
-                while i < count {
-                    bytes[at + i] = memory::<u16>[offset + i * 2];
-                    i += 1;
-                }
+                fs_string_narrow_from_memory(output as StringBytes, at, offset, count);
                 return;
             }
-            let chars: StringChars = output as StringChars;
-            while i < count {
-                chars[at + i] = memory::<u16>[offset + i * 2];
-                i += 1;
-            }
+            fs_string_units_from_memory(output as StringChars, at, offset, count);
         }
 
         // A string of the UTF-16 units in linear memory, one-byte when they
-        // allow it. The common one-byte case reads memory once.
+        // allow it: one width scan (which stops at the first wide unit) and
+        // one bulk copy.
         fn fs_memory_utf16_string(offset: i32, length: i32) -> String {
-            // A leading wide unit already proves that byte storage cannot
-            // represent the result. Skip the speculative byte array and its
-            // full scan/copy; keep one-byte text on the existing single pass.
-            let bits: i32 = 0;
-            if length > 0 {
-                bits = memory::<u16>[offset];
-                if bits >= 256 {
-                    let wide: StringChars = [0; length];
-                    fs_string_write_memory(wide, 0, offset, length);
-                    return String { data: wide, info: 0, length: length };
-                }
+            let kind: i32 = fs_memory_kind(offset, length);
+            if kind == 2 {
+                let wide: StringChars = [0; length];
+                fs_string_units_from_memory(wide, 0, offset, length);
+                return String { data: wide, info: 0, length: length };
             }
             let bytes: StringBytes = [0; length];
-            let i: i32 = 0;
-            if length > 0 { bytes[0] = bits; i = 1; }
-            while i < length {
-                let code: i32 = memory::<u16>[offset + i * 2];
-                bits = bits | code;
-                bytes[i] = code;
-                i += 1;
-            }
-            if bits < 256 { return fs_string_wrap(bytes, length, bits < 128); }
-            let chars: StringChars = [0; length];
-            fs_string_write_memory(chars, 0, offset, length);
-            return String { data: chars, info: 0, length: length };
+            fs_string_narrow_from_memory(bytes, 0, offset, length);
+            return fs_string_wrap(bytes, length, kind == 0);
         }
 
         // Producers that compute arbitrary code units fill an I32Array; store

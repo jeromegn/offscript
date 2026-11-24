@@ -126,68 +126,129 @@ pub(crate) fn install_boundary(translator: &mut WasmTranslator, console_module: 
             "local.get $status if i32.const {err} i32.const {msg} i32.const 83 call $new_static_string call $ToString call $create_error throw $JSException end"
         ),
     );
+    crate::text_codec::ensure_bridge_kernels(m);
     // Reuse two bounded staging slots. Encode UTF-16 directly into linear memory:
     // no temporary GC byte array or per-character JS calls on the DOM path.
-    raw(
-        m,
-        "br_encode",
-        &[("$value", T::Anyref), ("$ptr", T::I32)],
-        Some(T::I32),
-        &[
-            ("$text", T::r#ref("$String")),
-            ("$i", T::I32),
-            ("$n", T::I32),
-            ("$len", T::I32),
-            ("$cp", T::I32),
-            ("$low", T::I32),
-            ("$need", T::I32),
-        ],
-        r#"
-      local.get $value call $ToString local.set $text
-      local.get $text struct.get $String $length local.set $len
-      block $done loop $chars
-        local.get $i local.get $len i32.ge_u br_if $done
-        local.get $text local.get $i call $fs_string_code local.set $cp
-        local.get $i i32.const 1 i32.add local.set $i
-        local.get $cp i32.const 55296 i32.ge_u local.get $cp i32.const 56319 i32.le_u i32.and
-        if
-          i32.const 0 local.set $low
-          local.get $i local.get $len i32.lt_u if local.get $text local.get $i call $fs_string_code local.set $low end
-          local.get $low i32.const 56320 i32.ge_u local.get $low i32.const 57343 i32.le_u i32.and
-          if local.get $cp i32.const 55296 i32.sub i32.const 10 i32.shl local.get $low i32.const 56320 i32.sub i32.add i32.const 65536 i32.add local.set $cp
-             local.get $i i32.const 1 i32.add local.set $i
-          else i32.const 65533 local.set $cp end
-        else local.get $cp i32.const 56320 i32.ge_u local.get $cp i32.const 57343 i32.le_u i32.and if i32.const 65533 local.set $cp end end
-        i32.const 1 local.set $need
-        local.get $cp i32.const 128 i32.ge_u if i32.const 2 local.set $need end
-        local.get $cp i32.const 2048 i32.ge_u if i32.const 3 local.set $need end
-        local.get $cp i32.const 65536 i32.ge_u if i32.const 4 local.set $need end
-        local.get $n local.get $need i32.add i32.const 65536 i32.gt_u if i32.const 7 call $br_check end
-        local.get $ptr local.get $n i32.add
-        local.get $need i32.const 1 i32.eq if (result i32) local.get $cp else
-          local.get $cp local.get $need i32.const 1 i32.sub i32.const 6 i32.mul i32.shr_u
-          local.get $need i32.const 2 i32.eq if (result i32) i32.const 192 else local.get $need i32.const 3 i32.eq if (result i32) i32.const 224 else i32.const 240 end end i32.or
-        end i32.store8
-        local.get $need i32.const 4 i32.eq if local.get $ptr local.get $n i32.add i32.const 1 i32.add local.get $cp i32.const 12 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or i32.store8 end
-        local.get $need i32.const 3 i32.ge_u if local.get $ptr local.get $n i32.add local.get $need i32.add i32.const 2 i32.sub local.get $cp i32.const 6 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or i32.store8 end
-        local.get $need i32.const 2 i32.ge_u if local.get $ptr local.get $n i32.add local.get $need i32.add i32.const 1 i32.sub local.get $cp i32.const 63 i32.and i32.const 128 i32.or i32.store8 end
-        local.get $n local.get $need i32.add local.set $n br $chars
-      end end local.get $n
-    "#,
-    );
+    encoder(m, "br_encode", 65536);
+    // ASCII, the common case, is one checked scan and one bulk copy into a
+    // one-byte string. Other text keeps the shared replacement decoder.
     raw(
         m,
         "br_decode",
         &[("$ptr", T::I32), ("$len", T::I32)],
         Some(T::Anyref),
-        &[("$bytes", T::r#ref("$fs_http_bytes")), ("$i", T::I32)],
+        &[("$bytes", T::r#ref("$fs_http_bytes")), ("$ascii", T::r#ref("$StringBytes"))],
         r#"
-      local.get $len array.new_default $fs_http_bytes local.set $bytes
-      block $done loop $copy local.get $i local.get $len i32.ge_u br_if $done
-      local.get $bytes local.get $i local.get $ptr local.get $i i32.add i32.load8_u array.set $fs_http_bytes
-      local.get $i i32.const 1 i32.add local.set $i br $copy end end
+      local.get $ptr local.get $len call $fs_codec_ascii_memory local.get $len i32.eq
+      if
+        local.get $len array.new_default $StringBytes local.tee $ascii
+        i32.const 0 local.get $ptr local.get $len call $fs_codec_copy_from_memory
+        local.get $ascii local.get $len i32.const 1 call $fs_string_wrap return
+      end
+      local.get $len array.new_default $fs_http_bytes local.tee $bytes
+      ref.cast (ref $StringBytes) i32.const 0 local.get $ptr local.get $len call $fs_codec_copy_from_memory
       local.get $bytes i32.const 0 local.get $len call $fs_http_utf8_decode
     "#,
     );
     Ok(())
+}
+
+/// `$name (value anyref, ptr i32) -> i32` writes ToString(value) as UTF-8 at
+/// `ptr` and returns its length; a result over `limit` bytes throws (after
+/// writing at most `limit` bytes). Lone surrogates become U+FFFD.
+///
+/// Runs of ASCII units take the bulk kernels: one scan and one copy (or
+/// narrowing copy) per run, instead of a call and four width tests per unit.
+/// Each other unit is encoded singly and the next run starts after it. A
+/// one-byte string found to be all ASCII keeps that fact (FS_STRING_ASCII).
+pub(crate) fn encoder(m: &mut tarnik_ast::WatModule, name: &str, limit: u32) {
+    raw(
+        m,
+        name,
+        &[("$value", T::Anyref), ("$ptr", T::I32)],
+        Some(T::I32),
+        &[
+            ("$text", T::r#ref("$String")),
+            ("$flat", T::Anyref),
+            ("$bytes", T::r#ref("$StringBytes")),
+            ("$scan", T::r#ref("$ArrayBufferBytes")),
+            ("$chars", T::r#ref("$StringChars")),
+            ("$start", T::I32),
+            ("$i", T::I32),
+            ("$n", T::I32),
+            ("$len", T::I32),
+            ("$run", T::I32),
+            ("$cp", T::I32),
+            ("$low", T::I32),
+            ("$need", T::I32),
+        ],
+        &format!(r#"
+      local.get $value call $ToString local.tee $text struct.get $String $length local.tee $len
+      i32.eqz if i32.const 0 return end
+      local.get $text call $fs_string_flat local.set $flat
+      local.get $text call $fs_string_start local.set $start
+      local.get $flat ref.test (ref $StringBytes)
+      if
+        local.get $flat ref.cast (ref $StringBytes) local.tee $bytes
+        ref.cast (ref $ArrayBufferBytes) local.set $scan
+        block $done loop $runs
+          local.get $len local.get $i i32.sub local.set $run
+          local.get $text struct.get $String $info i32.const 536870912 i32.and i32.eqz
+          if
+            local.get $scan local.get $start local.get $i i32.add i32.const 0 local.get $run call $fs_codec_ascii_gc local.set $run
+            local.get $i i32.eqz local.get $run local.get $len i32.eq i32.and
+            if local.get $text local.get $text struct.get $String $info i32.const 536870912 i32.or struct.set $String $info end
+          end
+          local.get $n local.get $run i32.add i32.const {limit} i32.gt_u if i32.const 7 call $br_check end
+          local.get $bytes local.get $start local.get $i i32.add local.get $ptr local.get $n i32.add local.get $run call $fs_codec_copy_to_memory
+          local.get $i local.get $run i32.add local.tee $i local.get $len i32.ge_u br_if $done
+          local.get $n local.get $run i32.add local.tee $n i32.const 2 i32.add i32.const {limit} i32.gt_u if i32.const 7 call $br_check end
+          local.get $bytes local.get $start local.get $i i32.add array.get_u $StringBytes local.set $cp
+          local.get $ptr local.get $n i32.add local.get $cp i32.const 6 i32.shr_u i32.const 192 i32.or i32.store8
+          local.get $ptr local.get $n i32.add local.get $cp i32.const 63 i32.and i32.const 128 i32.or i32.store8 offset=1
+          local.get $n i32.const 2 i32.add local.set $n
+          local.get $i i32.const 1 i32.add local.set $i
+          br $runs
+        end end
+        local.get $n local.get $run i32.add return
+      end
+      local.get $flat ref.cast (ref $StringChars) local.set $chars
+      block $done loop $wide
+        i32.const 0 local.set $run
+        local.get $chars local.get $start local.get $i i32.add array.get_u $StringChars local.tee $cp i32.const 128 i32.lt_u
+        if
+          local.get $chars local.get $start local.get $i i32.add i32.const 0 local.get $len local.get $i i32.sub call $fs_codec_ascii_chars local.set $run
+          local.get $n local.get $run i32.add i32.const {limit} i32.gt_u if i32.const 7 call $br_check end
+          local.get $chars local.get $start local.get $i i32.add local.get $ptr local.get $n i32.add local.get $run call $fs_codec_narrow_memory
+          local.get $n local.get $run i32.add local.set $n
+          local.get $i local.get $run i32.add local.tee $i local.get $len i32.ge_u br_if $done
+          local.get $chars local.get $start local.get $i i32.add array.get_u $StringChars local.set $cp
+        end
+        local.get $i i32.const 1 i32.add local.set $i
+        local.get $cp i32.const 55296 i32.ge_u local.get $cp i32.const 56319 i32.le_u i32.and
+        if
+          i32.const 0 local.set $low
+          local.get $i local.get $len i32.lt_u if local.get $chars local.get $start local.get $i i32.add array.get_u $StringChars local.set $low end
+          local.get $low i32.const 56320 i32.ge_u local.get $low i32.const 57343 i32.le_u i32.and
+          if local.get $cp i32.const 55296 i32.sub i32.const 10 i32.shl local.get $low i32.const 56320 i32.sub i32.add i32.const 65536 i32.add local.set $cp
+             local.get $i i32.const 1 i32.add local.set $i
+          else i32.const 65533 local.set $cp end
+        else local.get $cp i32.const 56320 i32.ge_u local.get $cp i32.const 57343 i32.le_u i32.and if i32.const 65533 local.set $cp end end
+        i32.const 2 local.set $need
+        local.get $cp i32.const 2048 i32.ge_u if i32.const 3 local.set $need end
+        local.get $cp i32.const 65536 i32.ge_u if i32.const 4 local.set $need end
+        local.get $n local.get $need i32.add i32.const {limit} i32.gt_u if i32.const 7 call $br_check end
+        local.get $ptr local.get $n i32.add
+        local.get $cp local.get $need i32.const 1 i32.sub i32.const 6 i32.mul i32.shr_u
+        local.get $need i32.const 2 i32.eq if (result i32) i32.const 192 else local.get $need i32.const 3 i32.eq if (result i32) i32.const 224 else i32.const 240 end end i32.or
+        i32.store8
+        local.get $need i32.const 4 i32.eq if local.get $ptr local.get $n i32.add i32.const 1 i32.add local.get $cp i32.const 12 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or i32.store8 end
+        local.get $need i32.const 3 i32.ge_u if local.get $ptr local.get $n i32.add local.get $need i32.add i32.const 2 i32.sub local.get $cp i32.const 6 i32.shr_u i32.const 63 i32.and i32.const 128 i32.or i32.store8 end
+        local.get $ptr local.get $n i32.add local.get $need i32.add i32.const 1 i32.sub local.get $cp i32.const 63 i32.and i32.const 128 i32.or i32.store8
+        local.get $n local.get $need i32.add local.set $n
+        local.get $i local.get $len i32.lt_u br_if $wide
+      end end
+      local.get $n
+    "#),
+    );
 }
