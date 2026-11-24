@@ -97,9 +97,11 @@ slow, and still needs steps 1, 2 and 5.
 
 ## Decision
 
-The measured ceiling is a first-visit effect of at most about 1% on the
-workloads sampled so far, against a change that adds a second compiled form
-of a function and a host crossing on back-edges. It was not built in this
+The measured ceiling is a first-visit effect of at most about 2% on the
+workloads sampled so far (2.1% of samples on one of four, none on the other
+three; the Speedometer audit inferred 0.5 to 1% of a first iteration),
+against a change that adds a second compiled form of a function and a host
+crossing on back-edges. It was not built in this
 sprint. What would change the decision: a first-visit trace of a real page
 where one activation's loop is a visible share of load time (the sampler of
 `docs/visit-tiers.md` gives "active after own installation" directly), in
