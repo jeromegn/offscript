@@ -91,6 +91,30 @@ const LOCAL_READ: &str = "$fs_local_module_read_at";
 /// environment owns the value. A native unit can drop its cached copy at GC.
 pub(crate) const CONSTANT_PREFIX: &str = "$fs_module_constant_";
 
+pub(crate) const VAR_PREFIX: &str = "$fs_module_var_";
+
+/// One eager module record owns these globals. The lexical environment is
+/// authoritative, including during hoisting, TDZ, and after a GC cache clear.
+/// A successful read fills the disposable copy. A null (JS undefined) stays
+/// uncached. The frontend mirrors successful writes and invalidates on init.
+pub(crate) fn private_var(translator: &mut jawsm::WasmTranslator, name: &str) {
+    let symbol = translator.interner.get_or_intern(name);
+    let key = translator.add_identifier_symbol(symbol);
+    let global = format!("{VAR_PREFIX}{key}");
+    let helper = format!("{global}_read");
+    translator.module.globals.insert(global.as_str().into(), tarnik_ast::Global {
+        name: global.as_str().into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
+    });
+    crate::ecmascript::raw(&mut translator.module, &helper[1..],
+        &[("$scope", T::ref_null("$Scope")), ("$name", T::I32)], Some(T::Anyref),
+        &[("$value", T::Anyref)],
+        &format!("block $hit (result anyref)
+            global.get {global} br_on_non_null $hit
+            local.get $scope local.get $name call $fs_get_binding_reference
+            local.tee $value global.set {global} local.get $value end"));
+    translator.module_vars.insert(key, (helper, global));
+}
+
 /// The read entry of the constant binding `key`: its value, once a read
 /// returned one (`undefined`, a null, is read again).
 fn constant_entry(module: &mut WatModule, key: i32) {

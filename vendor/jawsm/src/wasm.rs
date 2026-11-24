@@ -37672,7 +37672,7 @@ pub fn generate_module() -> WatModule {
                         let map: PropertyMap = object;
                         let shape: Nullable<PropertyShape> = map.shape;
                         if !ref_test!(shape, null) {
-                            let slot: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                            let slot: i32 = memory::<i32>[fs_compact_slot_address((shape as PropertyShape).id, name)];
                             if slot < map.size {
                                 let keys: I32Array = (shape as PropertyShape).keys;
                                 if keys[slot] == name {
@@ -37787,10 +37787,24 @@ pub fn generate_module() -> WatModule {
         // use the validated hint before general lookup; secondary tables cost
         // more on real parsers than the lookups they avoided.
         fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
-            // Once the site observes own data, keep that layout. Polymorphic
-            // inherited receivers still have the lower six words of the cell.
+            // Sample one slow fill in 32 per shared bucket. The low half
+            // identifies the last sampled shape. Two matching samples let
+            // the next receiver rewarm the primary. Mixed sites with
+            // different contenders can keep their primary indefinitely.
+            // Collisions only change when a validated site is resampled.
             let saved: i32 = memory::<i32>[site + 24];
-            if saved > 0 && saved <= 65535 { return; }
+            if saved > 0 && saved <= 65535 {
+                let counter: i32 = fs_property_slots_offset + 16384 + ((site >> 5) & 255) * 4;
+                let sample: i32 = memory::<i32>[counter] + 65536;
+                memory::<i32>[counter] = sample;
+                if (sample & (31 << 16)) != 0 { return; }
+                if (sample & 65535) != shape_word {
+                    memory::<i32>[counter] = shape_word;
+                    return;
+                }
+                memory::<i32>[site + 24] = 0;
+                return;
+            }
             memory::<i32>[site + 24] = shape_word;
             memory::<i32>[site + 28] = slot;
         }
@@ -37921,11 +37935,7 @@ pub fn generate_module() -> WatModule {
                                 if slot >= 0 {
                                     memory::<i32>[site] = slot;
                                     if ref_test!(shape.attributes, null) {
-                                        let saved: i32 = memory::<i32>[site + 24];
-                                        if saved <= 0 || saved > 65535 {
-                                            memory::<i32>[site + 24] = shape.id + 1;
-                                            memory::<i32>[site + 28] = slot;
-                                        }
+                                        fs_cache_own_shape(site, shape.id + 1, slot);
                                         let values: PropertyValuesArray = map.values;
                                         return values[slot];
                                     }
@@ -41400,6 +41410,8 @@ pub fn generate_module() -> WatModule {
                                         set_property_value(target, name, value);
                                         return;
                                     }
+                                    memory::<i32>[site + 24] = shape.id + 1;
+                                    memory::<i32>[site + 28] = slot;
                                     memory::<i32>[site] = slot;
                                     let values: PropertyValuesArray = map.values;
                                     values[slot] = value;
@@ -41840,6 +41852,12 @@ pub fn generate_module() -> WatModule {
             return interner.current_offset;
         }
 
+        // Both the inline named read and the general lookup train and
+        // probe the same compact-layout hint. The slot is always validated.
+        fn fs_compact_slot_address(shape_id: i32, key: i32) -> i32 {
+            return fs_property_slots_offset + ((key ^ (key >> 12) ^ (shape_id * 131)) & 4095) * 4;
+        }
+
         // Compact maps contain only ordinary writable/enumerable/configurable
         // properties with module-known names. Their key layouts are immutable.
         // Descriptor operations transition the same map permanently to entries.
@@ -41847,9 +41865,9 @@ pub fn generate_module() -> WatModule {
             if key <= 0 || ref_test!(map.shape, null) { return -1; }
             let keys: I32Array = (map.shape as PropertyShape).keys;
             let slot: i32 = 0;
-            let cache_slot: i32 = (key ^ (key >> 9)) & 511;
+            let address: i32 = fs_compact_slot_address((map.shape as PropertyShape).id, key);
             if fs_lookup_cache_enabled {
-                slot = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
+                slot = memory::<i32>[address];
                 if slot < map.size {
                     if keys[slot] == key { return slot; }
                 }
@@ -41862,13 +41880,13 @@ pub fn generate_module() -> WatModule {
                 // name's id; look it up in the shape's index instead of
                 // scanning every key.
                 slot = fs_shape_index_slot(map.shape as PropertyShape, map.size, key);
-                if slot >= 0 && fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = slot; }
+                if slot >= 0 && fs_lookup_cache_enabled { memory::<i32>[address] = slot; }
                 return slot;
             }
             slot = 0;
             while slot < map.size {
                 if keys[slot] == key {
-                    if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = slot; }
+                    if fs_lookup_cache_enabled { memory::<i32>[address] = slot; }
                     return slot;
                 }
                 slot += 1;

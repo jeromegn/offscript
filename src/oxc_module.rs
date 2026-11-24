@@ -109,6 +109,25 @@ fn import_write_functions(catalog: &crate::function_catalog::FunctionCatalog, sc
     roots.into_iter().map(|root| eager[root]).collect()
 }
 
+/// Only these write forms use oxc_reference's single committed PutValue.
+/// Patterns, for-of targets and repeated declarations keep the scope path.
+#[derive(Default)]
+struct PrivateWrites(std::collections::HashSet<oxc_syntax::reference::ReferenceId>);
+impl<'a> Visit<'a> for PrivateWrites {
+    fn visit_assignment_expression(&mut self, expr: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &expr.left {
+            self.0.extend(id.reference_id.get());
+        }
+        walk::walk_assignment_expression(self, expr);
+    }
+    fn visit_update_expression(&mut self, expr: &UpdateExpression<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &expr.argument {
+            self.0.extend(id.reference_id.get());
+        }
+        walk::walk_update_expression(self, expr);
+    }
+}
+
 pub(crate) fn with_module<T>(
     source: &str,
     key: &str,
@@ -137,6 +156,7 @@ pub(crate) fn with_module<T>(
     // imports, and the only binding of their name in the module, so that
     // every reference of the name reads them; none when a direct eval
     // could write one.
+    let mut private = Vec::new();
     let constants: Vec<u32> = if catalog.functions.iter().any(|function| function.direct_eval) {
         Vec::new()
     } else {
@@ -151,6 +171,30 @@ pub(crate) fn with_module<T>(
         // the inner name while the outer binding is still in its TDZ.
         for name in catalog.class_inner_names() {
             *names.entry(name).or_default() += 1;
+        }
+        if lazy.is_none() {
+            let mut writes = PrivateWrites::default();
+            writes.visit_program(&parsed.program);
+            for statement in &parsed.program.body {
+                let Statement::VariableDeclaration(decl) = statement else { continue; };
+                if !matches!(decl.kind, VariableDeclarationKind::Let | VariableDeclarationKind::Var) { continue; }
+                for declarator in &decl.declarations {
+                    let BindingPattern::BindingIdentifier(id) = &declarator.id else { continue; };
+                    let Some(symbol) = id.symbol_id.get() else { continue; };
+                    let binding = &catalog.bindings[symbol.index()];
+                    let name = id.name.as_str();
+                    if binding.scope == 0 && names[&binding.name] == 1
+                        && scoping.symbol_redeclarations(symbol).is_empty()
+                        && !parsed.module_record.local_export_entries.iter().any(|entry|
+                            matches!(&entry.local_name, ExportLocalName::Name(n) if n.name.as_str() == name))
+                        && scoping.symbol_is_mutated(symbol)
+                        && scoping.get_resolved_reference_ids(symbol).iter().all(|r|
+                            !scoping.get_reference(*r).is_write() || writes.0.contains(r))
+                    {
+                        private.push(binding.name);
+                    }
+                }
+            }
         }
         scoping.symbol_ids().filter(|&symbol| {
             let binding = &catalog.bindings[symbol.index()];
@@ -458,6 +502,9 @@ pub(crate) fn with_module<T>(
             .chain(record.import_entries.iter().map(|entry| entry.local_name.name.as_str()))
             .chain(["default", "*import.meta*", "*referrer*"])
             .collect();
+        for &name in &private {
+            crate::module_sites::private_var(translator, catalog.name(name));
+        }
         if sources.is_empty() {
             translator.translate_oxc_module(&function, metadata, &info, Some(non_global));
         } else {

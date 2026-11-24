@@ -2663,6 +2663,10 @@ impl WasmTranslator {
             return vec![W::ref_null_any()];
         }
         let key = self.oxc_binding_key(name);
+        if let Some((helper, _)) = self.module_vars.get(&key) {
+            let read = W::call(helper.as_str());
+            return vec![W::local_get("$scope"), self.module.data_address(key), read];
+        }
         if !typeof_
             && self.with_depth == 0
             && sym != ferroscript_interner::Sym::ARGUMENTS
@@ -3927,6 +3931,11 @@ impl WasmTranslator {
                     W::call("$declare_variable"),
                 ]);
                 }
+                // A var initializer can follow a call that read or wrote the
+                // hoisted binding. Discard its old copy after initialization.
+                if let Some((_, global)) = self.module_vars.get(&key) {
+                    c.extend([W::ref_null_any(), W::global_set(global.as_str())]);
+                }
                 if let Some(saved) = saved {
                     c.extend([W::ref_null_any(), W::local_set(saved)]);
                 }
@@ -3996,20 +4005,17 @@ impl WasmTranslator {
                     }),
                     W::local_set(&reference),
                 ]);
-                (
-                    resolve,
-                    vec![
-                        W::local_get(&reference),
-                        self.module.data_address(key),
-                        W::call("$fs_get_binding_reference"),
-                    ],
-                    vec![
-                        W::local_get(&reference),
-                        self.module.data_address(key),
-                        W::local_get(value),
-                        W::call("$fs_put_binding_reference"),
-                    ],
-                )
+                let mut read = vec![W::local_get(&reference), self.module.data_address(key)];
+                let mut write = vec![W::local_get(&reference), self.module.data_address(key),
+                    W::local_get(value), W::call("$fs_put_binding_reference")];
+                if let Some((helper, global)) = self.module_vars.get(&key) {
+                    read.push(W::call(helper.as_str()));
+                    // Publish after PutValue: a TDZ error leaves the cache cold.
+                    write.extend([W::local_get(value), W::global_set(global.as_str())]);
+                } else {
+                    read.push(W::call("$fs_get_binding_reference"));
+                }
+                (resolve, read, write)
             }
             Target::Private(object, name) => {
                 let sym = self.interner.get_or_intern(name);

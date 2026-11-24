@@ -538,6 +538,51 @@ pub(crate) fn check_markers(module: &WatModule) -> Result<()> {
     Ok(())
 }
 
+/// Called after truthiness cleanup, when a direct test is a canonical
+/// comparison followed by i31.get_u and a (possibly negated) branch.
+fn branch_comparisons(list: &mut Vec<W>, used: &mut std::collections::BTreeSet<String>) {
+    let mut fused = false;
+    let mut at = 0;
+    while at < list.len() {
+        for_each_list(&list[at], |child| branch_comparisons(child, used));
+        if matches!(list[at], W::I31GetU) && at > 0 {
+            let branch = at + 1 + usize::from(matches!(list.get(at + 1), Some(W::I32Eqz)));
+            if matches!(list.get(branch), Some(W::BrIf(_) | W::If { .. }))
+                && let W::Call(name) = &list[at - 1]
+                && (matches!(name.as_str(), "$fs_local_strict_equal" | "$less_than" | "$less_than_or_equal"
+                    | "$greater_than" | "$greater_than_or_equal")
+                    || ((name.starts_with("$fs_local_fs_unboxed_") || name.starts_with("$fs_local_fs_pair_"))
+                        && comparison(name).is_some()))
+            {
+                used.insert(name.to_string());
+                list[at - 1] = W::call(format!("$fs_branch_{}", &name[1..]));
+                list[at] = W::Nop;
+                fused = true;
+            }
+        }
+        at += 1;
+    }
+    if fused { list.retain(|w| !matches!(w, W::Nop)); }
+}
+
+/// Localized numeric/predicate helpers start out as private direct calls.
+/// Once every caller consumes the raw result, discard the boxed copy.
+fn keep_referenced(list: &[W], dead: &mut std::collections::BTreeSet<String>) {
+    for instruction in list {
+        match instruction {
+            W::Call(n) | W::ReturnCall(n) | W::RefFunc(n) => { dead.remove(n.as_str()); }
+            W::Identifier(text) if text.contains("$fs_local_") => {
+                for word in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')')) {
+                    dead.remove(word);
+                }
+            }
+            _ => {}
+        }
+        if dead.is_empty() { return; }
+        for_each_list(instruction, |nested| keep_referenced(nested, dead));
+    }
+}
+
 pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
     crate::construction::outline_constructor_guard(module);
@@ -557,6 +602,9 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
     let function_at = install_function_at(module);
     // Moved out while the functions are borrowed mutably; nothing below
     // changes a global or a type.
+    let linked_predicates = module.get_function("fs_local_cast_ref_to_i32_bool").is_some()
+        || module.own_function_values().any(|f| f.name.starts_with("fs_local_fs_") || f.name == "fs_local_strict_equal");
+    let mut branches = std::collections::BTreeSet::new();
     let globals = std::mem::take(&mut module.globals);
     let types = std::mem::take(&mut module.types);
     let named = NamedTypes { types: &types, index: Default::default() };
@@ -586,12 +634,41 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         let within = !crate::type_hints::contains_loop(&function.body.borrow());
         stats.boolean_tests += boolean_tests_assigned(&mut function.body.borrow_mut(), &booleans, Default::default(), within);
         // After the Boolean tests: a comparison's `i31.get_u` is in place.
+        // Run loop-invariant unboxed specialization before `branch_comparisons`
+        // renames comparison helpers to `$fs_branch_*`.
         let invariants = crate::loop_invariants::run(function, invariant_test);
         stats.invariant_locals += invariants.locals;
         stats.invariant_sites += invariants.sites;
+        if linked_predicates { branch_comparisons(&mut function.body.borrow_mut(), &mut branches); }
         let calls=cleanup_calls(&mut function.body.borrow_mut(), scalar_entries.0 && !function.name.starts_with("fs_call_scalar"), scalar_entries.1 && !function.name.starts_with("fs_call_scalar"), function_at && function.name != FUNCTION_AT);
         stats.scalar_calls += calls.0;
         stats.function_creations += calls.1;
+    }
+    let mut dead = branches.iter().filter(|n| n.starts_with("$fs_local_")).cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    // The truthiness pass may have removed the last call to this local
+    // helper when it converted a comparison's result into a branch.
+    if module.get_function("fs_local_cast_ref_to_i32_bool").is_some() {
+        dead.insert("$fs_local_cast_ref_to_i32_bool".to_owned());
+    }
+    for original in branches {
+        let helper = crate::equality::branch_helper(module, &original)
+            .ok_or_else(|| anyhow::anyhow!("missing comparison body for {original}"))?;
+        module.add_function(helper);
+    }
+    if !dead.is_empty() && module.is_frozen("new_number") {
+        for f in module.own_function_values() {
+            keep_referenced(&f.body.borrow(), &mut dead);
+            if dead.is_empty() { break; }
+        }
+        for (_, _, name) in &module.exports { dead.remove(name.as_str()); }
+        for table in module.function_tables.values() {
+            for name in &table.functions { dead.remove(name.as_str()); }
+        }
+        if !dead.is_empty() {
+            let dead: std::collections::BTreeSet<_> = dead.iter().map(|n| &n[1..]).collect();
+            module.retain_defined_functions(|f| !dead.contains(f.name.as_str()));
+        }
     }
     module.globals = globals;
     module.types = types;
