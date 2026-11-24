@@ -1124,10 +1124,8 @@ pub fn generate_module() -> WatModule {
         static fs_empty_property_shape: PropertyShape = PropertyShape {
             parent: null, key: 0, keys: [], count: 896, id: 0, transition: null, attributes: null, filter: 0 as i64, index: null
         };
-        // A fixed, non-evicting transition table: every shape, linearly probed
-        // by parent and key. At most 512 shapes fill at most half of its 1024
-        // slots; unknown shapes fall back when full, and ancestors cannot
-        // accumulate outside it.
+        // The transition cache owns its entries until linked-unit maintenance
+        // detaches them for a full GC and reindexes the surviving shapes.
         static mut fs_property_shape_hints: PropertyShapes = [];
         // Object literal shapes by key sequence (fs_new_literal).
         static mut fs_literal_shapes: PropertyShapes = [];
@@ -1142,6 +1140,9 @@ pub fn generate_module() -> WatModule {
         // an entry, so it keeps at most 1,024 prototypes alive.
         static mut fs_holder_refs: FSObjectArray = [];
         static mut fs_property_shape_count: i32 = 0;
+        static mut fs_property_shape_last_id: i32 = 0;
+        static mut fs_property_shape_next_census: i32 = 8192;
+        static mut fs_property_shape_next_word_census: i32 = 262144;
         // Watched prototype chains (docs/property-sites.md): a site that
         // reads through, or adds a property past, a chain of plain Objects
         // records the identity of the receiver's prototype and this epoch.
@@ -1154,11 +1155,10 @@ pub fn generate_module() -> WatModule {
         // Identity numbers of objects and symbols (src/collections.rs), which
         // watched maps share: unique while below FS_MAP_ID_MASK.
         static mut fs_collection_identity: i32 = 0;
-        // Shapes are agent-wide and never freed, so their number, the key
+        // Shapes are agent-wide. Bound their count and the number of key
         // words their arrays hold (fs_property_transition shares one array
         // along a chain, so this grows with the keys added, not with the sum
-        // of every shape's keys) and their keys per shape are bounded
-        // (docs/object-model.md). A layout beyond these is a dictionary.
+        // of every shape's keys). A layout beyond the budgets is a dictionary.
         static mut fs_property_shape_words: i32 = 0;
         // Reserve no additional storage for existing runtimes. The table
         // grows only beyond the previous 16K limit; metadata words retain
@@ -1169,6 +1169,8 @@ pub fn generate_module() -> WatModule {
         // layout was a dictionary (docs/object-model.md). Arrays are still
         // allocated only as shapes are created.
         static FS_SHAPE_LIMIT: i32 = 32768;
+        // Reserve the top 4K low-half patterns for wide cache tokens.
+        static FS_SHAPE_NARROW_LIMIT: i32 = 61438;
         static FS_SHAPE_WORDS: i32 = 1048576;
         static FS_SHAPE_KEYS: i32 = 64;
         // A dictionary map of at least this many entries gets a hash index
@@ -36740,7 +36742,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_shape_names_remember(id: i32, names: StringArray) {
-            if len!(names) >= fs_shape_names_budget { return; }
+            if id > FS_SHAPE_LIMIT || len!(names) >= fs_shape_names_budget { return; }
             let cache: AnyrefArray = fs_shape_names;
             if id >= len!(cache) {
                 let capacity: i32 = 64;
@@ -38737,7 +38739,7 @@ pub fn generate_module() -> WatModule {
                             if (fs_live_entry(entries[slot]).flags & 24) != 0 { slot = -1; }
                         }
                     }
-                    if slot >= 0 && slot < 65536 {
+                    if layout <= 65535 && slot >= 0 && slot < 65536 {
                         memory::<i32>[site + 28] = (layout << 16) | slot;
                         memory::<i32>[site + 24] = 131067;
                     }
@@ -38901,7 +38903,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // Wire format shared with lookups/method_sites.rs. Positive shape
-        // words are id + 1 (the engine caps shapes at 32768). A watched
+        // words are id + 1 for narrow identities (see fs_shape_next_id). A watched
         // record packs the anchor ID above the receiver in word 24; word 28
         // is epoch:25 | second link:1 | data slot:6. Receiver 0xfffc means
         // a dictionary. The primitive/Array records instead store 0x1fffb
@@ -41915,21 +41917,111 @@ pub fn generate_module() -> WatModule {
             return (key ^ (key >> 10) ^ (parent_id * 131) ^ ((flags ^ 7) * 8191)) & (len!(hints) - 1);
         }
 
+        fn fs_shape_cache_entry(hints: PropertyShapes, shape: PropertyShape) {
+            let mask: i32 = len!(hints) - 1;
+            let slot: i32 = fs_property_shape_slot(hints, (shape.parent as PropertyShape).id, shape.key, shape.count >> 7);
+            while !ref_test!(hints[slot], null) { slot = (slot + 1) & mask; }
+            hints[slot] = shape;
+        }
+
         fn fs_grow_property_shape_hints() {
             let old: PropertyShapes = fs_property_shape_hints;
             let grown: PropertyShapes = [null; len!(old) * 2];
-            let mask: i32 = len!(grown) - 1;
             let i: i32 = 0;
             while i < len!(old) {
-                if !ref_test!(old[i], null) {
-                    let shape: PropertyShape = old[i] as PropertyShape;
-                    let slot: i32 = fs_property_shape_slot(grown, (shape.parent as PropertyShape).id, shape.key, shape.count >> 7);
-                    while !ref_test!(grown[slot], null) { slot = (slot + 1) & mask; }
-                    grown[slot] = shape;
-                }
+                if !ref_test!(old[i], null) { fs_shape_cache_entry(grown, old[i] as PropertyShape); }
                 i += 1;
             }
             fs_property_shape_hints = grown;
+        }
+
+        // The runtime asks for a census only between guest turns and folds it
+        // into the collection it already needs for script-unit retirement.
+        // Drop both strong paths from the transition cache to child shapes.
+        fn fs_shape_census_begin() -> i32 {
+            if fs_property_shape_count < fs_property_shape_next_census
+                && fs_property_shape_words < fs_property_shape_next_word_census { return 0; }
+            let hints: PropertyShapes = fs_property_shape_hints;
+            let i: i32 = 0;
+            while i < len!(hints) {
+                if !ref_test!(hints[i], null) {
+                    (hints[i] as PropertyShape).transition = null;
+                    hints[i] = null;
+                }
+                i += 1;
+            }
+            let root: PropertyShape = fs_empty_property_shape;
+            root.transition = null;
+            fs_literal_shapes = [];
+            fs_shape_names = [];
+            fs_shape_names_budget = 8192;
+            return 1;
+        }
+
+        fn fs_shape_from_registry(shape: PropertyShape) -> i32 {
+            // An independently compiled Wasm module can declare a structurally
+            // equivalent GC type. Only shapes descending from our private
+            // root belong to this runtime. Bound the walk for foreign values.
+            let node: PropertyShape = shape;
+            let remaining: i32 = FS_SHAPE_KEYS;
+            while !ref_test!(node.parent, null) {
+                if remaining == 0 { return 0; }
+                remaining -= 1;
+                node = node.parent as PropertyShape;
+            }
+            return node == (fs_empty_property_shape as PropertyShape);
+        }
+
+        fn fs_shape_census_finish(shapes: PropertyShapes) {
+            let count: i32 = 0;
+            let words: i32 = 0;
+            let hints: PropertyShapes = fs_property_shape_hints;
+            let i: i32 = 0;
+            while i < len!(shapes) {
+                let shape: PropertyShape = shapes[i] as PropertyShape;
+                if !ref_test!(shape.parent, null) && fs_shape_from_registry(shape) {
+                    let parent: PropertyShape = shape.parent as PropertyShape;
+                    fs_shape_cache_entry(hints, shape);
+                    parent.transition = shape;
+                    count += 1;
+                    // Sharing is only with a parent. If a shape survives,
+                    // its ancestors survive, so each physical array is
+                    // charged to exactly one shape.
+                    if !(shape.keys == parent.keys) { words += len!(shape.keys); }
+                    if !ref_test!(shape.attributes, null) {
+                        let attributes: I32Array = shape.attributes as I32Array;
+                        if ref_test!(parent.attributes, null) || !(attributes == (parent.attributes as I32Array)) {
+                            words += len!(attributes);
+                        }
+                    }
+                    if !ref_test!(shape.index, null) { words += len!(shape.index as I32Array); }
+                }
+                i += 1;
+            }
+            fs_property_shape_count = count;
+            fs_property_shape_words = words;
+            // A heap that keeps most of its shapes must still be able to
+            // retry after a later realm retirement, even if already at cap.
+            fs_property_shape_next_census = count + 1024;
+            if fs_property_shape_next_census > FS_SHAPE_LIMIT { fs_property_shape_next_census = FS_SHAPE_LIMIT; }
+            fs_property_shape_next_word_census = words + 32768;
+            if fs_property_shape_next_word_census > FS_SHAPE_WORDS - 128 {
+                fs_property_shape_next_word_census = FS_SHAPE_WORDS - 128;
+            }
+        }
+
+        // Cache tokens are never recycled, even when a census frees table
+        // slots. The low 16 bits of a wide token's id + 1 are in 61440..65530,
+        // disjoint from narrow receiver words and the reserved site markers.
+        // A packed reader compares the *whole* shape word to 16 bits, so a
+        // wide layout falls back to the full-width or key-validated paths.
+        fn fs_shape_next_id(id: i32) -> i32 {
+            if id == FS_SHAPE_NARROW_LIMIT { return 65536 + FS_SHAPE_NARROW_LIMIT + 1; }
+            if (id & 65535) == 65529 {
+                if id >= 2147418112 { return 0; }
+                return (id & -65536) + 65536 + FS_SHAPE_NARROW_LIMIT + 1;
+            }
+            return id + 1;
         }
 
         fn fs_property_transition(parent: PropertyShape, key: i32) -> Nullable<PropertyShape> {
@@ -41976,6 +42068,8 @@ pub fn generate_module() -> WatModule {
                 slot = (slot + 1) & mask;
             }
             if fs_property_shape_count >= FS_SHAPE_LIMIT { return null; }
+            let id: i32 = fs_shape_next_id(fs_property_shape_last_id);
+            if id == 0 { return null; }
             // The new shape's keys: the parent's array when its next entry is
             // free (a chain's first child claims it; keys are never 0), else
             // a copy of the parent's keys. A full array is copied with room
@@ -42026,10 +42120,11 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(attributes, null) { let written: I32Array = attributes as I32Array; written[size] = flags; }
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, count: (size + 1) | (flags << 7), id: fs_property_shape_count + 1, transition: null,
+                parent: parent, key: key, keys: keys, count: (size + 1) | (flags << 7), id: id, transition: null,
                 attributes: attributes, filter: parent.filter | fs_property_key_bit(key), index: null
             };
             parent.transition = shape;
+            fs_property_shape_last_id = id;
             fs_property_shape_count += 1;
             fs_property_shape_hints[slot] = shape;
             return shape;

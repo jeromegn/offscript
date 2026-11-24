@@ -93,6 +93,24 @@ impl StoreOpaque {
         Ok(walked)
     }
 
+    pub(crate) fn ferroscript_exact_struct_addresses(
+        &self,
+        ty: &StructType,
+    ) -> Result<Option<Vec<u32>>> {
+        ensure!(ty.comes_from_same_engine(self.engine()), "struct type from another engine");
+        let mut addresses = Vec::new();
+        let Some(gc) = self.gc_store.as_ref() else {
+            return Ok(Some(addresses));
+        };
+        let target = ty.type_index();
+        let walked = gc.gc_heap.visit_objects(&mut |at, object_ty| {
+            if object_ty == Some(target) {
+                addresses.push(at);
+            }
+        })?;
+        Ok(walked.then_some(addresses))
+    }
+
     /// See `crate::ferroscript::instances_on_stack`.
     pub(crate) fn ferroscript_instances_on_stack(&self, instances: &[Instance]) -> Vec<bool> {
         let ranges: Vec<Range<usize>> = instances

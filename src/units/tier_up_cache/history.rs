@@ -12,7 +12,7 @@ use std::{
 use wasmtime::{Engine, Module};
 
 const BYTES: usize = 32 << 20;
-const BATCHES: usize = 128;
+const BATCHES: usize = 1024;
 const FEEDBACK_BYTES: usize = crate::param_feedback::MAX_FEEDBACK_BYTES;
 const FEEDBACK_SCRIPTS: usize = 64;
 
@@ -99,15 +99,18 @@ impl TierUpHistory {
         param_digest: [u8; 32],
         engine: &Engine,
     ) -> Option<(Arc<ScriptUnit>, Module)> {
-        let history = self.0.lock().unwrap();
-        let b = history.batches.iter().rev().find(|b| {
+        let mut history = self.0.lock().unwrap();
+        let at = history.batches.iter().rposition(|b| {
             b.stem == stem
                 && b.full == full
                 && b.param_digest == param_digest
                 && b.entry.ids == ids
                 && Engine::same(b.module.engine(), engine)
         })?;
-        Some((b.unit.clone(), b.module.clone()))
+        let batch = history.batches.remove(at).unwrap();
+        let artifact = (batch.unit.clone(), batch.module.clone());
+        history.batches.push_back(batch);
+        Some(artifact)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -323,6 +326,51 @@ mod tests {
     use crate::param_feedback::{
         KIND_NULL, KIND_NUMBER, KIND_OBJECT, KIND_SMALL_INT, KIND_STRING, SHAPE_MULTI, SHAPE_NONE,
     };
+
+    #[test]
+    fn replay_refreshes_recency_at_both_batch_limits() {
+        let engine = crate::units::testing::engine();
+        let module = Module::new(engine, b"\0asm\x01\0\0\0").unwrap();
+        let entry = Entry {
+            heat: 1,
+            ids: vec![0],
+            batches: vec![0],
+            param_digest: [0; 32],
+        };
+        for (wasm_capacity, expected_count) in [(0, BATCHES), (BYTES / 3, 2)] {
+            let history = TierUpHistory::default();
+            let unit = Arc::new(ScriptUnit {
+                cache_ownership: None,
+                position_independent: true,
+                wasm: Vec::with_capacity(wasm_capacity),
+                data: vec![],
+                names: vec![],
+                data_start: 0,
+                table_length: 0,
+                names_digest: [0; 32],
+                dependencies: vec![],
+            });
+            let insert = |id: usize| {
+                history.insert(&id.to_string(), (id as u64, 1), &entry, true, [0; 32], &unit, &module);
+            };
+            let load = |id: usize| history.load(&id.to_string(), &entry.ids, true, [0; 32], engine);
+            for id in 0..expected_count {
+                insert(id);
+            }
+            let filled = history.usage();
+            assert_eq!(filled.1, expected_count);
+            assert!(filled.0 <= BYTES);
+            assert_eq!(history.index("1", engine), vec![entry.clone()]);
+            assert!(load(0).is_some());
+            assert_eq!(history.usage(), filled);
+            insert(expected_count);
+            assert!(load(1).is_none(), "enumeration does not refresh recency");
+            assert!(load(0).is_some(), "replay refreshes recency");
+            assert!(load(expected_count).is_some());
+            assert!(history.usage().0 <= BYTES);
+            assert_eq!(history.usage().1, expected_count);
+        }
+    }
 
     #[test]
     fn param_feedback_merges_monotonically_and_evicts_lru() {

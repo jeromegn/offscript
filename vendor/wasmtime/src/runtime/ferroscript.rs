@@ -19,6 +19,22 @@ pub fn gc_heap_struct_i32_values(
     store.as_context().0.ferroscript_struct_i32_values(ty, field, &mut visit)
 }
 
+/// Root the objects of exactly `ty` in the caller's current root scope.
+/// After a full collection these are the surviving objects. No guest code
+/// or collection runs between the heap walk and rooting the objects.
+pub fn gc_heap_exact_struct_refs(
+    mut store: impl AsContextMut,
+    ty: &StructType,
+) -> Result<Option<Vec<crate::Val>>> {
+    let mut store = store.as_context_mut();
+    let Some(addresses) = store.0.ferroscript_exact_struct_addresses(ty)? else {
+        return Ok(None);
+    };
+    Ok(Some(addresses.into_iter().map(|at| {
+        crate::Val::AnyRef(crate::AnyRef::from_raw(&mut store, at))
+    }).collect()))
+}
+
 /// Release each of `instances` that nothing Wasmtime can inspect refers to,
 /// first setting the elements of the `clear` tables that refer to it to null,
 /// and return which were released. A released instance's code, vmctx and

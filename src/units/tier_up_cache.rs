@@ -328,7 +328,7 @@ mod tests {
         assert!(current.index(engine).is_empty());
         assert!(current.load(engine, &entry, true, [0; 32]).is_none());
         for id in 0..2048u64 { history.insert(&id.to_string(), (id, 1), &entry, true, [0; 32], &unit, &module); }
-        assert_eq!(history.usage().1, 128);
+        assert_eq!(history.usage().1, 1024);
         assert!(!history.may_contain((0, 1)));
         assert!(history.load("0", &[0], true, [0; 32], engine).is_none());
         let (shared, code) = history.load("2047", &[0], true, [0; 32], engine).unwrap();
