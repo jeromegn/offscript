@@ -1132,6 +1132,69 @@ impl wasmtime_environ::Compiler for Compiler {
     }
 }
 
+/// The largest callee `wasmtime::compile` inlines (`INLINING_CALLEE_CEILING`).
+const INLINING_CALLEE_CEILING: u32 = 250;
+
+fn loop_first_inlining() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("FERROSCRIPT_INLINE_LOOPS_FIRST").is_none_or(|v| v != "0"))
+}
+
+/// The function's direct calls by loop depth, deepest first, when inlining
+/// them all could exceed `threshold` values and one of them is in a loop.
+/// `None` keeps the single walk in layout order, which then inlines the same
+/// calls whatever the order.
+fn loop_first_order(
+    context: &mut cranelift_codegen::Context,
+    threshold: u32,
+) -> Option<Vec<std::collections::HashSet<ir::Inst>>> {
+    fn direct_call(func: &ir::Function, inst: ir::Inst) -> bool {
+        matches!(
+            func.dfg.insts[inst],
+            ir::InstructionData::Call { .. } | ir::InstructionData::TryCall { .. }
+        )
+    }
+    if !loop_first_inlining() {
+        return None;
+    }
+    let func = &context.func;
+    let mut calls = 0u32;
+    for block in func.layout.blocks() {
+        for inst in func.layout.block_insts(block) {
+            calls += u32::from(direct_call(func, inst));
+        }
+    }
+    let size = u32::try_from(func.dfg.values().len()).unwrap_or(u32::MAX);
+    if calls < 2 || size.saturating_add(calls.saturating_mul(INLINING_CALLEE_CEILING)) <= threshold {
+        return None;
+    }
+    context.compute_cfg();
+    context.compute_domtree();
+    context.compute_loop_analysis();
+    // Depths past three share a walk: the budget rarely reaches further in.
+    let mut levels: Vec<std::collections::HashSet<ir::Inst>> = Vec::new();
+    for block in context.func.layout.blocks() {
+        let depth = context.loop_analysis.loop_level(block).level().min(3);
+        for inst in context.func.layout.block_insts(block) {
+            if direct_call(&context.func, inst) {
+                if levels.len() <= depth {
+                    levels.resize_with(depth + 1, Default::default);
+                }
+                levels[depth].insert(inst);
+            }
+        }
+    }
+    // Inlining changes the control flow these describe.
+    context.cfg.clear();
+    context.domtree.clear();
+    context.loop_analysis.clear();
+    if levels.len() < 2 {
+        return None;
+    }
+    levels.reverse();
+    Some(levels)
+}
+
 impl InliningCompiler for Compiler {
     fn is_pretranslated(&self, body: &CompiledFunctionBody) -> bool {
         body.code.is::<CachedInlining>()
@@ -1189,20 +1252,41 @@ impl InliningCompiler for Compiler {
             .unwrap();
         let cx = code.as_mut().unwrap();
 
-        cx.codegen_context.inline(Inliner(get_callee))?;
+        // Ferroscript: the caller's size budget is spent in the order its
+        // calls are offered. In layout order a large function gave it to the
+        // helpers at its start and kept the calls of its innermost loops.
+        // Offer the deepest loops first (docs/loop-first-inlining.md).
+        match loop_first_order(&mut cx.codegen_context, self.tunables.inlining_sum_size_threshold) {
+            None => {
+                cx.codegen_context.inline(Inliner(get_callee, None))?;
+            }
+            Some(levels) => {
+                for level in &levels {
+                    cx.codegen_context.inline(Inliner(&mut *get_callee, Some(level)))?;
+                }
+            }
+        }
         return Ok(());
 
-        struct Inliner<'a>(&'a mut dyn FnMut(FuncKey) -> Option<&'a CompiledFunctionBody>);
+        struct Inliner<'a, 'b>(
+            &'b mut (dyn FnMut(FuncKey) -> Option<&'a CompiledFunctionBody> + 'a),
+            // The call instructions this walk may inline; a call an earlier
+            // walk copied in from a callee is in none of them.
+            Option<&'b std::collections::HashSet<ir::Inst>>,
+        );
 
-        impl cranelift_codegen::inline::Inline for Inliner<'_> {
+        impl cranelift_codegen::inline::Inline for Inliner<'_, '_> {
             fn inline(
                 &mut self,
                 caller: &ir::Function,
-                _call_inst: ir::Inst,
+                call_inst: ir::Inst,
                 _call_opcode: ir::Opcode,
                 callee: ir::FuncRef,
                 _call_args: &[ir::Value],
             ) -> InlineCommand<'_> {
+                if self.1.is_some_and(|only| !only.contains(&call_inst)) {
+                    return InlineCommand::KeepCall;
+                }
                 let callee = &caller.dfg.ext_funcs[callee].name;
                 let callee = match callee {
                     ir::ExternalName::User(callee) => *callee,
