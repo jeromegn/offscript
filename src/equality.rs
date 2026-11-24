@@ -248,14 +248,10 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
             f.add_instruction(W::ref_i31());
             return Some(f);
         }
+        // Heap tests share one tag check and one type-id load. Putting
+        // these first lets an immediate skip all five header comparisons.
         "cast_ref_to_i32_bool" => (unary, T::I32,
             "local.get $value ref.is_null if i32.const 0 return end
-             block $heap (result anyref)
-               local.get $value br_on_cast_fail $heap anyref (ref i31)
-               i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
-             end drop
-             local.get $value call $fs_is_small_integer
-             if local.get $value call $fs_small_integer_value i32.const 0 i32.ne return end
              local.get $value ref.test (ref $Object) if i32.const 1 return end
              local.get $value ref.test (ref $Array) if i32.const 1 return end
              block $not_function (result anyref)
@@ -271,7 +267,14 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
              block $not_literal (param anyref) (result anyref)
                br_on_cast_fail $not_literal anyref (ref $StaticString)
                struct.get $StaticString $length i32.const 0 i32.ne return
-             end return_call $fs_bool_remaining"),
+             end drop
+             block $heap (result anyref)
+               local.get $value br_on_cast_fail $heap anyref (ref i31)
+               i31.get_u i32.const -3 i32.and i32.const 0 i32.ne return
+             end drop
+             local.get $value call $fs_is_small_integer
+             if local.get $value call $fs_small_integer_value i32.const 0 i32.ne return end
+             local.get $value return_call $fs_bool_remaining"),
         "fs_is_immediate" => (&[("$value", T::Anyref), ("$immediate", T::I32)][..], T::I32,
             "block $other (result anyref)
                local.get $value br_on_cast_fail $other anyref (ref i31)
