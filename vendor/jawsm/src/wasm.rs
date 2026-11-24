@@ -37787,16 +37787,22 @@ pub fn generate_module() -> WatModule {
         // use the validated hint before general lookup; secondary tables cost
         // more on real parsers than the lookups they avoided.
         fn fs_cache_own_shape(site: i32, shape_word: i32, slot: i32) {
-            // Count slow fills in a shared table. Periodically let the next
-            // receiver rewarm the primary: sampling the next read avoids
-            // always promoting the shape that just missed at a mixed site.
-            // Bucket collisions change only the time of the next sample.
+            // Sample one slow fill in 32 per shared bucket. The low half
+            // identifies the last sampled shape. Two matching samples let
+            // the next receiver rewarm the primary. Mixed sites with
+            // different contenders can keep their primary indefinitely.
+            // Collisions only change when a validated site is resampled.
             let saved: i32 = memory::<i32>[site + 24];
             if saved > 0 && saved <= 65535 {
                 let counter: i32 = fs_property_slots_offset + 16384 + ((site >> 5) & 255) * 4;
-                let misses: i32 = memory::<i32>[counter] + 1;
-                memory::<i32>[counter] = misses;
-                if (misses & 31) == 0 { memory::<i32>[site + 24] = 0; }
+                let sample: i32 = memory::<i32>[counter] + 65536;
+                memory::<i32>[counter] = sample;
+                if (sample & (31 << 16)) != 0 { return; }
+                if (sample & 65535) != shape_word {
+                    memory::<i32>[counter] = shape_word;
+                    return;
+                }
+                memory::<i32>[site + 24] = 0;
                 return;
             }
             memory::<i32>[site + 24] = shape_word;
