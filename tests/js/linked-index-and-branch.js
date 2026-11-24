@@ -68,3 +68,12 @@ check(rejected && writable.x === 3, "frozen store");
 let received = 0;
 store({set x(v) { received += v; }}, 7);
 check(received === 7, "setter");
+
+function field(o) { return o.field; }
+const layouts = [{field: 1}, {x: 0, field: 2}, {y: 0, x: 0, field: 3}];
+for (let phase = 0; phase < 3; phase++) {
+    for (let i = 0; i < 200; i++) {
+        const kind = i % 5 === 0 ? (phase + 1) % 3 : phase;
+        check(field(layouts[kind]) === kind + 1, "own shape replacement");
+    }
+}
