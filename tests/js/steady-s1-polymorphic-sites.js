@@ -23,6 +23,19 @@ for (let n = 2; n <= 4; n++) {
     }
 }
 
+// Both layouts place the member at slot zero, but own distinct shapes.
+function replaceSharedSlot(object, value) { object.member = value; }
+function getSharedSlot(object) { return object.member; }
+const sharedA = {member: 0, left: true};
+const sharedB = {member: 0, right: true};
+for (let i = 0; i < 200; i++) {
+    const object = i % 2 ? sharedA : sharedB;
+    replaceSharedSlot(object, i);
+    expect(getSharedSlot(object), i);
+}
+expect(sharedA.member, 199);
+expect(sharedB.member, 198);
+
 // The same named site also visits the array and function cache layouts.
 const array = [];
 function callable() {}

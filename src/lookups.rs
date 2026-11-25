@@ -868,6 +868,24 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool, store
 
 const LOCAL_STORE: &str = "$fs_unit_store_at";
 
+// The primary keeps the full shape word. Secondary stores tag the narrow
+// shape above the slot's six low bits, leaving dictionary hints positive.
+fn compact_store_slot(site: &str, shape: &str, shape_word: &str, primary: &str, packed: &str, miss: &str) -> String {
+    format!("(block $cached_slot (result i32)
+        local.get {shape} struct.get $PropertyShape $id i32.const 1 i32.add local.tee {shape_word}
+        local.get {site} i32.load offset=24 local.tee {primary} i32.eq
+        (if (then local.get {site} i32.load offset=28 br $cached_slot))
+        local.get {primary} i32.eqz br_if {miss}
+        (block $packed_slot (result i32)
+          local.get {site} i32.load local.tee {packed} i32.const 6 i32.shr_u
+          local.get {shape_word} i32.const 33554432 i32.add i32.eq
+          (if (then local.get {packed} br $packed_slot))
+          local.get {site} i32.load offset=4 local.tee {packed} i32.const 6 i32.shr_u
+          local.get {shape_word} i32.const 33554432 i32.add i32.ne br_if {miss}
+          local.get {packed})
+        i32.const 63 i32.and)")
+}
+
 /// The unit's own store entry: an existing compact own data property at the
 /// shape last recorded with a proven writable slot, and the runtime entry
 /// otherwise (tail call). Inlined into small functions like
@@ -880,7 +898,11 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
     f.add_param("$site", &WasmType::I32);
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
     f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+    for name in ["$slot", "$packed", "$primary", "$shape_word"] {
+        f.add_local_exact(name, WasmType::I32);
+    }
+    let slot = compact_store_slot("$site", "$shape", "$shape_word", "$primary", "$packed", "$add");
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $miss
            (block $object_case (result (ref $Object))
              local.get $target
@@ -889,13 +911,12 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
            local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
            local.get $object struct.get $PropertyMap $shape br_on_null $miss local.set $shape
            (block $add
-             local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-             local.get $site i32.load offset=24 i32.ne br_if $add
-             local.get $object struct.get $PropertyMap $values
-             local.get $site i32.load offset=28 local.get $value array.set $PropertyValuesArray return)
+             {slot} local.set $slot
+             local.get $object struct.get $PropertyMap $values local.get $slot
+             local.get $value array.set $PropertyValuesArray return)
            local.get $object local.get $shape local.get $name local.get $value local.get $site
            return_call $fs_set_property_add_at)",
-    )));
+    ))));
     for instruction in [
         W::local_get("$target"), W::local_get("$name"), W::local_get("$value"), W::local_get("$site"),
         W::return_call("$set_property_value_miss"),
@@ -1335,7 +1356,7 @@ fn inline_split_at(address: W, split: bool) -> Vec<W> {
     ]
 }
 
-fn inline_store_locals() -> [(&'static str, WasmType); 8] {
+fn inline_store_locals() -> [(&'static str, WasmType); 11] {
     use tarnik_ast::Nullable;
     [
         (INLINE_SITE, WasmType::I32),
@@ -1346,6 +1367,9 @@ fn inline_store_locals() -> [(&'static str, WasmType); 8] {
         ("$fs_inline_store_object", WasmType::Ref("$Object".into(), Nullable::True)),
         ("$fs_inline_store_shape", WasmType::Ref("$PropertyShape".into(), Nullable::True)),
         ("$fs_inline_store_slot", WasmType::I32),
+        ("$fs_inline_store_shape_word", WasmType::I32),
+        ("$fs_inline_store_primary", WasmType::I32),
+        ("$fs_inline_store_packed", WasmType::I32),
     ]
 }
 
@@ -1419,6 +1443,8 @@ fn inline_store_at(address: W) -> Vec<W> {
         W::struct_set("$Property", "$value"),
         W::br("$fs_store_done"),
     ];
+    let slot = compact_store_slot(INLINE_SITE, "$fs_inline_store_shape", "$fs_inline_store_shape_word",
+        "$fs_inline_store_primary", "$fs_inline_store_packed", "$fs_inline_store_add");
     let hit = vec![
         W::block("$fs_store_compact", Signature::default(), dictionary),
         W::Identifier(crate::allocator::flat_body(&format!(
@@ -1426,15 +1452,14 @@ fn inline_store_at(address: W) -> Vec<W> {
                local.get $fs_inline_store_target br_on_cast $obj anyref (ref $Object) drop br {miss})
              local.tee $fs_inline_store_object struct.get $Object $value ref.is_null i32.eqz br_if {miss}
              local.get $fs_inline_store_object struct.get $PropertyMap $shape br_on_null {miss}
-             local.tee $fs_inline_store_shape struct.get $PropertyShape $id i32.const 1 i32.add
-             local.get {INLINE_SITE} i32.load offset=24 i32.ne
-             if
-               local.get $fs_inline_store_object ref.as_non_null local.get $fs_inline_store_shape ref.as_non_null
-               local.get $fs_inline_store_name local.get $fs_inline_store_value local.get {INLINE_SITE}
-               call $fs_set_property_add_at br $fs_store_done
-             end
-             local.get $fs_inline_store_object struct.get $PropertyMap $values local.get {INLINE_SITE} i32.load offset=28
-             local.get $fs_inline_store_value array.set $PropertyValuesArray br $fs_store_done"
+             local.set $fs_inline_store_shape
+             (block $fs_inline_store_add
+               {slot} local.set $fs_inline_store_slot
+               local.get $fs_inline_store_object struct.get $PropertyMap $values local.get $fs_inline_store_slot
+               local.get $fs_inline_store_value array.set $PropertyValuesArray br $fs_store_done)
+             local.get $fs_inline_store_object ref.as_non_null local.get $fs_inline_store_shape ref.as_non_null
+             local.get $fs_inline_store_name local.get $fs_inline_store_value local.get {INLINE_SITE}
+             call $fs_set_property_add_at br $fs_store_done"
         ))),
     ];
     vec![
@@ -1693,7 +1718,7 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     // keep the same field position. The null attributes pointer proves data.
     // Warm the primary in place on a cold hint hit: calling a fill helper here
     // would add a GC frame to every hot read.
-    let own_hint = "(block $hint_miss
+    let own_hint = |secondary: &str| format!("(block $hint_miss
          local.get $map struct.get $PropertyMap $size
          local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
          local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
@@ -1703,8 +1728,9 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          if
            local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
            local.get $site local.get $slot i32.store offset=28
+         {secondary}
          end
-         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
+         local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)");
     // Keep the own-read entry within the existing inlining budget. Prototype
     // checks belong in a typed tail helper, not in every monomorphic caller.
     // Runtimes split too (measured): with the other paths in the entry,
@@ -1781,6 +1807,18 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
              i64.and i64.const 0 i64.ne br_if $miss br $negative",
         );
         let pic = method_sites::probe_compact_pic();
+        // The validated hint can prove a second layout at the same slot.
+        // Train it while the cell has room, then leave crowded sites on
+        // the shared-slot path.
+        let compact_hint = own_hint(
+            "else
+               local.get $record_word i32.eqz
+               local.get $record_word i32.const -16 i32.eq
+               local.get $site i32.load offset=16 i32.eqz i32.and i32.or
+               if
+                 local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
+               end",
+        );
         let same_shape = "local.get $record_word local.get $shape_word i32.ne";
         let inherited_primary = primary.replace(
             "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add",
@@ -1792,7 +1830,7 @@ local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $sh
 local.get $object local.set $target
 local.get $object local.set $map
 (block $miss
-  {own_hint}
+  {compact_hint}
   (block $negative {same_shape} (if (then {other_layout}))
     {inherited_primary} (block $direct_miss {direct_slot}) (block $holder_miss {holder}))
   {lacking})
@@ -1874,6 +1912,7 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
          local.get $target local.get $name local.get $site return_call {read_miss}"
     );
     let primary = if inline_own { "" } else { primary.as_str() };
+    let store_slot = compact_store_slot("$site", "$shape", "$shape_word", "$primary", "$packed", "$add");
     let functions = [
         (
             "fs_read_named_property_at",
@@ -1887,9 +1926,8 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
                 "(block $miss
                    {receiver}
                    (block $add
-                     local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.tee $shape_word
-                     local.get $site i32.load offset=24 i32.ne br_if $add
-                     local.get $map struct.get $PropertyMap $values local.get $site i32.load offset=28
+                     {store_slot} local.set $slot
+                     local.get $map struct.get $PropertyMap $values local.get $slot
                      local.get $value array.set $PropertyValuesArray return)
                    (block $miss {add_after_shape})
                    local.get $object local.get $shape local.get $name local.get $value local.get $site
@@ -1965,6 +2003,7 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
         function.add_local_exact("$map", reference("$PropertyMap"));
         function.add_local_exact("$shape", reference("$PropertyShape"));
         function.add_local_exact("$slot", WasmType::I32);
+        let own_hint = own_hint("");
         function.add_instruction(W::Identifier(format!(
             "(block $other
                local.get $object local.tee $map struct.get $PropertyMap $shape
@@ -2104,6 +2143,10 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
             function.add_result(WasmType::Anyref);
         }
         function.add_param("$site", &WasmType::I32);
+        if store {
+            function.add_local_exact("$primary", WasmType::I32);
+            function.add_local_exact("$packed", WasmType::I32);
+        }
         for (local, ty) in [
             ("$object", reference("$Object")),
             ("$map", reference("$PropertyMap")),
