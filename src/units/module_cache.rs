@@ -58,12 +58,15 @@ pub(crate) fn digest_with_source_hash(engine: &wasmtime::Engine, variant: Varian
     Some(digest.finalize().into())
 }
 
-/// Large eager recompiles compete with the page for CPU. Require feedback
-/// across multiple functions and scale the minimum with the source size.
+/// Large eager recompiles compete with the page for CPU. Cap automatic
+/// specialization below 512 KiB, and above 256 KiB require feedback across
+/// multiple functions scaled by source size.
 pub(crate) fn admits_specialization(source_bytes: usize, calls: &crate::call_feedback::script::ScriptTable,
     params: &crate::param_feedback::ScriptTable) -> bool {
     const LARGE_MODULE: usize = 256 * 1024;
+    const MAX_SPECIALIZED_MODULE: usize = 512 * 1024;
     const BYTES_PER_OBSERVATION: usize = 64 * 1024;
+    if source_bytes >= MAX_SPECIALIZED_MODULE { return false; }
     if source_bytes < LARGE_MODULE { return true; }
 
     let mut first = None;
@@ -366,6 +369,22 @@ mod tests {
         let pending = visit();
         remove_for_test(&generic.cache_key());
         assert!(pending.is_empty(), "sparse feedback queued {} recompiles", pending.len());
+    }
+
+    #[test]
+    fn admits_specialization_caps_huge_modules() {
+        use crate::call_feedback::script::Site;
+        let params = crate::param_feedback::ScriptTable::new();
+        let dense: Vec<Site> = (0..16u32)
+            .map(|i| Site { site: (i * 100, i * 100 + 50, 10), target: (0, 20) })
+            .collect();
+        let sparse = vec![Site { site: (0, 50, 10), target: (0, 20) }];
+
+        assert!(admits_specialization(128 * 1024, &sparse, &params));
+        assert!(!admits_specialization(320 * 1024, &sparse, &params));
+        assert!(admits_specialization(320 * 1024, &dense, &params));
+        assert!(!admits_specialization(512 * 1024, &dense, &params));
+        assert!(!admits_specialization(1024 * 1024, &dense, &params));
     }
 
     #[test]
