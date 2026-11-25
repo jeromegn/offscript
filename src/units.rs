@@ -4605,7 +4605,31 @@ fn compile_dynamic_unit(
                 Ok(())
             }
             else if let Some(emit) = native_module {
-                emit(&mut translator, lazy.as_mut().map(|lazy| &mut lazy.selection))
+                emit(&mut translator, lazy.as_mut().map(|lazy| &mut lazy.selection))?;
+                if lazy.is_none() {
+                    let source = text.parsed;
+                    script_call_sites = crate::call_feedback::script::source_sites(source, &request.script_call_feedback, None);
+                    if !request.param_feedback.is_empty() {
+                        // Tier 0 records byte spans; native module functions
+                        // retain the original source ranges in UTF-16 units.
+                        let index = (!source.is_ascii()).then(|| crate::lazy::SourceIndex::new(source));
+                        let units = |at| index.as_ref().map_or(at, |index| index.position(at as usize).utf16);
+                        let hints: HashMap<_, _> = request.param_feedback.iter()
+                            .filter_map(|(&(start, end), params)| {
+                                let hint = crate::param_feedback::function_hint(params, false)?;
+                                Some(((units(start), units(end)), hint))
+                            })
+                            .collect();
+                        if let Some(&identity) = translator.source_table.scripts().first() {
+                            for (name, script, start, end) in translator.source_table.function_ranges() {
+                                if script == identity && let Some(hint) = hints.get(&(start, end)) {
+                                    translator.translated_function_hints.insert(name.to_owned(), hint.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(())
             }
             else if let Some((mut script, arena)) = native_script {
                 if lazy.is_none() && !request.param_feedback.is_empty() {
@@ -4697,7 +4721,7 @@ fn compile_dynamic_unit(
         (end, site_bytes + (end - sites_end))
     } else { (sites_end, site_bytes) };
     module.data_offset = sites_end;
-    if request.kind == DynamicKind::Script && lazy.is_none() {
+    if lazy.is_none() && (request.kind == DynamicKind::Script || !script_call_sites.is_empty()) {
         let feedback = crate::call_feedback::script::bodies(text.parsed, &script_call_sites, &translator.source_table);
         let stats = lower_tables_with_feedback(&mut module, runtime, request.table_length,
             (!feedback.is_empty()).then_some(&feedback), None, false, true)?;
@@ -4705,7 +4729,8 @@ fn compile_dynamic_unit(
             return Err(crate::call_feedback::script::CodeBudgetExceeded.into());
         }
         if crate::call_feedback::stats() {
-            stats.log_calls("script", [text.parsed]);
+            let kind = if request.kind == DynamicKind::Module { "module" } else { "script" };
+            stats.log_calls(kind, [text.parsed]);
         }
     } else {
         lower_tables(&mut module, runtime, request.table_length, false)?;

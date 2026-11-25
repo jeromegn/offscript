@@ -5278,8 +5278,23 @@ pub(crate) fn tiered_modules() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIERED_MODULES").is_none_or(|value| value != "0"))
 }
 
-/// A source-only eager cache fill. The exact foreground compiler options
-/// and cache key are carried across the worker boundary.
+#[derive(Default)]
+struct ModuleFeedback {
+    calls: crate::call_feedback::script::ScriptTable,
+    params: crate::param_feedback::ScriptTable,
+}
+
+impl ModuleFeedback {
+    fn from_history(hash: [u8; 32], history: &crate::units::tier_up_cache::TierUpHistory) -> Self {
+        Self {
+            calls: history.script_calls(hash),
+            params: history.param_feedback(hash),
+        }
+    }
+}
+
+/// An eager cache fill. The compiler options, cache key and any feedback
+/// observed before the current visit are carried across the worker boundary.
 pub struct ModulePrecompile<'a> {
     engine: wasmtime::Engine,
     variant: Variant,
@@ -5287,6 +5302,7 @@ pub struct ModulePrecompile<'a> {
     digest: [u8; 32],
     lazy_digest: Option<[u8; 32]>,
     source: std::borrow::Cow<'a, str>,
+    feedback: ModuleFeedback,
 }
 
 impl ModulePrecompile<'_> {
@@ -5309,7 +5325,7 @@ impl ModulePrecompile<'_> {
         use crate::units::module_cache;
         if module_cache::find(&self.engine, &self.digest, &self.source).is_none() {
             let unit = crate::units::on_module_compiler_thread(|| {
-                compile_module_unit(self.variant, self.options, &self.source, None)
+                compile_module_unit(self.variant, self.options, &self.source, None, &self.feedback)
             })?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
             let module = native(&self.engine, &unit.script().wasm)?;
             ensure!(wasmtime::Engine::same(&self.engine, module.engine()), "module compiler returned a different Engine");
@@ -5324,7 +5340,7 @@ impl ModulePrecompile<'_> {
 
 fn compile_module_unit(
     variant: Variant, options: crate::JavascriptOptions, source: &str,
-    lazy: Option<&crate::lazy::LazyOptions>,
+    lazy: Option<&crate::lazy::LazyOptions>, feedback: &ModuleFeedback,
 ) -> Result<std::result::Result<crate::units::module_cache::Unit, DynamicError>> {
     use crate::units::module_cache::Unit;
     let compiler = crate::units::runtime_metadata(variant, options)?;
@@ -5334,8 +5350,8 @@ fn compile_module_unit(
         in_derived_constructor: false, in_field_initializer: false, has_new_target: false, in_method: false,
         in_class: false, in_with: false, in_parameter_expressions: false,
         parameters: String::new(), body: source.to_owned(), names: Default::default(), names_key: Default::default(),
-        data_start, names_start: None, table_length, param_feedback: Default::default(),
-        script_call_feedback: Default::default(),
+        data_start, names_start: None, table_length, param_feedback: feedback.params.clone(),
+        script_call_feedback: feedback.calls.clone(),
     };
     let compiled = match compiler.compile_dynamic_tracked(&request, true, true, lazy) {
         Ok(compiled) => compiled,
@@ -5364,18 +5380,42 @@ fn module_unit<T: crate::embedding::Host>(
 ) -> std::result::Result<wasmtime::Func, Failure> {
     use crate::units::module_cache;
     let engine = caller.engine().clone();
-    let mut digest = cache.then(|| {
-        module_cache::digest(&engine, variant, options, source, if fill { None } else { lazy })
-    }).flatten();
-    let mut found = digest.as_ref().and_then(|digest| module_cache::find(&engine, digest, source));
+    let source_hash = cache.then(|| crate::param_feedback::source_hash(source));
+    let key_for = |lazy| source_hash.and_then(|hash| module_cache::digest_with_source_hash(&engine, variant, options, source, hash, lazy));
+    let mut digest = key_for(if fill { None } else { lazy });
+    let candidate = if fill && caller.data().share_tier_up_history()
+        && let Some((eager, hash)) = digest.zip(source_hash)
+        && let Some(history) = caller.data().ferroscript().dynamic.as_ref()
+            .and_then(|state| state.background.as_ref()).and_then(background::Queue::history)
+    {
+        let feedback = ModuleFeedback::from_history(hash, history);
+        module_cache::specialized_digest(eager, &feedback.calls, &feedback.params).map(|key| (key, feedback))
+    } else {
+        None
+    };
+    let mut found = candidate.as_ref().and_then(|(key, _)| module_cache::find(&engine, key, source));
+    if found.is_some() {
+        digest = candidate.map(|(key, _)| key);
+    } else {
+        found = digest.as_ref().and_then(|digest| module_cache::find(&engine, digest, source));
+        if found.is_some() && let Some((key, feedback)) = candidate && !module_cache::eager_only(&key) {
+            // Continue using the source-only unit until the worker has
+            // published the separately keyed specialization.
+            caller.data_mut().precompile_module(ModulePrecompile {
+                engine: engine.clone(), variant, options, digest: key,
+                lazy_digest: None, source: source.into(), feedback,
+            });
+        }
+    }
     let mut eager_digest = None;
     let mut obsolete_lazy = None;
     if fill && found.is_none() {
-        let lazy_digest = module_cache::digest(&engine, variant, options, source, lazy);
+        let lazy_digest = key_for(lazy);
         if let Some(eager) = digest
             && !module_cache::eager_only(&eager)
             && caller.data_mut().precompile_module(ModulePrecompile {
                 engine: engine.clone(), variant, options, digest: eager, lazy_digest, source: source.into(),
+                feedback: ModuleFeedback::default(),
             })
         {
             eager_digest = Some(eager);
@@ -5390,7 +5430,7 @@ fn module_unit<T: crate::embedding::Host>(
     let (shared, how) = match found {
         Some(hit) => hit,
         None => {
-            let compiled = crate::units::on_compiler_thread(|| compile_module_unit(variant, options, source, lazy))?;
+            let compiled = crate::units::on_compiler_thread(|| compile_module_unit(variant, options, source, lazy, &ModuleFeedback::default()))?;
             let unit = match compiled {
                 Ok(compiled) => compiled,
                 Err(DynamicError::Syntax(message)) => {
@@ -5445,7 +5485,7 @@ fn module_unit<T: crate::embedding::Host>(
     if let Some((unit, base)) = lazy {
         let state = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap();
         if let Some(script) = state.lazy_scripts.last_mut().filter(|script| script.base == base) {
-            script.share_history = false;
+            script.share_history &= cache;
             if unit.program.tiered && crate::tier0::deferred::storable()
                 && let Some(filename) = digest.as_ref().and_then(module_cache::deferred_bodies_name)
             {
@@ -6110,6 +6150,125 @@ fn compiler(
 mod tests {
     use super::RuntimeGlobal;
     use crate::embedding::Host as _;
+
+    #[test]
+    fn module_precompile_upgrades_from_checkpoint_feedback() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        use crate::units::{Variant, module_cache, testing};
+        if !super::tiered_modules() || !module_cache::enabled()
+            || !crate::call_feedback::script::enabled() || !crate::param_feedback::collecting()
+            || !crate::spec_inline::enabled()
+        {
+            return;
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let source = format!(r#"
+            // 🦀 {nonce}
+            function add(x, y) {{ return x + y; }}
+            function dispatch(fn, x) {{ return fn(x, 1); }}
+            function numeric(x, n) {{
+                let sum = x;
+                for (let i = 0; i < n; i++) sum = sum + x * i;
+                return sum;
+            }}
+            export function check(n) {{
+                let total = 0;
+                for (let i = 0; i < n; i++) total += dispatch(add, i) + numeric(i, 10);
+                return total;
+            }}
+            globalThis.steadyS3Check = check;
+            console.log(check(128));
+        "#);
+        let options = crate::JavascriptOptions::default();
+        let engine = testing::engine();
+        let history = embedding::TierUpHistory::default();
+        let make_visit = |history: &embedding::TierUpHistory| {
+            let page = testing::units(Variant::Script, options, &[""]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &page, true);
+            assert_eq!(result.unwrap(), 0);
+            let host = store.data_mut();
+            host.module_cache = Some(true);
+            host.module_precompiles = Some(Vec::new());
+            host.module_lazy = Some(std::sync::Arc::new(crate::lazy::LazyOptions {
+                tier_threshold: Some(64), batch_bytes: 8192, ..Default::default()
+            }));
+            let source = source.clone();
+            host.module_loader = Some(Box::new(move |_, _, specifier, _| ModuleAnswer::Ready {
+                key: specifier.into(), url: specifier.into(), source: source.clone(),
+            }));
+            embedding::enable_background_tier_up(&mut store, 32).unwrap();
+            embedding::enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+            assert_eq!(embedding::import_module(&mut store, runtime, "feedback.mjs").unwrap(), ModuleEntry::Evaluated);
+            assert_eq!(store.data().stdout, b"382144\n");
+            store
+        };
+        let compile = |job: &super::ModulePrecompile<'_>| {
+            job.compile(|engine, wasm| wasmtime::Module::new(engine, wasm).map_err(|e| anyhow::anyhow!("{e:#}"))).unwrap();
+        };
+
+        let mut cold = make_visit(&history);
+        let generic = cold.data_mut().module_precompiles.as_mut().unwrap().pop().unwrap();
+        assert!(generic.feedback.calls.is_empty() && generic.feedback.params.is_empty());
+        assert!(!embedding::take_tier_up_requests(&mut cold).unwrap().is_empty());
+        let summary = history.script_feedback_summary(crate::param_feedback::source_hash(&source));
+        assert!(summary.call_sites > 0 && summary.numeric_parameters > 0, "{summary:?}");
+        compile(&generic);
+
+        let mut next = make_visit(&history);
+        let job = next.data_mut().module_precompiles.as_mut().unwrap().pop().unwrap();
+        assert_ne!(job.cache_key(), generic.cache_key());
+        assert!(!job.feedback.calls.is_empty() && !job.feedback.params.is_empty());
+        compile(&job);
+        let (specialized, _) = module_cache::load(engine, &job.cache_key(), &source).unwrap();
+        let (ordinary, _) = module_cache::load(engine, &generic.cache_key(), &source).unwrap();
+        let body = |unit: &module_cache::Unit, function: &str| {
+            wasmprinter::print_bytes(&unit.script().wasm).unwrap()
+                .split("\n  (func ")
+                .find(|body| body.lines().next().is_some_and(|line| line.contains(function)))
+                .unwrap().lines().skip(1).collect::<Vec<_>>().join("\n")
+        };
+        assert!(body(&specialized, "fs_scalar_body_dispatch").contains("f64.add"));
+        assert!(!body(&ordinary, "fs_scalar_body_dispatch").contains("f64.add"));
+        assert_ne!(body(&specialized, "fs_scalar_body_numeric"), body(&ordinary, "fs_scalar_body_numeric"));
+
+        let mut trained = make_visit(&history);
+        let mut generic_only = make_visit(&Default::default());
+        assert!(trained.data().module_precompiles.as_ref().unwrap().is_empty());
+        assert!(generic_only.data().module_precompiles.as_ref().unwrap().is_empty());
+
+        // Optional perf-stat control FIFOs bracket just the warmed module
+        // workload. Both modes use the same preload and training sequence.
+        if let Ok(mode) = std::env::var("FERROSCRIPT_S3_MODULE_BENCH") {
+            use std::io::{BufRead, Write};
+            let store = match mode.as_str() {
+                "feedback" => &mut trained,
+                "generic" => &mut generic_only,
+                _ => panic!("unknown module benchmark mode: {mode}"),
+            };
+            let driver = "console.log(steadyS3Check(1000000));";
+            let unit = super::compile_script_unit(store, driver).unwrap();
+            let native = wasmtime::Module::new(engine, &unit.wasm).unwrap();
+            let entry = super::link_script_unit(store, &unit, &native).unwrap();
+            let dir = std::path::PathBuf::from(std::env::var_os("FERROSCRIPT_S3_PERF_FIFOS").unwrap());
+            let mut control = std::fs::OpenOptions::new().write(true).open(dir.join("control")).unwrap();
+            let mut ack = std::io::BufReader::new(std::fs::File::open(dir.join("ack")).unwrap());
+            let mut counter = |command: &str| {
+                writeln!(control, "{command}").unwrap();
+                let mut reply = String::new();
+                ack.read_line(&mut reply).unwrap();
+                // Some perf versions terminate each acknowledgment with a NUL.
+                assert_eq!(reply.trim_matches(|ch: char| ch == '\0' || ch.is_whitespace()), "ack");
+            };
+            counter("enable");
+            let result = entry.call(&mut *store, &[], &mut [wasmtime::Val::AnyRef(None)]);
+            counter("disable");
+            result.unwrap();
+            assert_eq!(store.data().stdout, b"382144\n23499977500000\n");
+        }
+
+        module_cache::remove_for_test(&generic.cache_key());
+        module_cache::remove_for_test(&job.cache_key());
+    }
 
     #[test]
     fn dynamic_source_decode_preserves_unicode_and_rejects_surrogates() {

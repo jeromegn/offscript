@@ -32,17 +32,22 @@ pub(crate) fn trace() -> bool {
 }
 
 /// The content key of a module unit.
+#[cfg(test)]
 pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate::JavascriptOptions, source: &str, lazy: Option<&crate::lazy::LazyOptions>) -> Option<[u8; 32]> {
+    digest_with_source_hash(engine, variant, options, source, crate::param_feedback::source_hash(source), lazy)
+}
+
+pub(crate) fn digest_with_source_hash(engine: &wasmtime::Engine, variant: Variant, options: crate::JavascriptOptions,
+    source: &str, source_hash: [u8; 32], lazy: Option<&crate::lazy::LazyOptions>) -> Option<[u8; 32]> {
     let (_, build) = super::unit_tokens()?;
     let mut digest = Sha256::new();
-    digest.update(b"ferroscript module unit v1\0");
+    digest.update(b"ferroscript module unit v2\0");
     digest.update(build.as_bytes());
     digest.update(variant.name().as_bytes());
     digest.update(crate::browser::typed::cache_key(variant));
     digest.update(super::option_bits(options).to_le_bytes());
     digest.update(super::engine_hash(engine).to_le_bytes());
-    digest.update((source.len() as u64).to_le_bytes());
-    digest.update(source.as_bytes());
+    digest.update(source_hash);
     if let Some(policy) = lazy {
         digest.update(b"lazy module");
         digest.update(super::lazy_identity(variant, &[source], options, policy).bytes());
@@ -50,6 +55,22 @@ pub(crate) fn digest(engine: &wasmtime::Engine, variant: Variant, options: crate
     // Runtime compatibility alone cannot identify generator policy or passes
     // selected by process switches.
     digest.update(crate::dynamic::script_compiler_policy());
+    Some(digest.finalize().into())
+}
+
+/// Feedback-specialized units are siblings of the source-only entry. The
+/// input tables have stable history order and contain only source positions.
+pub(crate) fn specialized_digest(base: [u8; 32], calls: &crate::call_feedback::script::ScriptTable,
+    params: &crate::param_feedback::ScriptTable) -> Option<[u8; 32]> {
+    let params = crate::param_feedback::hint_digest_table(params);
+    if calls.is_empty() && params == [0; 32] { return None; }
+    let mut sites = Vec::new();
+    crate::call_feedback::script::append_extension(&mut sites, calls).ok()?;
+    let mut digest = Sha256::new();
+    digest.update(b"ferroscript module feedback v1\0");
+    digest.update(base);
+    digest.update(params);
+    digest.update(sites);
     Some(digest.finalize().into())
 }
 
