@@ -42,6 +42,7 @@ pub mod module_bundle;
 mod ecmascript;
 pub mod embedding;
 mod element_reads;
+mod object_cse;
 mod empty_arguments;
 mod encode;
 mod exceptions;
