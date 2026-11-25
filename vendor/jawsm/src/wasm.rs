@@ -1141,8 +1141,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_holder_refs: FSObjectArray = [];
         static mut fs_property_shape_count: i32 = 0;
         static mut fs_property_shape_last_id: i32 = 0;
-        static mut fs_property_shape_next_census: i32 = 8192;
-        static mut fs_property_shape_next_word_census: i32 = 262144;
+        static mut fs_property_shape_next_census: i32 = 24576;
+        static mut fs_property_shape_next_word_census: i32 = 786432;
         // Watched prototype chains (docs/property-sites.md): a site that
         // reads through, or adds a property past, a chain of plain Objects
         // records the identity of the receiver's prototype and this epoch.
@@ -42004,11 +42004,13 @@ pub fn generate_module() -> WatModule {
             }
             fs_property_shape_count = count;
             fs_property_shape_words = words;
-            // A heap that keeps most of its shapes must still be able to
-            // retry after a later realm retirement, even if already at cap.
-            fs_property_shape_next_census = count + 1024;
+            // Reclaim only as the table approaches its capacity so normal
+            // browsing keeps shared shapes and narrow 16-bit cache tokens warm.
+            fs_property_shape_next_census = count + 8192;
+            if fs_property_shape_next_census < 24576 { fs_property_shape_next_census = 24576; }
             if fs_property_shape_next_census > FS_SHAPE_LIMIT { fs_property_shape_next_census = FS_SHAPE_LIMIT; }
-            fs_property_shape_next_word_census = words + 32768;
+            fs_property_shape_next_word_census = words + 262144;
+            if fs_property_shape_next_word_census < 786432 { fs_property_shape_next_word_census = 786432; }
             if fs_property_shape_next_word_census > FS_SHAPE_WORDS - 128 {
                 fs_property_shape_next_word_census = FS_SHAPE_WORDS - 128;
             }

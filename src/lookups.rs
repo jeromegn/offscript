@@ -881,9 +881,12 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
     // Nullable: an initialization inside `$add` does not reach its end.
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::True));
     f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::True));
+    f.add_local_exact("$slot", WasmType::I32);
     // The runtime entry's routes without its receiver test: other
     // receivers, dictionaries and non-plain shapes take its miss, other
-    // compact stores its add path (`fs_set_property_add_at`).
+    // compact stores its add path (`fs_set_property_add_at`). Validating the
+    // shared slot keeps polymorphic same-slot stores (such as React Fibers)
+    // inline instead of falling out of line on every second shape.
     f.add_instruction(W::Identifier(crate::allocator::flat_body(
         "(block $miss
            (block $add
@@ -893,9 +896,12 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
                drop br $miss)
              local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
              local.get $object struct.get $PropertyMap $shape br_on_null $miss local.set $shape
-             local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-             local.get $site i32.load offset=24 i32.ne br_if $add
-             local.get $object struct.get $PropertyMap $values local.get $site i32.load offset=28
+             local.get $object struct.get $PropertyMap $size
+             local.get $site i32.load local.tee $slot i32.le_u br_if $add
+             local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
+             local.get $name i32.ne br_if $add
+             local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $miss
+             local.get $object struct.get $PropertyMap $values local.get $slot
              local.get $value array.set $PropertyValuesArray return)
            local.get $object ref.as_non_null local.get $shape ref.as_non_null local.get $name local.get $value local.get $site
            return_call $fs_set_property_add_at)",
@@ -1695,15 +1701,19 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     let compact_string = compact_string_holder("$string_miss");
     // A shared slot is cheaper than a secondary-cache dispatch when layouts
     // keep the same field position. The null attributes pointer proves data.
-    // The scalar fill applies the same replacement policy on validated hint hits.
+    // Warm the primary in place on a cold hint hit: calling a fill helper here
+    // would add a GC frame to every hot read.
     let own_hint = "(block $hint_miss
          local.get $map struct.get $PropertyMap $size
          local.get $site i32.load local.tee $slot i32.le_u br_if $hint_miss
          local.get $shape struct.get $PropertyShape $keys local.get $slot array.get $I32Array
          local.get $name i32.ne br_if $hint_miss
          local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz br_if $hint_miss
-         local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-         local.get $slot call $fs_cache_own_shape
+         local.get $site i32.load offset=24 i32.const 1 i32.sub i32.const 65535 i32.ge_u
+         if
+           local.get $site local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.store offset=24
+           local.get $site local.get $slot i32.store offset=28
+         end
          local.get $map struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return)";
     // Keep the own-read entry within the existing inlining budget. Prototype
     // checks belong in a typed tail helper, not in every monomorphic caller.

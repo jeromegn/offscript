@@ -4108,7 +4108,7 @@ mod tests {
              shape_global(store, "global/fs_property_shape_words"))
         };
         let mut reclaimed = 0;
-        for round in 0..8 {
+        for round in 0..4 {
             let before_release;
             {
                 let mut scope = RootScope::new(&mut f.store);
@@ -4124,10 +4124,11 @@ mod tests {
                 let root = runtime.get_global(&mut scope, "global/fs_empty_property_shape")
                     .unwrap().get(&mut scope);
                 // Unique branches with 16 words of key storage each. Drive
-                // the bounded registry past 32768 cumulative layouts without
-                // hitting the unrelated interned-name budget.
+                // the bounded registry past the 24,576-shape census trigger
+                // and past 65,535 cumulative IDs without hitting the unrelated
+                // interned-name budget.
                 let mut output = [Val::null_any_ref()];
-                for i in 0..1024 {
+                for i in 0..3072 {
                     let mut parent = root;
                     for depth in 0..8 {
                         let key = Val::I32((1 << 30) + i * 8 + depth);
@@ -4146,8 +4147,8 @@ mod tests {
             }
             unsafe { crate::embedding::release_unused_script_units(&mut f.store) }.unwrap();
             let after_release = census(&mut f.store);
-            assert!(before_release.0 - after_release.0 >= 8192);
-            assert!(before_release.1 - after_release.1 >= 8192);
+            assert!(before_release.0 - after_release.0 >= 24576);
+            assert!(before_release.1 - after_release.1 >= 24576);
             reclaimed += before_release.0 - after_release.0;
             f.script("shapeReclamationSites(true);");
         }
