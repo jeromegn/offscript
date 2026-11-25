@@ -72,6 +72,7 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
     for (local, ty) in [
         ("$object", T::r#ref("$Object")),
         ("$holder", T::r#ref("$Object")),
+        ("$shape", T::r#ref("$PropertyShape")),
         ("$slot_word", T::I32),
         ("$anchor_id", T::I32),
         ("$slot", T::I32),
@@ -87,6 +88,15 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
     let watched = watched_holder("$holder", "local.get $anchor_id", "local.get $slot_word",
         "local.get $target local.get $name local.get $site return_call $fs_read_stale_site");
     let own_dictionary = own_dictionary("i32.load");
+    // Method receivers usually reach a recorded inherited holder. Keep
+    // the method entry's specialized chain fallback on a packed miss.
+    let compact_miss = if general == "$fs_read_method_at" {
+        "br_if $miss"
+    } else {
+        "if
+           local.get $object local.get $shape local.get $name local.get $site return_call $fs_read_compact_miss
+         end"
+    };
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $special
            (block $miss
@@ -103,8 +113,8 @@ pub(super) fn entry(name: &str, general: &str) -> WatFunction {
                (block $anchor (result (ref $Object))
                  (block $dictionary
                    local.get $object struct.get $PropertyMap $shape br_on_null $dictionary
-                   struct.get $PropertyShape $id i32.const 1 i32.add
-                   local.get $site i32.load16_u offset=24 i32.ne br_if $miss
+                   local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                   local.get $site i32.load16_u offset=24 i32.ne {compact_miss}
                    local.get $object local.get $anchor_id i32.eqz br_if $held
                    struct.get $Object $own_prototype
                    br_on_cast $anchor anyref (ref $Object) drop br $miss)
@@ -228,6 +238,22 @@ pub(super) fn install_helpers(module: &mut WatModule) {
         }
         module.add_function(stale);
     }
+}
+
+// Word 8 marks the three secondary data slots; see fs_cache_read_shape.
+pub(super) fn probe_compact_pic() -> String {
+    let mut body = String::from("(block $pic_miss local.get $site i32.load offset=8 local.tee $record_word i32.const -16 i32.ne br_if $pic_miss");
+    for offset in [4, 12, 16] {
+        body.push_str(&format!("
+           local.get $site i32.load offset={offset} local.tee $slot i32.const 6 i32.shr_u
+           local.get $shape_word i32.eq
+           if
+             local.get $object struct.get $PropertyMap $values local.get $slot i32.const 63 i32.and
+             array.get $PropertyValuesArray return
+           end"));
+    }
+    body.push_str("\n)");
+    body
 }
 
 // Keep the own data hit in the interpreter frame. `pc + 5` addresses the
