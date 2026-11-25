@@ -29282,29 +29282,54 @@ pub fn generate_module() -> WatModule {
                 return code;
             }
             fs_json_pos = pos + 2;
-            if c == 34 || c == 92 || c == 47 { return c; }
-            if c == 110 { return 10; }
-            if c == 116 { return 9; }
-            if c == 114 { return 13; }
-            if c == 98 { return 8; }
-            if c == 102 { return 12; }
+            if c >= 98 {
+                if c == 110 { return 10; }
+                if c == 116 { return 9; }
+                if c == 114 { return 13; }
+                if c == 98 { return 8; }
+                if c == 102 { return 12; }
+            } else {
+                if c == 34 || c == 92 || c == 47 { return c; }
+            }
             fs_json_fail(pos + 1);
             return 0;
         }
 
-        // A string token whose first escape is at `escape` (the units from
-        // `start` before it are plain, with OR `bits`). Two passes over the
-        // rest: validate and measure, then decode into exact storage, with
-        // runs between escapes copied in bulk.
+        // Save up to 16 escape positions and units after the first escape.
+        // Reused parser scratch holds no references to the input. Strings
+        // with more escapes replay only the suffix.
+        static mut fs_json_escapes: I32Array = [];
+
+        // Validate and size the token, then bulk-copy the runs between
+        // escapes into exact storage. The prefix before `escape` is plain.
         fn fs_json_escaped(start: i32, escape: i32, bits: i32) -> String {
-            let pos: i32 = escape;
-            let count: i32 = escape - start;
-            let c: i32 = 0;
-            while 1 {
-                c = fs_json_unit(pos);
-                if c == 34 { break; }
+            let first: i32 = fs_json_escape(escape);
+            let after_first: i32 = fs_json_pos;
+            let c: i32 = fs_json_unit(after_first);
+            if c == 34 && escape == start {
+                fs_json_pos = after_first + 1;
+                return fs_char_string(first);
+            }
+
+            let capacity: i32 = 32;
+            let escapes: I32Array = fs_json_escapes;
+            if len!(escapes) == 0 {
+                escapes = [0; capacity];
+                fs_json_escapes = escapes;
+            }
+            let saved: i32 = 0;
+            let pos: i32 = after_first;
+            let count: i32 = escape - start + 1;
+            bits = bits | first;
+            while c != 34 {
                 if c == 92 {
-                    bits = bits | fs_json_escape(pos);
+                    let unit: i32 = fs_json_escape(pos);
+                    bits = bits | unit;
+                    if saved < capacity {
+                        escapes[saved] = pos;
+                        escapes[saved + 1] = unit | ((fs_json_pos - pos) << 16);
+                        saved += 2;
+                    }
                     pos = fs_json_pos;
                     count += 1;
                 } else {
@@ -29314,28 +29339,46 @@ pub fn generate_module() -> WatModule {
                     count += run - pos;
                     pos = run;
                 }
+                c = fs_json_unit(pos);
             }
+
             let close: i32 = pos;
             let output: anyref = fs_string_alloc(count, bits >= 256);
-            let out: i32 = 0;
-            pos = start;
-            while out < count {
-                if fs_json_unit(pos) == 92 {
-                    fs_units_set(output, out, fs_json_escape(pos));
-                    pos = fs_json_pos;
-                    out += 1;
-                } else {
-                    let stop: i32 = fs_json_run_end(pos);
-                    fs_string_write(output, out, fs_json_text, pos - fs_json_base, stop - pos);
-                    out += stop - pos;
-                    pos = stop;
+            let out: i32 = escape - start;
+            let base: i32 = fs_json_base;
+            let text: Nullable<String> = fs_json_text;
+            if out != 0 { fs_string_write(output, 0, text, start - base, out); }
+            fs_units_set(output, out, first);
+            out += 1;
+            pos = after_first;
+            let i: i32 = 0;
+            while i < saved {
+                let next: i32 = escapes[i];
+                let run: i32 = next - pos;
+                if run != 0 { fs_string_write(output, out, text, pos - base, run); }
+                let entry: i32 = escapes[i + 1];
+                fs_units_set(output, out + run, entry & 65535);
+                out += run + 1;
+                pos = next + (entry >> 16);
+                i += 2;
+            }
+            if saved < capacity {
+                fs_string_write(output, out, text, pos - base, close - pos);
+            } else {
+                while pos < close {
+                    if fs_json_unit(pos) == 92 {
+                        fs_units_set(output, out, fs_json_escape(pos));
+                        pos = fs_json_pos;
+                        out += 1;
+                    } else {
+                        let stop: i32 = fs_json_run_end(pos);
+                        fs_string_write(output, out, text, pos - base, stop - pos);
+                        out += stop - pos;
+                        pos = stop;
+                    }
                 }
             }
             fs_json_pos = close + 1;
-            if count == 1 && bits < 128 {
-                let units: StringBytes = output as StringBytes;
-                return fs_char_string(units[0]);
-            }
             return fs_string_wrap(output, count, bits < 128);
         }
 
@@ -40279,29 +40322,25 @@ pub fn generate_module() -> WatModule {
         // entry points. Dense accesses avoid allocating a temporary key box;
         // all other cases retain the generic runtime's behavior below.
         // The code unit of a String or StaticString at `index` when that is
-        // an integral Number in [0, length) (-0 is 0), else -1.
+        // an integral Number in [0, length) (-0 is 0), else -1. Check
+        // the signed length before converting to a Wasm i32.
         fn fs_string_element_code(target: anyref, index: f64) -> i32 {
-            if !(index >= 0.0) || index != floor!(index) { return -1; }
+            if !(index >= 0.0) { return -1; }
             if ref_test!(target, String) {
                 let text: String = target as String;
                 if index >= (text.length as f64) { return -1; }
-                return fs_string_code(text, index as i32);
+                let i: i32 = index as i32;
+                if (i as f64) != index { return -1; }
+                return fs_string_code(text, i);
             }
             let literal: StaticString = target as StaticString;
             if index >= (literal.length as f64) { return -1; }
-            return memory::<u16>[literal.offset + (index as i32) * 2];
+            let i: i32 = index as i32;
+            if (i as f64) != index { return -1; }
+            return memory::<u16>[literal.offset + i * 2];
         }
 
         fn fs_get_numeric_index(target: anyref, index: f64) -> anyref {
-            if ref_test!(target, ArgumentsObject) {
-                let args: ArgumentsObject = target as ArgumentsObject;
-                if ref_test!(args.properties, null) {
-                    let values: JSArgs = args.values as JSArgs;
-                    if index >= 0.0 && index < len!(values) as f64 && index == floor!(index) {
-                        return fs_arguments_index_value(args, index as i32);
-                    }
-                }
-            }
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
@@ -40320,6 +40359,15 @@ pub fn generate_module() -> WatModule {
                         return fs_apply_get_index(target, index as i32);
                     }
                     return value;
+                }
+            }
+            if ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                if ref_test!(args.properties, null) {
+                    let values: JSArgs = args.values as JSArgs;
+                    if index >= 0.0 && index < len!(values) as f64 && index == floor!(index) {
+                        return fs_arguments_index_value(args, index as i32);
+                    }
                 }
             }
             if ref_test!(target, Object) {
