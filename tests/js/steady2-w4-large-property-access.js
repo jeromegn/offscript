@@ -1,0 +1,84 @@
+"use strict";
+
+function update(model, seed) {
+    let total = seed;
+    model.p0 = (model.p0 + total) & 15;
+    total += model.update(model.p0);
+    model.p1 = (model.p1 + total) & 15;
+    total += model.update(model.p1);
+    model.p2 = (model.p2 + total) & 15;
+    total += model.update(model.p2);
+    model.p3 = (model.p3 + total) & 15;
+    total += model.update(model.p3);
+    model.p4 = (model.p4 + total) & 15;
+    total += model.update(model.p4);
+    model.p5 = (model.p5 + total) & 15;
+    total += model.update(model.p5);
+    model.p6 = (model.p6 + total) & 15;
+    total += model.update(model.p6);
+    model.p7 = (model.p7 + total) & 15;
+    total += model.update(model.p7);
+    model.p8 = (model.p8 + total) & 15;
+    total += model.update(model.p8);
+    model.p9 = (model.p9 + total) & 15;
+    total += model.update(model.p9);
+    model.p10 = (model.p10 + total) & 15;
+    total += model.update(model.p10);
+    model.p11 = (model.p11 + total) & 15;
+    total += model.update(model.p11);
+    model.p12 = (model.p12 + total) & 15;
+    total += model.update(model.p12);
+    model.p13 = (model.p13 + total) & 15;
+    total += model.update(model.p13);
+    model.p14 = (model.p14 + total) & 15;
+    total += model.update(model.p14);
+    model.p15 = (model.p15 + total) & 15;
+    total += model.update(model.p15);
+    model.p16 = (model.p16 + total) & 15;
+    total += model.update(model.p16);
+    model.p17 = (model.p17 + total) & 15;
+    total += model.update(model.p17);
+    model.p18 = (model.p18 + total) & 15;
+    total += model.update(model.p18);
+    model.p19 = (model.p19 + total) & 15;
+    total += model.update(model.p19);
+    model.p20 = (model.p20 + total) & 15;
+    total += model.update(model.p20);
+    model.p21 = (model.p21 + total) & 15;
+    total += model.update(model.p21);
+    model.p22 = (model.p22 + total) & 15;
+    total += model.update(model.p22);
+    model.p23 = (model.p23 + total) & 15;
+    total += model.update(model.p23);
+    model.p24 = (model.p24 + total) & 15;
+    total += model.update(model.p24);
+    model.p25 = (model.p25 + total) & 15;
+    total += model.update(model.p25);
+    model.p26 = (model.p26 + total) & 15;
+    total += model.update(model.p26);
+    model.p27 = (model.p27 + total) & 15;
+    total += model.update(model.p27);
+    model.p28 = (model.p28 + total) & 15;
+    total += model.update(model.p28);
+    model.p29 = (model.p29 + total) & 15;
+    total += model.update(model.p29);
+    model.p30 = (model.p30 + total) & 15;
+    total += model.update(model.p30);
+    model.p31 = (model.p31 + total) & 15;
+    total += model.update(model.p31);
+    return total;
+}
+function Model() {}
+Model.prototype.update = function (n) { return n & 7; };
+const model = new Model();
+for (let i = 0; i < 32; i++) model["p" + i] = i & 15;
+
+function run(n) {
+    let sum = 0;
+    for (let i=0; i<n; i++) sum += update(model, i & 15);
+    return sum;
+}
+const checksum = run(80);
+if (checksum !== 7072) throw new Error("unexpected checksum: " + checksum);
+Model.prototype.update = function () { return 1; };
+if (update(model, 10) !== 42) throw new Error("did not call the new prototype method");
