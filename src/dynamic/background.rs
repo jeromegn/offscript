@@ -520,7 +520,9 @@ fn cached_batch<T: crate::embedding::Host>(
     if !known {
         let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
         let dynamic = state.eval_key(base);
-        let identity = if !state.namespace_shares_history(base) {
+        // Modules train eager precompiles through the source history.
+        // Their lazy batches and sidecars retain the module cache policy.
+        let identity = if !state.namespace_shares_history(base) || program.scripts.first().is_some_and(|script| script.module) {
                 None
             } else if let Some(manual) = &state.background.as_ref().unwrap().manual {
                 crate::units::tier_up_cache::Identity::for_visit(manual.history.clone(), caller.data().dynamic_disk_cache(), caller.engine(), state.variant, state.options, program, dynamic)
