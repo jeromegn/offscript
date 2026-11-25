@@ -58,6 +58,35 @@ pub(crate) fn digest_with_source_hash(engine: &wasmtime::Engine, variant: Varian
     Some(digest.finalize().into())
 }
 
+/// Large eager recompiles compete with the page for CPU. Require feedback
+/// across multiple functions and scale the minimum with the source size.
+pub(crate) fn admits_specialization(source_bytes: usize, calls: &crate::call_feedback::script::ScriptTable,
+    params: &crate::param_feedback::ScriptTable) -> bool {
+    const LARGE_MODULE: usize = 256 * 1024;
+    const BYTES_PER_OBSERVATION: usize = 64 * 1024;
+    if source_bytes < LARGE_MODULE { return true; }
+
+    let mut first = None;
+    let mut multiple_functions = false;
+    let mut note = |span| {
+        multiple_functions |= *first.get_or_insert(span) != span;
+    };
+    let mut observations = calls.len();
+    for call in calls {
+        note((call.site.0, call.site.1));
+    }
+    if crate::param_feedback::enabled() {
+        for (&span, params) in params {
+            let numeric = params.iter().take(crate::param_feedback::MAX_PARAMS).filter(|kind| kind.is_number()).count();
+            if numeric > 0 {
+                note(span);
+                observations += numeric;
+            }
+        }
+    }
+    multiple_functions && observations >= source_bytes.div_ceil(BYTES_PER_OBSERVATION)
+}
+
 /// Feedback-specialized units are siblings of the source-only entry. The
 /// input tables have stable history order and contain only source positions.
 pub(crate) fn specialized_digest(base: [u8; 32], calls: &crate::call_feedback::script::ScriptTable,
@@ -283,6 +312,61 @@ fn decode(bytes: &[u8]) -> Option<([u8; 32], &[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_module_with_sparse_feedback_keeps_its_warm_unit() {
+        use crate::embedding::{self, ModuleAnswer, ModuleEntry};
+        use crate::units::testing;
+
+        if !crate::dynamic::tiered_modules() || !enabled() || !crate::param_feedback::collecting() {
+            return;
+        }
+        let data = "x".repeat(320 * 1024);
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let source = format!(r#"
+            // {nonce}
+            export const data = "{data}";
+            function update(value) {{ return value + 1; }}
+            let result;
+            for (let i = 0; i < 128; i++) result = update(i);
+            console.log(result, data.length);
+        "#);
+        let options = crate::JavascriptOptions::default();
+        let history = embedding::TierUpHistory::default();
+        let visit = || {
+            let page = testing::units(Variant::Script, options, &[""]).remove(0);
+            let (mut store, runtime, result) = testing::start(options, &page, true);
+            assert_eq!(result.unwrap(), 0);
+            let host = store.data_mut();
+            host.module_cache = Some(true);
+            host.module_precompiles = Some(Vec::new());
+            host.module_lazy = Some(std::sync::Arc::new(crate::lazy::LazyOptions {
+                tier_threshold: Some(64), ..Default::default()
+            }));
+            let source = source.clone();
+            host.module_loader = Some(Box::new(move |_, _, specifier, _| ModuleAnswer::Ready {
+                key: specifier.into(), url: specifier.into(), source: source.clone(),
+            }));
+            embedding::enable_background_tier_up(&mut store, 32).unwrap();
+            embedding::enable_tier_up_checkpoints(&mut store, history.clone(), |_| Ok(())).unwrap();
+            assert_eq!(embedding::import_module(&mut store, runtime, "data.mjs").unwrap(), ModuleEntry::Evaluated);
+            assert_eq!(store.data().stdout, b"128 327680\n");
+            let _ = embedding::take_tier_up_requests(&mut store).unwrap();
+            store.data_mut().module_precompiles.take().unwrap()
+        };
+
+        let jobs = visit();
+        assert_eq!(jobs.len(), 1);
+        let generic = &jobs[0];
+        let summary = history.script_feedback_summary(crate::param_feedback::source_hash(&source));
+        assert!(summary.numeric_parameters > 0, "{summary:?}");
+        generic.compile(|engine, wasm| {
+            wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+        }).unwrap();
+        let pending = visit();
+        remove_for_test(&generic.cache_key());
+        assert!(pending.is_empty(), "sparse feedback queued {} recompiles", pending.len());
+    }
 
     #[test]
     fn records_round_trip_and_refuse_damage() {
