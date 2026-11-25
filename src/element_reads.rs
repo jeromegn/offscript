@@ -6,7 +6,7 @@
 //! non-BigInt kind is read without a box; every other read runs the original
 //! runtime function, once, at the read's position, and only the box of a
 //! Number result is dropped. Pair helpers materialize the value on slow paths.
-use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// The key representation at an indexed read. Keep signedness for a miss:
 /// 0xffffffff from `>>>` names "4294967295", while signed -1 names "-1".
@@ -16,7 +16,7 @@ pub(crate) enum Index { Key, Number, Signed, Unsigned }
 impl Index {
     pub(crate) fn helper(self, split: bool) -> &'static str {
         match (self, split) {
-            (Self::Key, _) => "$fs_unit_dense_key",
+            (Self::Key, _) => "$fs_unit_dense_key_boxed",
             (Self::Number, false) => "$fs_unit_dense_number",
             (Self::Signed, false) => "$fs_unit_dense_i32",
             (Self::Unsigned, false) => "$fs_unit_dense_u32",
@@ -76,10 +76,21 @@ pub(crate) fn typed_probe(module: &mut tarnik_ast::WatModule) {
     module.add_function(f);
 }
 
+// The same realm and prototype check as fs_array_plain_hole_safe. The
+// intrinsic chain's flag is invalidated by indexed definitions and prototype
+// changes. A properties map can contain a sparse own element or descriptor.
+const CLEAN_ARRAY_MISS: &str = "global.get $fs_array_indexed_prototype_clean i32.eqz br_if $miss
+   local.get $a struct.get $Array $properties ref.is_null i32.eqz br_if $miss
+   global.get $global_array_prototype br_on_null $miss
+   local.get $a struct.get $Array $own_prototype
+   block $ordinary_prototype (param anyref) (result (ref $Object))
+     br_on_cast $ordinary_prototype anyref (ref $Object) drop br $miss
+   end ref.eq i32.eqz br_if $miss";
+
 /// Keep the generic-key entry small. Names, symbols and coercible objects
 /// continue through the original property read with their untouched key.
 pub(crate) fn local_key(module: &mut tarnik_ast::WatModule) {
-    crate::ecmascript::raw(module, "fs_unit_dense_key", &[("$target", T::Anyref), ("$key", T::Anyref)],
+    crate::ecmascript::raw(module, "fs_unit_dense_key_boxed", &[("$target", T::Anyref), ("$key", T::Anyref)],
         Some(T::Anyref), &[("$a", T::r#ref("$Array")), ("$i", T::I32), ("$v", T::Anyref)],
         &format!("block $miss
            block $array (result (ref $Array))
@@ -93,6 +104,147 @@ pub(crate) fn local_key(module: &mut tarnik_ast::WatModule) {
            local.tee $v {hole} br_if $miss local.get $v return
          end local.get $target local.get $key return_call $get_property_or_array_value",
          hole=crate::linear_buffers::BOXED_HOLE_TEST));
+}
+
+/// Names, symbols and coercible objects go to the original read with their
+/// untouched key.
+fn local_key_checked(module: &mut WatModule) {
+    crate::ecmascript::raw(module, "fs_unit_dense_key", &[("$target", T::Anyref), ("$key", T::Anyref)],
+        Some(T::Anyref), &[("$a", T::r#ref("$Array")), ("$i", T::I32), ("$v", T::Anyref), ("$n", T::F64)],
+        &format!("block $miss
+           block $array (result (ref $Array))
+             local.get $target br_on_cast $array anyref (ref $Array) drop br $miss
+           end local.set $a
+           local.get $key call $fs_is_small_integer i32.eqz br_if $miss
+           local.get $key call $fs_small_integer_value local.set $i
+           block $absent
+             local.get $i local.get $a struct.get $Array $length i32.ge_u br_if $absent
+             block $boxed
+               local.get $a struct.get $Array $numbers br_on_null $boxed
+               local.get $i array.get $F64Array local.tee $n i64.reinterpret_f64
+               i64.const {ARRAY_HOLE} i64.eq br_if $absent
+               local.get $n struct.new $Number return
+             end
+             local.get $a struct.get $Array $array local.get $i array.get $AnyrefArray
+             local.tee $v {hole} br_if $absent local.get $v return
+           end
+           local.get $i i32.const 0 i32.lt_s br_if $miss
+           {CLEAN_ARRAY_MISS} ref.null any return
+         end local.get $target local.get $key return_call $get_property_or_array_value",
+         hole=crate::linear_buffers::BOXED_HOLE_TEST));
+}
+
+/// Localize computed stores in linked JS. A populated dense cell is an own
+/// data property. Holes, sparse properties, growth and rejection still take
+/// the original entry, as do custom key conversions and typed-array stores.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Store {
+    Key,
+    Index,
+    NumberKey,
+    NumberIndex,
+}
+
+impl Store {
+    fn original(self) -> &'static str {
+        match self {
+            Self::Key => "$set_property_or_array_value",
+            Self::Index => "$fs_set_numeric_index",
+            Self::NumberKey => "$fs_set_number_key",
+            Self::NumberIndex => "$fs_set_numeric_number",
+        }
+    }
+
+    fn local(self) -> &'static str {
+        match self {
+            Self::Key => "$fs_unit_dense_store_key",
+            Self::Index => "$fs_unit_dense_store_index",
+            Self::NumberKey => "$fs_unit_dense_store_number_key",
+            Self::NumberIndex => "$fs_unit_dense_store_number_index",
+        }
+    }
+
+    fn install(self, module: &mut WatModule) {
+        let keyed = matches!(self, Self::Key | Self::NumberKey);
+        let number = matches!(self, Self::NumberKey | Self::NumberIndex);
+        let index = if keyed {
+            "local.get $key call $fs_is_small_integer i32.eqz br_if $miss
+             local.get $key call $fs_small_integer_value local.tee $i"
+        } else {
+            "local.get $key i32.trunc_sat_f64_s local.tee $i
+             f64.convert_i32_s local.get $key f64.ne br_if $miss local.get $i"
+        };
+        let numeric_value = if number { "local.get $value" } else {
+            "block $number (result (ref $Number))
+               local.get $value br_on_cast $number anyref (ref $Number) drop br $miss
+             end struct.get $Number $value"
+        };
+        // Numeric writes also reset the callback-transition counters in
+        // fs_numbers_store. Defer whenever those bits or the frozen bit are set.
+        let boxed_value = if number { "local.get $value struct.new $Number" } else { "local.get $value" };
+        crate::ecmascript::raw(module, &self.local()[1..],
+            &[("$target", T::Anyref), ("$key", if keyed { T::Anyref } else { T::F64 }),
+              ("$value", if number { T::F64 } else { T::Anyref })],
+            None, &[("$a", T::r#ref("$Array")), ("$numbers", T::r#ref("$F64Array")),
+                ("$data", T::r#ref("$AnyrefArray")), ("$i", T::I32), ("$n", T::F64)],
+            &format!("block $miss
+               block $array (result (ref $Array))
+                 local.get $target br_on_cast $array anyref (ref $Array) drop br $miss
+               end local.set $a
+               {index} local.get $a struct.get $Array $length i32.ge_u br_if $miss
+               block $boxed
+                 local.get $a struct.get $Array $numbers br_on_null $boxed local.set $numbers
+                 local.get $a struct.get $Array $length_writable i32.const 26 i32.and br_if $miss
+                 local.get $numbers local.get $i array.get $F64Array i64.reinterpret_f64
+                 i64.const {ARRAY_HOLE} i64.eq br_if $miss
+                 local.get $numbers local.get $i {numeric_value} local.tee $n local.get $n f64.ne
+                 if (result f64) f64.const nan else local.get $n end
+                 array.set $F64Array return
+               end
+               local.get $a struct.get $Array $length_writable i32.const 2 i32.and br_if $miss
+               local.get $a struct.get $Array $array local.tee $data
+               local.get $i array.get $AnyrefArray {hole} br_if $miss
+               local.get $data local.get $i {boxed_value} array.set $AnyrefArray return
+             end local.get $target local.get $key local.get $value return_call {original}",
+             hole=crate::linear_buffers::BOXED_HOLE_TEST, original=self.original()));
+    }
+}
+
+pub(crate) fn localize_stores(module: &mut WatModule) {
+    if !module.is_frozen("get_property_or_array_value") { return; }
+
+    const STORES: [Store; 4] = [Store::Key, Store::Index, Store::NumberKey, Store::NumberIndex];
+    fn rewrite(list: &mut [W], stores: &mut std::collections::BTreeSet<Store>, key_read: &mut bool) {
+        for at in 0..list.len() {
+            let direct_operands = at >= 2 && matches!(&list[at - 2..at], [W::LocalGet(_), W::LocalGet(_)]);
+            let w = &mut list[at];
+            if let W::Call(name) = w {
+                if let Some(store) = STORES.into_iter().find(|s| s.original() == name.as_str()) {
+                    *w = W::call(store.local());
+                    stores.insert(store);
+                } else if direct_operands && matches!(name.as_str(), "$get_property_or_array_value" | "$fs_unit_dense_key_boxed") {
+                    // Keep the small existing reader for compound receivers
+                    // such as obj.elements[i], whose surrounding property
+                    // lookup competes for Wasmtime's inlining budget.
+                    *w = W::call("$fs_unit_dense_key");
+                    *key_read = true;
+                }
+            } else {
+                crate::late_cleanup::for_each_list(w, |body| rewrite(body, stores, key_read));
+            }
+        }
+    }
+    let mut stores = std::collections::BTreeSet::new();
+    let mut key_read = false;
+    for function in module.functions_mut() {
+        // Existing emitted helpers may call these original entries as a
+        // fallback. Rewrite JS bodies, including promoted batch definitions.
+        if function.name == "init" || function.name.rsplit_once('-').is_some_and(|(_, id)| id.parse::<u32>().is_ok()) {
+            rewrite(&mut function.body.borrow_mut(), &mut stores, &mut key_read);
+        }
+    }
+    for store in stores { store.install(module); }
+    if key_read && module.get_function("fs_unit_dense_key").is_none() { local_key_checked(module); }
 }
 
 /// Float and unsigned call sites delegate integral, signed-range indices to
