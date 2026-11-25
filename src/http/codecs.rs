@@ -3,6 +3,22 @@ use super::guest::raw;
 use tarnik_ast::{WasmType as T, WatInstruction as W, WatModule};
 
 pub(super) fn install(module: &mut WatModule) {
+    crate::text_codec::ensure_bridge_kernels(module);
+    // Only the HTTP and browser guests guarantee the bulk kernel is present.
+    raw(
+        module,
+        "fs_ascii_bytes_string",
+        &[("$bytes", T::r#ref("$StringBytes")), ("$start", T::I32), ("$count", T::I32)],
+        Some(T::ref_null("$String")),
+        &[("$units", T::r#ref("$StringBytes"))],
+        r#"
+        local.get $bytes local.get $start i32.const 0 local.get $count call $fs_codec_ascii_gc
+        local.get $count i32.ne if ref.null $String return end
+        local.get $count array.new_default $StringBytes local.tee $units
+        i32.const 0 local.get $bytes local.get $start local.get $count array.copy $StringBytes $StringBytes
+        local.get $units local.get $count i32.const 1 call $fs_string_wrap
+        "#,
+    );
     // The legacy logger assumes a fixed scratch range. A persistent HTTP guest
     // also has live staging buffers, so logging must use owned linear storage.
     raw(
@@ -153,9 +169,6 @@ pub(super) fn install(module: &mut WatModule) {
         r#"
       local.get $offset local.get $bytes array.len i32.gt_u if unreachable end
       local.get $length local.get $bytes array.len local.get $offset i32.sub i32.gt_u if unreachable end
-      local.get $length
-      array.new_default $I32Array
-      local.set $data
       local.get $offset local.set $i
       local.get $offset local.get $length i32.add local.set $end
       local.get $length i32.const 3 i32.ge_u local.get $strip_bom i32.and
@@ -167,21 +180,24 @@ pub(super) fn install(module: &mut WatModule) {
       end
       local.get $bytes local.get $i local.get $end local.get $i i32.sub call $fs_ascii_bytes_string
       local.tee $ascii ref.is_null i32.eqz if local.get $ascii ref.as_non_null return end
+      local.get $end local.get $i i32.sub array.new_default $I32Array local.set $data
       block $done loop $chars
         local.get $i local.get $end i32.ge_u br_if $done
-        local.get $bytes local.get $i array.get_u $fs_http_bytes local.tee $c local.set $cp
+        local.get $bytes local.get $i array.get_u $fs_http_bytes local.set $c
         local.get $i i32.const 1 i32.add local.set $i
-        i32.const 0 local.set $need
-        local.get $c i32.const 128 i32.ge_u
+        local.get $c i32.const 128 i32.lt_u
         if
-          i32.const 65533 local.set $cp
-          local.get $c i32.const 194 i32.ge_u local.get $c i32.const 223 i32.le_u i32.and
-          if i32.const 1 local.set $need local.get $c i32.const 31 i32.and local.set $cp end
-          local.get $c i32.const 224 i32.ge_u local.get $c i32.const 239 i32.le_u i32.and
-          if i32.const 2 local.set $need local.get $c i32.const 15 i32.and local.set $cp end
-          local.get $c i32.const 240 i32.ge_u local.get $c i32.const 244 i32.le_u i32.and
-          if i32.const 3 local.set $need local.get $c i32.const 7 i32.and local.set $cp end
+          local.get $data local.get $n local.get $c array.set $I32Array
+          local.get $n i32.const 1 i32.add local.set $n br $chars
         end
+        i32.const 0 local.set $need
+        i32.const 65533 local.set $cp
+        local.get $c i32.const 194 i32.ge_u local.get $c i32.const 223 i32.le_u i32.and
+        if i32.const 1 local.set $need local.get $c i32.const 31 i32.and local.set $cp end
+        local.get $c i32.const 224 i32.ge_u local.get $c i32.const 239 i32.le_u i32.and
+        if i32.const 2 local.set $need local.get $c i32.const 15 i32.and local.set $cp end
+        local.get $c i32.const 240 i32.ge_u local.get $c i32.const 244 i32.le_u i32.and
+        if i32.const 3 local.set $need local.get $c i32.const 7 i32.and local.set $cp end
         i32.const 0 local.set $j
         block $sequence_done loop $continuation
           local.get $j local.get $need i32.ge_u br_if $sequence_done
