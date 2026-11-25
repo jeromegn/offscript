@@ -34243,7 +34243,7 @@ pub fn generate_module() -> WatModule {
                 // The index may only have room for the current size.
                 if (size + 1) * 2 > len!(table) - 1 {
                     if ref_test!(metadata, null) { metadata = fs_binding_metadata(name, var_flag); }
-                    fs_scope_append(map, size, metadata, value);
+                    variablemap_set(map, metadata, value);
                     return -1;
                 }
             }
@@ -34254,7 +34254,7 @@ pub fn generate_module() -> WatModule {
                 let held: i32 = table[1 + probe];
                 if held == 0 {
                     if ref_test!(metadata, null) { metadata = fs_binding_metadata(name, var_flag); }
-                    fs_scope_append(map, size, metadata, value);
+                    variablemap_set(map, metadata, value);
                     table[1 + probe] = size + 1;
                     table[0] = size + 1;
                     return -1;
@@ -34265,8 +34265,9 @@ pub fn generate_module() -> WatModule {
             return -1;
         }
 
-        fn fs_scope_append(map: Scope, size: i32, metadata: anyref, value: anyref) -> EntriesArray {
+        fn variablemap_set(map: Scope, metadata: anyref, value: anyref) {
             let entries: EntriesArray = map.entries;
+            let size: i32 = map.size;
             // Only new bindings reach this path; declaration already looked up
             // the key. Capacity counts references, with two per binding.
             let capacity: i32 = len!(entries);
@@ -34281,12 +34282,6 @@ pub fn generate_module() -> WatModule {
             entries[size * 2] = metadata;
             entries[size * 2 + 1] = value;
             map.size = size + 1;
-            return entries;
-        }
-
-        fn variablemap_set(map: Scope, metadata: anyref, value: anyref) {
-            let size: i32 = map.size;
-            let entries: EntriesArray = fs_scope_append(map, size, metadata, value);
             if !ref_test!(global_scope, null) {
                 if map == (global_scope as Scope) {
                     // Keep the index exact while it fits; otherwise the next
