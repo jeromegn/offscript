@@ -34314,27 +34314,31 @@ pub fn generate_module() -> WatModule {
             // Only new bindings reach this path; declaration already looked up
             // the key. Capacity counts references, with two per binding.
             let capacity: i32 = len!(entries);
-            if size * 2 >= capacity {
-                let next: i32 = capacity * 2;
-                if next == 0 { next = 8; }
-                let grown: EntriesArray = [null; next];
-                array_copy(EntriesArray, EntriesArray, grown, 0, entries, 0, size * 2);
-                map.entries = grown;
-                entries = grown;
+            if capacity == 0 {
+                // Initialize the first pair at allocation time. There is no
+                // prefix to copy, and both references get one initialization.
+                let fresh: EntriesArray = [metadata, value, null, null, null, null, null, null];
+                map.entries = fresh;
+                entries = fresh;
+            } else {
+                if size * 2 >= capacity {
+                    let grown: EntriesArray = [null; capacity * 2];
+                    array_copy(EntriesArray, EntriesArray, grown, 0, entries, 0, size * 2);
+                    map.entries = grown;
+                    entries = grown;
+                }
+                entries[size * 2] = metadata;
+                entries[size * 2 + 1] = value;
             }
-            entries[size * 2] = metadata;
-            entries[size * 2 + 1] = value;
             map.size = size + 1;
-            if !ref_test!(global_scope, null) {
-                if map == (global_scope as Scope) {
-                    // Keep the index exact while it fits; otherwise the next
-                    // lookup rebuilds it at a larger capacity.
-                    if fs_global_slot_count == size && (size + 1) * 2 <= len!(fs_global_slot_table) {
-                        fs_global_slot_insert(fs_global_slot_table, entries, size);
-                        fs_global_slot_count = size + 1;
-                    } else {
-                        fs_global_slot_count = -1;
-                    }
+            if (map as Nullable<Scope>) == global_scope {
+                // Keep the index exact while it fits; otherwise the next
+                // lookup rebuilds it at a larger capacity.
+                if fs_global_slot_count == size && (size + 1) * 2 <= len!(fs_global_slot_table) {
+                    fs_global_slot_insert(fs_global_slot_table, entries, size);
+                    fs_global_slot_count = size + 1;
+                } else {
+                    fs_global_slot_count = -1;
                 }
             }
         }
@@ -40757,45 +40761,45 @@ pub fn generate_module() -> WatModule {
             // A plain Object read by a name (`table[key]`): the ordinary walk
             // with the key's name offset.
             if ref_test!(target, Object) {
-                if ref_test!(prop_name, String) || ref_test!(prop_name, StaticString) {
-                    if ref_test!((target as Object).value, null) {
-                        let map: PropertyMap = target as Object;
-                        if !ref_test!(map.interner, null) && ref_test!(prop_name, String) {
-                            let own: Nullable<Property> = fs_own_string_entry(map, prop_name as String);
-                            if !ref_test!(own, null) { return get_value_of_property(own, target); }
-                        }
-                        let key_offset: i32 = fs_string_key_offset(prop_name);
-                        if key_offset > 0 {
-                            // An own property without the walk: a compact
-                            // slot, or a dictionary's (`table[key]`) entry.
-                            let keyed_map: PropertyMap = (target as Object);
-                            if ref_test!(keyed_map.shape, null) {
-                                let keyed_own: Nullable<Property> = propertymap_get(keyed_map, key_offset);
-                                if !ref_test!(keyed_own, null) { return get_value_of_property(keyed_own, target); }
-                            } else {
-                                let keyed_slot: i32 = fs_compact_slot(keyed_map, key_offset);
-                                if keyed_slot >= 0 {
-                                    let keyed_values: PropertyValuesArray = keyed_map.values;
-                                    if ref_test!((keyed_map.shape as PropertyShape).attributes, null) { return keyed_values[keyed_slot]; }
-                                    return fs_compact_value(keyed_map, keyed_slot, target);
-                                }
-                            }
-                            let parent: anyref = (target as Object).own_prototype;
-                            if fs_chain_lacks(parent, key_offset) { return null; }
-                            return fs_get_property_value_walk(target, key_offset, parent, 0);
-                        }
-                        let parent: anyref = (target as Object).own_prototype;
-                        // The initial local lookup covered String keys. A
-                        // StaticString can also lack a canonical name offset.
-                        if !ref_test!(map.interner, null) && ref_test!(prop_name, StaticString) {
-                            current_string_lookup = ToString(prop_name);
-                            let own: Nullable<Property> = propertymap_get(map, 0);
-                            if !ref_test!(own, null) { return get_value_of_property(own, target); }
-                        }
-                        if fs_chain_has_no_interners(parent) { return null; }
-                        current_string_lookup = ToString(prop_name);
-                        return fs_get_property_value_walk(target, 0, parent, 0);
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) && (ref_test!(prop_name, String) || ref_test!(prop_name, StaticString)) {
+                    let map: PropertyMap = object;
+                    if !ref_test!(map.interner, null) && ref_test!(prop_name, String) {
+                        let own: Nullable<Property> = fs_own_string_entry(map, prop_name as String);
+                        if !ref_test!(own, null) { return get_value_of_property(own, target); }
                     }
+                    let key_offset: i32 = fs_string_key_offset(prop_name);
+                    if key_offset > 0 {
+                        // An own property without the walk: a compact
+                        // slot, or a dictionary's (`table[key]`) entry.
+                        let layout: Nullable<PropertyShape> = map.shape;
+                        if ref_test!(layout, null) {
+                            let keyed_own: Nullable<Property> = propertymap_get(map, key_offset);
+                            if !ref_test!(keyed_own, null) { return get_value_of_property(keyed_own, target); }
+                        } else {
+                            let shape: PropertyShape = layout as PropertyShape;
+                            let keyed_slot: i32 = fs_compact_slot(map, key_offset);
+                            if keyed_slot >= 0 {
+                                let keyed_values: PropertyValuesArray = map.values;
+                                if ref_test!(shape.attributes, null) { return keyed_values[keyed_slot]; }
+                                return fs_compact_value(map, keyed_slot, target);
+                            }
+                        }
+                        let parent: anyref = object.own_prototype;
+                        if fs_chain_lacks(parent, key_offset) { return null; }
+                        return fs_get_property_value_walk(target, key_offset, parent, 0);
+                    }
+                    let parent: anyref = object.own_prototype;
+                    // The initial local lookup covered String keys. A
+                    // StaticString can also lack a canonical name offset.
+                    if !ref_test!(map.interner, null) && ref_test!(prop_name, StaticString) {
+                        current_string_lookup = ToString(prop_name);
+                        let own: Nullable<Property> = propertymap_get(map, 0);
+                        if !ref_test!(own, null) { return get_value_of_property(own, target); }
+                    }
+                    if fs_chain_has_no_interners(parent) { return null; }
+                    current_string_lookup = ToString(prop_name);
+                    return fs_get_property_value_walk(target, 0, parent, 0);
                 }
             }
             // The key expression has already run, but its ToPropertyKey
@@ -40825,21 +40829,21 @@ pub fn generate_module() -> WatModule {
                     let element: i32 = fs_string_element_code(target, (prop_name as Number).value);
                     if element >= 0 { return fs_char_string(element); }
                 }
-            }
-            // A Number key's property key is ToString(key), whose canonical
-            // numeric index is the key itself (-0 reads element 0): typed
-            // arrays index directly, without building or parsing the string.
-            if ref_test!(prop_name, Number) && ref_test!(target, Object) {
-                if ref_test!((target as Object).value, null) && fs_is_small_integer(prop_name) {
-                    let decimal_index: i32 = fs_small_integer_value(prop_name);
-                    if decimal_index >= 0 && decimal_index < 256 {
-                        return fs_read_decimal_key(target as Object, fs_integer_string(decimal_index));
+                // A Number key's property key is ToString(key), whose
+                // canonical numeric index is the key itself (-0 is 0).
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) && fs_is_small_integer(prop_name) {
+                        let decimal_index: i32 = fs_small_integer_value(prop_name);
+                        if decimal_index >= 0 && decimal_index < 256 {
+                            return fs_read_decimal_key(object, fs_integer_string(decimal_index));
+                        }
                     }
+                    if fs_is_uint8array(target) { return fs_get_numeric_index(target, (prop_name as Number).value); }
                 }
-                if fs_is_uint8array(target) { return fs_get_numeric_index(target, (prop_name as Number).value); }
             }
 
-            if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {
+            if ref_test!(target, Array) {
                 // Array indexing is based on canonical property keys, not
                 // numeric coercion: true, "01", and objects returning Symbols
                 // must remain distinct from numeric element 1.
