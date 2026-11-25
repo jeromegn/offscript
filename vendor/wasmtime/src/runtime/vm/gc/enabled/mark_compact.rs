@@ -1463,29 +1463,19 @@ impl MarkCompactHeap {
             // Eight cards at a time; most are clean.
             let chunk = (cards - card).min(8);
             let marked = n.cards.cards(card, card + 8);
-            let word = u64::from_ne_bytes(marked[..8].try_into().unwrap());
-            let word = if chunk == 8 {
-                word
-            } else {
-                // Only the old space's cards; the rest of the word is the
-                // nursery's or free space's.
-                let mut mask = [0u8; 8];
-                mask[..chunk].fill(0xff);
-                word & u64::from_ne_bytes(mask)
-            };
-            if word == 0 {
-                card += chunk;
-                continue;
+            let mut word = u64::from_le_bytes(marked.try_into().unwrap());
+            if chunk < 8 {
+                // Leave cards beyond the old space alone.
+                word &= u64::MAX >> ((8 - chunk) * 8);
             }
-            for index in card..card + chunk {
-                let marked = n.cards.cards(index, index + 1);
-                if marked[0] == 0 {
-                    continue;
-                }
-                marked[0] = 0;
+            while word != 0 {
+                let byte = word.trailing_zeros() as usize / 8;
+                word &= !(0xff << (byte * 8));
+                marked[byte] = 0;
+                let index = card + byte;
                 self.stats.cards_scanned += 1;
                 let low = u32::try_from(index)? << CARD_SHIFT;
-                let high = (low + CARD_SIZE).min(old_end);
+                let high = low.saturating_add(CARD_SIZE).min(old_end);
                 let mut at = if index == 0 {
                     ALIGN
                 } else {
@@ -1897,12 +1887,9 @@ fn set_granules(live: &mut [u64], first: usize, count: usize) {
     let mut word = first / BLOCK_GRANULES;
     let bit = first % BLOCK_GRANULES;
     if bit + count <= BLOCK_GRANULES {
-        let mask = if count == BLOCK_GRANULES {
-            !0
-        } else {
-            ((1u64 << count) - 1) << bit
-        };
-        live[word] |= mask;
+        if count != 0 {
+            live[word] |= (u64::MAX >> (BLOCK_GRANULES - count)) << bit;
+        }
         return;
     }
     live[word] |= !0u64 << bit;
@@ -2059,6 +2046,9 @@ impl<'h> Marker<'h> {
         let mut count = 0u32;
         while traced < budget {
             let Some(at) = self.stack.pop() else {
+                if !PREFETCH {
+                    return Ok(());
+                }
                 self.flush()?;
                 if self.stack.is_empty() {
                     return Ok(());
@@ -2082,7 +2072,10 @@ impl<'h> Marker<'h> {
                 deferred.push(at);
             }
         }
-        self.flush()
+        if PREFETCH {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     /// Mark the object `r` refers to (a non-null, non-`i31` reference) and
@@ -2162,6 +2155,9 @@ impl<'h> Marker<'h> {
     ) -> Result<()> {
         for _ in 0..budget {
             let Some(at) = self.stack.pop() else {
+                if !PREFETCH {
+                    return Ok(());
+                }
                 self.flush()?;
                 if self.stack.is_empty() {
                     return Ok(());
@@ -2178,7 +2174,10 @@ impl<'h> Marker<'h> {
                 for_each_gc_ref_slot(&heap, at, object, trace_infos, trace_state, self)?;
             }
         }
-        self.flush()
+        if PREFETCH {
+            self.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -2223,7 +2222,12 @@ impl SlotVisitor for Updater<'_> {
 // Author arrays are the only arrays requiring out-of-line tracing.
 #[cold]
 fn for_each_author_array_slot(heap:&RawHeap,at:u32,size:u32,gc_ref_elems:bool,base_size:u32,wrapper:bool,f:&mut impl FnMut(u32)->Result<()>)->Result<()> {
-    if wrapper {f(at+16)?;}
+    if wrapper {
+        if size < 20 {
+            bail_bug!("array wrapper field outside the array");
+        }
+        f(at + 16)?;
+    }
     if gc_ref_elems {
         let len=unsafe{heap.read_in_object(at+ARRAY_LENGTH_OFFSET)};
         let bytes=u64::from(base_size)+u64::from(len)*4;
@@ -2301,33 +2305,14 @@ fn for_each_gc_ref_slot<V: SlotVisitor>(
     trace_state: &mut GcStoreTraceState<'_>,
     visitor: &mut V,
 ) -> Result<()> {
-    let mut f = |field| visitor.visit(field);
     match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
         InlineTraceInfo::Struct { gc_ref_bitmap } => {
-            let mut remaining = gc_ref_bitmap;
-            while remaining != 0 {
-                let offset = HEADER_SIZE + remaining.trailing_zeros() * 4;
-                if offset + 4 > size {
-                    bail_bug!("GC reference field outside its object");
-                }
-                f(at + offset)?;
-                remaining &= remaining - 1;
-            }
+            validate_struct_slots(gc_ref_bitmap, size)?;
+            visit_struct_slots(at + HEADER_SIZE, gc_ref_bitmap, visitor)?;
         }
         InlineTraceInfo::Array { elems_are_gc_refs } => {
             if elems_are_gc_refs {
-                // Safety: the length is inside the minimum object size.
-                let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
-                let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
-                if bytes > u64::from(size) {
-                    bail_bug!("array elements outside the array");
-                }
-                let mut field = at + GC_REF_ARRAY_ELEMS_OFFSET;
-                let end = at + u32::try_from(bytes)?;
-                while field < end {
-                    f(field)?;
-                    field += 4;
-                }
+                array_slots_between(heap, at, size, at, at + size, visitor)?;
             }
         }
         InlineTraceInfo::OutOfLine => {
@@ -2343,11 +2328,19 @@ fn for_each_gc_ref_slot<V: SlotVisitor>(
                         if offset + 4 > size {
                             bail_bug!("GC reference field outside its object");
                         }
-                        f(at + offset)?;
+                        visitor.visit(at + offset)?;
                     }
                 }
                 TraceInfo::Array {gc_ref_elems,base_size,ferroscript_wrapper} => {
-                    for_each_author_array_slot(heap,at,size,*gc_ref_elems,*base_size,*ferroscript_wrapper,&mut f)?;
+                    for_each_author_array_slot(
+                        heap,
+                        at,
+                        size,
+                        *gc_ref_elems,
+                        *base_size,
+                        *ferroscript_wrapper,
+                        &mut |field| visitor.visit(field),
+                    )?;
                 }
             }
         }
@@ -2365,7 +2358,8 @@ fn for_each_gc_ref_slot_cached<V: SlotVisitor>(
     offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
     visitor: &mut V,
 ) -> Result<bool> {
-    if let InlineTraceInfo::OutOfLine = InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
+    let trace = InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK);
+    if matches!(trace, InlineTraceInfo::OutOfLine) {
         // Safety: the type index is inside the header.
         let ty = unsafe { heap.read_in_object(at + TYPE_INDEX_OFFSET) };
         let Some(gc_ref_offsets) = offsets.get(&ty) else {
@@ -2379,7 +2373,7 @@ fn for_each_gc_ref_slot_cached<V: SlotVisitor>(
         }
         return Ok(true);
     }
-    for_each_inline_gc_ref_slot(heap, at, (word, size), visitor)?;
+    for_each_inline_gc_ref_slot(heap, at, size, trace, visitor)?;
     Ok(true)
 }
 
@@ -2388,40 +2382,67 @@ fn for_each_gc_ref_slot_cached<V: SlotVisitor>(
 fn for_each_inline_gc_ref_slot<V: SlotVisitor>(
     heap: &RawHeap,
     at: u32,
-    (word, size): (u32, u32),
+    size: u32,
+    trace: InlineTraceInfo,
     visitor: &mut V,
 ) -> Result<()> {
-    match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
+    match trace {
         InlineTraceInfo::Struct { gc_ref_bitmap } => {
-            let mut remaining = gc_ref_bitmap;
-            while remaining != 0 {
-                let offset = HEADER_SIZE + remaining.trailing_zeros() * 4;
-                if offset + 4 > size {
-                    bail_bug!("GC reference field outside its object");
-                }
-                visitor.visit(at + offset)?;
-                remaining &= remaining - 1;
-            }
+            validate_struct_slots(gc_ref_bitmap, size)?;
+            visit_struct_slots(at + HEADER_SIZE, gc_ref_bitmap, visitor)?;
         }
         InlineTraceInfo::Array { elems_are_gc_refs } => {
             if elems_are_gc_refs {
-                // Safety: the length is inside the minimum object size.
-                let len = unsafe { heap.read_in_object(at + ARRAY_LENGTH_OFFSET) };
-                let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
-                if bytes > u64::from(size) {
-                    bail_bug!("array elements outside the array");
-                }
-                let mut field = at + GC_REF_ARRAY_ELEMS_OFFSET;
-                let end = at + u32::try_from(bytes)?;
-                while field < end {
-                    visitor.visit(field)?;
-                    field += 4;
-                }
+                array_slots_between(heap, at, size, at, at + size, visitor)?;
             }
         }
         InlineTraceInfo::OutOfLine => bail_bug!("out-of-line trace info"),
     }
     Ok(())
+}
+
+/// Validate every slot at once using the end of the highest set slot.
+#[inline(always)]
+fn validate_struct_slots(bitmap: u32, size: u32) -> Result<()> {
+    if HEADER_SIZE + (u32::BITS - bitmap.leading_zeros()) * 4 > size {
+        bail_bug!("GC reference field outside its object");
+    }
+    Ok(())
+}
+
+/// Visit the slots of a validated bitmap.
+#[inline(always)]
+fn visit_struct_slots<V: SlotVisitor>(base: u32, mut bitmap: u32, visitor: &mut V) -> Result<()> {
+    while bitmap != 0 {
+        visitor.visit(base + bitmap.trailing_zeros() * 4)?;
+        bitmap &= bitmap - 1;
+    }
+    Ok(())
+}
+
+/// Visit the slots of a struct whose start offsets are in the card.
+#[inline(always)]
+fn struct_slots_between<V: SlotVisitor>(
+    at: u32,
+    size: u32,
+    mut bitmap: u32,
+    low: u32,
+    high: u32,
+    visitor: &mut V,
+) -> Result<()> {
+    validate_struct_slots(bitmap, size)?;
+    let base = at + HEADER_SIZE;
+    // Only objects crossing the card boundaries need a mask. The inline
+    // bitmap has 23 bits, so clamping either shift to 31 covers its full range.
+    if base < low {
+        let first = (low - base).div_ceil(4).min(u32::BITS - 1);
+        bitmap &= u32::MAX << first;
+    }
+    if at + size > high {
+        let end = high.saturating_sub(base).div_ceil(4).min(u32::BITS - 1);
+        bitmap &= !(u32::MAX << end);
+    }
+    visit_struct_slots(base, bitmap, visitor)
 }
 
 /// Visit the heap offset of each reference field of the object at `at` that
@@ -2444,7 +2465,10 @@ fn for_each_gc_ref_slot_between<V: SlotVisitor>(
             }
             array_slots_between(heap, at, size, low, high, visitor)
         }
-        _ => {
+        InlineTraceInfo::Struct { gc_ref_bitmap } => {
+            struct_slots_between(at, size, gc_ref_bitmap, low, high, visitor)
+        }
+        InlineTraceInfo::OutOfLine => {
             let mut filter = Between {
                 low,
                 high,
@@ -3456,24 +3480,27 @@ fn for_each_gc_ref_slot_between_cached<V: SlotVisitor>(
     offsets: &crate::hash_map::HashMap<u32, Box<[u32]>>,
     visitor: &mut V,
 ) -> Result<bool> {
-    if let InlineTraceInfo::Array { elems_are_gc_refs } =
-        InlineTraceInfo::decode(object.0 & VMGcKind::UNUSED_MASK)
-    {
-        if elems_are_gc_refs {
-            array_slots_between(heap, at, object.1, low, high, visitor)?;
+    let (word, size) = object;
+    match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
+        InlineTraceInfo::Array { elems_are_gc_refs } => {
+            if elems_are_gc_refs {
+                array_slots_between(heap, at, size, low, high, visitor)?;
+            }
         }
-        return Ok(true);
+        InlineTraceInfo::Struct { gc_ref_bitmap } => {
+            struct_slots_between(at, size, gc_ref_bitmap, low, high, visitor)?;
+        }
+        InlineTraceInfo::OutOfLine => {
+            let mut filter = Between { low, high, visitor };
+            return for_each_gc_ref_slot_cached(heap, at, object, offsets, &mut filter);
+        }
     }
-    let mut filter = Between {
-        low,
-        high,
-        visitor,
-    };
-    for_each_gc_ref_slot_cached(heap, at, object, offsets, &mut filter)
+    Ok(true)
 }
 
 /// Visit the reference elements of the array at `at` (of `size` bytes)
 /// between the heap offsets `low` and `high`.
+#[inline(always)]
 fn array_slots_between<V: SlotVisitor>(
     heap: &RawHeap,
     at: u32,
@@ -3489,7 +3516,8 @@ fn array_slots_between<V: SlotVisitor>(
         bail_bug!("array elements outside the array");
     }
     let first = at + GC_REF_ARRAY_ELEMS_OFFSET;
-    let end = (at + u32::try_from(bytes)?).min(high);
+    // The size check above bounds `bytes` to a u32 within this object.
+    let end = (at + bytes as u32).min(high);
     // The first element at or after `low`.
     let mut field = if low > first {
         first + (low - first).next_multiple_of(4)
@@ -3996,27 +4024,19 @@ impl MarkCompactCollection<'_, '_> {
         // each one moves to the end of the one before.
         let mut to = self.destination;
         for _ in 0..OBJECTS_PER_INCREMENT {
-            // The next live object starts at the next set bit.
-            let granule = (at >> GRANULE_SHIFT) as usize;
-            let mut word = granule / BLOCK_GRANULES;
-            if word >= live.len() {
-                self.cursor = at;
-                self.destination = to;
-                return Ok(false);
-            }
-            let mut bits = live[word] & (!0u64 << (granule % BLOCK_GRANULES));
-            while bits == 0 {
-                word += 1;
-                if word >= live.len() {
+            // Every granule in the dense prefix is live, so the end of the
+            // previous object already gives the start of the next one there.
+            let object = if at < updater.forwarding.dense_end {
+                at
+            } else {
+                let granule = (at >> GRANULE_SHIFT) as usize;
+                let Some(granule) = next_marked(live, granule) else {
                     self.cursor = self.end;
                     self.destination = to;
                     return Ok(false);
-                }
-                bits = live[word];
-            }
-            let object = u32::try_from(
-                (word * BLOCK_GRANULES + bits.trailing_zeros() as usize) << GRANULE_SHIFT,
-            )?;
+                };
+                u32::try_from(granule << GRANULE_SHIFT)?
+            };
             let header = raw.object(object)?;
             let size = header.1;
             for_each_gc_ref_slot(&raw, object, header, trace_infos, self.trace_state, &mut updater)?;
@@ -4024,14 +4044,15 @@ impl MarkCompactCollection<'_, '_> {
             // The objects walked so far are disjoint and below `object`, so
             // `to` is not above it.
             if to != object {
-                let source = raw.check(object, size)?;
-                let destination = raw.check(to, size)?;
-                // Safety: both ranges are in bounds (checked above), and the
-                // destination is below the source.
+                if to > object {
+                    bail_bug!("GC object would move up during compaction");
+                }
+                // Safety: `raw.object` checked the source extent. The
+                // destination is below the source and has the same size.
                 unsafe {
                     move_down(
-                        raw.base.add(source),
-                        raw.base.add(destination),
+                        raw.base.add(object as usize),
+                        raw.base.add(to as usize),
                         size as usize,
                     )
                 };
@@ -4205,6 +4226,15 @@ impl Drop for MarkCompactCollection<'_, '_> {
 mod tests {
     use super::*;
 
+    // WasmtimeBug panics with debug assertions and returns an error otherwise.
+    fn assert_gc_bug<T>(f: impl FnOnce() -> Result<T>) {
+        if cfg!(debug_assertions) {
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err());
+        } else {
+            assert!(f().is_err());
+        }
+    }
+
     #[test]
     fn granule_ranges() {
         for first in [0usize, 1, 5, 63, 64, 100, 127, 128] {
@@ -4258,6 +4288,35 @@ mod tests {
         assert_eq!(holes.recent_survival(g(150), &live, window(60)), (window(60), window(60)));
         assert_eq!(holes.recent_survival(g(150), &live, window(80)), (window(80), window(60)));
         assert_eq!(holes.recent_survival(g(150), &live, window(1000)), (window(90), window(60)));
+    }
+
+    #[test]
+    fn struct_slots_on_card_boundaries() {
+        #[derive(Default)]
+        struct Slots(Vec<u32>);
+        impl SlotVisitor for Slots {
+            fn visit(&mut self, field: u32) -> Result<()> {
+                self.0.push(field);
+                Ok(())
+            }
+        }
+
+        // Slots at, before, and after the boundary between two cards.
+        let at = CARD_SIZE - 24;
+        let size = 104;
+        let base = at + HEADER_SIZE;
+        let bitmap = 0b1111 | (1 << 22);
+        let mut slots = Slots::default();
+        struct_slots_between(at, size, bitmap, 0, CARD_SIZE, &mut slots).unwrap();
+        assert_eq!(slots.0, [base, base + 4, base + 8]);
+        slots.0.clear();
+        struct_slots_between(at, size, bitmap, CARD_SIZE, 2 * CARD_SIZE, &mut slots).unwrap();
+        assert_eq!(slots.0, [CARD_SIZE, base + 22 * 4]);
+
+        // A corrupt slot outside the card still has to be rejected.
+        slots.0.clear();
+        assert_gc_bug(|| struct_slots_between(at, 24, bitmap, 0, CARD_SIZE, &mut slots));
+        assert!(slots.0.is_empty());
     }
 
     #[test]
@@ -4348,7 +4407,7 @@ mod tests {
         assert_eq!(forwarding.forward(address(60)).unwrap(), ALIGN + 5 * ALIGN);
         assert_eq!(forwarding.forward(address(140)).unwrap(), ALIGN + 75 * ALIGN);
         assert_eq!(next, ALIGN + 77 * ALIGN);
-        assert!(forwarding.forward(address(5)).is_err());
+        assert_gc_bug(|| forwarding.forward(address(5)));
     }
 }
 
