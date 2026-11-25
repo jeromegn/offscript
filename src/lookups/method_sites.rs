@@ -242,7 +242,7 @@ pub(super) fn install_helpers(module: &mut WatModule) {
 
 // Word 8 marks the three secondary data slots; see fs_cache_read_shape.
 pub(super) fn probe_compact_pic() -> String {
-    let mut body = String::from("(block $pic_miss local.get $site i32.load offset=8 local.tee $record_word i32.const -16 i32.ne br_if $pic_miss");
+    let mut body = String::from("(block $pic_miss local.get $record_word i32.const -16 i32.ne br_if $pic_miss");
     for offset in [4, 12, 16] {
         body.push_str(&format!("
            local.get $site i32.load offset={offset} local.tee $slot i32.const 6 i32.shr_u
