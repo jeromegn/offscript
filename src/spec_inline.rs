@@ -63,6 +63,7 @@ pub(crate) const DONE_LABEL: &str = "$fs_target_checked";
 const INL_THIS: &str = "$fs_inl_this";
 const INL_VAL: &str = "$fs_inl_val";
 const INL_OBJ: &str = "$fs_inl_obj";
+const INL_ARRAY: &str = "$fs_inl_array";
 const INL_SITE: &str = "$fs_inl_site";
 const INL_F: [&str; 4] = ["$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3"];
 const INL_R: [&str; 4] = ["$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3"];
@@ -81,6 +82,7 @@ pub(crate) struct ScratchLocals {
     pub this: bool,
     pub val: bool,
     pub obj: bool,
+    pub array: bool,
     pub site: bool,
     pub f_count: u8,
     pub r_count: u8,
@@ -92,6 +94,7 @@ impl ScratchLocals {
         self.this |= other.this;
         self.val |= other.val;
         self.obj |= other.obj;
+        self.array |= other.array;
         self.site |= other.site;
         self.f_count = self.f_count.max(other.f_count);
         self.r_count = self.r_count.max(other.r_count);
@@ -102,6 +105,7 @@ impl ScratchLocals {
         if self.this { function.add_local_exact(INL_THIS, T::Anyref); }
         if self.val { function.add_local_exact(INL_VAL, T::Anyref); }
         if self.obj { function.add_local_exact(INL_OBJ, T::ref_null("$Object")); }
+        if self.array { function.add_local_exact(INL_ARRAY, T::ref_null("$Array")); }
         if self.site { function.add_local_exact(INL_SITE, T::I32); }
         for i in 0..usize::from(self.f_count) {
             function.add_local_exact(INL_F[i], T::F64);
@@ -119,6 +123,7 @@ pub(crate) struct Inlined {
     pub body: Vec<W>,
     pub added_insns: usize,
     pub locals: ScratchLocals,
+    pub check_budget: bool,
 }
 
 #[derive(Clone)]
@@ -326,6 +331,7 @@ struct Lowerer<'a> {
     initialized: BTreeSet<Name>,
     init_code: Vec<W>,
     active_labels: BTreeSet<Name>,
+    dense_reads: usize,
 }
 
 impl<'a> Lowerer<'a> {
@@ -527,6 +533,46 @@ impl<'a> Lowerer<'a> {
         Some(code)
     }
 
+    /// A fixed index of a dense array can produce a split Number directly.
+    /// Holes, indexed accessors and other receivers take the original leaf.
+    fn dense_number_read(&mut self, target: SVal, key: SVal) -> Option<Vec<W>> {
+        let SVal::Num(ops) = key else { return None };
+        let [W::F64Const(number)] = ops.as_slice() else { return None };
+        let index = *number as i32;
+        if !self.split || index < 0 || f64::from(index) != *number { return None; }
+
+        const ELEMENT: &str = "$fs_inl_element";
+        // The runtime canonicalizes stored NaNs away from FS_ARRAY_HOLE.
+        const ARRAY_HOLE: i64 = 0x7ff4_0000_0000_0001;
+        self.locals.array = true;
+        self.dense_reads += 1;
+        let value = self.alloc_f64()?;
+        let mut code = self.to_any(target)?;
+        code.extend([
+            W::Identifier(crate::allocator::flat_body(
+                "block $array (param anyref) (result (ref $Array))
+                   br_on_cast $array anyref (ref $Array) drop br $fs_inl_bail
+                 end"
+            )),
+            W::local_tee(INL_ARRAY), W::struct_get("$Array", "$length"),
+            W::i32_const(index), W::I32LeS, W::br_if(BAIL_LABEL),
+        ]);
+        let mut element = vec![W::block("$fs_inl_boxed", Signature::default(), vec![
+            W::local_get(INL_ARRAY), W::struct_get("$Array", "$numbers"),
+            W::Identifier("br_on_null $fs_inl_boxed".into()),
+            W::i32_const(index), W::array_get("$F64Array"), W::local_tee(&value),
+            W::I64ReinterpretF64, W::I64Const(ARRAY_HOLE), W::I64Eq, W::br_if(BAIL_LABEL),
+            W::br(ELEMENT),
+        ])];
+        element.extend(self.to_num(SVal::Any(vec![
+            W::local_get(INL_ARRAY), W::struct_get("$Array", "$array"),
+            W::i32_const(index), W::array_get("$AnyrefArray"),
+        ]))?);
+        element.push(W::local_set(&value));
+        code.extend([W::block(ELEMENT, Signature::default(), element), W::local_get(&value)]);
+        Some(code)
+    }
+
     fn pop_pair_operand(&mut self, stack: &mut Vec<SVal>, repr: char) -> Option<Vec<W>> {
         match repr {
             'n' => {
@@ -690,6 +736,13 @@ impl<'a> Lowerer<'a> {
                 code.extend(self.to_num(b)?);
                 code.push(if name == "$loose_equal" { W::F64Eq } else { W::F64Ne });
                 stack.push(SVal::Bool(code));
+                return Some(());
+            }
+            "$get_property_or_array_value" | "$fs_get_numeric_index" | "$fs_unit_dense_key" | "$fs_unit_dense_number" => {
+                let key = stack.pop()?;
+                let target = stack.pop()?;
+                let code = self.dense_number_read(target, key)?;
+                stack.push(SVal::Num(code));
                 return Some(());
             }
             "$fs_read_named_property_at" | "$fs_unit_read_at" => {
@@ -1305,6 +1358,7 @@ pub(crate) fn try_inline(
         initialized: BTreeSet::new(),
         init_code: Vec::new(),
         active_labels: BTreeSet::new(),
+        dense_reads: 0,
     };
     let mut lowered = Vec::new();
     let returned = lowerer.lower_list(rest, 0, &mut lowered)?;
@@ -1314,7 +1368,8 @@ pub(crate) fn try_inline(
     let mut out = prefix;
     out.extend(lowerer.init_code);
     out.extend(lowered);
-    let added_insns = crate::global_records::instruction_count(&out);
+    // Each cast fragment encodes a block, cast branch, drop and bail.
+    let added_insns = crate::global_records::instruction_count(&out) + 3 * lowerer.dense_reads;
     if added_insns > MAX_CALLEE_INSNS + 24 || caller_insns + added_insns + FALLBACK_INSNS > MAX_CALLER_INSNS {
         return None;
     }
@@ -1322,6 +1377,7 @@ pub(crate) fn try_inline(
         body: out,
         added_insns,
         locals: lowerer.locals,
+        check_budget: lowerer.dense_reads != 0,
     })
 }
 

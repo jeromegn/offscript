@@ -1719,7 +1719,7 @@ fn direct_calls(
                                 }
                             }
                             let expected = if relocatable { W::global_get(format!("$fs_unit_code_{code}")) } else { W::i32_const(*code) };
-                            let mut code_list = vec![inline_target(arguments[0], expected, agnostic, receiver_guard, false, direct, generic)];
+                            let mut code_list = vec![inline_target(arguments[0], expected, agnostic, receiver_guard, inlined.check_budget, direct, generic)];
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
                             code_list.push(W::local_get(DIRECT_RESULT));
                             let operands = original.iter().map(|operand| operand.len()).sum();
@@ -2307,7 +2307,9 @@ fn budget_helpers(enter_name: &str, exit_name: &str) -> (tarnik_ast::WatFunction
 /// it reads the runtime's realm and strictness globals, as the import does.
 /// Runs after `landing_pads`.
 pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
-    if counts && module.get_function("fs_unit_callback1").is_none() {
+    if counts && ["fs_unit_callback0", "fs_unit_callback1", "fs_unit_callback2", "fs_unit_callback3"]
+        .into_iter().all(|name| module.get_function(name).is_none())
+    {
         localize_callback_loops(module);
         crate::lookups::inline_loop_calls(module);
     }
@@ -2355,45 +2357,56 @@ pub(crate) fn localize_budget(module: &mut WatModule, counts: bool) {
 /// A loop calling a callback cannot predict its code index. Put just the
 /// same-realm, context-independent scalar dispatch in the calling module.
 fn localize_callback_loops(module: &mut WatModule) {
-    const ENTRY: &str = "fs_unit_callback1";
-    fn rewrite(list: &mut Vec<W>, in_loop: bool, immediate_numbers: bool) -> bool {
-        let mut used = false;
+    const ORIGINAL: [&str; 4] = ["$fs_call_scalar0", "$fs_call_scalar1", "$fs_call_scalar2", "$fs_call_scalar3"];
+    const LOCAL: [&str; 4] = ["$fs_unit_callback0", "$fs_unit_callback1", "$fs_unit_callback2", "$fs_unit_callback3"];
+
+    fn rewrite(list: &mut Vec<W>, in_loop: bool, immediate_numbers: bool, used: &mut [bool; 4]) {
         for op in list {
-            if in_loop && matches!(op, W::Call(name) if name == "$fs_call_scalar1") {
-                *op = W::call("$fs_unit_callback1");
-                used = true;
-            } else if in_loop && immediate_numbers && matches!(op, W::Call(name) if name == "$fs_box_number") {
-                // The immediate-number backend lowers this instruction with
-                // the same exactness and negative-zero checks as the helper.
-                *op = W::StructNew("$Number".into());
+            if let W::Call(name) = op {
+                if in_loop && let Some(arity) = ORIGINAL.iter().position(|original| name == *original) {
+                    *name = LOCAL[arity].into();
+                    used[arity] = true;
+                } else if in_loop && immediate_numbers && name == "$fs_box_number" {
+                    // This backend lowers Number creation with the same
+                    // exactness and negative-zero checks as the helper.
+                    *op = W::StructNew("$Number".into());
+                }
             } else {
                 let nested_loop = in_loop || matches!(op, W::Loop { .. });
-                crate::late_cleanup::for_each_list(op, |body| used |= rewrite(body, nested_loop, immediate_numbers));
+                crate::late_cleanup::for_each_list(op, |body| rewrite(body, nested_loop, immediate_numbers, used));
             }
         }
-        used
     }
-    let mut used = false;
+
+    let mut used = [false; 4];
     let immediate_numbers = crate::constant_numbers::immediate_integers();
     for f in module.functions_mut() {
-        used |= rewrite(&mut f.body.borrow_mut(), false, immediate_numbers);
+        rewrite(&mut f.body.borrow_mut(), false, immediate_numbers, &mut used);
     }
-    if used {
+    for (arity, _) in used.into_iter().enumerate().filter(|(_, used)| *used) {
         use tarnik_ast::WasmType as T;
-        crate::ecmascript::raw(module, ENTRY,
-            &[("$func", T::Anyref), ("$this", T::Anyref), ("$a", T::Anyref)], Some(T::Anyref),
-            &[("$f", T::r#ref("$Function")), ("$code", T::I32)],
-            "block $miss
+        let names = ["$a0", "$a1", "$a2", "$a3"];
+        let mut params = vec![("$func", T::Anyref), ("$this", T::Anyref)];
+        params.extend(names[..arity].iter().map(|&name| (name, T::Anyref)));
+        let actuals = names[..arity].iter().map(|name| format!("local.get {name} ")).collect::<String>();
+        let padding = "ref.null any ".repeat(4 - arity);
+        let original = ORIGINAL[arity];
+        crate::ecmascript::raw(module, &LOCAL[arity][1..], &params, Some(T::Anyref),
+            &[("$f", T::r#ref("$Function")), ("$code", T::I32), ("$flags", T::I32)],
+            &format!("block $miss
                 (block $typed (result (ref $Function)) local.get $func br_on_cast $typed anyref (ref $Function) drop br $miss)
                 local.tee $f struct.get $Function $strict global.get $fs_realm_tag i32.xor
-                i32.const -160 i32.and i32.const 96 i32.ne br_if $miss
+                local.tee $flags i32.const {mask} i32.and i32.const {PLAIN} i32.ne br_if $miss
+                local.get $flags global.get $global_strict_mode i32.xor
+                i32.const {flip_bits} i32.and i32.const 1 i32.eq br_if $miss
                 local.get $f struct.get $Function $scope
                 local.get $this ref.is_null local.get $f struct.get $Function $builtin i32.const 0 i32.lt_s i32.or
                 if (result anyref) local.get $f struct.get $Function $this else local.get $this end
-                local.get $a ref.null any ref.null any ref.null any i32.const 1 ref.null any
+                {actuals}{padding}i32.const {arity} ref.null any
                 local.get $f struct.get $Function $func local.tee $code global.set $fs_scalar_code
                 local.get $code return_call_indirect $fs_scalar_code_table (type $fs_scalar_signature)
-             end local.get $func local.get $this local.get $a return_call $fs_call_scalar1");
+             end local.get $func local.get $this {actuals}return_call {original}",
+             mask = !(255 ^ PLAIN), flip_bits = 1 | AGNOSTIC));
     }
 }
 
