@@ -95,23 +95,33 @@ pub(crate) const VAR_PREFIX: &str = "$fs_module_var_";
 
 /// One eager module record owns these globals. The lexical environment is
 /// authoritative, including during hoisting, TDZ, and after a GC cache clear.
-/// A successful read fills the disposable copy. A null (JS undefined) stays
-/// uncached. The frontend mirrors successful writes and invalidates on init.
+/// A successful read fills the disposable copy and sets its `i32` validity
+/// flag so `undefined` (`ref.null any`) hits too. The frontend mirrors
+/// successful writes and invalidates on init.
 pub(crate) fn private_var(translator: &mut jawsm::WasmTranslator, name: &str) {
     let symbol = translator.interner.get_or_intern(name);
     let key = translator.add_identifier_symbol(symbol);
     let global = format!("{VAR_PREFIX}{key}");
+    let hit = format!("{global}_hit");
     let helper = format!("{global}_read");
     translator.module.globals.insert(global.as_str().into(), tarnik_ast::Global {
         name: global.as_str().into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()],
     });
+    translator.module.globals.insert(hit.as_str().into(), tarnik_ast::Global {
+        name: hit.as_str().into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)],
+    });
     crate::ecmascript::raw(&mut translator.module, &helper[1..],
         &[("$scope", T::ref_null("$Scope")), ("$name", T::I32)], Some(T::Anyref),
         &[("$value", T::Anyref)],
-        &format!("block $hit (result anyref)
-            global.get {global} br_on_non_null $hit
-            local.get $scope local.get $name call $fs_get_binding_reference
-            local.tee $value global.set {global} local.get $value end"));
+        &format!("global.get {hit}
+            if (result anyref)
+              global.get {global}
+            else
+              local.get $scope local.get $name call $fs_get_binding_reference
+              local.tee $value global.set {global}
+              i32.const 1 global.set {hit}
+              local.get $value
+            end"));
     translator.module_vars.insert(key, (helper, global));
 }
 

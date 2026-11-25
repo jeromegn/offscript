@@ -3934,7 +3934,12 @@ impl WasmTranslator {
                 // A var initializer can follow a call that read or wrote the
                 // hoisted binding. Discard its old copy after initialization.
                 if let Some((_, global)) = self.module_vars.get(&key) {
-                    c.extend([W::ref_null_any(), W::global_set(global.as_str())]);
+                    c.extend([
+                        W::i32_const(0),
+                        W::global_set(format!("{global}_hit")),
+                        W::ref_null_any(),
+                        W::global_set(global.as_str()),
+                    ]);
                 }
                 if let Some(saved) = saved {
                     c.extend([W::ref_null_any(), W::local_set(saved)]);
@@ -4011,7 +4016,12 @@ impl WasmTranslator {
                 if let Some((helper, global)) = self.module_vars.get(&key) {
                     read.push(W::call(helper.as_str()));
                     // Publish after PutValue: a TDZ error leaves the cache cold.
-                    write.extend([W::local_get(value), W::global_set(global.as_str())]);
+                    write.extend([
+                        W::local_get(value),
+                        W::global_set(global.as_str()),
+                        W::i32_const(1),
+                        W::global_set(format!("{global}_hit")),
+                    ]);
                 } else {
                     read.push(W::call("$fs_get_binding_reference"));
                 }
