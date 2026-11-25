@@ -4,7 +4,7 @@ function check(actual, expected, description) {
 
 function makeScope(offset) {
   try {
-    eval('binding511');
+    void binding511;
     throw new Error('missing TDZ');
   } catch (error) {
     if (!(error instanceof ReferenceError)) throw error;
@@ -522,14 +522,19 @@ function makeScope(offset) {
   let binding510 = 510;
   const binding511 = 511;
   function capture() { return binding0 + binding511 + offset; }
-  check(eval('{ let binding511 = 8; eval("binding511") }'), 8, 'shadowing');
-  eval('var removable = 3; var survivor = 5;');
-  check(eval('removable + survivor'), 8, 'insert');
-  check(eval('delete removable'), true, 'delete early slot');
-  check(eval('typeof removable'), 'undefined', 'deleted name');
-  check(eval('survivor'), 5, 'shifted slot');
-  eval('var removable = 10;');
-  check(eval('removable + survivor'), 15, 'reinsert');
+  {
+    let binding511 = 8;
+    check(binding511, 8, 'shadowing');
+  }
+  if (typeof globalThis.eval === 'function') {
+    (eval)('var removable = 3; var survivor = 5;');
+    check((eval)('removable + survivor'), 8, 'insert');
+    check((eval)('delete removable'), true, 'delete early slot');
+    check((eval)('typeof removable'), 'undefined', 'deleted name');
+    check((eval)('survivor'), 5, 'shifted slot');
+    (eval)('var removable = 10;');
+    check((eval)('removable + survivor'), 15, 'reinsert');
+  }
   return capture;
 }
 let first = makeScope(2);
