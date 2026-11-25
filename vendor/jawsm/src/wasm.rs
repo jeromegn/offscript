@@ -1141,8 +1141,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_holder_refs: FSObjectArray = [];
         static mut fs_property_shape_count: i32 = 0;
         static mut fs_property_shape_last_id: i32 = 0;
-        static mut fs_property_shape_next_census: i32 = 24576;
-        static mut fs_property_shape_next_word_census: i32 = 786432;
+        static mut fs_property_shape_saturated: i32 = 0;
         // Watched prototype chains (docs/property-sites.md): a site that
         // reads through, or adds a property past, a chain of plain Objects
         // records the identity of the receiver's prototype and this epoch.
@@ -41937,10 +41936,13 @@ pub fn generate_module() -> WatModule {
 
         // The runtime asks for a census only between guest turns and folds it
         // into the collection it already needs for script-unit retirement.
-        // Drop both strong paths from the transition cache to child shapes.
+        // Reclaim only once the shape or word budget is actually saturated so
+        // warm shared shapes and narrow 16-bit cache tokens are not churned.
         fn fs_shape_census_begin() -> i32 {
-            if fs_property_shape_count < fs_property_shape_next_census
-                && fs_property_shape_words < fs_property_shape_next_word_census { return 0; }
+            if fs_property_shape_saturated == 0
+                && fs_property_shape_count < FS_SHAPE_LIMIT
+                && fs_property_shape_words < FS_SHAPE_WORDS - 4096 { return 0; }
+            fs_property_shape_saturated = 0;
             let hints: PropertyShapes = fs_property_shape_hints;
             let i: i32 = 0;
             while i < len!(hints) {
@@ -42004,16 +42006,7 @@ pub fn generate_module() -> WatModule {
             }
             fs_property_shape_count = count;
             fs_property_shape_words = words;
-            // Reclaim only as the table approaches its capacity so normal
-            // browsing keeps shared shapes and narrow 16-bit cache tokens warm.
-            fs_property_shape_next_census = count + 8192;
-            if fs_property_shape_next_census < 24576 { fs_property_shape_next_census = 24576; }
-            if fs_property_shape_next_census > FS_SHAPE_LIMIT { fs_property_shape_next_census = FS_SHAPE_LIMIT; }
-            fs_property_shape_next_word_census = words + 262144;
-            if fs_property_shape_next_word_census < 786432 { fs_property_shape_next_word_census = 786432; }
-            if fs_property_shape_next_word_census > FS_SHAPE_WORDS - 128 {
-                fs_property_shape_next_word_census = FS_SHAPE_WORDS - 128;
-            }
+            fs_property_shape_saturated = 0;
         }
 
         // Cache tokens are never recycled, even when a census frees table
@@ -42073,7 +42066,10 @@ pub fn generate_module() -> WatModule {
                 }
                 slot = (slot + 1) & mask;
             }
-            if fs_property_shape_count >= FS_SHAPE_LIMIT { return null; }
+            if fs_property_shape_count >= FS_SHAPE_LIMIT {
+                fs_property_shape_saturated = 1;
+                return null;
+            }
             let id: i32 = fs_shape_next_id(fs_property_shape_last_id);
             if id == 0 { return null; }
             // The new shape's keys: the parent's array when its next entry is
@@ -42101,7 +42097,10 @@ pub fn generate_module() -> WatModule {
                     if attribute_capacity == 0 { attribute_capacity = len!(previous_keys); }
                 }
             }
-            if fs_property_shape_words + capacity + attribute_capacity > FS_SHAPE_WORDS { return null; }
+            if fs_property_shape_words + capacity + attribute_capacity > FS_SHAPE_WORDS {
+                fs_property_shape_saturated = 1;
+                return null;
+            }
             if (fs_property_shape_count + 1) * 2 > len!(fs_property_shape_hints) {
                 fs_grow_property_shape_hints();
                 mask = len!(fs_property_shape_hints) - 1;

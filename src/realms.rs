@@ -4108,7 +4108,7 @@ mod tests {
              shape_global(store, "global/fs_property_shape_words"))
         };
         let mut reclaimed = 0;
-        for round in 0..4 {
+        for round in 0..3 {
             let before_release;
             {
                 let mut scope = RootScope::new(&mut f.store);
@@ -4123,20 +4123,25 @@ mod tests {
                 let make = runtime.get_func(&mut scope, "func/fs_property_transition").unwrap();
                 let root = runtime.get_global(&mut scope, "global/fs_empty_property_shape")
                     .unwrap().get(&mut scope);
-                // Unique branches with 16 words of key storage each. Drive
-                // the bounded registry past the 24,576-shape census trigger
-                // and past 65,535 cumulative IDs without hitting the unrelated
-                // interned-name budget.
+                // Unique branches with 16 words of key storage each. Saturate
+                // the 32,768-shape registry on each round without hitting the
+                // unrelated interned-name budget, then verify census reclamation
+                // and monotonic wide IDs (> 65,535).
                 let mut output = [Val::null_any_ref()];
-                for i in 0..3072 {
+                let mut created = 0usize;
+                'fill: for i in 0..4200 {
                     let mut parent = root;
                     for depth in 0..8 {
                         let key = Val::I32((1 << 30) + i * 8 + depth);
                         make.call(&mut scope, &[parent, key], &mut output).unwrap();
+                        if output[0].anyref().unwrap().is_none() {
+                            break 'fill;
+                        }
                         parent = output[0];
-                        assert!(parent.anyref().unwrap().is_some());
+                        created += 1;
                     }
                 }
+                assert!(created >= 30000, "expected to saturate the 32,768 shape table (created {created})");
                 let read = |scope: &mut RootScope<_>, name| {
                     runtime.get_global(&mut *scope, name).unwrap().get(scope).unwrap_i32()
                 };
@@ -4147,8 +4152,8 @@ mod tests {
             }
             unsafe { crate::embedding::release_unused_script_units(&mut f.store) }.unwrap();
             let after_release = census(&mut f.store);
-            assert!(before_release.0 - after_release.0 >= 24576);
-            assert!(before_release.1 - after_release.1 >= 24576);
+            assert!(before_release.0 - after_release.0 >= 30000);
+            assert!(before_release.1 - after_release.1 >= 30000);
             reclaimed += before_release.0 - after_release.0;
             f.script("shapeReclamationSites(true);");
         }
