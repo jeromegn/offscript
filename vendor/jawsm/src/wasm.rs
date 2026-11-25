@@ -45091,26 +45091,46 @@ pub fn generate_module() -> WatModule {
             return !loose_equal(arg1, arg2);
         }
 
+        // src/equality.rs installs the comparisons of arbitrary eqrefs.
+        // Without that specialization, loose_equal's value paths still apply.
+        fn fs_loose_same_reference(arg1: anyref, arg2: anyref) -> i32 { return 0; }
+
         fn loose_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            if fs_is_small_integer(arg1) {
+                if fs_is_small_integer(arg2) {
+                    return (fs_small_integer_value(arg1) == fs_small_integer_value(arg2)) as i31ref;
+                }
+            }
             // Two Numbers or two ordinary Objects need no conversion.
-            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
-                return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+            if ref_test!(arg1, Number) {
+                if ref_test!(arg2, Number) {
+                    return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+                }
+            } else if ref_test!(arg1, Object) {
+                if ref_test!(arg2, Object) {
+                    return ((arg1 as Object) == (arg2 as Object)) as i31ref;
+                }
             }
-            if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
-                return ((arg1 as Object) == (arg2 as Object)) as i31ref;
-            }
+            if fs_loose_same_reference(arg1, arg2) { return 1 as i31ref; }
             // Null and undefined compare loosely only with each other.
-            // This path performs no object/primitive conversion hooks.
+            // Host-provided HTMLDDA handling runs before this path.
             if is_null_or_undefined(arg1) {
                 return is_null_or_undefined(arg2) as i31ref;
             }
             if is_null_or_undefined(arg2) { return 0 as i31ref; }
-            if (is_a_string(arg1) && is_a_string(arg2)) ||
-               (ref_test!(arg1, Symbol) && ref_test!(arg2, Symbol)) ||
-               (ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt)) ||
-               (!is_primitive(arg1) && !is_primitive(arg2)) ||
-               (ref_test!(arg1, Number) && ref_test!(arg2, Number)) {
-                return strict_equal(arg1, arg2);
+            if is_boolean(arg1) {
+                if is_boolean(arg2) { return ((arg1 as i31ref) == (arg2 as i31ref)) as i31ref; }
+                return loose_equal(ToNumber(arg1), arg2);
+            }
+            if is_boolean(arg2) { return loose_equal(arg1, ToNumber(arg2)); }
+            if is_a_string(arg1) {
+                if is_a_string(arg2) { return strict_equal(arg1, arg2); }
+            } else if ref_test!(arg1, Symbol) {
+                if ref_test!(arg2, Symbol) { return strict_equal(arg1, arg2); }
+            } else if ref_test!(arg1, BigInt) {
+                if ref_test!(arg2, BigInt) { return strict_equal(arg1, arg2); }
+            } else if !is_primitive(arg1) {
+                if !is_primitive(arg2) { return strict_equal(arg1, arg2); }
             }
 
             if ref_test!(arg1, Number) && is_a_string(arg2) {
@@ -45143,14 +45163,6 @@ pub fn generate_module() -> WatModule {
                 let parsed: Nullable<BigInt> = fs_try_string_to_bigint(arg1);
                 if ref_test!(parsed, null) { return 0 as i31ref; }
                 return strict_equal(parsed as BigInt, arg2);
-            }
-
-            if is_boolean(arg1) {
-                return loose_equal(ToNumber(arg1), arg2);
-            }
-
-            if is_boolean(arg2) {
-                return loose_equal(arg1, ToNumber(arg2));
             }
 
             if (is_a_string(arg1) || ref_test!(arg1, Number) || ref_test!(arg1, Symbol) || ref_test!(arg1, BigInt)) && !is_primitive(arg2) {

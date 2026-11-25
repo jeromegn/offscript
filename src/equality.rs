@@ -10,37 +10,63 @@
 //! Linked units also get a smaller local predicate for common cases.
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
+// Small integer boxes also compare by value in a portable engine.
+const SMALL_INTEGERS: &str = "local.get $arg1 call $fs_is_small_integer
+  if
+    local.get $arg2 call $fs_is_small_integer
+    if
+      local.get $arg1 call $fs_small_integer_value
+      local.get $arg2 call $fs_small_integer_value
+      i32.eq ref.i31 return
+    end
+  end";
+
 pub(crate) fn install(module: &mut WatModule) {
     if module.get_function("fs_strict_equal_general").is_none() {
         return;
+    }
+    if let Some(identity) = module.get_function_mut("fs_loose_same_reference") {
+        // loose_equal has already compared two Numbers by value, including
+        // NaN. Host HTMLDDA hooks still run at the loose_equal entry.
+        identity.set_body(vec![W::Identifier(crate::allocator::flat_body(
+            "block $other (result anyref)
+               local.get $arg1 br_on_cast_fail $other anyref (ref null eq)
+               local.get $arg2 br_on_cast_fail $other anyref (ref null eq)
+               ref.eq return
+             end drop i32.const 0",
+        ))]);
     }
     let mut equal = WatFunction::new("strict_equal");
     equal.add_param("$arg1", &T::Anyref);
     equal.add_param("$arg2", &T::Anyref);
     equal.add_result(T::I31Ref);
+    equal.add_instruction(W::Identifier(crate::allocator::flat_body(SMALL_INTEGERS)));
+    equal.add_local_exact("$same_number", T::F64);
     equal.add_local_exact("$text", T::r#ref("$String"));
     equal.add_local_exact("$other_text", T::r#ref("$String"));
     // Not flattened: the text keeps its comments and block types.
     equal.add_instruction(W::Identifier(
         r#"
-      ;; Two small integers (docs/small-integers-immediate.md): the engine compiles
-      ;; these calls to a mask and compare, and a shift.
-      local.get $arg1 call $fs_is_small_integer
-      if
-        local.get $arg2 call $fs_is_small_integer
+      ;; Number identity needs a self-comparison because NaN can share a box.
+      block $different (result anyref)
+        local.get $arg1 br_on_cast_fail $different anyref (ref null eq)
+        local.get $arg2 br_on_cast_fail $different anyref (ref null eq)
+        ref.eq
         if
-          local.get $arg1 call $fs_small_integer_value
-          local.get $arg2 call $fs_small_integer_value
-          i32.eq
-          ref.i31
-          return
+          block $non_number (result anyref)
+            local.get $arg1 br_on_cast_fail $non_number anyref (ref $Number)
+            struct.get $Number $value local.tee $same_number local.get $same_number
+            f64.eq ref.i31 return
+          end
+          drop i32.const 1 ref.i31 return
         end
+        ref.null any
       end
+      drop
       block $mismatch (result anyref)
         block $not_object (result anyref)
           local.get $arg1 br_on_cast_fail $not_object anyref (ref $Object)
-          local.get $arg2 br_on_cast_fail $mismatch anyref (ref $Object)
-          ref.eq ref.i31 return
+          drop i32.const 0 ref.i31 return
         end
         drop
         block $not_number (result anyref)
@@ -55,10 +81,7 @@ pub(crate) fn install(module: &mut WatModule) {
         local.set $text
         block $not_pair (result anyref)
           local.get $arg2 br_on_cast_fail $not_pair anyref (ref $String)
-          local.tee $other_text local.get $text ref.eq
-          if
-            i32.const 1 ref.i31 return
-          end
+          local.set $other_text
           local.get $text local.get $other_text call $fs_string_equals ref.i31 return
         end
         drop
@@ -120,9 +143,7 @@ pub(crate) fn install(module: &mut WatModule) {
         local.get $arg2
         return_call $fs_strict_equal_general
       end
-        local.get $arg1 br_on_cast_fail $mismatch anyref (ref null eq)
-        local.get $arg2 br_on_cast_fail $mismatch anyref (ref null eq)
-        ref.eq ref.i31 return
+        ref.null any
       end
       drop
       i32.const 0
