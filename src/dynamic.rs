@@ -3149,35 +3149,39 @@ fn release_units<T: crate::embedding::Host>(
             return Ok(());
         }
         let mut live = vec![0_u64; size.div_ceil(64)];
-        let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, FUNCTION_CODE_FIELD, |index| {
-            if let Some(word) = usize::try_from(index).ok().filter(|&index| index < size) {
-                live[word / 64] |= 1 << (word % 64);
+        let mut record_code = |index| {
+            if let Ok(index) = usize::try_from(index)
+                && index < size
+            {
+                live[index / 64] |= 1 << (index % 64);
             }
-        })
-        .map_err(trap)?;
+        };
+        // Shared interpreter/trampoline code does not identify its source
+        // unit. Include reflection descriptors as a second reachability
+        // channel, including descriptors emitted by promoted code.
+        let mut source_live = std::collections::HashSet::new();
+        let walked = if units.iter().any(|unit| unit.identity.is_some()) {
+            let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory"))
+                .context("runtime memory")?;
+            let data = memory.data(&*caller);
+            wasmtime::ferroscript::gc_heap_struct_i32_queries(
+                &*caller,
+                &mut [
+                    (&ty, FUNCTION_CODE_FIELD, &mut record_code),
+                    (&ty, 8, &mut |source| {
+                        source_live.extend(source_descriptor_identity(data, source));
+                    }),
+                ],
+            )
+        } else {
+            wasmtime::ferroscript::gc_heap_struct_i32_values(
+                &*caller, &ty, FUNCTION_CODE_FIELD, record_code,
+            )
+        }.map_err(trap)?;
         if !walked {
             caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().census_types = Some(None);
             restore(caller, units);
             return Ok(());
-        }
-        // Shared interpreter/trampoline code does not identify its source
-        // unit. Read reflection descriptors after collection as a second
-        // reachability channel, including descriptors emitted by promoted code.
-        let mut source_live = std::collections::HashSet::new();
-        if units.iter().any(|unit| unit.identity.is_some()) {
-            let memory = runtime.get_cached_memory(&mut *caller, export_key!("memory")).context("runtime memory")?;
-            let data = memory.data(&*caller);
-            if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 8, |source| {
-                let Some(at) = usize::try_from(source).ok().filter(|at| *at != 0) else { return; };
-                let Some(descriptor) = data.get(at..at.saturating_add(16)) else { return; };
-                let back = u32::from_le_bytes(descriptor[8..12].try_into().unwrap()) as usize;
-                let Some(header) = at.checked_sub(back).and_then(|header| data.get(header..header + 12)) else { return; };
-                source_live.insert((u64::from_le_bytes(header[..8].try_into().unwrap()),
-                    u32::from_le_bytes(header[8..12].try_into().unwrap())));
-            }).map_err(trap)? {
-                restore(caller, units);
-                return Ok(());
-            }
         }
         let referenced = |range: std::ops::Range<usize>| range.into_iter().any(|index| live[index / 64] & (1 << (index % 64)) != 0);
         let mut blocked = std::collections::HashSet::new();
@@ -3312,54 +3316,67 @@ fn reclaim_regions<T: crate::embedding::Host>(
 ) -> std::result::Result<(), Failure> {
     let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
     if !state.regions.has_pending() { return Ok(()); }
-    // Regions that hold no text need no census; the others need one walk of
-    // the heap's StaticStrings, kept to the offsets they span.
-    let mut live = None;
-    if let Some((low, high)) = state.regions.census_span().filter(|_| state.regions.census_due()) {
-        let ty = match state.static_string_type.clone() {
+    // Regions that hold text need a census of StaticString offsets.
+    // Suspended generator and async frames can also pin a function record.
+    let census_due = state.regions.census_due();
+    let string_span = state.regions.census_span().filter(|_| census_due);
+    let frame_span = state.regions.frame_span().filter(|_| census_due);
+    let string = string_span.and_then(|_| {
+        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        match state.static_string_type.clone() {
             Some(ty) => ty,
             None => {
                 let ty = static_string_type(caller, runtime);
                 caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().static_string_type = Some(ty.clone());
                 ty
             }
-        };
-        if let Some(ty) = ty {
-            let mut offsets = Vec::new();
-            let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 0, |offset| {
-                if let Ok(offset) = u32::try_from(offset) && offset >= low && offset < high { offsets.push(offset); }
-            }).map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
-            if walked {
-                offsets.sort_unstable();
-                offsets.dedup();
-                live = Some(offsets);
-            }
         }
-    }
-    // Interpreter frames of suspended generator and async activations name
-    // their function's record, which lies in their unit's regions.
-    let mut frames = None;
-    let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
-    if let Some((low, high)) = state.regions.frame_span().filter(|_| state.regions.census_due()) {
-        let ty = match state.frame_type.clone() {
+    });
+    let frame = frame_span.and_then(|_| {
+        let state = caller.data().ferroscript().dynamic.as_ref().unwrap();
+        match state.frame_type.clone() {
             Some(ty) => ty,
             None => {
                 let ty = frame_type(caller, runtime);
                 caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().frame_type = Some(ty.clone());
                 ty
             }
-        };
-        if let Some(ty) = ty {
-            let mut records = Vec::new();
-            let walked = wasmtime::ferroscript::gc_heap_struct_i32_values(&*caller, &ty, 0, |record| {
-                if let Ok(record) = u32::try_from(record) && record >= low && record < high { records.push(record); }
-            }).map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
-            if walked {
-                records.sort_unstable();
-                records.dedup();
-                frames = Some(records);
-            }
         }
+    });
+    let mut offsets = Vec::new();
+    let mut records = Vec::new();
+    let mut record_offset = |offset| {
+        if let Ok(offset) = u32::try_from(offset)
+            && string_span.is_some_and(|(low, high)| (low..high).contains(&offset))
+        {
+            offsets.push(offset);
+        }
+    };
+    let mut record_frame = |record| {
+        if let Ok(record) = u32::try_from(record)
+            && frame_span.is_some_and(|(low, high)| (low..high).contains(&record))
+        {
+            records.push(record);
+        }
+    };
+    let walked = match (&string, &frame) {
+        (Some(string), Some(frame)) => wasmtime::ferroscript::gc_heap_struct_i32_queries(
+            &*caller,
+            &mut [(string, 0, &mut record_offset), (frame, 0, &mut record_frame)],
+        ),
+        (Some(string), None) => wasmtime::ferroscript::gc_heap_struct_i32_values(
+            &*caller, string, 0, record_offset,
+        ),
+        (None, Some(frame)) => wasmtime::ferroscript::gc_heap_struct_i32_values(
+            &*caller, frame, 0, record_frame,
+        ),
+        (None, None) => Ok(false),
+    }.map_err(|error| Failure::Trap(anyhow::anyhow!("{error:#}")))?;
+    let mut live = (walked && string.is_some()).then_some(offsets);
+    let mut frames = (walked && frame.is_some()).then_some(records);
+    for values in [&mut live, &mut frames].into_iter().flatten() {
+        values.sort_unstable();
+        values.dedup();
     }
     // Without a census, regions that may hold text or frames stay pending.
     let freed = caller.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().regions.census(live.as_deref(), frames.as_deref());
@@ -3380,6 +3397,18 @@ fn reclaim_regions<T: crate::embedding::Host>(
     while let Some(start) = regions.take_ending_at(top, floor) { top = start; }
     if top != lowered { set_arena(caller, runtime, top, end)?; }
     Ok(())
+}
+
+fn source_descriptor_identity(data: &[u8], source: i32) -> Option<(u64, u32)> {
+    let at = usize::try_from(source).ok().filter(|&at| at != 0)?;
+    let descriptor = data.get(at..at.saturating_add(16))?;
+    let back = u32::from_le_bytes(descriptor[8..12].try_into().unwrap()) as usize;
+    let header = at.checked_sub(back)?;
+    let header = data.get(header..header + 12)?;
+    Some((
+        u64::from_le_bytes(header[..8].try_into().unwrap()),
+        u32::from_le_bytes(header[8..12].try_into().unwrap()),
+    ))
 }
 
 /// One stderr line on what the dynamic compiler has placed, released and
@@ -4119,55 +4148,95 @@ pub unsafe fn release_unused_script_units<T:crate::embedding::Host>(
     }
     collect_retired_shapes(store, runtime)?;
     let binary_released = crate::web_assembly::retire_private_module_instances(store)?;
-    // Scalar module keys/URLs need not accumulate after their realm dies.
+    use wasmtime::ferroscript::{StructI32Query, gc_heap_struct_i32_queries};
+    use wasmtime::{Memory, StorageType, StructType, ValType};
+
+    let concrete_struct = |value: ValType| -> Option<StructType> {
+        Some(value.as_ref()?.heap_type().as_concrete_struct()?.clone())
+    };
+    let is_i32 = |ty: &StructType, field| {
+        ty.field(field).is_some_and(|f| matches!(f.element_type(), StorageType::ValType(ValType::I32)))
+    };
     // The current tag also covers the pre-record singleton state.
-    let current_tag=runtime.get_cached_global(&mut *store,export_key!("global/fs_realm_tag")).and_then(|g|g.get(&mut *store).i32()).unwrap_or(0);
-    let mut live_module_realms = None;
-    if let Some(global)=runtime.get_cached_global(&mut *store,export_key!("global/fs_realm")) {
-        if let wasmtime::ValType::Ref(reference)=global.ty(&*store).content() {
-            if let wasmtime::HeapType::ConcreteStruct(realm)=reference.heap_type() {
-                if matches!(realm.field(0).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {
-                    let mut tags=std::collections::HashSet::from([current_tag]);
-                    if wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,realm,0,|tag|{tags.insert(tag);}).map_err(|e|anyhow::anyhow!("{e:#}"))? {
-                        store.data_mut().ferroscript_mut().dynamic.as_mut().unwrap().modules.retain(|tag,_|tags.contains(tag));
-                        store.data_mut().ferroscript_mut().module_urls.retain(|tag,_|tags.contains(tag));
-                        live_module_realms = Some(tags);
-                    }
-                }
-            }
+    let current_tag = runtime.get_cached_global(&mut *store, export_key!("global/fs_realm_tag"))
+        .and_then(|g| g.get(&mut *store).i32()).unwrap_or(0);
+    let realm = runtime.get_cached_global(&mut *store, export_key!("global/fs_realm"))
+        .and_then(|g| concrete_struct(g.ty(&*store).content().clone()))
+        .filter(|ty| is_i32(ty, 0));
+
+    // Resolve the script queries before borrowing runtime memory. Realm
+    // pruning still runs if script retirement lacks the metadata it needs.
+    let script_queries = (|| -> Result<Option<(StructType, Option<StructType>, Memory)>> {
+        if !has_units {
+            return Ok(None);
+        }
+        let function = runtime.get_cached_func(&mut *store, export_key!("func/fs_function_with_site"))
+            .context("Function type")?.ty(&*store).params().next().context("Function parameter")?;
+        let Some(function) = concrete_struct(function).filter(|ty| is_i32(ty, FUNCTION_CODE_FIELD)) else {
+            return Ok(None);
+        };
+        let frame = runtime.get_cached_func(&mut *store, export_key!("func/fs_tier0_new_frame"))
+            .and_then(|make| make.ty(&*store).results().next()).and_then(concrete_struct);
+        let memory = runtime.get_cached_memory(&mut *store, export_key!("memory")).context("runtime memory")?;
+        ensure!(is_i32(&function, 8), "field 8 is not an i32 field");
+        if frame.as_ref().is_some_and(|ty| !is_i32(ty, 7)) {
+            return Ok(None);
+        }
+        Ok(Some((function, frame, memory)))
+    })();
+
+    let mut tags = std::collections::HashSet::from([current_tag]);
+    let mut record_tag = |tag| { tags.insert(tag); };
+    let mut live = std::collections::BTreeSet::new();
+    let mut record_code = |index| {
+        if let Ok(index) = u32::try_from(index) {
+            live.insert(index);
+        }
+    };
+    let source_live = std::cell::RefCell::new(std::collections::HashSet::new());
+    let data = script_queries.as_ref().ok().and_then(Option::as_ref)
+        .map_or(&[][..], |(_, _, memory)| memory.data(&*store));
+    // Lazy Functions can name the shared trampoline. A suspended activation
+    // can outlive its Function. Both source descriptors protect their code.
+    let mut record_source = |source| {
+        if let Some(identity) = source_descriptor_identity(data, source) {
+            source_live.borrow_mut().insert(identity);
+        }
+    };
+    let mut record_frame_source = record_source;
+    let mut queries: Vec<StructI32Query<'_, '_>> = Vec::with_capacity(if has_units { 4 } else { 1 });
+    if let Some(realm) = &realm {
+        queries.push((realm, 0, &mut record_tag));
+    }
+    if let Ok(Some((function, frame, _))) = &script_queries {
+        queries.push((function, FUNCTION_CODE_FIELD, &mut record_code));
+        queries.push((function, 8, &mut record_source));
+        if let Some(frame) = frame {
+            queries.push((frame, 7, &mut record_frame_source));
         }
     }
-    if !has_units{
+    let walked = gc_heap_struct_i32_queries(&*store, &mut queries)
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    drop(queries);
+
+    // Scalar module keys and URLs become reclaimable after their realm dies.
+    let live_module_realms = if walked && realm.is_some() {
+        let state = store.data_mut().ferroscript_mut();
+        state.dynamic.as_mut().unwrap().modules.retain(|tag, _| tags.contains(tag));
+        state.module_urls.retain(|tag, _| tags.contains(tag));
+        Some(tags)
+    } else {
+        None
+    };
+    if !has_units {
         #[cfg(test)]
         assert_script_retirement_invariants(store)?;
-        return Ok(binary_released)
+        return Ok(binary_released);
     }
-    let function=runtime.get_cached_func(&mut *store,export_key!("func/fs_function_with_site")).context("Function type")?
-        .ty(&*store).params().next().context("Function parameter")?;
-    let wasmtime::ValType::Ref(reference)=function else {return Ok(binary_released)};
-    let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(binary_released)};
-    if !matches!(function.field(FUNCTION_CODE_FIELD).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(binary_released)}
-    let mut live=std::collections::BTreeSet::new();
-    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|index|{if let Ok(index)=u32::try_from(index){live.insert(index);}}).map_err(|e|anyhow::anyhow!("{e:#}"))? {return Ok(binary_released)}
-    // A lazy Function's code field can still name the shared trampoline.
-    // Its source descriptor, not that code index, protects installed bodies.
-    let frame=runtime.get_cached_func(&mut *store,export_key!("func/fs_tier0_new_frame")).and_then(|make|make.ty(&*store).results().next()).and_then(|value|match value {wasmtime::ValType::Ref(reference)=>match reference.heap_type(){wasmtime::HeapType::ConcreteStruct(frame)=>Some(frame.clone()),_=>None},_=>None});
-    let memory=runtime.get_cached_memory(&mut *store,export_key!("memory")).context("runtime memory")?;
-    let data=memory.data(&*store);let mut source_live=std::collections::HashSet::new();
-    let mut record_source=|source:i32| {
-        let Some(at)=usize::try_from(source).ok().filter(|&at|at!=0)else{return};
-        let Some(descriptor)=data.get(at..at.saturating_add(16))else{return};
-        let back=u32::from_le_bytes(descriptor[8..12].try_into().unwrap())as usize;
-        let Some(header)=at.checked_sub(back).and_then(|at|data.get(at..at+12))else{return};
-        source_live.insert((u64::from_le_bytes(header[..8].try_into().unwrap()),u32::from_le_bytes(header[8..].try_into().unwrap())));
-    };
-    if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(binary_released)}
-    // Suspended anonymous activations can outlive their original Function.
-    // Their descriptor protects the namespace's installed bodies too.
-    if let Some(frame)=frame {
-        if !matches!(frame.field(7).map(|f|f.element_type().clone()),Some(wasmtime::StorageType::ValType(wasmtime::ValType::I32))) {return Ok(binary_released)}
-        if !wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,&frame,7,&mut record_source).map_err(|e|anyhow::anyhow!("{e:#}"))?{return Ok(binary_released)}
+    if !walked || script_queries?.is_none() {
+        return Ok(binary_released);
     }
+    let source_live = source_live.into_inner();
     let state = store.data().ferroscript().dynamic.as_ref().unwrap();
     let retained_modules: std::collections::HashSet<u32> = state.script_instances.iter()
         .filter_map(|(_, _, owner)| match owner {
@@ -4257,10 +4326,15 @@ pub(crate) fn assert_script_retirement_invariants<T:crate::embedding::Host>(
     let function=runtime.get_cached_func(&mut *store,export_key!("func/fs_function_with_site")).context("Function factory")?.ty(&*store).params().next();
     let Some(wasmtime::ValType::Ref(reference))=function else {return Ok(())};
     let wasmtime::HeapType::ConcreteStruct(function)=reference.heap_type() else {return Ok(())};
-    let mut codes=Vec::new();let mut sites=Vec::new();
-    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,FUNCTION_CODE_FIELD,|code|codes.push(code)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"Function census unavailable");
-    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_values(&*store,function,8,|site|sites.push(site)).map_err(|e|anyhow::anyhow!("{e:#}"))?,"source census unavailable");
-    ensure!(codes.len()==sites.len(),"Function census changed without guest execution");
+    let mut codes = Vec::new();
+    let mut sites = Vec::new();
+    ensure!(wasmtime::ferroscript::gc_heap_struct_i32_queries(
+        &*store,
+        &mut [
+            (function, FUNCTION_CODE_FIELD, &mut |code| codes.push(code)),
+            (function, 8, &mut |site| sites.push(site)),
+        ],
+    ).map_err(|e| anyhow::anyhow!("{e:#}"))?, "Function census unavailable");
     let trampoline=runtime.get_cached_func(&mut *store,export_key!("func/fs_lazy_trampoline")).map(|f|f.to_raw(&mut *store));
     let memory=runtime.get_cached_memory(&mut *store,export_key!("memory")).context("runtime memory")?;
     for (code,site) in codes.into_iter().zip(sites) {
@@ -6154,6 +6228,83 @@ fn compiler(
 mod tests {
     use super::RuntimeGlobal;
     use crate::embedding::Host as _;
+
+    #[test]
+    fn gc_heap_struct_i32_census_matches_subtypes_and_validates_queries() {
+        use wasmtime::ferroscript::{gc_heap_struct_i32_queries, gc_heap_struct_i32_values};
+        use wasmtime::{
+            Collector, Config, Engine, FieldType, Finality, Mutability, StorageType, Store,
+            StructRef, StructRefPre, StructType, Val, ValType,
+        };
+
+        let i32_field = || FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32));
+        let i64_field = || FieldType::new(Mutability::Const, StorageType::ValType(ValType::I64));
+        for collector in [Collector::Copying, Collector::MarkCompact, Collector::Generational] {
+            let mut config = Config::new();
+            config.wasm_gc(true).wasm_function_references(true).collector(collector);
+            let engine = Engine::new(&config).unwrap();
+            let foreign_engine = Engine::new(&config).unwrap();
+            let parent = StructType::with_finality_and_supertype(
+                &engine, Finality::NonFinal, None, [i32_field(), i32_field()],
+            ).unwrap();
+            let child = StructType::with_finality_and_supertype(
+                &engine, Finality::Final, Some(&parent), [i32_field(), i32_field(), i64_field()],
+            ).unwrap();
+            let unrelated = StructType::new(&engine, [i32_field(), i32_field()]).unwrap();
+            let foreign = StructType::new(&foreign_engine, [i32_field()]).unwrap();
+            let mut store = Store::new(&engine, ());
+            let pre = StructRefPre::new(&mut store, parent.clone());
+            let _parent = StructRef::new(&mut store, &pre, &[Val::I32(11), Val::I32(12)]).unwrap();
+            let pre = StructRefPre::new(&mut store, child.clone());
+            let _child = StructRef::new(&mut store, &pre, &[Val::I32(21), Val::I32(22), Val::I64(23)]).unwrap();
+            let pre = StructRefPre::new(&mut store, unrelated);
+            let _unrelated = StructRef::new(&mut store, &pre, &[Val::I32(31), Val::I32(32)]).unwrap();
+            store.gc(None).unwrap();
+
+            let mut single_parent = Vec::new();
+            let mut single_child = Vec::new();
+            assert!(gc_heap_struct_i32_values(&store, &parent, 0, |n| single_parent.push(n)).unwrap());
+            assert!(gc_heap_struct_i32_values(&store, &child, 0, |n| single_child.push(n)).unwrap());
+
+            let mut first = Vec::new();
+            let mut second = Vec::new();
+            let mut exact = Vec::new();
+            assert!(gc_heap_struct_i32_queries(&store, &mut [
+                (&parent, 0, &mut |n| first.push(n)),
+                (&parent, 1, &mut |n| second.push(n)),
+                (&child, 0, &mut |n| exact.push(n)),
+            ]).unwrap());
+            assert_eq!(first, single_parent);
+            assert_eq!(exact, single_child);
+            let mut pairs: Vec<_> = first.into_iter().zip(second).collect();
+            pairs.sort_unstable();
+            assert_eq!(pairs, [(11, 12), (21, 22)]);
+            assert_eq!(exact, [21]);
+
+            let mut final_fields = Vec::new();
+            assert!(gc_heap_struct_i32_queries(&store, &mut [
+                (&child, 0, &mut |n| final_fields.push(n)),
+                (&child, 1, &mut |n| assert_eq!(n, 22)),
+            ]).unwrap());
+            assert_eq!(final_fields, [21]);
+            assert!(gc_heap_struct_i32_queries(&store, &mut []).unwrap());
+
+            for (ty, field, reason) in [
+                (&child, 2, "field 2 is not an i32 field"),
+                (&parent, 3, "field 3 is not an i32 field"),
+                (&foreign, 0, "struct type from another engine"),
+            ] {
+                let unexpected = |_| panic!("invalid census visited an object");
+                let error = gc_heap_struct_i32_values(&store, ty, field, unexpected).unwrap_err();
+                assert_eq!(error.to_string(), reason);
+                let error = gc_heap_struct_i32_queries(&store, &mut [
+                    (&parent, 0, &mut { unexpected }),
+                    (ty, field, &mut { unexpected }),
+                ]).unwrap_err();
+                assert_eq!(error.to_string(), reason);
+            }
+        }
+    }
 
     #[test]
     fn module_precompile_upgrades_from_checkpoint_feedback() {

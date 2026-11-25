@@ -16,7 +16,21 @@ pub fn gc_heap_struct_i32_values(
     field: usize,
     mut visit: impl FnMut(i32),
 ) -> Result<bool> {
-    store.as_context().0.ferroscript_struct_i32_values(ty, field, &mut visit)
+    gc_heap_struct_i32_queries(store, &mut [(ty, field, &mut visit)])
+}
+
+/// One struct type, i32 field index and visitor for a GC heap census.
+pub type StructI32Query<'ty, 'visit> = (&'ty StructType, usize, &'visit mut dyn FnMut(i32));
+
+/// Run multiple queries with the semantics of [`gc_heap_struct_i32_values`]
+/// in one heap walk. For each object, call its matching visitors in query
+/// order, including multiple fields of the same type. Validate every query
+/// before visiting any object. An empty batch succeeds without walking.
+pub fn gc_heap_struct_i32_queries(
+    store: impl AsContext,
+    queries: &mut [StructI32Query<'_, '_>],
+) -> Result<bool> {
+    store.as_context().0.ferroscript_struct_i32_queries(queries)
 }
 
 /// Root the objects of exactly `ty` in the caller's current root scope.

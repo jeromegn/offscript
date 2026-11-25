@@ -21,14 +21,15 @@
 //!   the module's code;
 //! - another instance of the same module.
 
+use crate::ferroscript::StructI32Query;
 use crate::module::RegisteredModuleId;
 use crate::prelude::*;
 use crate::store::{StoreInstanceKind, StoreOpaque};
 use crate::vm::{Backtrace, InstanceAllocator, OnDemandInstanceAllocator};
-use crate::{Instance, Result, StructType, Table, ValType};
+use crate::{Instance, Result, StorageType, StructType, Table, ValType};
 use alloc::vec::Vec;
 use core::ops::{ControlFlow, Range};
-use crate::StorageType;
+use smallvec::SmallVec;
 use wasmtime_environ::VMSharedTypeIndex;
 
 struct Candidate {
@@ -39,57 +40,97 @@ struct Candidate {
     keep: bool,
 }
 
+struct CensusField<'visit> {
+    target: VMSharedTypeIndex,
+    offset: u32,
+    is_final: bool,
+    visit: &'visit mut dyn FnMut(i32),
+}
+
 impl StoreOpaque {
-    /// See `crate::ferroscript::gc_heap_struct_i32_values`.
-    pub(crate) fn ferroscript_struct_i32_values(
+    /// See `crate::ferroscript::gc_heap_struct_i32_queries`.
+    pub(crate) fn ferroscript_struct_i32_queries(
         &self,
-        ty: &StructType,
-        field: usize,
-        visit: &mut dyn FnMut(i32),
+        queries: &mut [StructI32Query<'_, '_>],
     ) -> Result<bool> {
-        ensure!(
-            ty.comes_from_same_engine(self.engine()),
-            "struct type from another engine"
-        );
-        ensure!(
-            matches!(
-                ty.field(field).map(|f| f.element_type().clone()),
-                Some(StorageType::ValType(ValType::I32))
-            ),
-            "field {field} is not an i32 field"
-        );
+        for (ty, field, _) in queries.iter() {
+            ensure!(
+                ty.comes_from_same_engine(self.engine()),
+                "struct type from another engine"
+            );
+            ensure!(
+                ty.field(*field).is_some_and(|f| {
+                    matches!(f.element_type(), StorageType::ValType(ValType::I32))
+                }),
+                "field {field} is not an i32 field"
+            );
+        }
         let Some(gc) = self.gc_store.as_ref() else {
-            // No GC heap: no objects.
             return Ok(true);
         };
-        let target = ty.type_index();
-        let Some(wasmtime_environ::GcLayout::Struct(layout)) = self.engine().signatures().layout(target)
-        else {
-            bail!("struct type without a struct layout");
-        };
-        let offset = layout.fields[field].offset;
-        // Subtypes keep their supertype's fields at the same offsets.
         let signatures = self.engine().signatures();
-        let mut matches: crate::hash_map::HashMap<VMSharedTypeIndex, bool> = Default::default();
-        let heap = gc.gc_heap.heap_slice();
-        let mut error = None;
-        let walked = gc.gc_heap.visit_objects(&mut |at, object_ty| {
-            let Some(object_ty) = object_ty else { return };
-            let matched = *matches
-                .entry(object_ty)
-                .or_insert_with(|| object_ty == target || signatures.is_subtype(object_ty, target));
-            if !matched {
-                return;
-            }
-            let start = at as usize + offset as usize;
-            match heap.get(start..start + 4) {
-                Some(bytes) => visit(i32::from_le_bytes(bytes.try_into().unwrap())),
-                None => error = Some(crate::format_err!("census field outside the GC heap")),
-            }
-        })?;
-        if let Some(error) = error {
-            return Err(error);
+        let mut fields = SmallVec::<[CensusField<'_>; 4]>::new();
+        for (ty, field, visit) in queries {
+            let target = ty.type_index();
+            let Some(wasmtime_environ::GcLayout::Struct(layout)) = signatures.layout(target) else {
+                bail!("struct type without a struct layout");
+            };
+            // Subtypes keep their supertype's fields at the same offsets.
+            fields.push(CensusField {
+                target,
+                offset: layout.fields[*field].offset,
+                is_final: ty.finality().is_final(),
+                visit: &mut **visit,
+            });
         }
+
+        let heap = gc.gc_heap.heap_slice();
+        let mut out_of_bounds = false;
+        let mut read_field = |at: u32, field: &mut CensusField<'_>| {
+            let start = at as usize + field.offset as usize;
+            match heap.get(start..start + 4) {
+                Some(bytes) => (field.visit)(i32::from_le_bytes(bytes.try_into().unwrap())),
+                None => out_of_bounds = true,
+            }
+        };
+        let walked = match fields.as_mut_slice() {
+            [] => return Ok(true),
+            [field] if field.is_final => gc.gc_heap.visit_objects(&mut |at, object_ty| {
+                if object_ty == Some(field.target) {
+                    read_field(at, field);
+                }
+            })?,
+            fields if fields.iter().all(|field| field.is_final) => {
+                gc.gc_heap.visit_objects(&mut |at, object_ty| {
+                    let Some(object_ty) = object_ty else { return };
+                    for field in fields.iter_mut() {
+                        if object_ty == field.target {
+                            read_field(at, field);
+                        }
+                    }
+                })?
+            }
+            fields => {
+                // Keep subtype results for this walk only. Queries for
+                // different fields of one type share the same cache entries.
+                let mut matches: crate::hash_map::HashMap<_, _, foldhash::fast::RandomState> =
+                    Default::default();
+                gc.gc_heap.visit_objects(&mut |at, object_ty| {
+                    let Some(object_ty) = object_ty else { return };
+                    for field in fields.iter_mut() {
+                        if object_ty == field.target
+                            || (!field.is_final
+                                && *matches.entry((object_ty, field.target)).or_insert_with(|| {
+                                    signatures.is_subtype(object_ty, field.target)
+                                }))
+                        {
+                            read_field(at, field);
+                        }
+                    }
+                })?
+            }
+        };
+        ensure!(!out_of_bounds, "census field outside the GC heap");
         Ok(walked)
     }
 
@@ -183,6 +224,9 @@ impl StoreOpaque {
     ) -> Result<Vec<bool>> {
         #[cfg(feature = "stack-switching")]
         self.trim_owned_continuations();
+        if instances.is_empty() {
+            return Ok(Vec::new());
+        }
         let mut candidates = Vec::with_capacity(instances.len());
         for instance in instances {
             instance.id.assert_belongs_to(self.id());
