@@ -229,6 +229,74 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
           end
           local.get $m if local.get $i return end
     "#;
+    let candidate = "local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate";
+    let advance = "local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.tee $i
+                   i32.const 0 i32.lt_s br_if $absent";
+    let probe = |compare: &str| {
+        format!(
+            "block $absent loop $chain
+               {compare}
+               {advance}
+               {candidate}
+               br $chain
+             end end
+             i32.const -1 return"
+        )
+    };
+    let identity = format!(
+        "block $absent loop $chain
+           {advance}
+           {candidate}
+           local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
+           if local.get $i return end
+           br $chain
+         end end
+         i32.const -1 return"
+    );
+    let strings = probe(
+        "local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
+         if local.get $i return end
+         block $next
+           block $literal (result anyref)
+             local.get $candidate br_on_cast_fail $literal anyref (ref $String)
+             local.get $key_string call $fs_string_equals if local.get $i return end
+             br $next
+           end
+           block $static (param anyref) (result (ref $StaticString))
+             br_on_cast $static anyref (ref $StaticString) drop br $next
+           end
+           local.set $other_literal
+           local.get $key_string local.get $other_literal call $compare_string_and_static_string
+           if local.get $i return end
+         end",
+    );
+    let literals = probe(
+        "local.get $candidate ref.cast (ref null eq) local.get $same ref.eq
+         if local.get $i return end
+         block $next
+           block $dynamic (result anyref)
+             local.get $candidate br_on_cast_fail $dynamic anyref (ref $StaticString)
+             local.tee $other_literal struct.get $StaticString $length
+             local.get $key_literal struct.get $StaticString $length i32.ne br_if $next
+             local.get $other_literal struct.get $StaticString $offset
+             local.get $key_literal struct.get $StaticString $offset
+             local.get $key_literal struct.get $StaticString $length call $fs_memory_equals
+             if local.get $i return end
+             br $next
+           end
+           block $string (param anyref) (result (ref $String))
+             br_on_cast $string anyref (ref $String) drop br $next
+           end
+           local.get $key_literal call $compare_string_and_static_string
+           if local.get $i return end
+         end",
+    );
+    let bigints = probe(
+        "local.get $candidate ref.test (ref $BigInt) if
+           local.get $candidate local.get $key call $fs_collection_equal
+           if local.get $i return end
+         end",
+    );
     raw(
         m,
         "fs_collection_find",
@@ -249,6 +317,9 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             ("$nan", T::I32),
             ("$buckets", T::I32),
             ("$candidate", T::Anyref),
+            ("$key_string", T::r#ref("$String")),
+            ("$key_literal", T::r#ref("$StaticString")),
+            ("$other_literal", T::r#ref("$StaticString")),
             ("$same", T::Ref("eq".into(), Nullable::True)),
             ("$number", T::F64),
             ("$value", T::F64),
@@ -281,6 +352,26 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
           end end i32.const -1 return
         end
       else
+        local.get $index array.len if
+          local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
+          local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.tee $i
+          i32.const 0 i32.lt_s if i32.const -1 return end
+          {candidate}
+          local.get $candidate ref.cast (ref null eq) local.get $same ref.eq if local.get $i return end
+          block $identity
+            local.get $key ref.test (ref $Object) br_if $identity
+            block $not_string (result anyref)
+              local.get $key br_on_cast_fail $not_string anyref (ref $String) local.set $key_string
+              {strings}
+            end drop
+            block $not_literal (result anyref)
+              local.get $key br_on_cast_fail $not_literal anyref (ref $StaticString) local.set $key_literal
+              {literals}
+            end drop
+            local.get $key ref.test (ref $BigInt) if {bigints} end
+          end
+          {identity}
+        end
         local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
           i32.const 2 local.set $class
         else
@@ -289,23 +380,12 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
           end
         end
       end
-      local.get $index array.len i32.eqz if
-        local.get $table struct.get $CollectionTable $used local.set $n
-        block $scan_end loop $scan
-          local.get $i local.get $n i32.ge_u br_if $scan_end
-          local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate
-          {matches}
-          local.get $i i32.const 1 i32.add local.set $i br $scan
-        end end
-        i32.const -1 return
-      end
-      local.get $index array.len local.get $entries array.len local.get $stride i32.const 1 i32.sub i32.shr_u i32.sub local.set $buckets
-      local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
-      block $chain_end loop $chain
-        local.get $i i32.const 0 i32.lt_s br_if $chain_end
-        local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate
+      local.get $table struct.get $CollectionTable $used local.set $n
+      block $scan_end loop $scan
+        local.get $i local.get $n i32.ge_u br_if $scan_end
+        {candidate}
         {matches}
-        local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.set $i br $chain
+        local.get $i i32.const 1 i32.add local.set $i br $scan
       end end
       i32.const -1
     "#
