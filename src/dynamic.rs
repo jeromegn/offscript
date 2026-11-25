@@ -5389,7 +5389,11 @@ fn module_unit<T: crate::embedding::Host>(
             .and_then(|state| state.background.as_ref()).and_then(background::Queue::history)
     {
         let feedback = ModuleFeedback::from_history(hash, history);
-        module_cache::specialized_digest(eager, &feedback.calls, &feedback.params).map(|key| (key, feedback))
+        if module_cache::admits_specialization(source.len(), &feedback.calls, &feedback.params) {
+            module_cache::specialized_digest(eager, &feedback.calls, &feedback.params).map(|key| (key, feedback))
+        } else {
+            None
+        }
     } else {
         None
     };

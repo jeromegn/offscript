@@ -9,6 +9,8 @@ use tarnik_ast::{
     cursor::InstructionsCursor,
 };
 
+use crate::call_protocol::{AGNOSTIC, LEAF_BUILTIN, PLAIN};
+
 const WIDTH: usize = 4;
 const COUNT: &str = "$fs_scalar_count";
 /// The callee's code index, for the shared fallback: set by each dispatch
@@ -769,6 +771,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         crate::wide_calls::lower(module, base, program)?;
         return Ok(stats);
     }
+    tighten_vector_dispatch(module);
     variadic_helpers(module);
     actual_forwarders(module);
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
@@ -937,6 +940,43 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     Ok(stats)
 }
 
+/// Vector calls are still used by runtime re-entry and wide call paths.
+fn tighten_vector_dispatch(module: &mut WatModule) {
+    let function = module.get_function_mut("call_function").unwrap();
+    function.add_local_exact("$builtin_flags", T::I32);
+    function.add_local_exact("$mismatch", T::I32);
+    function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+        "block $not_function (result anyref)
+           local.get $func br_on_cast_fail $not_function anyref (ref $Function)
+           local.tee $function struct.get $Function $builtin local.set $builtin_flags
+           local.get $this ref.is_null local.get $builtin_flags i32.const 0 i32.lt_s i32.or
+           if local.get $function struct.get $Function $this local.set $this end
+
+           local.get $function struct.get $Function $strict
+           global.get $fs_realm_tag global.get $global_strict_mode i32.or i32.const {PLAIN} i32.or
+           i32.xor local.tee $mismatch i32.const {mask} i32.and
+           local.get $mismatch i32.const {flip_bits} i32.and i32.const 1 i32.eq i32.or
+           if
+             local.get $function local.get $this local.get $arguments local.get $meta
+             return_call $fs_call_explicit
+           end
+           local.get $builtin_flags i32.const {LEAF_BUILTIN} i32.and
+           if
+             global.get $fs_call_budget local.tee $previous_budget i32.const 0 i32.le_s
+             if return_call $fs_call_depth_exceeded end
+             local.get $previous_budget i32.const 1 i32.sub global.set $fs_call_budget
+             local.get $function struct.get $Function $scope local.get $this local.get $arguments local.get $meta
+             local.get $function struct.get $Function $func call_indirect $fs_js_code_table (type $JSFunc)
+             local.get $previous_budget global.set $fs_call_budget return
+           end
+           local.get $function struct.get $Function $scope local.get $this local.get $arguments local.get $meta
+           local.get $function struct.get $Function $func return_call_indirect $fs_js_code_table (type $JSFunc)
+         end
+         drop return_call $fs_throw_not_callable",
+        mask = !(0xff ^ PLAIN), flip_bits = 1 | AGNOSTIC,
+    )))]);
+}
+
 /// Small passive forwarders already have their actuals in scalar parameters.
 /// The replaced-method arms reconstruct the exact argument count on demand.
 fn actual_forwarders(module: &mut WatModule) {
@@ -1099,7 +1139,7 @@ fn frontend_named(name: &str, missing: bool) -> WatFunction {
     let mask = !(0xff ^ plain);
     // Bit 6 of `strict` is the callee's own `AGNOSTIC` bit: no other operand
     // of the xor has it.
-    let flip_bits = 1 | crate::call_protocol::AGNOSTIC;
+    let flip_bits = 1 | AGNOSTIC;
     // Small enough for Wasmtime to inline at call sites: sloppy marked
     // callees convert their own receiver (`call_protocol`), and every exit
     // is a tail call.
