@@ -33954,11 +33954,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_predeclare_lexical(scope: Scope, name: i32, var_flag: i32) {
-            if variablemap_get(scope, name) >= 0 {
-                throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate lexical declaration")));
-            }
             let uninitialized: i31ref = 4 as i31ref;
-            variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
+            let existing: i32;
+            if !ref_test!(scope.index, null) {
+                existing = fs_declare_indexed_binding(scope, name, uninitialized, var_flag, null);
+                if existing < 0 { return; }
+            } else {
+                existing = variablemap_get(scope, name);
+                if existing < 0 {
+                    variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
+                    return;
+                }
+            }
+            throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate lexical declaration")));
         }
 
         // Script entry validates every lexical name before mutating the global
@@ -34096,7 +34104,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_declare_binding(scope: Scope, name: i32, value: anyref, var_flag: i32, metadata: anyref) {
-            let existing: i32 = variablemap_get(scope, name);
+            let existing: i32;
+            if !ref_test!(scope.index, null) {
+                existing = fs_declare_indexed_binding(scope, name, value, var_flag, metadata);
+                if existing < 0 { return; }
+            } else {
+                existing = variablemap_get(scope, name);
+            }
             let flags: i32;
             // A source declaration initializes the binding established at
             // script/block/function entry. Script prevalidation separately
@@ -34216,9 +34230,43 @@ pub fn generate_module() -> WatModule {
             }
         }
 
-        fn variablemap_set(map: Scope, metadata: anyref, value: anyref) {
-            let entries: EntriesArray = map.entries;
+        // An indexed declarative scope can use the empty cell from the
+        // lookup to publish the new slot. Only entries appended by other
+        // helpers, or a full index, need the general synchronization path.
+        fn fs_declare_indexed_binding(map: Scope, name: i32, value: anyref, var_flag: i32, metadata: anyref) -> i32 {
             let size: i32 = map.size;
+            let table: I32Array = map.index as I32Array;
+            if table[0] != size || (size + 1) * 2 > len!(table) - 1 {
+                let existing: i32 = fs_scope_slot(map, name);
+                if existing >= 0 { return existing; }
+                table = map.index as I32Array;
+                // The index may only have room for the current size.
+                if (size + 1) * 2 > len!(table) - 1 {
+                    if ref_test!(metadata, null) { metadata = fs_binding_metadata(name, var_flag); }
+                    fs_scope_append(map, size, metadata, value);
+                    return -1;
+                }
+            }
+            let entries: EntriesArray = map.entries;
+            let mask: i32 = len!(table) - 2;
+            let probe: i32 = fs_global_slot_hash(name) & mask;
+            while 1 {
+                let held: i32 = table[1 + probe];
+                if held == 0 {
+                    if ref_test!(metadata, null) { metadata = fs_binding_metadata(name, var_flag); }
+                    fs_scope_append(map, size, metadata, value);
+                    table[1 + probe] = size + 1;
+                    table[0] = size + 1;
+                    return -1;
+                }
+                if fs_binding_key(entries[(held - 1) * 2]) == name { return held - 1; }
+                probe = (probe + 1) & mask;
+            }
+            return -1;
+        }
+
+        fn fs_scope_append(map: Scope, size: i32, metadata: anyref, value: anyref) -> EntriesArray {
+            let entries: EntriesArray = map.entries;
             // Only new bindings reach this path; declaration already looked up
             // the key. Capacity counts references, with two per binding.
             let capacity: i32 = len!(entries);
@@ -34233,6 +34281,12 @@ pub fn generate_module() -> WatModule {
             entries[size * 2] = metadata;
             entries[size * 2 + 1] = value;
             map.size = size + 1;
+            return entries;
+        }
+
+        fn variablemap_set(map: Scope, metadata: anyref, value: anyref) {
+            let size: i32 = map.size;
+            let entries: EntriesArray = fs_scope_append(map, size, metadata, value);
             if !ref_test!(global_scope, null) {
                 if map == (global_scope as Scope) {
                     // Keep the index exact while it fits; otherwise the next
