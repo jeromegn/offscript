@@ -660,7 +660,7 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     if local_entry { module.add_function(local_read_entry(false, !local_splits)); }
     if local_method { module.add_function(local_read_entry(true, !local_splits)); }
     if local_split { module.add_function(local_split_entry()); }
-    if local_store { module.add_function(local_store_entry()); }
+    if local_store { module.add_function(local_store_entry(local_splits)); }
     if lengths { local_length_helpers(module); }
     if hoisted_lengths { module.add_function(crate::native_ops::length_probe()); }
     if local_string_methods {
@@ -890,7 +890,7 @@ fn compact_store_slot(site: &str, shape: &str, shape_word: &str, primary: &str, 
 /// shape last recorded with a proven writable slot, and the runtime entry
 /// otherwise (tail call). Inlined into small functions like
 /// `local_read_entry`.
-fn local_store_entry() -> tarnik_ast::WatFunction {
+fn local_store_entry(inline_secondary: bool) -> tarnik_ast::WatFunction {
     let mut f = tarnik_ast::WatFunction::new(LOCAL_STORE.trim_start_matches('$'));
     f.add_param("$target", &WasmType::Anyref);
     f.add_param("$name", &WasmType::I32);
@@ -898,10 +898,22 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
     f.add_param("$site", &WasmType::I32);
     f.add_local_exact("$object", WasmType::Ref("$Object".into(), tarnik_ast::Nullable::False));
     f.add_local_exact("$shape", WasmType::Ref("$PropertyShape".into(), tarnik_ast::Nullable::False));
-    for name in ["$slot", "$packed", "$primary", "$shape_word"] {
-        f.add_local_exact(name, WasmType::I32);
-    }
-    let slot = compact_store_slot("$site", "$shape", "$shape_word", "$primary", "$packed", "$add");
+    let hit = if inline_secondary {
+        for name in ["$slot", "$packed", "$primary", "$shape_word"] {
+            f.add_local_exact(name, WasmType::I32);
+        }
+        let slot = compact_store_slot("$site", "$shape", "$shape_word", "$primary", "$packed", "$add");
+        format!("{slot} local.set $slot
+                local.get $object struct.get $PropertyMap $values local.get $slot
+                local.get $value array.set $PropertyValuesArray return")
+    } else {
+        // Promoted call sites have more competing inlining decisions. Let
+        // the shared continuation probe secondaries on an own-shape miss.
+        "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         local.get $site i32.load offset=24 i32.ne br_if $add
+         local.get $object struct.get $PropertyMap $values
+         local.get $site i32.load offset=28 local.get $value array.set $PropertyValuesArray return".into()
+    };
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $miss
            (block $object_case (result (ref $Object))
@@ -910,10 +922,7 @@ fn local_store_entry() -> tarnik_ast::WatFunction {
              drop br $miss)
            local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $miss
            local.get $object struct.get $PropertyMap $shape br_on_null $miss local.set $shape
-           (block $add
-             {slot} local.set $slot
-             local.get $object struct.get $PropertyMap $values local.get $slot
-             local.get $value array.set $PropertyValuesArray return)
+           (block $add {hit})
            local.get $object local.get $shape local.get $name local.get $value local.get $site
            return_call $fs_set_property_add_at)",
     ))));
