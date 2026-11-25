@@ -39308,11 +39308,16 @@ pub fn generate_module() -> WatModule {
                     }
                     let map: PropertyMap = object;
                     if !ref_test!(map.shape, null) {
+                        // A compact shape can contain only positive name offsets.
+                        if name == 0 {
+                            current = object.own_prototype;
+                            continue;
+                        }
                         let slot: i32 = fs_compact_slot(map, name);
                         if slot >= 0 {
                             let values: PropertyValuesArray = map.values;
                             if ref_test!((map.shape as PropertyShape).attributes, null) { return values[slot]; }
-                                    return fs_compact_value(map, slot, target);
+                            return fs_compact_value(map, slot, target);
                         }
                         current = object.own_prototype;
                         continue;
@@ -40370,8 +40375,124 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
+        // Integer proofs hold no references to prototypes. The separate
+        // terminal cache also serves generated enumerated stores.
+        static mut fs_chain_misses: Nullable<I32Array> = null;
+        static mut fs_chain_no_interners: Nullable<I32Array> = null;
+
+        fn fs_chain_lacks(parent: anyref, name: i32) -> i32 {
+            if ref_test!(parent, null) { return 1; }
+            if !ref_test!(parent, Object) { return is_null(parent); }
+            let object: Object = parent as Object;
+            let id: i32 = object.identity & FS_MAP_ID_MASK;
+            let hash: i32 = name ^ (name >> 7);
+            let index: i32 = ((hash ^ id) & 255) * 3;
+            let entries: Nullable<I32Array> = fs_chain_misses;
+            let epoch: i32 = fs_watch_epoch;
+            if epoch <= 0 { return 0; }
+            if !ref_test!(entries, null) {
+                let slots: I32Array = entries as I32Array;
+                if slots[index] == name && slots[index+1] == id {
+                    let proof: i32 = slots[index+2];
+                    if proof == epoch { return 1; }
+                    // The last attempt found a property or could not prove
+                    // absence. The ordinary walk can handle either case.
+                    if proof == -epoch { return 0; }
+                }
+            }
+            if !ref_test!(object.value, null) { return 0; }
+            let absent: i32 = 0;
+            if ref_test!(object.own_prototype, null) {
+                absent = fs_terminal_lacks(parent, name);
+            } else {
+                absent = fs_prove_chain_absence(object, name);
+            }
+            let watched: i32 = fs_watch_map(object);
+            if watched != 0 {
+                if ref_test!(entries, null) {
+                    entries = [0; 768];
+                    fs_chain_misses = entries;
+                }
+                let slots: I32Array = entries as I32Array;
+                let at: i32 = ((hash ^ watched) & 255) * 3;
+                let proof: i32 = fs_watch_epoch;
+                if !absent { proof = -proof; }
+                slots[at] = name;
+                slots[at+1] = watched;
+                slots[at+2] = proof;
+            }
+            return absent;
+        }
+
+        fn fs_chain_has_no_interners(parent: anyref) -> i32 {
+            if ref_test!(parent, null) { return 1; }
+            if !ref_test!(parent, Object) { return is_null(parent); }
+            let object: Object = parent as Object;
+            let id: i32 = object.identity & FS_MAP_ID_MASK;
+            let at: i32 = (id & 63) * 2;
+            let entries: Nullable<I32Array> = fs_chain_no_interners;
+            let epoch: i32 = fs_watch_epoch;
+            if epoch <= 0 { return 0; }
+            if !ref_test!(entries, null) {
+                let slots: I32Array = entries as I32Array;
+                if slots[at] == id {
+                    let proof: i32 = slots[at+1];
+                    if proof == epoch { return 1; }
+                    if proof == -epoch { return 0; }
+                }
+            }
+            if !ref_test!(object.value, null) { return 0; }
+            let absent: i32 = fs_prove_chain_absence(object, 0);
+            let watched: i32 = fs_watch_map(object);
+            if watched != 0 {
+                if ref_test!(entries, null) {
+                    entries = [0; 128];
+                    fs_chain_no_interners = entries;
+                }
+                let slots: I32Array = entries as I32Array;
+                let index: i32 = (watched & 63) * 2;
+                let proof: i32 = fs_watch_epoch;
+                if !absent { proof = -proof; }
+                slots[index] = watched;
+                slots[index+1] = proof;
+            }
+            return absent;
+        }
+
+        // A known name needs an exact own-map check (including late aliases
+        // in dictionaries). A zero name proves absence for all uninterned
+        // strings only if no level can have a map-local key.
+        fn fs_prove_chain_absence(object: Object, name: i32) -> i32 {
+            let current: anyref = object;
+            let depth: i32 = 0;
+            while depth < 8 {
+                if !ref_test!(current, Object) { return is_null_or_undefined(current); }
+                let level: Object = current as Object;
+                if !ref_test!(level.value, null) { return 0; }
+                let shape: Nullable<PropertyShape> = level.shape;
+                if name == 0 {
+                    if ref_test!(shape, null) {
+                        let interner: Nullable<Interner> = fs_map_interner(level);
+                        if !ref_test!(interner, null) && (interner as Interner).length != 0 { return 0; }
+                    }
+                } else if ref_test!(shape, null) {
+                    if !ref_test!(propertymap_get(level, name), null) { return 0; }
+                } else if ((shape as PropertyShape).filter & fs_property_key_bit(name)) != (0 as i64) {
+                    if fs_compact_slot(level, name) >= 0 { return 0; }
+                }
+                if fs_watch_map(level) == 0 { return 0; }
+                current = level.own_prototype;
+                depth += 1;
+            }
+            return is_null_or_undefined(current);
+        }
+
         fn fs_read_enumerated_other(object: Object, shape: PropertyShape, name: i32) -> anyref {
-            if (shape.filter & fs_property_key_bit(name)) == (0 as i64) && fs_terminal_lacks(object.own_prototype, name) { return null; }
+            if (shape.filter & fs_property_key_bit(name)) == (0 as i64) {
+                let parent: anyref = object.own_prototype;
+                if fs_chain_lacks(parent, name) { return null; }
+                return fs_get_property_value_walk(object, name, parent, 0);
+            }
             return fs_get_property_value_walk(object, name, object, 1);
         }
 
@@ -40513,10 +40634,10 @@ pub fn generate_module() -> WatModule {
                 // Mixed dictionaries often read then write the same key.
                 // A name resolved by the preceding read already has an exact
                 // identity hit in the realm's canonical offset cache.
-                if len!(fs_name_lookup_strings) == 0 { return null; }
-                let recent: i32 = (hash ^ (hash >> 10)) & 1023;
+                if len!(fs_name_lookup_strings) != 2048 { return null; }
+                let recent: i32 = (hash ^ (hash >> 11)) & 2047;
                 if fs_name_lookup_strings[recent] != (key as Nullable<String>) { return null; }
-                physical = fs_name_lookup_offsets[recent];
+                physical = fs_name_lookup_offsets[fs_name_offset_slot(recent)];
             } else {
                 let names: InternedStringArray = interner.entries;
                 physical = (names[row] as InternedString).offset;
@@ -40563,11 +40684,20 @@ pub fn generate_module() -> WatModule {
                                 }
                             }
                             let parent: anyref = (target as Object).own_prototype;
-                            if fs_terminal_lacks(parent, key_offset) { return null; }
+                            if fs_chain_lacks(parent, key_offset) { return null; }
                             return fs_get_property_value_walk(target, key_offset, parent, 0);
                         }
+                        let parent: anyref = (target as Object).own_prototype;
+                        // The initial local lookup covered String keys. A
+                        // StaticString can also lack a canonical name offset.
+                        if !ref_test!(map.interner, null) && ref_test!(prop_name, StaticString) {
+                            current_string_lookup = ToString(prop_name);
+                            let own: Nullable<Property> = propertymap_get(map, 0);
+                            if !ref_test!(own, null) { return get_value_of_property(own, target); }
+                        }
+                        if fs_chain_has_no_interners(parent) { return null; }
                         current_string_lookup = ToString(prop_name);
-                        return fs_get_property_value_walk(target, 0, target, 1);
+                        return fs_get_property_value_walk(target, 0, parent, 0);
                     }
                 }
             }
@@ -47898,39 +48028,36 @@ pub fn generate_module() -> WatModule {
             return ((wide * (size as i64)) >> (32 as i64)) as i32;
         }
 
-        // Cache name lookups by immutable string identity. Name offsets
-        // remain valid for the lifetime of the runtime. A separate small
-        // cache holds misses so they cannot displace canonical offsets.
-        // The unit name table is append-only, even when the index grows in
-        // place, so each miss is valid only at its recorded name count.
+        // The canonical offset is stable, including after linking more
+        // names. Use immutable text to reuse it across fresh String wrappers.
         static mut fs_name_lookup_strings: StringArray = [];
         static mut fs_name_lookup_offsets: I32Array = [];
-        static mut fs_name_lookup_misses: StringArray = [];
-        static mut fs_name_lookup_miss_counts: I32Array = [];
 
-        fn fs_name_lookup_count() -> i32 {
-            if fs_unit_names == 0 { return 0; }
-            return memory[fs_unit_names];
+        // The split runtime uses offset slots 1024 through 1279 to track
+        // admission of runtime names. Keep that existing range intact.
+        fn fs_name_offset_slot(recent: i32) -> i32 {
+            if recent < 1024 { return recent; }
+            return recent + 256;
         }
 
         fn fs_find_static_string(str: String) -> i32 {
-            let length: i32 = str.length;
             let hash: i32 = fs_string_hash(str);
-            let recent: i32 = (hash ^ (hash >> 10)) & 1023;
-            if len!(fs_name_lookup_offsets) != 0 {
+            let recent: i32 = (hash ^ (hash >> 11)) & 2047;
+            if len!(fs_name_lookup_strings) == 2048 {
                 let strings: StringArray = fs_name_lookup_strings;
-                let wanted: Nullable<String> = str;
-                if strings[recent] == wanted {
-                    let offsets: I32Array = fs_name_lookup_offsets;
-                    return offsets[recent];
-                }
+                if strings[recent] == (str as Nullable<String>) { return fs_name_lookup_offsets[fs_name_offset_slot(recent)]; }
             }
-            let misses: StringArray = fs_name_lookup_misses;
-            let miss_slot: i32 = recent & 63;
-            if len!(misses) != 0 {
-                if misses[miss_slot] == (str as Nullable<String>) {
-                    let counts: I32Array = fs_name_lookup_miss_counts;
-                    if counts[miss_slot] == fs_name_lookup_count() { return 0; }
+            return fs_find_static_string_slow(str, hash, recent);
+        }
+
+        fn fs_find_static_string_slow(str: String, hash: i32, recent: i32) -> i32 {
+            let length: i32 = str.length;
+            let strings: StringArray = fs_name_lookup_strings;
+            if len!(strings) == 2048 {
+                let cached: Nullable<String> = strings[recent];
+                if !ref_test!(cached, null) && (cached as String).length == length && fs_string_equals(cached as String, str) {
+                    if fs_units_capacity(str.data) <= 256 { strings[recent] = str; }
+                    return fs_name_lookup_offsets[fs_name_offset_slot(recent)];
                 }
             }
             let mut slot: i32 = fs_index_slot(hash, fs_string_index_size);
@@ -47944,18 +48071,6 @@ pub fn generate_module() -> WatModule {
                         offset = fs_find_unit_string(str, hash);
                     }
                     if offset != 0 { fs_remember_name(str, recent, offset); }
-                    else if length <= 64 && fs_units_capacity(str.data) <= 256 {
-                        // A short view can keep a large backing array alive.
-                        // Hashing above has already flattened any rope.
-                        if len!(misses) == 0 {
-                            misses = [null; 64];
-                            fs_name_lookup_misses = misses;
-                            fs_name_lookup_miss_counts = [0; 64];
-                        }
-                        let counts: I32Array = fs_name_lookup_miss_counts;
-                        counts[miss_slot] = fs_name_lookup_count();
-                        misses[miss_slot] = str;
-                    }
                     return offset;
                 }
                 if memory[address + 4] == length {
@@ -47971,15 +48086,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_remember_name(str: String, recent: i32, offset: i32) {
-            if str.length > 64 { return; }
-            if len!(fs_name_lookup_offsets) == 0 {
-                fs_name_lookup_strings = [null; 1024];
-                fs_name_lookup_offsets = [0; 1024];
+            if str.length > 64 || fs_units_capacity(str.data) > 256 { return; }
+            if len!(fs_name_lookup_strings) != 2048 {
+                let offsets: I32Array = [0; 2304];
+                if len!(fs_name_lookup_offsets) >= 1280 {
+                    array_copy(I32Array, I32Array, offsets, 1024, fs_name_lookup_offsets, 1024, 256);
+                }
+                fs_name_lookup_strings = [null; 2048];
+                fs_name_lookup_offsets = offsets;
             }
             let strings: StringArray = fs_name_lookup_strings;
             strings[recent] = str;
             let offsets: I32Array = fs_name_lookup_offsets;
-            offsets[recent] = offset;
+            offsets[fs_name_offset_slot(recent)] = offset;
         }
 
         // The same probe over a linked script unit's own name index.
