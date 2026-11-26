@@ -145,6 +145,7 @@ impl InlineTraceInfo {
 
     /// Encode this inline trace info as its bit-packed representation for
     /// storage in a `VMGcHeader`'s reserved bits.
+    #[inline]
     pub fn encode(&self) -> u32 {
         match self {
             Self::OutOfLine => 0,
@@ -164,6 +165,10 @@ impl InlineTraceInfo {
     }
 
     /// Decode inline trace info from the reserved bits of a `VMGcHeader`.
+    ///
+    /// Ferroscript: `#[inline]`, so that the collectors' per-object tracing
+    /// (another crate) decodes in place instead of calling this.
+    #[inline]
     pub fn decode(reserved: u32) -> Self {
         if reserved & Self::IS_INLINE_BIT == 0 {
             return Self::OutOfLine;
