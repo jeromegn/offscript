@@ -115,13 +115,13 @@
     "src/tunables.rs",
     "src/vmtypes.rs"
   ],
-  "patch_sha256": "b2481095b48489a121c7f5834892cedda66cf3d9f13e0eabce45b8008e4143af",
+  "patch_sha256": "7fd17f9d522823672e9816c0d1313a2082fd3b88043ab3bb997dc1654ac8a41d",
   "patched_sha256": {
     "src/builtin.rs": "5540535c7847200e7984c6028c38d25892168940379e76e47bb45d818f1d4044",
     "src/compile/mod.rs": "170b3699d05861e68a6fe743784d4d071f3e9433c4cd16761a375c324d41a695",
     "src/compile/module_artifacts.rs": "64c8531bd0bca965725b4486e6190598bd6d187b6d709d2b4400b49f7ad3f0f5",
-    "src/compile/module_environ.rs": "d68d51da7244f6b901cbab74b43e4baeaee22f686938cc9edd0b5a173d1db3cf",
-    "src/gc/copying.rs": "5fe0aa3ce810c0c0f75328cc573db88b525d8b6b4198e4761837309b5eec7de1",
+    "src/compile/module_environ.rs": "3dddd14116d6d6345f5916700f43be90903c07ab208746b18c8ed2d009c3af48",
+    "src/gc/copying.rs": "a82113f507d1088e9dc807e43ed04f1e3b4b70baadc670e1138bd733b19b84c3",
     "src/gc.rs": "4c9515063d85550e3a65708c539be35eed9a3b3480cba124cada00ca3a20ec77",
     "src/lib.rs": "e349509aaa7745ad34ef29255e8a865ccb5090d3c3e155d388371d4d7df59538",
     "src/module.rs": "6e455166beb1f9434e2dbca1252bedbdce660b86f62509a161eccd237e3d11a8",

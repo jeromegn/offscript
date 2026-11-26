@@ -241,10 +241,16 @@
     "src/context.rs",
     "src/egraph/elaborate.rs",
     "src/inline.rs",
+    "src/isa/aarch64/abi.rs",
+    "src/isa/riscv64/abi.rs",
     "src/isa/x64/abi.rs",
     "src/isa/x64/inst.isle",
+    "src/isa/x64/inst/mod.rs",
     "src/isa/x64/lower/isle.rs",
     "src/lib.rs",
+    "src/machinst/abi.rs",
+    "src/machinst/lower.rs",
+    "src/machinst/mod.rs",
     "src/machinst/vcode.rs"
   ],
   "added_files": [
@@ -252,17 +258,23 @@
     "src/branch_facts.rs"
   ],
   "removed_files": [],
-  "patch_sha256": "d443aa3582669088e38d542f665c22248fb90e822150a837e2c581bcdd2ad1cd",
+  "patch_sha256": "de5d3d4442709cd2bbebacbcef9ccf7c44e504b6e1b618776e72bca68fa22d55",
   "patched_sha256": {
-    "FERROSCRIPT.md": "b84eb19d10774f82959e105e34ff7004cf4911bd8df07745bf9197c2d46b1239",
+    "FERROSCRIPT.md": "78700be737df97018ac14800b0369e238f0d3939fae1252735fc33cb1af3bb26",
     "src/branch_facts.rs": "28ac307ab293acfbecd0ab25b5e54fa2fa8d0e68055ea11d1657366da1934970",
     "src/context.rs": "1649eedebe8a3b57119ca78be7603bdb7f5e1d64891a04059c24d50821daf564",
     "src/egraph/elaborate.rs": "8369c778f3ad76b26198802b1cdf7a2573703aedf647081f4d81dc0ba82efe73",
     "src/inline.rs": "e670a55cf0cbd8dc95cf382dee28c9bfb1226d441629655a7e48ebb1e4fd561b",
-    "src/isa/x64/abi.rs": "ae006f403440c3956d9454f1bc22e4620e0fd519a2ba89613fd4dfde577c2295",
+    "src/isa/x64/abi.rs": "1253fe69ae1a72de9c288fcf9e98cb03de5f9ada635cc8c8096bdef66df9fc25",
     "src/isa/x64/inst.isle": "0fa7e9ec130c69182618d6e6c0f02a103fdf5f59654364a2c9b1ecf60cddb140",
     "src/isa/x64/lower/isle.rs": "2ed8265889f6d6fbfc9a9c5c77d45059e394d6a7705674d2d1d2b4cc5ec28996",
     "src/lib.rs": "6ff5404c20df8eea978d0dedb07a5a5855499c449d0e01eabf4f415dcfff114a",
-    "src/machinst/vcode.rs": "d5f3da342a991ea9f796a955817d02b602a833e66248331d3c613cd31c7099fa"
+    "src/machinst/vcode.rs": "bbe5006f37cdacbf89b4887e6c3879c214c74659e60cb7a1664e41647dfccdfc",
+    "src/isa/aarch64/abi.rs": "57d541a5dfc8ca323c9bf2d9b9675165fd55add02ce5f117c1170586f4731aa5",
+    "src/isa/riscv64/abi.rs": "1d0054a0f026145ba56a7cb60a37e053a327d6b6e342ed92f657d15458606521",
+    "src/isa/x64/inst/mod.rs": "6b71b09716b9f0b8a5b5e7a121aaffea65c78184c4acb8c5e42fe006cfd43612",
+    "src/machinst/abi.rs": "95458c9f16d2e53bc104d1bb8ebef36ca1a9f99e4ae3222ef48f09a7bf40112b",
+    "src/machinst/lower.rs": "e58d50d7a391bb6658a16cf6c1ea8dc3a2dbc422d73303af8f4e653c6cde3a35",
+    "src/machinst/mod.rs": "f23bccc1ba4e95c4428ac484b055e47959d4840e7dcc03ae8d09f80b340b8053"
   }
 }

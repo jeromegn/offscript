@@ -93,7 +93,7 @@
     "src/translate/mod.rs",
     "src/translate/stack.rs"
   ],
-  "patch_sha256": "3a6d08a0862fbec6d1b3279e9d9d9a7af95b605628d8c33f519cd86bc95cf35c",
+  "patch_sha256": "2a672c7263977febb4aa09162435a45cccf688bbdd9a2deb1ba5efcdc5393876",
   "patched_sha256": {
     "Cargo.toml": "b3b38d6c4ef8f1dfcf0946e3cc5c4e8391f83b9a88cfbaef3f6ed95644e2f982",
     "build.rs": "25d57bb7dd1bbb7d49cea6074deb3a4a19dcb1b5663fd683e7317899ff0c459b",
@@ -102,20 +102,20 @@
     "src/builder.rs": "c06fcd41e2382358a4b8c9286b23393e94623e72e78920b149774e6047d66bb5",
     "src/compilation_progress.rs": "c70c676ef8ea711f4a832fb011f8eed94156eb4c3b049ba64e0516528cb07137",
     "src/compiled_function.rs": "fe08853373577bf2042bc5ac3d1856da833a3b1d24f2b1dbf8ebbff65b26a30d",
-    "src/compiler.rs": "ed2f0e41caddfcbcdb264e38a6249a10e931fe1c70799198f63308ead7d1c97d",
+    "src/compiler.rs": "0bd0b361df53f35e934184d8b8b379a69a22a1703c0cbffc544240cbdd009a25",
     "src/func_environ/gc/drc.rs": "139a572a56b771f696dd7a1ef1655977b1d5b7228193bac550b55c346906ee34",
-    "src/func_environ/gc.rs": "8fd03e3639061f34ad7d64cb1c12526fec21c735f3eafa82fc6f8f454273343d",
-    "src/func_environ/text_codec.rs": "2803aa984ead6795c4ce75676b9e24f403c1da90344ad043ec2c7180ac1ec12e",
+    "src/func_environ/gc.rs": "9709174d05a4212484cbc5a08e37e8b47b5b4fb8381043d7d45343cb87cccffe",
+    "src/func_environ/text_codec.rs": "9736e38e63cb8bfe3a60acaea1d165e77fb7c1d44b69d8273db2063a79d94ac8",
     "src/func_environ.rs": "ef2a6534e980edd9aa40d7f615b5a987db3f8a820d38b1beb0fb0773f9c2e570",
     "src/function_cache_stats.rs": "93f4aaaf039dcc28fcae475be4ca36c19de417e8ac33ec9b03e6f2e98839ba4f",
     "src/lib.rs": "428f25f9f58af1d79d995c361e5d5581c62da8bb77c8607e20ba93e2b36a09af",
     "src/pretranslation_cache.rs": "c15e92802a39510882f0f9722b8cebe682ae13bee0a070dff3d8ba145f7fe2b1",
     "src/translate/cast_facts.rs": "628b82278831f31e40fd25eba90a6d9ed76d234a3e1b82d8148457925c2f6dac",
-    "src/translate/code_translator.rs": "a8451f86c001763c1820f4d4f5be5a3bc931a88834031bc377f50032a29076f7",
+    "src/translate/code_translator.rs": "0ab63ead28472cd235fff6205a780631cf120d1f5985d3ffa1eab42677af4046",
     "src/translate/func_translator.rs": "d0ec88aa49d59c28075e74fc89c8d446484ada2f7461e099491ec9bfeab47a0a",
     "src/translate/mod.rs": "517a6589cc56bbcabf0d58ed70ed9fb87d4bc3bcdba0ba4d59ee66b26b8d6b99",
     "src/translate/stack.rs": "954eca63d80ff2f6094cb44710a495096b53bb327c0613cee3ea41f61d947f42",
-    "src/func_environ/gc/copying.rs": "1b7db6b9687ba56b2fe70dd66b87010ec417dd5d718e88055c16a1507728f4e8"
+    "src/func_environ/gc/copying.rs": "70145699b44a1236a771c067f896c851e940c46f89e820e2e2ad6eb2aeeaed2f"
   },
   "added_files": [
     "src/compilation_progress.rs",

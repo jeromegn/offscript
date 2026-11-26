@@ -54,6 +54,8 @@ mod function_splitting;
 mod local_slots;
 mod loop_invariants;
 mod function_tables;
+#[cfg(test)]
+mod gc_fast_paths_tests;
 mod host;
 mod source_identity;
 pub use source_identity::{SourceDigestAlgorithm, SourceIdentity};
