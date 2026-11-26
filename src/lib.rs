@@ -44,6 +44,7 @@ pub mod embedding;
 mod element_reads;
 mod object_cse;
 mod empty_arguments;
+mod branch_hints;
 mod encode;
 mod exceptions;
 mod feature_use;

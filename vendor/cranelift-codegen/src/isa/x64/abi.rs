@@ -861,6 +861,7 @@ impl ABIMachineSpec for X64ABIMachineSpec {
             caller_conv: call_conv,
             try_call_info: None,
             patchable: false,
+            cold_saves: PRegSet::empty(),
         })));
         insts
     }
@@ -980,6 +981,18 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         // not otherwise used as a return value in any of our
         // supported calling conventions.
         Writable::from_reg(regs::r11())
+    }
+
+    fn cold_call_saves_supported(caller_conv: isa::CallConv, callee_conv: isa::CallConv) -> bool {
+        // These conventions clobber exactly `SYSV_CLOBBERS` at an ordinary
+        // call, and every register in it is caller-saved in all three.
+        let sysv_like = |conv| {
+            matches!(
+                conv,
+                isa::CallConv::SystemV | isa::CallConv::Tail | isa::CallConv::Fast
+            )
+        };
+        sysv_like(caller_conv) && sysv_like(callee_conv)
     }
 
     fn exception_payload_regs(call_conv: isa::CallConv) -> &'static [Reg] {
