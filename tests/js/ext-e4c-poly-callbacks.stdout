@@ -1,0 +1,8 @@
+mixed results 2996:1,2998,2998:1,3000,
+third target 3002500 -5 -6
+closures 1653000 8
+others 2 -6 3 12
+non-callable 100 true
+rebound -9
+thrown RangeError:a1001 SyntaxError:b1002
+recursion 200 true

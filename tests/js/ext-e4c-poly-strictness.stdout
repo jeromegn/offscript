@@ -1,0 +1,6 @@
+bare this {"undefined":2000,"global":2000}
+arguments aliasing 20000
+method this object object 
+strict caller undefined global 
+primitive this number object 
+arrows plain lexical 

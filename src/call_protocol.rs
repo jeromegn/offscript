@@ -111,6 +111,8 @@ pub(crate) struct Stats {
     pub direct: usize,
     call_candidates: usize,
     feedback_direct: usize,
+    /// Of those, sites with a 2-target dispatch from feedback.
+    feedback_poly: usize,
     inlined: usize,
     feedback_inlined: usize,
     pub script_code_bytes: usize,
@@ -126,7 +128,7 @@ impl Stats {
             .collect();
         eprintln!("ferroscript-call-census: {}", serde_json::json!({
             "kind": kind, "sources": sources, "candidates": self.call_candidates,
-            "direct": self.direct, "feedback_direct": self.feedback_direct,
+            "direct": self.direct, "feedback_direct": self.feedback_direct, "feedback_poly": self.feedback_poly,
             "inlined": self.inlined, "feedback_inlined": self.feedback_inlined,
         }));
     }
@@ -1420,6 +1422,10 @@ pub(crate) const DIRECT_CALLEE: &str = "$fs_direct_callee";
 pub(crate) const DIRECT_RESULT: &str = "$fs_direct_result";
 pub(crate) const DIRECT_NUMBER: &str = "$fs_direct_number";
 const POLY_CODE: &str = "$fs_poly_code";
+/// 2-target dispatches (static or from feedback) in one function, and from
+/// feedback in one unit: each adds a second guarded call to its site.
+const POLY_SITES_PER_FUNCTION: usize = 8;
+const POLY_FEEDBACK_PER_UNIT: usize = 256;
 
 #[derive(Clone, PartialEq, Eq)]
 enum CalleeHint {
@@ -1727,6 +1733,8 @@ fn direct_calls(
     let mut wasm_used = false;
     let mut wasm_caches = Vec::new();
     let mut speculative = 0;
+    // Feedback-driven 2-target dispatches in this unit (POLY_FEEDBACK_PER_UNIT).
+    let mut poly_feedback = 0usize;
     let mut construct_sites = 0;
     let mut construct_protocol_sites = 0;
     let mut construct_external = BTreeSet::new();
@@ -1736,8 +1744,11 @@ fn direct_calls(
     let mut used_external = BTreeMap::<i32, i64>::new();
     let mut observed_sites = 0;
     let mut static_sites = 0;
-    let supplied = feedback.map_or(0, |table| table.values().map(BTreeMap::len).sum::<usize>());
-    let no_scalar = feedback.map_or(0, |table| table.values().flat_map(|sites| sites.values()).filter(|name| !feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_")).count());
+    // Sites, not targets: a pair's first half stands for its site.
+    let first_targets = || feedback.into_iter().flat_map(|table| table.values())
+        .flat_map(|sites| sites.iter().filter(|(at, _)| **at & crate::call_feedback::SECOND_TARGET == 0).map(|(_, target)| target));
+    let supplied = first_targets().count();
+    let no_scalar = first_targets().filter(|name| !feedback_targets.contains_key(&name.body) && !name.body.starts_with("fs_wasm_source_")).count();
     let mut plain_split = false;
     let mut local_guards = BTreeSet::new();
     let mut spec_inlined_total = 0usize;
@@ -1850,6 +1861,19 @@ fn direct_calls(
                     if census { stats.call_candidates += 1; }
                     let position = positions.pop_front().and_then(|(position, _)| position);
                     let observed_target = position.and_then(|at| function_feedback?.get(&at));
+                    // A site that saw two targets (`call_feedback::PAIR_KEYS`)
+                    // takes a 2-target dispatch below or, as when its cell
+                    // saturated, no feedback guard at all.
+                    let pair_target = |bit: u32| position.filter(|at| at & crate::call_feedback::PAIR_KEYS == 0)
+                        .and_then(|at| function_feedback?.get(&(at | bit)));
+                    let feedback_pair = pair_target(crate::call_feedback::FIRST_TARGET).zip(pair_target(crate::call_feedback::SECOND_TARGET))
+                        .filter(|_| !whole_script && poly_feedback < POLY_FEEDBACK_PER_UNIT && crate::call_feedback::poly())
+                        .and_then(|(first, second)| Some([
+                            (feedback_targets.get(&first.body)?, first.arrow),
+                            (feedback_targets.get(&second.body)?, second.arrow),
+                        ]))
+                        .filter(|[(first, _), (second, _)]| first.0 != second.0
+                            && [first, second].iter().all(|(code, _)| *code < 0 || marks.contains_key(code)));
                     if whole_script && in_loop && observed_target.is_some_and(|target| feedback_targets.contains_key(&target.body)) {
                         loop_sites = loop_sites.saturating_sub(1);
                     }
@@ -1862,8 +1886,8 @@ fn direct_calls(
                     let construct = observed_target.is_some_and(|target| target.construct);
                     let observed = observed_target.and_then(|target| feedback_targets.get(&target.body))
                         .filter(|(code, _)| *code < 0 || marks.contains_key(code) || construct && crate::call_feedback::constructs());
-                    if observed.is_some() { observed_sites += 1; }
-                    if observed.is_none() && callees.is_empty() && targets.is_empty() && poly_targets.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) && !native_wasm { return Some(instruction); }
+                    if observed.is_some() || feedback_pair.is_some() { observed_sites += 1; }
+                    if observed.is_none() && feedback_pair.is_none() && callees.is_empty() && targets.is_empty() && poly_targets.is_empty() && !observed_target.is_some_and(|t|t.body.starts_with("fs_wasm_source_")) && !native_wasm { return Some(instruction); }
                     let count = tarnik_ast::cursor::stack_effect(rewriter.module(), &instruction).0;
                     let Some(original) = operand_slices(rewriter.module(), rewriter.output(), count) else {
                         return Some(instruction);
@@ -1942,6 +1966,78 @@ fn direct_calls(
                             hinted.as_ref().is_none_or(|(hinted, ..)| hinted.0 != observed.0)
                         }
                     });
+                    let split = call == crate::numeric_returns::CALL;
+                    // Two observed targets: one Function test and code load,
+                    // then a direct call of whichever matches; anything else
+                    // (a third target, a rebound or non-callable value) takes
+                    // the original call. As for one target, an arrow that
+                    // reads its receiver, or a context-sensitive target of
+                    // another strictness, would always miss: the site stays.
+                    // In a loop of a counted unit an ordinary call becomes
+                    // the unit's own compact dispatch (`localize_callback_loops`),
+                    // which two guarded calls do not beat: measured, they cost
+                    // 1-4% on loops whose targets are called, not inlined.
+                    // There only a pair of leaves both inlined in place pays.
+                    // A numeric call keeps the runtime's protocol in loops too.
+                    let inlined_in_place = |(code, scalar): &(i32, String)| *code >= 0 && leaf_codes.contains(code)
+                        && scalar != name.as_str()
+                        && rewriter.module().get_function(scalar).and_then(|callee| crate::spec_inline::try_inline(
+                            rewriter.module(), callee, &arguments, split, caller_insns, inlined_sites)).is_some();
+                    if eligible && poly_sites < POLY_SITES_PER_FUNCTION && collection_intrinsic(call).is_none()
+                        && let Some(pair) = &feedback_pair
+                        && (!in_loop || split || pair.iter().all(|(target, _)| inlined_in_place(target)))
+                    {
+                        let mut usable = true;
+                        for ((code, scalar), arrow) in pair {
+                            let reads_receiver = *code < 0 || graph.own(scalar).is_none_or(|facts| facts.reads_receiver);
+                            let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+                            usable &= !(reads_receiver && (arrows.contains(code) || *arrow));
+                            if usable && *code >= 0 && !agnostic {
+                                let strictness = strictness.get_or_insert_with(|| strictness_sites.iter().filter_map(|(code, values)| {
+                                    if values.len() != 1 { return None; }
+                                    let entry = usize::try_from(*code).ok().and_then(|code| code.checked_sub(base)).and_then(|index| entries.get(index))?;
+                                    Some((entry.trim_start_matches('$'), values.first()? & 1 != 0))
+                                }).collect());
+                                let caller_strict = strictness.get(name.trim_start_matches("fs_scalar_body_")).copied();
+                                let target_strict = strictness_sites.get(code).filter(|values| values.len() == 1)
+                                    .and_then(|values| values.first()).map(|value| value & 1 != 0);
+                                usable &= caller_strict.zip(target_strict).is_some_and(|(caller, target)| caller == target);
+                            }
+                        }
+                        if usable {
+                            let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
+                            generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
+                            if split { generic.push(W::local_set(DIRECT_NUMBER)); }
+                            let site = PolySite {
+                                module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
+                                relocatable, inline: in_loop || caller_insns <= 160, marks, leaf_codes,
+                                numeric: &numeric, number_slots: &number_slots, split_result,
+                            };
+                            let mut state = PolyState {
+                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites,
+                                inlined_locals: &mut inlined_locals, spec_inlined_total: &mut spec_inlined_total,
+                                plain_split: &mut plain_split, number_entries: &mut number_entries,
+                                numeric_used: &mut numeric_used, used_external: &mut used_external,
+                            };
+                            let mut arm0 = poly_arm(&site, &mut state, pair[0].0);
+                            let mut arm1 = poly_arm(&site, &mut state, pair[1].0);
+                            if crate::call_feedback::stats() {
+                                arm0.3.splice(0..0, crate::call_feedback::increment("hits"));
+                                arm1.3.splice(0..0, crate::call_feedback::increment("hits"));
+                                generic.splice(0..0, crate::call_feedback::increment("misses"));
+                            }
+                            let mut code_list = vec![inline_poly2_target(arguments[0], false, arm0, arm1, generic)];
+                            if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
+                            code_list.push(W::local_get(DIRECT_RESULT));
+                            let operands = original.iter().map(|operand| operand.len()).sum();
+                            caller_insns += crate::global_records::instruction_count(&code_list).saturating_sub(operands + 1);
+                            rewriter.replace_tail(operands, code_list);
+                            sites += 1;
+                            poly_sites += 1;
+                            poly_feedback += 1;
+                            return None;
+                        }
+                    }
                     // The receiver guard rejects a function that carries
                     // its own receiver (an arrow, bit 31 of `builtin`). A
                     // body that never reads its receiver runs the same
@@ -1956,7 +2052,6 @@ fn direct_calls(
                             Some((target.clone(), true, whole_script && reads_receiver))
                         })
                     } else { hinted };
-                    let split = call == crate::numeric_returns::CALL;
                     if let Some(((code, scalar), method, receiver_guard)) = target.as_ref().map(|(t, m, r)| ((&t.0, &t.1), *m, *r)) {
                         // The closure still has to carry both protocol marks:
                         // code identity alone does not prove its realm/flags.
@@ -2211,7 +2306,7 @@ fn direct_calls(
                         rewriter.replace_tail(operands, code_list);
                         sites += 1;
                         return None;
-                    } else if eligible && in_loop && poly_sites < 8
+                    } else if eligible && in_loop && poly_sites < POLY_SITES_PER_FUNCTION
                         && let Some(local) = orig_func_local
                         && let Some((pair, method, receiver_guard)) = callees.get(local).and_then(|hint| match hint {
                             CalleeHint::Pair(pair, method) if *method || arguments[1] == [W::ref_null_any()] => {
@@ -2246,90 +2341,19 @@ fn direct_calls(
                             let mut generic: Vec<W> = original.iter().flat_map(|operand| operand.iter().cloned()).collect();
                             generic.extend([instruction.clone(), W::local_set(DIRECT_RESULT)]);
                             if split { generic.push(W::local_set(DIRECT_NUMBER)); }
-                            let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
-                            let mut build_arm = |(code, scalar): &(i32, String)| -> (W, bool, bool, Vec<W>) {
-                                let agnostic = marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
-                                let expected = if relocatable {
-                                    W::global_get(format!("$fs_unit_code_{code}"))
-                                } else {
-                                    W::i32_const(*code)
-                                };
-                                let is_leaf = *code >= 0 && leaf_codes.contains(code);
-                                let spec_inlined = (is_leaf && scalar != name.as_str())
-                                    .then(|| {
-                                        let callee_fn = rewriter.module().get_function(scalar)?;
-                                        crate::spec_inline::try_inline(rewriter.module(), callee_fn, &arguments, split, caller_insns, inlined_sites)
-                                    })
-                                    .flatten();
-                                if let Some(inlined) = spec_inlined {
-                                    let mut fast = inlined.body;
-                                    fast.push(W::br(crate::spec_inline::DONE_LABEL));
-                                    let mut arm = vec![W::block(
-                                        crate::spec_inline::BAIL_LABEL,
-                                        tarnik_ast::Signature::default(),
-                                        fast,
-                                    )];
-                                    arm.extend([
-                                        W::local_get(DIRECT_CALLEE),
-                                        W::struct_get("$Function", "$scope"),
-                                    ]);
-                                    arm.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
-                                    arm.push(W::call(format!("${scalar}")));
-                                    if split {
-                                        plain_split = true;
-                                        arm.extend([W::call(split_result), W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER)]);
-                                    } else {
-                                        arm.push(W::local_set(DIRECT_RESULT));
-                                    }
-                                    caller_insns += inlined.added_insns + crate::spec_inline::FALLBACK_INSNS;
-                                    inlined_locals.merge(inlined.locals);
-                                    inlined_sites += 1;
-                                    spec_inlined_total += 1;
-                                    return (expected, agnostic, inlined.check_budget, arm);
-                                }
-                                let numeric_return = split && numeric.contains(scalar);
-                                let numbers = number_slots.get(scalar).copied().filter(|slots| {
-                                    (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
-                                });
-                                let mut direct = vec![
-                                    W::local_get(DIRECT_CALLEE),
-                                    W::struct_get("$Function", "$scope"),
-                                ];
-                                direct.extend(arguments[1].iter().cloned());
-                                for (slot, operand) in arguments[2..].iter().enumerate() {
-                                    if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
-                                        direct.push(operand[0].clone());
-                                    } else {
-                                        direct.extend(operand.iter().cloned());
-                                    }
-                                }
-                                let callee = |body: String| match numbers {
-                                    Some(_) => format!("${}", crate::numeric_arguments::entry_name(&body)),
-                                    None => format!("${body}"),
-                                };
-                                if numbers.is_some() {
-                                    number_entries.insert((scalar.clone(), numeric_return));
-                                }
-                                if numeric_return {
-                                    numeric_used.insert(scalar.clone());
-                                    direct.extend([
-                                        W::call(callee(crate::numeric_returns::body_name(scalar))),
-                                        W::call(split_result),
-                                        W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
-                                    ]);
-                                } else {
-                                    direct.push(W::call(callee(scalar.clone())));
-                                    if split {
-                                        plain_split = true;
-                                        direct.extend([W::call(split_result), W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER)]);
-                                    } else {
-                                        direct.push(W::local_set(DIRECT_RESULT));
-                                    }
-                                }
-                                (expected, agnostic, false, direct)
+                            let site = PolySite {
+                                module: rewriter.module(), arguments: &arguments, caller: name.as_str(), split,
+                                relocatable, inline: true, marks, leaf_codes, numeric: &numeric,
+                                number_slots: &number_slots, split_result,
                             };
-                            let arm0 = build_arm(&pair[0]);
-                            let arm1 = build_arm(&pair[1]);
+                            let mut state = PolyState {
+                                caller_insns: &mut caller_insns, inlined_sites: &mut inlined_sites,
+                                inlined_locals: &mut inlined_locals, spec_inlined_total: &mut spec_inlined_total,
+                                plain_split: &mut plain_split, number_entries: &mut number_entries,
+                                numeric_used: &mut numeric_used, used_external: &mut used_external,
+                            };
+                            let arm0 = poly_arm(&site, &mut state, &pair[0]);
+                            let arm1 = poly_arm(&site, &mut state, &pair[1]);
                             let mut code_list = Vec::new();
                             code_list.push(inline_poly2_target(arguments[0], receiver_guard, arm0, arm1, generic));
                             if split { code_list.push(W::local_get(DIRECT_NUMBER)); }
@@ -2437,22 +2461,23 @@ fn direct_calls(
         stats.script_code_bytes += (estimate(&scalar) + estimate(&crate::numeric_returns::body_name(&scalar))).saturating_sub(bytes) + 128;
     }
     if stats.script_code_bytes != 0 { stats.script_code_bytes += 8192; } // helper and link-state allowance
-    if crate::call_feedback::stats() && speculative != 0 {
-        module.unit_initializers.extend(crate::call_feedback::add_count("sites", speculative as i64));
+    if crate::call_feedback::stats() && speculative + poly_feedback != 0 {
+        module.unit_initializers.extend(crate::call_feedback::add_count("sites", (speculative + poly_feedback) as i64));
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_sites", construct_sites));
         module.unit_initializers.extend(crate::call_feedback::add_count("construct_protocol_sites", construct_protocol_sites));
     }
     if feedback.is_some() && std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() {
-        eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
+        eprintln!("ferroscript-direct-calls: {}", serde_json::json!({"specialised": speculative, "poly2": poly_feedback, "external": external_sites, "construct": construct_sites, "construct_protocol": construct_protocol_sites,
             "already_static": static_sites, "no_scalar_or_plain_proof": no_scalar,
             "unmatched_or_wide_or_construct": supplied.saturating_sub(no_scalar + observed_sites),
-            "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative)}));
+            "operands_or_protocol": observed_sites.saturating_sub(static_sites + speculative + poly_feedback)}));
     }
     if std::env::var_os("FERROSCRIPT_TIER_STATS").is_some() && spec_inlined_total != 0 {
         eprintln!("ferroscript-spec-inline: {}", serde_json::json!({"inlined": spec_inlined_total, "feedback": feedback.is_some(), "unit": base != 0}));
     }
     stats.direct = total;
     stats.feedback_direct = speculative;
+    stats.feedback_poly = poly_feedback;
     stats.inlined = spec_inlined_total;
     stats.feedback_inlined = feedback_inlined;
 }
@@ -3071,6 +3096,131 @@ fn inline_poly2_target(
     let mut body = vec![W::block(miss, Signature::default(), checks)];
     body.extend(generic);
     W::block("$fs_target_checked", Signature::default(), body)
+}
+
+/// What one 2-target site's arms read (`poly_arm`).
+struct PolySite<'a> {
+    module: &'a WatModule,
+    arguments: &'a [&'a [W]],
+    caller: &'a str,
+    split: bool,
+    relocatable: bool,
+    /// Whether a leaf target may be inlined speculatively.
+    inline: bool,
+    marks: &'a BTreeMap<i32, i32>,
+    leaf_codes: &'a BTreeSet<i32>,
+    numeric: &'a BTreeSet<String>,
+    number_slots: &'a HashMap<String, u8>,
+    split_result: &'static str,
+}
+
+/// What the arms add to their caller and unit.
+struct PolyState<'a> {
+    caller_insns: &'a mut usize,
+    inlined_sites: &'a mut usize,
+    inlined_locals: &'a mut crate::spec_inline::ScratchLocals,
+    spec_inlined_total: &'a mut usize,
+    plain_split: &'a mut bool,
+    number_entries: &'a mut BTreeSet<(String, bool)>,
+    numeric_used: &'a mut BTreeSet<String>,
+    used_external: &'a mut BTreeMap<i32, i64>,
+}
+
+/// One arm of `inline_poly2_target`: its expected code, whether it is
+/// strictness-agnostic, whether it checks the call budget, and its call.
+/// A target of this unit is called by its scalar body (or inlined, or by its
+/// Number entry); another unit's through its published scalar code index,
+/// which its guard compares and the unit initializer resolves (-1 when it has
+/// none, which no Function's code matches).
+fn poly_arm(site: &PolySite, state: &mut PolyState, (code, scalar): &(i32, String)) -> (W, bool, bool, Vec<W>) {
+    let (arguments, split) = (site.arguments, site.split);
+    let store_result = |direct: &mut Vec<W>, plain_split: &mut bool| if split {
+        *plain_split = true;
+        direct.extend([W::call(site.split_result), W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER)]);
+    } else {
+        direct.push(W::local_set(DIRECT_RESULT));
+    };
+    if *code < 0 {
+        let global = format!("$fs_external_code_{}", -code - 1);
+        let mut direct = vec![W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")];
+        direct.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+        direct.extend([W::global_get(&global), W::CallIndirect {
+            table: "$fs_scalar_code_table".into(), signature: "$fs_scalar_signature".into(),
+        }]);
+        store_result(&mut direct, state.plain_split);
+        *state.used_external.entry(-code - 1).or_default() += 1;
+        return (W::global_get(global), false, false, direct);
+    }
+    let agnostic = site.marks.get(code).is_some_and(|bits| bits & AGNOSTIC != 0);
+    let expected = if site.relocatable {
+        W::global_get(format!("$fs_unit_code_{code}"))
+    } else {
+        W::i32_const(*code)
+    };
+    let is_leaf = site.leaf_codes.contains(code);
+    let spec_inlined = (site.inline && is_leaf && scalar != site.caller)
+        .then(|| {
+            let callee_fn = site.module.get_function(scalar)?;
+            crate::spec_inline::try_inline(site.module, callee_fn, arguments, split, *state.caller_insns, *state.inlined_sites)
+        })
+        .flatten();
+    if let Some(inlined) = spec_inlined {
+        let mut fast = inlined.body;
+        fast.push(W::br(crate::spec_inline::DONE_LABEL));
+        let mut arm = vec![W::block(
+            crate::spec_inline::BAIL_LABEL,
+            tarnik_ast::Signature::default(),
+            fast,
+        )];
+        arm.extend([
+            W::local_get(DIRECT_CALLEE),
+            W::struct_get("$Function", "$scope"),
+        ]);
+        arm.extend(arguments[1..].iter().flat_map(|operand| operand.iter().cloned()));
+        arm.push(W::call(format!("${scalar}")));
+        store_result(&mut arm, state.plain_split);
+        *state.caller_insns += inlined.added_insns + crate::spec_inline::FALLBACK_INSNS;
+        state.inlined_locals.merge(inlined.locals);
+        *state.inlined_sites += 1;
+        *state.spec_inlined_total += 1;
+        return (expected, agnostic, inlined.check_budget, arm);
+    }
+    let boxed = |operand: &[W]| matches!(operand, [W::LocalGet(_), W::Call(name)] if name == "$fs_box_number");
+    let numeric_return = split && site.numeric.contains(scalar);
+    let numbers = site.number_slots.get(scalar).copied().filter(|slots| {
+        (0..4).all(|slot| slots & (1 << slot) == 0 || arguments.get(2 + slot).is_some_and(|operand| boxed(operand)))
+    });
+    let mut direct = vec![
+        W::local_get(DIRECT_CALLEE),
+        W::struct_get("$Function", "$scope"),
+    ];
+    direct.extend(arguments[1].iter().cloned());
+    for (slot, operand) in arguments[2..].iter().enumerate() {
+        if numbers.is_some_and(|slots| slot < 4 && slots & (1 << slot) != 0) {
+            direct.push(operand[0].clone());
+        } else {
+            direct.extend(operand.iter().cloned());
+        }
+    }
+    let callee = |body: String| match numbers {
+        Some(_) => format!("${}", crate::numeric_arguments::entry_name(&body)),
+        None => format!("${body}"),
+    };
+    if numbers.is_some() {
+        state.number_entries.insert((scalar.clone(), numeric_return));
+    }
+    if numeric_return {
+        state.numeric_used.insert(scalar.clone());
+        direct.extend([
+            W::call(callee(crate::numeric_returns::body_name(scalar))),
+            W::call(site.split_result),
+            W::local_set(DIRECT_RESULT), W::local_set(DIRECT_NUMBER),
+        ]);
+    } else {
+        direct.push(W::call(callee(scalar.clone())));
+        store_result(&mut direct, state.plain_split);
+    }
+    (expected, agnostic, false, direct)
 }
 
 fn direct_target(name: &str, agnostic: bool, method: bool) -> tarnik_ast::WatFunction {
