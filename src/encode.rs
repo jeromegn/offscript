@@ -65,8 +65,9 @@ pub(crate) fn report(error: &anyhow::Error) {
 /// Label names differ (the text path names every block), and local and
 /// label names are dropped from both (`wasm_names::prune`).
 pub(crate) fn compare(encoded: &[u8], text: &[u8]) -> Result<()> {
-    let encoded = crate::wasm_names::prune(encoded.to_vec())?;
-    let text = crate::wasm_names::prune(text.to_vec())?;
+    // The text path emits no branch hints (`branch_hints`).
+    let encoded = crate::wasm_names::prune(crate::branch_hints::strip(encoded)?.into_owned())?;
+    let text = crate::wasm_names::prune(crate::branch_hints::strip(text)?.into_owned())?;
     if encoded != text {
         if std::env::var_os("FERROSCRIPT_ENCODE_DEBUG").is_some() {
             let directory = std::env::temp_dir();
@@ -581,14 +582,16 @@ impl<'a> Body<'a, '_> {
 }
 
 /// A function as the text path prints it, with its body converted.
+/// With `hints`, its branch hints too (`branch_hints`).
 fn function<'a>(
     names: &'a Names,
     raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>,
     function: &WatFunction,
+    hints: bool,
 ) -> Result<ast::Func<'a>> {
-    function_inner(names, raw, function, true)
+    function_inner(names, raw, function, true, hints)
 }
-fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>, function: &WatFunction, body: bool) -> Result<ast::Func<'a>> {
+fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>, function: &WatFunction, body: bool, hints: bool) -> Result<ast::Func<'a>> {
     let params = function
         .params
         .iter()
@@ -603,8 +606,11 @@ fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast:
         .iter()
         .map(|(name, ty)| Ok(ast::Local { id: Some(names.identifier(name, true)?), name: None, ty: names.value(ty)? }))
         .collect::<Result<Box<[_]>>>()?;
+    // Hints need the whole body, raw text included.
+    let hinted = hints && body && raw.is_some();
     let mut converted = Body { names, raw, out: Vec::new() };
     if body { converted.list(&function.body.borrow())?; }
+    let branch_hints = if hinted { crate::branch_hints::function(&converted.out) } else { Vec::new() };
     // As parsed: without parameters or results there is no inline type.
     let inline = (!params.is_empty() || !results.is_empty()).then_some(ast::FunctionType { params, results });
     Ok(ast::Func {
@@ -616,7 +622,7 @@ fn function_inner<'a>(names: &'a Names, raw: Option<&mut std::vec::IntoIter<ast:
             locals,
             expression: ast::Expression {
                 instrs: converted.out.into_boxed_slice(),
-                branch_hints: Box::new([]),
+                branch_hints: branch_hints.into_boxed_slice(),
                 instr_spans: None,
             },
         },
@@ -648,10 +654,11 @@ pub(crate) fn encode_consuming_stream(
 }
 
 fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], release: bool, consume_stream: bool) -> Result<Vec<u8>> {
+    let hints = crate::branch_hints::enabled();
     if (functions.len() >= 16_384 || crate::parallel::eligible(functions.len()) && functions.len() >= 4096) && !check() && !crate::wasm_names::keep_all()
         && std::env::var_os("FERROSCRIPT_STREAM_ENCODE").is_none_or(|v| v != "0")
     {
-        return streaming(declarations, functions, data, consume_stream);
+        return streaming(declarations, functions, data, consume_stream, hints);
     }
     let mut texts = Vec::new();
     for function in functions {
@@ -680,11 +687,11 @@ fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'
     // space, and of the uses that create implicit types, is the text's.
     if release {
         for item in functions {
-            function(&names, None, item)?;
+            function(&names, None, item, false)?;
         }
     }
     for item in functions {
-        fields.push(ast::ModuleField::Func(function(&names, Some(&mut raw), item)?));
+        fields.push(ast::ModuleField::Func(function(&names, Some(&mut raw), item, hints)?));
         // Only a body no other function shares.
         if release && std::rc::Rc::strong_count(&item.body) == 1 {
             *item.body.borrow_mut() = Vec::new();
@@ -719,7 +726,7 @@ fn encode_mode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'
 /// temporary function ASTs coexist. Failed attempts always restore their input
 /// trees. A unit owner may discard them after success instead of rebuilding
 /// compiler data that would immediately be dropped.
-fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], consume: bool) -> Result<Vec<u8>> {
+fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>], consume: bool, hints: bool) -> Result<Vec<u8>> {
     use tarnik_ast::owned::CompactInstructions as OwnedInstructions;
     let header_names = Names::default();
     // Block types with parameters or several results are function types the
@@ -758,7 +765,7 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     let wast::Wat::Module(mut module) = wast::parser::parse::<wast::Wat>(&buffer)? else { bail!("expected module") };
     let ast::ModuleKind::Text(fields) = &mut module.kind else { bail!("expected text module") };
     for (item, blocks) in functions.iter().zip(typed_blocks) {
-        let mut function = function_inner(&header_names, None, item, false)?;
+        let mut function = function_inner(&header_names, None, item, false, false)?;
         if !blocks.is_empty() && let ast::FuncKind::Inline { expression, .. } = &mut function.kind {
             expression.instrs = blocks.into_boxed_slice();
         }
@@ -785,9 +792,15 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
     let template = module.encode()?;
     let mut sections = Vec::new();
     let mut data_count = 0; let mut has_data_count = false;
+    let mut imported_functions = 0u32;
     for payload in wasmparser::Parser::new(0).parse_all(&template) {
         let payload = payload?;
         if let wasmparser::Payload::DataSection(ref data) = payload { data_count = data.count(); }
+        if let wasmparser::Payload::ImportSection(ref imports) = payload {
+            for import in imports.clone().into_imports() {
+                if matches!(import?.ty, wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)) { imported_functions += 1; }
+            }
+        }
         if let Some((id, range)) = payload.as_section() { has_data_count |= id == 12; sections.push((id,range)); }
     }
     let mut detached = Vec::with_capacity(functions.len());
@@ -807,7 +820,7 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
             .chain(item.locals.keys().enumerate().map(|(slot,name)|(name.clone(),(item.params.len()+slot) as u32)));
         emission.resolve_locals(named);
         item.body = emission.into_wrapped();
-        let encoded = (|| -> Result<(Vec<u8>,bool)> {
+        let encoded = (|| -> Result<(Vec<u8>,bool,Vec<wasm_encoder::BranchHint>)> {
             let names = Names::default();
             let mut texts = Vec::new(); raw_text(&item.body.borrow(), &mut texts);
             let buffers = texts.iter().map(|text| wast::parser::ParseBuffer::new(text)).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -817,30 +830,47 @@ fn streaming(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>
                 check_raw(&expression.instrs)?; raw.push(expression);
             }
             let mut raw = raw.into_iter();
-            let mut function = function(&names, Some(&mut raw), &item)?;
+            let mut function = function(&names, Some(&mut raw), &item, hints)?;
             ensure!(raw.next().is_none(), "raw text out of order");
+            // `encode_resolved_body` encodes no hints: locate them in its bytes.
+            let hints = match &mut function.kind {
+                ast::FuncKind::Inline { expression, .. } => std::mem::take(&mut expression.branch_hints),
+                _ => Box::default(),
+            };
             function.ty.index = Some(Index::Num(index, span()));
             let function = interface.resolve_function(function)?;
             let needs_data_count = data_count != 0 && match &function.kind {
                 ast::FuncKind::Inline {expression,..} => expression.instrs.iter().any(|instruction| matches!(instruction,I::memory_init(_) | I::data_drop(_))),
                 _ => false,
             };
-            Ok((function.encode_resolved_body()?,needs_data_count))
+            let body = function.encode_resolved_body()?;
+            // A body whose hints do not land on branches gets none.
+            let located = if hints.is_empty() { Vec::new() } else { crate::branch_hints::offsets(&body, &hints).unwrap_or_default() };
+            Ok((body,needs_data_count,located))
         })();
         (body, encoded)
     })?;
     let failed = results.iter().any(|(_, encoded)| encoded.is_err());
     let mut code = wasm_encoder::CodeSection::new();
+    let mut hint_section = wasm_encoder::BranchHints::new();
     let mut error = None; let mut needs_data_count = false;
-    for (((body, encoded), function), detached) in results.into_iter().zip(functions).zip(detached) {
+    for (position, (((body, encoded), function), detached)) in results.into_iter().zip(functions).zip(detached).enumerate() {
         if detached && (!consume || failed) { *function.body.borrow_mut() = body.into_list(); }
-        match encoded { Ok((body,needs_count)) => { code.raw(&body); needs_data_count |= needs_count; }, Err(e) if error.is_none() => error = Some(e), _ => {} }
+        match encoded {
+            Ok((body,needs_count,located)) => {
+                code.raw(&body); needs_data_count |= needs_count;
+                if !located.is_empty() { hint_section.function_hints(imported_functions + position as u32, located); }
+            }
+            Err(e) if error.is_none() => error = Some(e), _ => {}
+        }
     }
     if let Some(error) = error { return Err(error); }
     let mut output = wasm_encoder::Module::new();
     for (id,range) in sections {
         if id == 10 {
             if needs_data_count && !has_data_count { output.section(&wasm_encoder::DataCountSection { count: data_count }); }
+            // As `wast` places it: just before the code it describes.
+            if !hint_section.is_empty() { output.section(&hint_section); }
             output.section(&code);
         } else { output.section(&wasm_encoder::RawSection { id, data: &template[range.start as usize..range.end as usize] }); }
     }
@@ -950,14 +980,14 @@ mod tests {
         let before = first.to_string();
         let reference = super::encode(declarations, &functions, &data, false).unwrap();
         for threads in [1,4] {
-            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &data, false)).unwrap();
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &functions, &data, false, false)).unwrap();
             super::compare(&encoded,&reference).unwrap();
             wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
             assert_eq!(first.to_string(), before);
         }
         first.set_body(vec![W::call("$does_not_exist")]);
         let before = first.to_string();
-        assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[],false)).is_err());
+        assert!(crate::parallel::with_threads(4,||super::streaming(declarations,&[&first,&second],&[],false,false)).is_err());
         assert_eq!(first.to_string(),before,"failed streaming preserves text fallback");
         // Block types with parameters or several results stream as the text
         // path encodes them: a new type appended in the order the functions
@@ -975,22 +1005,63 @@ mod tests {
         let typed = [&first, &second, &third];
         let reference = super::encode(declarations, &typed, &[], false).unwrap();
         for threads in [1, 4] {
-            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &typed, &[], false)).unwrap();
+            let encoded = crate::parallel::with_threads(threads, || super::streaming(declarations, &typed, &[], false, false)).unwrap();
             super::compare(&encoded, &reference).unwrap();
             wasmtime::Module::validate(crate::units::testing::engine(), &encoded).unwrap();
         }
         first.set_body(vec![W::call("$does_not_exist")]);
         let before=first.to_string();
-        assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
+        assert!(super::streaming(declarations,&[&first,&second],&[],true,false).is_err());
         assert_eq!(first.to_string(),before,"consuming failures also restore the text fallback");
         first.set_body(vec![W::local_get("$missing"),W::Drop]);
         let before=first.to_string();
-        assert!(super::streaming(declarations,&[&first,&second],&[],true).is_err());
+        assert!(super::streaming(declarations,&[&first,&second],&[],true,false).is_err());
         assert_eq!(first.to_string(),before,"unresolved locals preserve their named fallback");
         first.set_body(vec![W::Nop]);
-        super::streaming(declarations,&[&first,&second],&[],true).unwrap();
+        super::streaming(declarations,&[&first,&second],&[],true,false).unwrap();
         assert!(first.body.borrow().is_empty(),"finished units need no rehydrated compiler body");
 
+    }
+
+    /// Streamed bodies get the branch hints `wast` encodes for whole modules:
+    /// the same section, byte for byte, from offsets located in each encoded
+    /// body (`branch_hints::offsets`).
+    #[test]
+    fn streaming_branch_hints_match_module_encoding() {
+        use tarnik_ast::WatFunction;
+        let declarations = "(module (elem declare func $fs_x_slow))";
+        let mut slow = WatFunction::new("fs_x_slow");
+        slow.set_body(vec![W::Nop]);
+        let mut guarded = WatFunction::new("guarded");
+        guarded.add_param("$p", &T::I32);
+        guarded.set_body(vec![
+            W::Identifier("block $miss local.get $p br_if $miss local.get $p if call $fs_x_slow end return end".into()),
+            W::call("$fs_x_slow"),
+        ]);
+        let functions = [&slow, &guarded];
+        let section = |wasm: &[u8]| {
+            wasmparser::Parser::new(0).parse_all(wasm).find_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::CustomSection(reader) if reader.name() == crate::branch_hints::SECTION => {
+                    Some(reader.data().to_vec())
+                }
+                _ => None,
+            })
+        };
+        let reference = crate::branch_hints::with_hints(|| super::encode(declarations, &functions, &[], false)).unwrap();
+        let expected = section(&reference).expect("hints in the module encoding");
+        for threads in [1, 4] {
+            let streamed = crate::parallel::with_threads(threads, || {
+                super::streaming(declarations, &functions, &[], false, true)
+            })
+            .unwrap();
+            assert_eq!(section(&streamed).as_deref(), Some(&expected[..]));
+            super::compare(&streamed, &reference).unwrap();
+            wasmtime::Module::validate(crate::units::testing::engine(), &streamed).unwrap();
+        }
+        // Without hints there is no section, and the rest is the same.
+        let plain = super::streaming(declarations, &functions, &[], false, false).unwrap();
+        assert_eq!(section(&plain), None);
+        super::compare(&plain, &reference).unwrap();
     }
 
     #[test]
@@ -1085,7 +1156,8 @@ mod tests {
                     // text does not, and its call-site markers are removed.
                     let text = crate::wasm_names::locate_frames(text, &Default::default()).unwrap();
                     let names = crate::wasm_names::without_names;
-                    assert!(names(artifact.wasm).unwrap() == names(text).unwrap(), "{source}");
+                    let wasm = crate::branch_hints::strip(&artifact.wasm).unwrap().into_owned();
+                    assert!(names(wasm).unwrap() == names(text).unwrap(), "{source}");
                 }
             })
             .unwrap()

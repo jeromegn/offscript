@@ -3654,6 +3654,25 @@ fn translate_unreachable_operator(
                 _ => false,
             };
 
+            // Ferroscript: a likely-taken hint on an `if` without an `else`
+            // (`else_is_cold`, deferred from `Operator::If`) whose consequent
+            // just ended unreachable and never branches to the `if`'s end:
+            // the code after the `if` is entered only from the head's false
+            // edge, the unlikely one. Inline caches have this shape: `if hit
+            // { ...; return } <miss path>`.
+            if matches!(
+                frame,
+                ControlStackFrame::If {
+                    head_is_reachable: true,
+                    consequent_ends_reachable: None,
+                    else_is_cold: true,
+                    ..
+                }
+            ) && !frame.exit_is_branched_to()
+            {
+                builder.set_cold_block(frame.following_code());
+            }
+
             if frame.exit_is_branched_to() || reachable_anyway {
                 let next_block = frame.following_code();
                 builder.switch_to_block(next_block);
