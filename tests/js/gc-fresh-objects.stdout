@@ -1,0 +1,5 @@
+fresh arrays intact: true
+strings intact: true
+young values in old objects intact: true
+large fresh array intact: true
+modified fresh objects intact: true
