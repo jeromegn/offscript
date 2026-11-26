@@ -49,7 +49,7 @@ use crate::call_protocol::{DIRECT_CALLEE, DIRECT_NUMBER, DIRECT_RESULT};
 
 /// Maximum Wasm AST instructions in a callee scalar body (after prologue stripping)
 /// eligible for inlining.
-pub(crate) const MAX_CALLEE_INSNS: usize = 64;
+pub(crate) const MAX_CALLEE_INSNS: usize = 96;
 /// Maximum Wasm AST instructions in a caller after inlining a leaf site.
 /// Kept well below `global_records::INLINE_CALLER_SIZE` (700) so callers retain
 /// headroom under Wasmtime's 2,000-value inlining sum threshold.
@@ -66,7 +66,7 @@ const INL_OBJ: &str = "$fs_inl_obj";
 const INL_ARRAY: &str = "$fs_inl_array";
 const INL_SITE: &str = "$fs_inl_site";
 const INL_F: [&str; 4] = ["$fs_inl_f0", "$fs_inl_f1", "$fs_inl_f2", "$fs_inl_f3"];
-const INL_R: [&str; 4] = ["$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3"];
+const INL_R: [&str; 6] = ["$fs_inl_r0", "$fs_inl_r1", "$fs_inl_r2", "$fs_inl_r3", "$fs_inl_r4", "$fs_inl_r5"];
 const INL_I: [&str; 4] = ["$fs_inl_i0", "$fs_inl_i1", "$fs_inl_i2", "$fs_inl_i3"];
 
 pub(crate) fn enabled() -> bool {
@@ -130,6 +130,8 @@ pub(crate) struct Inlined {
 enum Arg {
     NumLocal(Name),
     NumConst(f64),
+    BoolConst(bool),
+    I31Const(i32),
     PairLocal(Name, Name),
     Any(Vec<W>),
 }
@@ -180,6 +182,17 @@ fn classify_arg(operand: &[W]) -> Option<Arg> {
         }
         [W::LocalGet(n), W::StructNew(ty)] if ty == "$Number" && is_immutable_caller_local(n) => {
             Some(Arg::NumLocal(n.clone()))
+        }
+        [W::F64Const(v), W::Call(f)] if (f == "$fs_box_number" || f == "$new_number") && v.is_finite() => {
+            Some(Arg::NumConst(*v))
+        }
+        [W::F64Const(v), W::StructNew(ty)] if ty == "$Number" && v.is_finite() => Some(Arg::NumConst(*v)),
+        [W::I32Const(v), W::RefI31] => {
+            if *v == 0 || *v == 1 {
+                Some(Arg::BoolConst(*v != 0))
+            } else {
+                Some(Arg::I31Const(*v))
+            }
         }
         [W::GlobalGet(name)] => {
             if let Some(hex) = name.strip_prefix("$fs_constant_number_")
@@ -399,6 +412,8 @@ impl<'a> Lowerer<'a> {
         match var {
             Var::Arg(Arg::NumLocal(n)) => SVal::Num(vec![W::local_get(n)]),
             Var::Arg(Arg::NumConst(v)) => SVal::Num(vec![W::F64Const(*v)]),
+            Var::Arg(Arg::BoolConst(b)) => SVal::Bool(vec![W::I32Const(i32::from(*b))]),
+            Var::Arg(Arg::I31Const(v)) => SVal::I31(vec![W::I32Const(*v), W::RefI31]),
             Var::Arg(Arg::PairLocal(n, other)) => SVal::Any(vec![
                 W::local_get(n),
                 W::local_get(other),
@@ -466,6 +481,34 @@ impl<'a> Lowerer<'a> {
             SVal::SiteOp(op) => Some(vec![op]),
             _ => None,
         }
+    }
+
+    /// Convert a numeric `SVal` to JS `ToInt32` (`i32`), bailing on non-Number
+    /// or out-of-int32-range (`NaN`, `±Infinity`, or outside `[-2^31, 2^31-1]`).
+    fn to_js_i32(&mut self, val: SVal) -> Option<Vec<W>> {
+        if let SVal::Num(ops) = &val
+            && let [W::F64Const(c)] = ops.as_slice()
+            && c.is_finite()
+            && *c >= -2147483648.0
+            && *c <= 2147483647.0
+        {
+            return Some(vec![W::I32Const(*c as i32)]);
+        }
+        let num = self.to_num(val)?;
+        let tmp = self.alloc_f64()?;
+        let mut code = num;
+        code.extend([
+            W::local_tee(&tmp),
+            W::F64Const(-2147483648.0),
+            W::F64Ge,
+            W::local_get(&tmp),
+            W::F64Const(2147483647.0),
+            W::F64Le,
+            W::I32And,
+        ]);
+        code.extend(bail_if_zero());
+        code.extend([W::local_get(&tmp), W::I32TruncF64S]);
+        Some(code)
     }
 
     fn emit_return(&mut self, val: SVal, out: &mut Vec<W>, branch_done: bool) -> Option<()> {
@@ -620,7 +663,7 @@ impl<'a> Lowerer<'a> {
                 stack.push(SVal::Num(n));
                 return Some(());
             }
-            "$cast_ref_to_i32_bool" => {
+            "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool" => {
                 let v = stack.pop()?;
                 match v {
                     SVal::Bool(b) => stack.push(SVal::Bool(b)),
@@ -639,14 +682,14 @@ impl<'a> Lowerer<'a> {
                         stack.push(SVal::Bool(code));
                     }
                     SVal::Any(mut e) | SVal::I31(mut e) => {
-                        e.push(W::call("$cast_ref_to_i32_bool"));
+                        e.push(W::call(name));
                         stack.push(SVal::Bool(e));
                     }
                     _ => return None,
                 }
                 return Some(());
             }
-            "$logical_not" => {
+            "$logical_not" | "$fs_local_logical_not" => {
                 let v = stack.pop()?;
                 match v {
                     SVal::Bool(mut b) => {
@@ -654,7 +697,12 @@ impl<'a> Lowerer<'a> {
                         stack.push(SVal::Bool(b));
                     }
                     SVal::Any(mut e) | SVal::I31(mut e) => {
-                        e.extend([W::call("$cast_ref_to_i32_bool"), W::I32Eqz]);
+                        let truthy = if name == "$fs_local_logical_not" {
+                            "$fs_local_cast_ref_to_i32_bool"
+                        } else {
+                            "$cast_ref_to_i32_bool"
+                        };
+                        e.extend([W::call(truthy), W::I32Eqz]);
                         stack.push(SVal::Bool(e));
                     }
                     SVal::Num(n) => {
@@ -698,6 +746,37 @@ impl<'a> Lowerer<'a> {
                 stack.push(SVal::Num(code));
                 return Some(());
             }
+            "$fs_bit_and" | "$fs_bit_or" | "$fs_bit_xor" | "$fs_bit_shl" | "$fs_bit_shr" | "$fs_bit_ushr" => {
+                let b = stack.pop()?;
+                let a = stack.pop()?;
+                let mut code = self.to_js_i32(a)?;
+                code.extend(self.to_js_i32(b)?);
+                let (op, conv) = match name {
+                    "$fs_bit_and" => (W::I32And, W::F64ConvertI32S),
+                    "$fs_bit_or" => (W::I32Or, W::F64ConvertI32S),
+                    "$fs_bit_xor" => (W::I32Xor, W::F64ConvertI32S),
+                    "$fs_bit_shl" => (W::I32Shl, W::F64ConvertI32S),
+                    "$fs_bit_shr" => (W::I32ShrS, W::F64ConvertI32S),
+                    "$fs_bit_ushr" => (W::I32ShrU, W::F64ConvertI32U),
+                    _ => unreachable!(),
+                };
+                code.extend([op, conv]);
+                stack.push(SVal::Num(code));
+                return Some(());
+            }
+            "$fs_bit_not" => {
+                let a = stack.pop()?;
+                let mut code = self.to_js_i32(a)?;
+                code.extend([W::I32Const(-1), W::I32Xor, W::F64ConvertI32S]);
+                stack.push(SVal::Num(code));
+                return Some(());
+            }
+            "$fs_number_to_int32" => {
+                let a = stack.pop()?;
+                let code = self.to_js_i32(a)?;
+                stack.push(SVal::I32(code));
+                return Some(());
+            }
             "$less_than" | "$less_than_or_equal" | "$greater_than" | "$greater_than_or_equal" => {
                 let b = stack.pop()?;
                 let a = stack.pop()?;
@@ -713,13 +792,13 @@ impl<'a> Lowerer<'a> {
                 stack.push(SVal::Bool(code));
                 return Some(());
             }
-            "$strict_equal" | "$strict_not_equal" => {
+            "$strict_equal" | "$strict_not_equal" | "$fs_local_strict_equal" | "$fs_local_strict_not_equal" => {
                 let b = stack.pop()?;
                 let a = stack.pop()?;
                 if matches!((&a, &b), (SVal::Num(_), SVal::Num(_))) {
                     let mut code = self.to_num(a)?;
                     code.extend(self.to_num(b)?);
-                    code.push(if name == "$strict_equal" { W::F64Eq } else { W::F64Ne });
+                    code.push(if matches!(name, "$strict_equal" | "$fs_local_strict_equal") { W::F64Eq } else { W::F64Ne });
                     stack.push(SVal::Bool(code));
                 } else {
                     let mut code = self.to_any(a)?;
@@ -777,6 +856,34 @@ impl<'a> Lowerer<'a> {
             }
             _ => {}
         }
+        // `$fs_unboxed_fs_bit_<op>_<mask>` from numeric_locals.rs.
+        if let Some(rest) = name.strip_prefix("$fs_unboxed_fs_bit_")
+            && let Some((op_name, _mask)) = rest.rsplit_once('_')
+        {
+            if op_name == "not" {
+                let a = stack.pop()?;
+                let mut code = self.to_js_i32(a)?;
+                code.extend([W::I32Const(-1), W::I32Xor, W::F64ConvertI32S]);
+                stack.push(SVal::Num(code));
+                return Some(());
+            }
+            let (op, conv) = match op_name {
+                "and" => (W::I32And, W::F64ConvertI32S),
+                "or" => (W::I32Or, W::F64ConvertI32S),
+                "xor" => (W::I32Xor, W::F64ConvertI32S),
+                "shl" => (W::I32Shl, W::F64ConvertI32S),
+                "shr" => (W::I32ShrS, W::F64ConvertI32S),
+                "ushr" => (W::I32ShrU, W::F64ConvertI32U),
+                _ => return None,
+            };
+            let b = stack.pop()?;
+            let a = stack.pop()?;
+            let mut code = self.to_js_i32(a)?;
+            code.extend(self.to_js_i32(b)?);
+            code.extend([op, conv]);
+            stack.push(SVal::Num(code));
+            return Some(());
+        }
         // `$fs_pair_<op>_<r0><r1>_<value|split>` from addition_pairs.rs.
         if let Some(rest) = name.strip_prefix("$fs_pair_") {
             let (body, is_split) = if let Some(b) = rest.strip_suffix("_split") {
@@ -833,6 +940,62 @@ impl<'a> Lowerer<'a> {
             // Skip source site markers (`i32.const <marker>; drop`).
             if matches!(list[i], W::I32Const(_)) && matches!(list.get(i + 1), Some(W::Drop)) {
                 i += 2;
+                continue;
+            }
+            // Inline TDZ check emitted by `environments::check`:
+            //   local.tee $chk; ref.test (ref i31);
+            //   if { local.get $chk; ref.cast (ref i31); i31.get_u; i32.const 4; i32.eq;
+            //        if { local.get $chk; <name>; call $fs_lexical_read; drop } }
+            //   local.get $chk
+            // Handling this 4-instruction sequence as an expression preserves any
+            // operands already on `stack` underneath (e.g. `v & MASK`, `obj.a + bias`).
+            if let Some([
+                W::LocalTee(chk0),
+                W::RefTest(ty0),
+                W::If { then, r#else: None },
+                W::LocalGet(chk1),
+            ]) = list.get(i..i + 4)
+                && chk0 == chk1
+                && *ty0 == T::r#ref("i31")
+                && matches!(
+                    then.borrow().as_slice(),
+                    [
+                        W::LocalGet(c2),
+                        W::RefCast(ty1),
+                        W::I31GetU,
+                        W::I32Const(4),
+                        W::I32Eq,
+                        W::If { then: inner, r#else: None },
+                    ] if c2 == chk0
+                        && *ty1 == T::r#ref("i31")
+                        && matches!(
+                            inner.borrow().as_slice(),
+                            [W::LocalGet(c3), _, W::Call(read), W::Drop]
+                                if c3 == chk0 && read == "$fs_lexical_read"
+                        )
+                )
+            {
+                let val = stack.pop()?;
+                let slot = self.alloc_any()?;
+                let mut ops = self.to_any(val)?;
+                ops.extend([
+                    W::local_tee(&slot),
+                    W::ref_test(T::r#ref("i31")),
+                    W::r#if(
+                        vec![
+                            W::local_get(&slot),
+                            W::ref_cast(T::r#ref("i31")),
+                            W::I31GetU,
+                            W::I32Const(4),
+                            W::I32Eq,
+                            W::r#if(vec![W::br(BAIL_LABEL)], None),
+                        ],
+                        None,
+                    ),
+                    W::local_get(&slot),
+                ]);
+                stack.push(SVal::Any(ops));
+                i += 4;
                 continue;
             }
             match &list[i] {
@@ -905,21 +1068,31 @@ impl<'a> Lowerer<'a> {
                                 continue;
                             }
                             SVal::Ref(ty, ops) => {
-                                let slot = self.alloc_any()?;
-                                self.initialized.insert(slot.clone());
-                                out.extend(ops);
-                                out.push(W::local_set(&slot));
-                                self.vars.insert(local.clone(), Var::LocalRef(slot, ty));
+                                if ty == "$Scope"
+                                    && ops == [W::local_get(DIRECT_CALLEE), W::struct_get("$Function", "$scope")]
+                                {
+                                    self.vars.insert(local.clone(), Var::Scope);
+                                } else {
+                                    let slot = self.alloc_any()?;
+                                    self.initialized.insert(slot.clone());
+                                    out.extend(ops);
+                                    out.push(W::local_set(&slot));
+                                    self.vars.insert(local.clone(), Var::LocalRef(slot, ty));
+                                }
                                 i += 1;
                                 continue;
                             }
                             SVal::Bool(ops) => {
-                                let slot = self.alloc_any()?;
-                                self.initialized.insert(slot.clone());
-                                out.extend(ops);
-                                out.push(W::RefI31);
-                                out.push(W::local_set(&slot));
-                                self.vars.insert(local.clone(), Var::LocalAny(slot));
+                                if let [W::I32Const(v)] = ops.as_slice() {
+                                    self.vars.insert(local.clone(), Var::Arg(Arg::BoolConst(*v != 0)));
+                                } else {
+                                    let slot = self.alloc_any()?;
+                                    self.initialized.insert(slot.clone());
+                                    out.extend(ops);
+                                    out.push(W::RefI31);
+                                    out.push(W::local_set(&slot));
+                                    self.vars.insert(local.clone(), Var::LocalAny(slot));
+                                }
                                 i += 1;
                                 continue;
                             }
@@ -1049,15 +1222,46 @@ impl<'a> Lowerer<'a> {
                     ops.push(W::array_get("$EntriesArray"));
                     stack.push(SVal::Any(ops));
                 }
-                W::RefCast(ty) if *ty == T::r#ref("$Cell") || *ty == T::r#ref("$Scope") || *ty == T::r#ref("$Number") => {
+                W::RefAsNonNull => {
+                    let v = stack.pop()?;
+                    match v {
+                        SVal::Ref(ty, mut ops) => {
+                            ops.push(W::RefAsNonNull);
+                            stack.push(SVal::Ref(ty, ops));
+                        }
+                        SVal::Any(mut ops) => {
+                            ops.push(W::RefAsNonNull);
+                            stack.push(SVal::Any(ops));
+                        }
+                        SVal::I31(ops) => stack.push(SVal::I31(ops)),
+                        _ => return None,
+                    }
+                }
+                W::RefCast(ty)
+                    if *ty == T::r#ref("$Cell")
+                        || *ty == T::r#ref("$Scope")
+                        || *ty == T::r#ref("$EntriesArray")
+                        || *ty == T::r#ref("$Number")
+                        || *ty == T::r#ref("i31") =>
+                {
                     let v = stack.pop()?;
                     if *ty == T::r#ref("$Number") {
                         let n = self.to_num(v)?;
                         stack.push(SVal::Num(n));
+                    } else if *ty == T::r#ref("i31") {
+                        let mut ops = self.to_any(v)?;
+                        ops.push(W::RefCast(ty.clone()));
+                        stack.push(SVal::I31(ops));
                     } else {
                         let mut ops = self.to_any(v)?;
                         ops.push(W::RefCast(ty.clone()));
-                        let target_name = if *ty == T::r#ref("$Cell") { "$Cell" } else { "$Scope" };
+                        let target_name = if *ty == T::r#ref("$Cell") {
+                            "$Cell"
+                        } else if *ty == T::r#ref("$EntriesArray") {
+                            "$EntriesArray"
+                        } else {
+                            "$Scope"
+                        };
                         stack.push(SVal::Ref(target_name.into(), ops));
                     }
                 }
@@ -1113,7 +1317,20 @@ impl<'a> Lowerer<'a> {
                     ops.push(W::I32Eqz);
                     stack.push(SVal::Bool(ops));
                 }
-                W::I32Eq | W::I32Ne | W::I32LtS | W::I32GtS | W::I32LeS | W::I32GeS | W::I32And | W::I32Or | W::I32Xor | W::I32Add | W::I32Sub => {
+                W::I32Eq
+                | W::I32Ne
+                | W::I32LtS
+                | W::I32GtS
+                | W::I32LeS
+                | W::I32GeS
+                | W::I32And
+                | W::I32Or
+                | W::I32Xor
+                | W::I32Add
+                | W::I32Sub
+                | W::I32Shl
+                | W::I32ShrS
+                | W::I32ShrU => {
                     let b = stack.pop()?;
                     let a = stack.pop()?;
                     let mut ops = self.to_i32(a)?;
@@ -1153,6 +1370,23 @@ impl<'a> Lowerer<'a> {
                             out.push(W::Drop);
                         }
                     }
+                }
+                W::Call(callee) if callee == "$fs_lexical_read" && depth > 0 && matches!(list.get(i + 1), Some(W::Drop)) => {
+                    // Cold TDZ error branch (`environments::check`): preserve any
+                    // deferred checks on the value operand, then bail out to the
+                    // real scalar callee so `ReferenceError` keeps its exact stack.
+                    match stack.pop()? {
+                        SVal::SiteOp(_) => {}
+                        _ => return None,
+                    }
+                    let val = stack.pop()?;
+                    if !stack.is_empty() {
+                        return None;
+                    }
+                    out.extend(self.to_any(val)?);
+                    out.push(W::Drop);
+                    out.push(W::br(BAIL_LABEL));
+                    return Some(true);
                 }
                 W::Call(callee) => {
                     self.lower_call(callee, &mut stack)?;

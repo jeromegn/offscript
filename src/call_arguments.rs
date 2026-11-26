@@ -109,6 +109,1099 @@ pub(crate) fn is_variadic(name: &str) -> bool {
 const ARG_AT: &str = "$fs_scalar_arg_at";
 const ARG_OR_NULL: &str = "$fs_scalar_arg_or_null";
 const VECTOR: &str = "$fs_scalar_arguments";
+const REST: &str = "$fs_scalar_rest";
+const UNIT_ARG_AT: &str = "$fs_unit_scalar_arg_at";
+const UNIT_ARG_OR_NULL: &str = "$fs_unit_scalar_arg_or_null";
+const UNIT_VECTOR: &str = "$fs_unit_scalar_arguments";
+const UNIT_REST: &str = "$fs_unit_scalar_rest";
+
+#[derive(Clone, Copy)]
+struct VariadicHelpers {
+    arg_at: &'static str,
+    arg_or_null: &'static str,
+    vector: &'static str,
+    rest: &'static str,
+}
+
+#[derive(Default)]
+struct VariadicUsage {
+    arg_at: bool,
+    arg_or_null: bool,
+    vector: bool,
+    rest: bool,
+    zero_alloc: usize,
+}
+
+fn rest_helper_function(name: &str) -> WatFunction {
+    let mut f = WatFunction::new(name.trim_start_matches('$'));
+    f.add_param("$start", &T::I32);
+    scalar_params(&mut f);
+    f.add_result(T::r#ref("$Array"));
+    f.add_local_exact("$rem", T::I32);
+    f.add_local_exact("$result", T::r#ref("$Array"));
+    f.add_local_exact("$cells", T::r#ref("$AnyrefArray"));
+    let mut body = format!(
+        "local.get {COUNT} local.get $start i32.sub local.tee $rem
+         i32.const 0 i32.le_s
+         if i32.const 0 return_call $create_array end
+         local.get $rem call $create_array local.tee $result
+         struct.get $Array $array local.set $cells
+         local.get $start i32.eqz
+         if
+           local.get $cells i32.const 0 local.get {a0} array.set $AnyrefArray
+         end ",
+        a0 = arg(0)
+    );
+    for i in 1..WIDTH {
+        body.push_str(&format!(
+            "local.get {COUNT} i32.const {i} i32.le_u
+             if local.get $result return end
+             local.get $start i32.const {i} i32.le_s
+             if
+               local.get $cells i32.const {i} local.get $start i32.sub
+               local.get {ai} array.set $AnyrefArray
+             end ",
+            ai = arg(i)
+        ));
+    }
+    body.push_str("local.get $result");
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&body)));
+    f
+}
+
+fn arg_select_helper_function(name: &str, missing: &str) -> WatFunction {
+    let mut function = WatFunction::new(name.trim_start_matches('$'));
+    function.add_param("$index", &T::I32);
+    scalar_params(&mut function);
+    function.add_result(T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $index local.get {COUNT} i32.ge_u if {missing} end
+         block $none block $a3 block $a2 block $a1 block $a0
+           local.get $index br_table $a0 $a1 $a2 $a3 $none
+         end local.get {a0} return
+         end local.get {a1} return
+         end local.get {a2} return
+         end local.get {a3} return
+         end ref.null any",
+        a0 = arg(0), a1 = arg(1), a2 = arg(2), a3 = arg(3)
+    ))));
+    function
+}
+
+fn vector_helper_function(name: &str) -> WatFunction {
+    let mut vector = WatFunction::new(name.trim_start_matches('$'));
+    scalar_params(&mut vector);
+    vector.add_result(T::r#ref("$JSArgs"));
+    let mut body = buffer(&mut vector);
+    body.extend([W::local_get("$fs_scalar_buffer"), W::ref_cast(T::r#ref("$JSArgs"))]);
+    vector.set_body(body);
+    vector
+}
+
+fn body_insn_count(list: &[W]) -> usize {
+    list.iter()
+        .map(|w| {
+            1 + match w {
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    body_insn_count(&instructions.borrow())
+                }
+                W::If { then, r#else } => {
+                    body_insn_count(&then.borrow())
+                        + r#else.as_ref().map_or(0, |arm| body_insn_count(&arm.borrow()))
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    body_insn_count(&try_block.borrow())
+                        + catches.iter().map(|(_, arm)| body_insn_count(&arm.borrow())).sum::<usize>()
+                        + catch_all.as_ref().map_or(0, |arm| body_insn_count(&arm.borrow()))
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
+/// Elide eager unmapped `$fs_arguments_object` materialization when the
+/// localized `arguments` variable is only read via `.length` or indexed
+/// element lookups. Out-of-bounds / non-integer reads lazily materialize the
+/// exact `ArgumentsObject` (preserving `Object.prototype` getters and `callee`).
+fn elide_arguments_object(
+    module: &mut WatModule,
+    entries: &[tarnik_ast::Name],
+    base: Option<usize>,
+    program: Option<&std::collections::BTreeSet<String>>,
+) {
+    let length_utf16: Vec<u8> = "length".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut length_offsets = std::collections::BTreeSet::new();
+    if let Some(off) = module.data_offset_of(&length_utf16).and_then(|o| i32::try_from(o).ok()) {
+        length_offsets.insert(off);
+    }
+    for (offset, bytes) in &module.data {
+        if bytes.as_slice() == length_utf16.as_slice() && module.is_name(*offset) {
+            if let Ok(off) = i32::try_from(*offset) {
+                length_offsets.insert(off);
+            }
+        }
+    }
+    if length_offsets.is_empty() && module.get_function("fs_length_read_at").is_none()
+        && module.get_function("fs_length_split_at").is_none()
+    {
+        return;
+    }
+
+    const IDX_F64: &str = "$fs_arg_elide_idx_f64";
+    const IDX_I32: &str = "$fs_arg_elide_idx_i32";
+    const KEY_ANY: &str = "$fs_arg_elide_key";
+    const VAL_ANY: &str = "$fs_arg_elide_val";
+    const NUM_F64: &str = "$fs_arg_elide_num";
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum IndexCallKind {
+        NumericAny,
+        NumericSplit,
+        KeyAny,
+        KeySplit,
+    }
+
+    fn index_call_kind(name: &str) -> Option<IndexCallKind> {
+        match name {
+            "$fs_get_numeric_index" => Some(IndexCallKind::NumericAny),
+            "$fs_element_split_index" => Some(IndexCallKind::NumericSplit),
+            "$get_property_or_array_value" => Some(IndexCallKind::KeyAny),
+            "$fs_element_split_key" => Some(IndexCallKind::KeySplit),
+            _ => None,
+        }
+    }
+
+    fn insn_stack_delta(w: &W) -> Option<(i32, i32)> {
+        match w {
+            W::LocalGet(_) | W::GlobalGet(_) | W::I32Const(_) | W::I64Const(_)
+            | W::F64Const(_) | W::F32Const(_) | W::RefNull(_) => Some((0, 1)),
+            W::LocalTee(_) | W::F64Neg | W::F64Floor | W::F64Trunc
+            | W::F64ConvertI32S | W::F64ConvertI32U
+            | W::I32TruncF64S | W::I32TruncF64U | W::I32Eqz | W::F64Eqz
+            | W::RefAsNonNull | W::RefI31 | W::I31GetS | W::I31GetU
+            | W::ArrayLen | W::StructGet(_, _) | W::RefCast(_) | W::RefTest(_) => Some((1, 1)),
+            W::StructNew(ty) if ty == "$Number" => Some((1, 1)),
+            W::F64Add | W::F64Sub | W::F64Mul | W::F64Div
+            | W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge
+            | W::I32Add | W::I32Sub | W::I32Mul | W::I32DivS | W::I32DivU
+            | W::I32RemS | W::I32RemU | W::I32And | W::I32Or | W::I32Xor
+            | W::I32Shl | W::I32ShrS | W::I32ShrU
+            | W::I32Eq | W::I32Ne | W::I32LtS | W::I32LtU | W::I32LeS | W::I32LeU
+            | W::I32GtS | W::I32GtU | W::I32GeS | W::I32GeU
+            | W::ArrayGet(_) => Some((2, 1)),
+            W::Call(c) => match c.as_str() {
+                "$new_number" | "$fs_box_number" | "$fs_number_to_int32" | "$fs_unbox_number"
+                | "$ToNumber" | "$ToInt32" | "$fs_bit_not" => Some((1, 1)),
+                "$add" | "$sub" | "$mul" | "$div" | "$rem"
+                | "$fs_bit_and" | "$fs_bit_or" | "$fs_bit_xor"
+                | "$fs_bit_shl" | "$fs_bit_shr" | "$fs_bit_ushr"
+                | "$fs_read_named_property" | "$get_property_value"
+                | "$fs_get_numeric_index" | "$get_property_or_array_value" => Some((2, 1)),
+                "$fs_read_named_property_at" | "$fs_length_read_at" => Some((3, 1)),
+                "$fs_property_split" | "$fs_element_split_index" | "$fs_element_split_key" => {
+                    Some((2, 2))
+                }
+                "$fs_property_split_at" | "$fs_length_split_at" => Some((3, 2)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn match_length_use(
+        list: &[W],
+        i: usize,
+        length_offsets: &std::collections::BTreeSet<i32>,
+    ) -> Option<(usize, bool, Vec<W>)> {
+        match &list[i + 1..] {
+            [name, W::Call(c), ..]
+                if matches!(c.as_str(), "$fs_read_named_property" | "$get_property_value")
+                    && name.data_identity().is_some_and(|off| length_offsets.contains(&off)) =>
+            {
+                Some((i + 3, false, vec![name.clone(), W::Call(c.clone())]))
+            }
+            [name, W::Call(c), ..]
+                if c == crate::element_reads::PROPERTY_SPLIT
+                    && name.data_identity().is_some_and(|off| length_offsets.contains(&off)) =>
+            {
+                Some((i + 3, true, vec![name.clone(), W::Call(c.clone())]))
+            }
+            [name, site, W::Call(c), ..]
+                if site.data_identity().is_some()
+                    && (c == crate::lookups::LENGTH_READ_AT
+                        || (c == "$fs_read_named_property_at"
+                            && name.data_identity().is_some_and(|off| length_offsets.contains(&off)))) =>
+            {
+                Some((i + 4, false, vec![name.clone(), site.clone(), W::Call(c.clone())]))
+            }
+            [name, site, W::Call(c), ..]
+                if site.data_identity().is_some()
+                    && (c == crate::lookups::LENGTH_SPLIT_AT
+                        || (c == crate::element_reads::PROPERTY_SPLIT_AT
+                            && name.data_identity().is_some_and(|off| length_offsets.contains(&off)))) =>
+            {
+                Some((i + 4, true, vec![name.clone(), site.clone(), W::Call(c.clone())]))
+            }
+            _ => None,
+        }
+    }
+
+    fn match_index_use(list: &[W], i: usize) -> Option<(usize, IndexCallKind)> {
+        let mut depth: i32 = 0;
+        let mut j = i + 1;
+        while j < list.len() {
+            if depth == 1 {
+                if let W::Call(c) = &list[j] {
+                    if let Some(kind) = index_call_kind(c) {
+                        return Some((j + 1, kind));
+                    }
+                }
+            }
+            let (pops, pushes) = insn_stack_delta(&list[j])?;
+            if depth < pops {
+                return None;
+            }
+            depth = depth - pops + pushes;
+            if depth <= 0 {
+                return None;
+            }
+            j += 1;
+        }
+        None
+    }
+
+    struct Scan {
+        sets: usize,
+        tees: usize,
+        has_length: bool,
+        has_numeric: bool,
+        has_key: bool,
+        has_split: bool,
+        valid: bool,
+    }
+
+    fn scan_no_mentions(list: &[W], target: &str) -> bool {
+        for w in list {
+            match w {
+                W::LocalGet(n) | W::LocalSet(n) | W::LocalTee(n) if n == target => return false,
+                W::Identifier(t) if raw_tokens(t).any(|tok| tok == target) => return false,
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    if !scan_no_mentions(&instructions.borrow(), target) {
+                        return false;
+                    }
+                }
+                W::If { then, r#else } => {
+                    if !scan_no_mentions(&then.borrow(), target)
+                        || r#else.as_ref().is_some_and(|a| !scan_no_mentions(&a.borrow(), target))
+                    {
+                        return false;
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    if !scan_no_mentions(&try_block.borrow(), target)
+                        || catches.iter().any(|(_, a)| !scan_no_mentions(&a.borrow(), target))
+                        || catch_all.as_ref().is_some_and(|a| !scan_no_mentions(&a.borrow(), target))
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn scan_list(
+        list: &[W],
+        args_local: &str,
+        param: &str,
+        length_offsets: &std::collections::BTreeSet<i32>,
+        scan: &mut Scan,
+    ) {
+        if !scan.valid {
+            return;
+        }
+        let mut i = 0;
+        while i < list.len() {
+            if !scan.valid {
+                return;
+            }
+            match &list[i] {
+                W::Call(c) if matches!(c.as_str(), "$fs_init_mapped_arguments" | "$fs_map_argument") => {
+                    scan.valid = false;
+                    return;
+                }
+                W::LocalSet(n) if n == param => {
+                    scan.valid = false;
+                    return;
+                }
+                W::LocalTee(n) if n == param => {
+                    scan.valid = false;
+                    return;
+                }
+                W::Identifier(t)
+                    if raw_tokens(t).any(|tok| {
+                        tok == args_local
+                            || tok == param
+                            || tok == "$fs_init_mapped_arguments"
+                            || tok == "$fs_map_argument"
+                    }) =>
+                {
+                    scan.valid = false;
+                    return;
+                }
+                W::LocalSet(n) if n == args_local => {
+                    scan.sets += 1;
+                    i += 1;
+                }
+                W::LocalTee(n) if n == args_local => {
+                    scan.tees += 1;
+                    scan.valid = false;
+                    return;
+                }
+                W::LocalGet(n) if n == args_local => {
+                    if let Some((end, split, _)) = match_length_use(list, i, length_offsets) {
+                        scan.has_length = true;
+                        scan.has_split |= split;
+                        i = end;
+                    } else if let Some((end, kind)) = match_index_use(list, i) {
+                        match kind {
+                            IndexCallKind::NumericAny => scan.has_numeric = true,
+                            IndexCallKind::NumericSplit => {
+                                scan.has_numeric = true;
+                                scan.has_split = true;
+                            }
+                            IndexCallKind::KeyAny => scan.has_key = true,
+                            IndexCallKind::KeySplit => {
+                                scan.has_key = true;
+                                scan.has_split = true;
+                            }
+                        }
+                        // Also validate any nested `arguments` inside the index expression.
+                        scan_list(&list[i + 1..end - 1], args_local, param, length_offsets, scan);
+                        i = end;
+                    } else {
+                        scan.valid = false;
+                        return;
+                    }
+                }
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    scan_list(&instructions.borrow(), args_local, param, length_offsets, scan);
+                    i += 1;
+                }
+                W::If { then, r#else } => {
+                    scan_list(&then.borrow(), args_local, param, length_offsets, scan);
+                    if let Some(arm) = r#else {
+                        scan_list(&arm.borrow(), args_local, param, length_offsets, scan);
+                    }
+                    i += 1;
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    scan_list(&try_block.borrow(), args_local, param, length_offsets, scan);
+                    for (_, arm) in catches {
+                        scan_list(&arm.borrow(), args_local, param, length_offsets, scan);
+                    }
+                    if let Some(arm) = catch_all {
+                        scan_list(&arm.borrow(), args_local, param, length_offsets, scan);
+                    }
+                    i += 1;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+
+    fn materialize_args(args_local: &str, param: &str, u_flag: i32) -> Vec<W> {
+        vec![
+            W::local_get(args_local),
+            W::ref_test(T::NullRef),
+            W::r#if(
+                vec![
+                    W::local_get(param),
+                    W::i32_const(u_flag),
+                    W::call("$fs_arguments_object"),
+                    W::local_set(args_local),
+                ],
+                None,
+            ),
+        ]
+    }
+
+    fn emit_split_from_val() -> Vec<W> {
+        vec![
+            W::local_tee(VAL_ANY),
+            W::ref_test(T::r#ref("$Number")),
+            W::r#if(
+                vec![
+                    W::local_get(VAL_ANY),
+                    W::ref_cast(T::r#ref("$Number")),
+                    W::struct_get("$Number", "$value"),
+                    W::local_set(NUM_F64),
+                    W::ref_null_any(),
+                    W::local_set(VAL_ANY),
+                ],
+                Some(vec![
+                    W::F64Const(0.0),
+                    W::local_set(NUM_F64),
+                    W::local_get(VAL_ANY),
+                    W::ref_test(T::NullRef),
+                    W::r#if(
+                        vec![W::i32_const(7300731), W::RefI31, W::local_set(VAL_ANY)],
+                        None,
+                    ),
+                ]),
+            ),
+        ]
+    }
+
+    fn rewrite_list(
+        list: &mut Vec<W>,
+        args_local: &str,
+        param: &str,
+        u_flag: i32,
+        has_index_reads: bool,
+        length_offsets: &std::collections::BTreeSet<i32>,
+    ) {
+        let mut i = 0;
+        while i < list.len() {
+            match &mut list[i] {
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    rewrite_list(
+                        &mut instructions.borrow_mut(),
+                        args_local,
+                        param,
+                        u_flag,
+                        has_index_reads,
+                        length_offsets,
+                    );
+                    i += 1;
+                }
+                W::If { then, r#else } => {
+                    rewrite_list(
+                        &mut then.borrow_mut(),
+                        args_local,
+                        param,
+                        u_flag,
+                        has_index_reads,
+                        length_offsets,
+                    );
+                    if let Some(arm) = r#else {
+                        rewrite_list(
+                            &mut arm.borrow_mut(),
+                            args_local,
+                            param,
+                            u_flag,
+                            has_index_reads,
+                            length_offsets,
+                        );
+                    }
+                    i += 1;
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    rewrite_list(
+                        &mut try_block.borrow_mut(),
+                        args_local,
+                        param,
+                        u_flag,
+                        has_index_reads,
+                        length_offsets,
+                    );
+                    for (_, arm) in catches.iter_mut() {
+                        rewrite_list(
+                            &mut arm.borrow_mut(),
+                            args_local,
+                            param,
+                            u_flag,
+                            has_index_reads,
+                            length_offsets,
+                        );
+                    }
+                    if let Some(arm) = catch_all {
+                        rewrite_list(
+                            &mut arm.borrow_mut(),
+                            args_local,
+                            param,
+                            u_flag,
+                            has_index_reads,
+                            length_offsets,
+                        );
+                    }
+                    i += 1;
+                }
+                W::LocalGet(n) if n == args_local => {
+                    if let Some((end, split, orig_tail)) = match_length_use(list, i, length_offsets) {
+                        let repl = if !has_index_reads {
+                            if split {
+                                vec![
+                                    W::local_get(param),
+                                    W::ArrayLen,
+                                    W::F64ConvertI32U,
+                                    W::ref_null_any(),
+                                ]
+                            } else {
+                                vec![
+                                    W::local_get(param),
+                                    W::ArrayLen,
+                                    W::F64ConvertI32U,
+                                    W::StructNew("$Number".into()),
+                                ]
+                            }
+                        } else if split {
+                            let mut slow = vec![W::local_get(args_local)];
+                            slow.extend(orig_tail);
+                            slow.extend([W::local_set(VAL_ANY), W::local_set(NUM_F64)]);
+                            vec![
+                                W::local_get(args_local),
+                                W::ref_test(T::NullRef),
+                                W::r#if(
+                                    vec![
+                                        W::local_get(param),
+                                        W::ArrayLen,
+                                        W::F64ConvertI32U,
+                                        W::local_set(NUM_F64),
+                                        W::ref_null_any(),
+                                        W::local_set(VAL_ANY),
+                                    ],
+                                    Some(slow),
+                                ),
+                                W::local_get(NUM_F64),
+                                W::local_get(VAL_ANY),
+                            ]
+                        } else {
+                            let mut slow = vec![W::local_get(args_local)];
+                            slow.extend(orig_tail);
+                            slow.push(W::local_set(VAL_ANY));
+                            vec![
+                                W::local_get(args_local),
+                                W::ref_test(T::NullRef),
+                                W::r#if(
+                                    vec![
+                                        W::local_get(param),
+                                        W::ArrayLen,
+                                        W::F64ConvertI32U,
+                                        W::StructNew("$Number".into()),
+                                        W::local_set(VAL_ANY),
+                                    ],
+                                    Some(slow),
+                                ),
+                                W::local_get(VAL_ANY),
+                            ]
+                        };
+                        let added = repl.len();
+                        list.splice(i..end, repl);
+                        i += added;
+                    } else if let Some((end, kind)) = match_index_use(list, i) {
+                        let mut index_expr: Vec<W> = list[i + 1..end - 1].to_vec();
+                        rewrite_list(
+                            &mut index_expr,
+                            args_local,
+                            param,
+                            u_flag,
+                            has_index_reads,
+                            length_offsets,
+                        );
+                        let mut repl = index_expr;
+                        match kind {
+                            IndexCallKind::NumericAny | IndexCallKind::NumericSplit => {
+                                let split = kind == IndexCallKind::NumericSplit;
+                                repl.extend([
+                                    W::local_tee(IDX_F64),
+                                    W::F64Const(0.0),
+                                    W::F64Ge,
+                                    W::local_get(IDX_F64),
+                                    W::local_get(param),
+                                    W::ArrayLen,
+                                    W::F64ConvertI32U,
+                                    W::F64Lt,
+                                    W::I32And,
+                                    W::local_get(IDX_F64),
+                                    W::F64Floor,
+                                    W::local_get(IDX_F64),
+                                    W::F64Eq,
+                                    W::I32And,
+                                    W::local_get(args_local),
+                                    W::ref_test(T::NullRef),
+                                    W::I32And,
+                                ]);
+                                let mut fast = vec![
+                                    W::local_get(IDX_F64),
+                                    W::I32TruncF64S,
+                                    W::local_set(IDX_I32),
+                                    W::local_get(param),
+                                    W::local_get(IDX_I32),
+                                    W::ArrayGet("$JSArgs".into()),
+                                ];
+                                if split {
+                                    fast.extend(emit_split_from_val());
+                                } else {
+                                    fast.push(W::local_set(VAL_ANY));
+                                }
+                                let mut slow = materialize_args(args_local, param, u_flag);
+                                slow.extend([
+                                    W::local_get(args_local),
+                                    W::local_get(IDX_F64),
+                                    W::call(if split {
+                                        "$fs_element_split_index"
+                                    } else {
+                                        "$fs_get_numeric_index"
+                                    }),
+                                ]);
+                                if split {
+                                    slow.extend([W::local_set(VAL_ANY), W::local_set(NUM_F64)]);
+                                } else {
+                                    slow.push(W::local_set(VAL_ANY));
+                                }
+                                repl.push(W::r#if(fast, Some(slow)));
+                                if split {
+                                    repl.extend([W::local_get(NUM_F64), W::local_get(VAL_ANY)]);
+                                } else {
+                                    repl.push(W::local_get(VAL_ANY));
+                                }
+                            }
+                            IndexCallKind::KeyAny | IndexCallKind::KeySplit => {
+                                let split = kind == IndexCallKind::KeySplit;
+                                repl.extend([
+                                    W::local_tee(KEY_ANY),
+                                    W::call("$fs_actual_integer"),
+                                    W::local_tee(IDX_I32),
+                                    W::local_get(param),
+                                    W::ArrayLen,
+                                    W::I32LtU,
+                                    W::local_get(args_local),
+                                    W::ref_test(T::NullRef),
+                                    W::I32And,
+                                ]);
+                                let mut fast = vec![
+                                    W::local_get(param),
+                                    W::local_get(IDX_I32),
+                                    W::ArrayGet("$JSArgs".into()),
+                                ];
+                                if split {
+                                    fast.extend(emit_split_from_val());
+                                } else {
+                                    fast.push(W::local_set(VAL_ANY));
+                                }
+                                let mut slow = materialize_args(args_local, param, u_flag);
+                                slow.extend([
+                                    W::local_get(args_local),
+                                    W::local_get(KEY_ANY),
+                                    W::call(if split {
+                                        "$fs_element_split_key"
+                                    } else {
+                                        "$get_property_or_array_value"
+                                    }),
+                                ]);
+                                if split {
+                                    slow.extend([W::local_set(VAL_ANY), W::local_set(NUM_F64)]);
+                                } else {
+                                    slow.push(W::local_set(VAL_ANY));
+                                }
+                                repl.push(W::r#if(fast, Some(slow)));
+                                if split {
+                                    repl.extend([W::local_get(NUM_F64), W::local_get(VAL_ANY)]);
+                                } else {
+                                    repl.push(W::local_get(VAL_ANY));
+                                }
+                            }
+                        }
+                        let added = repl.len();
+                        list.splice(i..end, repl);
+                        i += added;
+                    } else {
+                        unreachable!("elide_arguments_object proof changed");
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+    }
+
+    let scratch_names = [IDX_F64, IDX_I32, KEY_ANY, VAL_ANY, NUM_F64];
+    for entry in entries {
+        if entry.is_empty() {
+            continue;
+        }
+        let bare = entry.trim_start_matches('$');
+        if base.is_none() && program.is_none_or(|p| !p.contains(bare)) {
+            continue;
+        }
+        let Some(func) = module.get_function(entry) else {
+            continue;
+        };
+        if func.params.len() != 4 {
+            continue;
+        }
+        let Some(param) = func.params[2].0.clone() else {
+            continue;
+        };
+        if scratch_names
+            .iter()
+            .any(|name| func.locals.contains_key(tarnik_ast::NameText::new(name)))
+        {
+            continue;
+        }
+        let body_borrow = func.body.borrow();
+        let mut init: Option<(usize, i32, String)> = None;
+        for pos in 0..body_borrow.len().saturating_sub(3) {
+            if let [
+                W::LocalGet(p),
+                W::I32Const(u_flag @ (0 | 1)),
+                W::Call(c),
+                W::LocalSet(args_local),
+            ] = &body_borrow[pos..pos + 4]
+                && p == &param
+                && c == "$fs_arguments_object"
+                && args_local != &param
+                && func.locals.get(tarnik_ast::NameText::new(args_local)) == Some(&T::Anyref)
+            {
+                init = Some((pos, *u_flag, args_local.to_string()));
+                break;
+            }
+        }
+        let Some((init_pos, u_flag, args_local)) = init else {
+            continue;
+        };
+        if !scan_no_mentions(&body_borrow[..init_pos], &args_local) {
+            continue;
+        }
+        let mut scan = Scan {
+            sets: 0,
+            tees: 0,
+            has_length: false,
+            has_numeric: false,
+            has_key: false,
+            has_split: false,
+            valid: true,
+        };
+        scan_list(&body_borrow, &args_local, &param, &length_offsets, &mut scan);
+        drop(body_borrow);
+        if !scan.valid
+            || scan.sets != 1
+            || scan.tees != 0
+            || !(scan.has_length || scan.has_numeric || scan.has_key)
+        {
+            continue;
+        }
+        let has_index_reads = scan.has_numeric || scan.has_key;
+        let func = module.get_function_mut(entry).unwrap();
+        if scan.has_numeric {
+            func.add_local_exact(IDX_F64, T::F64);
+        }
+        if has_index_reads {
+            func.add_local_exact(IDX_I32, T::I32);
+            func.add_local_exact(VAL_ANY, T::Anyref);
+        }
+        if scan.has_key {
+            func.add_local_exact(KEY_ANY, T::Anyref);
+        }
+        if scan.has_split && has_index_reads {
+            func.add_local_exact(NUM_F64, T::F64);
+        }
+        let mut body = detach(&func.body.borrow());
+        body.drain(init_pos..init_pos + 4);
+        rewrite_list(
+            &mut body,
+            &args_local,
+            &param,
+            u_flag,
+            has_index_reads,
+            &length_offsets,
+        );
+        func.set_body(body);
+    }
+}
+
+fn variadic_js_reads(
+    list: &mut Vec<W>,
+    parameter: &str,
+    helpers: VariadicHelpers,
+    depth: usize,
+    usage: &mut VariadicUsage,
+) -> Option<()> {
+    let count = || W::local_get(COUNT);
+    let mut i = 0;
+    while i < list.len() {
+        match &mut list[i] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                variadic_js_reads(
+                    &mut instructions.borrow_mut(),
+                    parameter,
+                    helpers,
+                    depth + 1,
+                    usage,
+                )?;
+            }
+            W::If { then, r#else } => {
+                variadic_js_reads(&mut then.borrow_mut(), parameter, helpers, depth + 1, usage)?;
+                if let Some(arm) = r#else {
+                    variadic_js_reads(&mut arm.borrow_mut(), parameter, helpers, depth + 1, usage)?;
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                variadic_js_reads(
+                    &mut try_block.borrow_mut(),
+                    parameter,
+                    helpers,
+                    depth + 1,
+                    usage,
+                )?;
+                for (_, arm) in catches.iter_mut() {
+                    variadic_js_reads(&mut arm.borrow_mut(), parameter, helpers, depth + 1, usage)?;
+                }
+                if let Some(arm) = catch_all {
+                    variadic_js_reads(&mut arm.borrow_mut(), parameter, helpers, depth + 1, usage)?;
+                }
+            }
+            W::LocalSet(name) | W::LocalTee(name) if name == parameter => return None,
+            W::Identifier(text) if raw_tokens(text).any(|token| token == parameter) => return None,
+            W::LocalGet(name) if name == parameter => {
+                let following = &list[i + 1..];
+                let (end, code): (usize, Vec<W>) = match following {
+                    [W::ArrayLen, ..] => {
+                        usage.zero_alloc += 1;
+                        (i + 2, vec![count()])
+                    }
+                    [W::Call(name), ..] if name == "$first_argument_or_null" => {
+                        usage.zero_alloc += 1;
+                        (i + 2, vec![W::local_get(arg(0))])
+                    }
+                    [W::Call(name), ..] if name == "$second_argument_or_null" => {
+                        usage.zero_alloc += 1;
+                        (i + 2, vec![W::local_get(arg(1))])
+                    }
+                    [W::I32Const(index), W::Call(name), ..]
+                        if name == "$get_arguments_element" && (0..WIDTH as i32).contains(index) =>
+                    {
+                        usage.zero_alloc += 1;
+                        (i + 3, vec![W::local_get(arg(*index as usize))])
+                    }
+                    [W::I32Const(index), W::Call(name), ..]
+                        if name == "$get_arguments_element" && *index >= WIDTH as i32 =>
+                    {
+                        usage.zero_alloc += 1;
+                        (i + 3, vec![W::ref_null_any()])
+                    }
+                    [index @ (W::LocalGet(_) | W::I32Const(_)), W::Call(name), ..]
+                        if name == "$get_arguments_element" =>
+                    {
+                        usage.zero_alloc += 1;
+                        usage.arg_or_null = true;
+                        let mut code = vec![index.clone()];
+                        code.extend(values());
+                        code.extend([count(), W::call(helpers.arg_or_null)]);
+                        (i + 3, code)
+                    }
+                    [W::I32Const(index), W::ArrayGet(name), ..]
+                        if name == "$JSArgs" && (0..WIDTH as i32).contains(index) =>
+                    {
+                        usage.zero_alloc += 1;
+                        (
+                            i + 3,
+                            vec![
+                                W::local_get(COUNT),
+                                W::i32_const(*index),
+                                W::I32LeU,
+                                W::r#if(vec![W::Identifier("unreachable\n".into())], None),
+                                W::local_get(arg(*index as usize)),
+                            ],
+                        )
+                    }
+                    [index @ (W::LocalGet(_) | W::I32Const(_)), W::ArrayGet(name), ..]
+                        if name == "$JSArgs" =>
+                    {
+                        usage.zero_alloc += 1;
+                        usage.arg_at = true;
+                        let mut code = vec![index.clone()];
+                        code.extend(values());
+                        code.extend([count(), W::call(helpers.arg_at)]);
+                        (i + 3, code)
+                    }
+                    [W::I32Const(start), W::Call(name), ..]
+                        if name == "$get_arguments_rest" && *start >= WIDTH as i32 =>
+                    {
+                        usage.zero_alloc += 1;
+                        (i + 3, vec![W::i32_const(0), W::call("$create_array")])
+                    }
+                    [W::I32Const(start), W::Call(name), ..]
+                        if name == "$get_arguments_rest" && (0..WIDTH as i32).contains(start) =>
+                    {
+                        usage.zero_alloc += 1;
+                        usage.rest = true;
+                        let start = *start as usize;
+                        let mut code = vec![W::i32_const(start as i32)];
+                        for slot in 0..WIDTH {
+                            if slot < start {
+                                code.push(W::ref_null_any());
+                            } else {
+                                code.push(W::local_get(arg(slot)));
+                            }
+                        }
+                        code.extend([count(), W::call(helpers.rest)]);
+                        (i + 3, code)
+                    }
+                    _ => {
+                        // Only materialize the vector on cold/conditional branches.
+                        // Unconditional top-level materialization allocates the
+                        // exact same vector as $fs_scalar_fallback.
+                        if depth == 0 {
+                            return None;
+                        }
+                        usage.vector = true;
+                        let mut code = values();
+                        code.extend([count(), W::call(helpers.vector)]);
+                        (i + 1, code)
+                    }
+                };
+                let added = code.len();
+                list.splice(i..end, code);
+                i += added;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Some(())
+}
+
+/// Specialize user JS functions still on `$fs_scalar_fallback` after
+/// `wide_calls::lower` (`...rest`, `local_actuals`, elided `arguments`, or 5+
+/// param functions whose <=4-arg calls need no `$JSArgs` allocation).
+/// Runs strictly AFTER `wide_calls::lower` so 5+ arg calls keep `$fs_wide_fallback`
+/// and the original vector body untouched.
+fn specialize_variadic_js(
+    module: &mut WatModule,
+    base: Option<usize>,
+    program: Option<&std::collections::BTreeSet<String>>,
+    stats: &mut Stats,
+) {
+    if base.is_none() && program.is_none() {
+        return;
+    }
+    let Some(entries) = module
+        .function_tables
+        .get(tarnik_ast::NameText::new("$fs_js_code_table"))
+        .map(|t| t.functions.clone())
+    else {
+        return;
+    };
+    let Some(scalar_entries) = module
+        .function_tables
+        .get(tarnik_ast::NameText::new(TABLE))
+        .map(|t| t.functions.clone())
+    else {
+        return;
+    };
+    let helpers = if base.is_some() {
+        VariadicHelpers {
+            arg_at: UNIT_ARG_AT,
+            arg_or_null: UNIT_ARG_OR_NULL,
+            vector: UNIT_VECTOR,
+            rest: UNIT_REST,
+        }
+    } else {
+        VariadicHelpers {
+            arg_at: ARG_AT,
+            arg_or_null: ARG_OR_NULL,
+            vector: VECTOR,
+            rest: REST,
+        }
+    };
+    let mut need_arg_at = false;
+    let mut need_arg_or_null = false;
+    let mut need_vector = false;
+    let mut need_rest = false;
+    let mut updates: Vec<(usize, String)> = Vec::new();
+    let reserved = [
+        COUNT.to_owned(),
+        CODE.to_owned(),
+        arg(0),
+        arg(1),
+        arg(2),
+        arg(3),
+    ];
+    for (index, name) in entries.iter().enumerate() {
+        if name.is_empty() || scalar_entries.get(index).map(|s| s.as_str()) != Some(FALLBACK) {
+            continue;
+        }
+        let bare = name.trim_start_matches('$');
+        if bare == "fs_web_lazy_materialize" {
+            continue;
+        }
+        if base.is_none() && program.is_some_and(|p| !p.contains(bare)) {
+            continue;
+        }
+        let scalar_name = format!("fs_scalar_body_{bare}");
+        if module.get_function(&scalar_name).is_some()
+            || module.get_function(&format!("fs_construct_adapter_{bare}")).is_some()
+        {
+            continue;
+        }
+        let Some(original) = module.get_function(name) else {
+            continue;
+        };
+        if original.params.len() != 4 {
+            continue;
+        }
+        let Some(parameter) = original.params[2].0.clone() else {
+            continue;
+        };
+        if reserved.iter().any(|r| {
+            original.locals.contains_key(tarnik_ast::NameText::new(r))
+                || original.params.iter().any(|(p, _)| p.as_deref() == Some(r.as_str()))
+        }) {
+            continue;
+        }
+        let body_ref = original.body.borrow();
+        if contains_self_return_call(&body_ref, name) || body_insn_count(&body_ref) > 600 {
+            continue;
+        }
+        let mut scalar = original.clone();
+        let mut body = detach(&body_ref);
+        drop(body_ref);
+        let mut usage = VariadicUsage::default();
+        if variadic_js_reads(&mut body, &parameter, helpers, 0, &mut usage).is_none()
+            || usage.zero_alloc == 0
+        {
+            continue;
+        }
+        scalar.name = scalar_name.clone().into();
+        change_params(&mut scalar);
+        scalar.set_body(body);
+        module.add_function(scalar);
+        need_arg_at |= usage.arg_at;
+        need_arg_or_null |= usage.arg_or_null;
+        need_vector |= usage.vector;
+        need_rest |= usage.rest;
+        updates.push((index, format!("${scalar_name}")));
+        stats.eligible += 1;
+        stats.fallback = stats.fallback.saturating_sub(1);
+    }
+    if updates.is_empty() {
+        return;
+    }
+    if let Some(table) = module.function_tables.get_mut(tarnik_ast::NameText::new(TABLE)) {
+        for (index, scalar_name) in updates {
+            table.functions[index] = scalar_name.into();
+        }
+    }
+    if need_arg_at && module.get_function(helpers.arg_at).is_none() {
+        module.add_function(arg_select_helper_function(helpers.arg_at, "unreachable"));
+    }
+    if need_arg_or_null && module.get_function(helpers.arg_or_null).is_none() {
+        module.add_function(arg_select_helper_function(
+            helpers.arg_or_null,
+            "ref.null any return",
+        ));
+    }
+    if need_vector && module.get_function(helpers.vector).is_none() {
+        module.add_function(vector_helper_function(helpers.vector));
+    }
+    if need_rest && module.get_function(helpers.rest).is_none() {
+        module.add_function(rest_helper_function(helpers.rest));
+    }
+}
 
 /// The scalar body of a variadic native: a copy of its vector body in which
 /// the argument vector's count and reads become the scalar parameters (a
@@ -591,6 +1684,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
         "missing scalar frontend stub"
     );
     let mut stats = Stats::default();
+    elide_arguments_object(module, &entries, base, program);
     // A hole of a unit numbered like an earlier version (src/layout.rs) is
     // an empty name: no function has its index, and its scalar entry is
     // the fallback.
@@ -769,6 +1863,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
             },
         );
         crate::wide_calls::lower(module, base, program)?;
+        specialize_variadic_js(module, base, program, &mut stats);
         return Ok(stats);
     }
     tighten_vector_dispatch(module);
@@ -937,6 +2032,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>, program: Option
     scalar_callback_calls(module)?;
     scalar_apply_calls(module);
     crate::wide_calls::lower(module, base, program)?;
+    specialize_variadic_js(module, base, program, &mut stats);
     Ok(stats)
 }
 
@@ -1555,11 +2651,9 @@ fn flip() -> WatFunction {
     };
     let mut body = vec![
         W::global_get(strictness),
-        W::local_set("$previous"),
-        W::local_get("$function"),
-        W::struct_get("$Function", "$strict"),
+        W::local_tee("$previous"),
         W::i32_const(1),
-        W::I32And,
+        W::I32Xor,
         W::global_set(strictness),
         W::r#try(call, vec![rethrow("$JSException"), rethrow("$GeneratorReturn")], None),
     ];
