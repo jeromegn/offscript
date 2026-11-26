@@ -1,6 +1,7 @@
 //! Store-owned, non-rooting call feedback. A cell is zero (unseen), a source
-//! descriptor address or high-bit-tagged runtime code (monomorphic), or
-//! u32::MAX (polymorphic/non-callable).
+//! descriptor address or high-bit-tagged runtime code (monomorphic), a
+//! tagged pair address (bimorphic, ordinary calls only), or u32::MAX
+//! (polymorphic/non-callable).
 //! Workers receive only namespace-relative function ids and source offsets.
 use std::collections::BTreeMap;
 
@@ -11,8 +12,31 @@ pub(crate) mod script;
 // native code feedback is tagged near 0x80000000 and never enters this range.
 pub(crate) const WASM_SOURCE_MIN: u32 = 0xfff8_0000;
 pub(crate) fn native_code(raw: u32) -> Option<i32> {
-    (0x8000_0000..WASM_SOURCE_MIN).contains(&raw).then_some((raw & 0x7fff_ffff) as i32)
+    (0x8000_0000..PAIR_TAG).contains(&raw).then_some((raw & 0x7fff_ffff) as i32)
 }
+
+/// An ordinary call's cell that saw two distinct source-defined targets holds
+/// `PAIR_TAG | address >> 3`: an 8-aligned (first, second) pair of source
+/// descriptor addresses in a bounded, Store-owned pool (tier0/runtime.rs).
+/// Native code indices stay below 2^30, so the tag shares no value with them.
+pub(crate) const PAIR_TAG: u32 = 0xc000_0000;
+pub(crate) const PAIR_MASK: u32 = 0xe000_0000;
+/// 64 KiB pool pages a Store may take for pairs: at most 32,768 bimorphic
+/// sites, 8 bytes each, touched only as sites become bimorphic.
+pub(crate) const PAIR_PAGES: u32 = 4;
+pub(crate) fn pair_address(raw: u32) -> Option<usize> {
+    (raw & PAIR_MASK == PAIR_TAG).then_some(raw.wrapping_shl(3) as usize)
+}
+
+/// Snapshot and body-table offsets with these bits name a bimorphic site's
+/// first and second observed targets. A pair has no entry at its plain offset,
+/// so a consumer that knows one target per site sees none there, as for the
+/// saturated cell before, and a pair missing either half (one target not
+/// compiled yet, say) is not taken for a monomorphic site. Function-relative
+/// source offsets stay below both bits; a site at or above them records none.
+pub(crate) const FIRST_TARGET: u32 = 0x4000_0000;
+pub(crate) const SECOND_TARGET: u32 = 0x8000_0000;
+pub(crate) const PAIR_KEYS: u32 = FIRST_TARGET | SECOND_TARGET;
 
 pub(crate) fn wasm_source(raw: u32) -> bool {
     raw >= WASM_SOURCE_MIN && raw != u32::MAX && raw & 7 <= 3
@@ -45,6 +69,7 @@ pub(crate) fn stats() -> bool {
 /// Runtime WAT as well as tier-up code depends on these process settings.
 pub(crate) fn cache_tag() -> &'static str {
     if enabled() && !collecting() { return if stats() { "-direct-dormant-stats" } else { "-direct-dormant" }; }
+    if enabled() && !poly() { return if stats() { "-direct-nopoly-stats" } else { "-direct-nopoly" }; }
     match (enabled(), stats(), full_recording()) {
         (false, false, _) => "",
         (true, false, false) => "-direct-window",
@@ -76,6 +101,13 @@ pub(crate) fn install(module: &mut tarnik_ast::WatModule) {
 pub(crate) fn construct_outline() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_CONSTRUCT_OUTLINE").is_none_or(|v| v != "0"))
+}
+
+/// Feedback-driven 2-target dispatch (`FERROSCRIPT_DIRECT_CALL_POLY=0` keeps
+/// recording pairs but compiles their sites as polymorphic, for measurement).
+pub(crate) fn poly() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_DIRECT_CALL_POLY").is_none_or(|v| v != "0"))
 }
 
 pub(crate) fn constructs() -> bool {
@@ -139,13 +171,27 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
             && anchor == caller.candidate.start;
         for at in (start..end - 8).step_by(8) {
             let Some(pc) = word(data, at).map(|pc| header as usize + pc as usize) else { continue };
-            let raw = word(data, pc + 8).unwrap_or(0);
-            if raw == 0 && !profile { continue; }
+            let cell = word(data, pc + 8).unwrap_or(0);
+            if cell == 0 && !profile { continue; }
+            let opcode = data.get(pc).copied().map(|op| op.checked_sub(crate::tier0::FEEDBACK_CALL)
+                .and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(op));
+            let ordinary = matches!(opcode, Some(op) if crate::tier0::ordinary_feedback_call(op));
+            // Only an ordinary call's cell names a pair: two distinct source
+            // descriptors. Both halves are validated as a monomorphic target
+            // is, and recorded under the pair keys, or the site under none.
+            let pair = pair_address(cell).filter(|_| ordinary)
+                .map(|pair| (word(data, pair).unwrap_or(0), word(data, pair + 4).unwrap_or(0)));
+            let raw = match pair {
+                Some((first, second)) if first != second && first != 0 && second != 0
+                    && (first | second) < 0x8000_0000 => first,
+                Some(_) => u32::MAX,
+                None => cell,
+            };
             let native = native_code(raw).is_some();
             if native_only && !native { continue; }
             let offset = word(data, at + 4).and_then(|offset| anchor.checked_add(offset))
                 .and_then(|absolute| absolute.checked_sub(caller.candidate.start));
-            let observed = (|| {
+            let observe = |raw: u32| {
                 let source = (raw != 0 && raw < 0x8000_0000).then_some(raw as usize)?;
                 // An eager descriptor has no lazy-id word. Validate the whole
                 // descriptor before interpreting its following data as an id.
@@ -162,15 +208,19 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                 let span = (function.candidate.script == 0)
                     .then_some((function.candidate.start, function.candidate.end));
                 Some((target, flags, function.candidate.kind.clone(), function.expected_arguments, span))
-            })();
+            };
+            let observed = observe(raw);
             let selected = observed.as_ref().filter(|(_, flags, _, _, _)| flags & 0x300 == 0).filter(|_| offset.is_some());
-            let opcode = data.get(pc).copied().map(|op| op.checked_sub(crate::tier0::FEEDBACK_CALL)
-                .and_then(|i| crate::tier0::CALL_OPS.get(i as usize).copied()).unwrap_or(op));
+            let second = pair.filter(|_| raw != u32::MAX && selected.is_some())
+                .and_then(|(_, second)| observe(second))
+                .filter(|(target, flags, _, _, _)| flags & 0x300 == 0 && selected.is_some_and(|first| first.0 != *target));
             if script_caller && raw != 0
-                && matches!(opcode, Some(op) if crate::tier0::ordinary_feedback_call(op))
+                && ordinary
                 && let Some(offset) = offset.filter(|offset| *offset < caller.candidate.end - caller.candidate.start)
             {
-                let target = selected.and_then(|(_, _, kind, _, span)| {
+                // A whole-script table keeps one target per site: a pair is
+                // polymorphic there, as its saturated cell was before.
+                let target = selected.filter(|_| pair.is_none()).and_then(|(_, _, kind, _, span)| {
                     // An arrow is a target when its body does not read its
                     // receiver, which the compiler checks at each site.
                     use jawsm::lazy::LazyKind::{Arrow, Declaration, Expression, Method};
@@ -181,8 +231,9 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
             }
             if profile {
                 eprintln!("ferroscript-call-profile: {}", serde_json::json!({"caller": id, "site": offset,
-                    "opcode": opcode, "state": if raw == 0 { "unseen" } else if raw == u32::MAX { "poly" } else if raw >= 0x8000_0000 { "native" } else { "mono" },
+                    "opcode": opcode, "state": if raw == 0 { "unseen" } else if raw == u32::MAX { "poly" } else if pair.is_some() { "bimorphic" } else if raw >= 0x8000_0000 { "native" } else { "mono" },
                     "target": selected.map(|(target, _, _, _, _)| target), "observed_target": observed.as_ref().map(|(target, _, _, _, _)| target),
+                    "second_target": second.as_ref().map(|(target, _, _, _, _)| target),
                     "kind": observed.as_ref().map(|(_, _, kind, _, _)| format!("{kind:?}")),
                     "arity": observed.as_ref().map(|(_, _, _, arity, _)| arity), "suspended": observed.as_ref().is_some_and(|(_, flags, _, _, _)| flags & 0x300 != 0)}));
             }
@@ -192,7 +243,16 @@ fn snapshot_calls(data: &[u8], directory: usize, base: u32, program: &crate::laz
                 }
             }
             if let (Some(offset), Some((target, _, _, _, _)), Some(opcode)) = (offset, selected, opcode) {
-                out.entry(id).or_insert_with(Vec::new).push(Site { offset, target: *target, construct: matches!(opcode, 63 | 89) });
+                let sites = out.entry(id).or_insert_with(Vec::new);
+                match second {
+                    Some((second, _, _, _, _)) if offset & PAIR_KEYS == 0 => sites.extend([
+                        Site { offset: offset | FIRST_TARGET, target: *target, construct: false },
+                        Site { offset: offset | SECOND_TARGET, target: second, construct: false },
+                    ]),
+                    // An unusable second target leaves the site polymorphic.
+                    _ if pair.is_some() => {}
+                    _ => sites.push(Site { offset, target: *target, construct: matches!(opcode, 63 | 89) }),
+                }
             }
         }
     }
@@ -208,5 +268,80 @@ pub(crate) fn external_entries(module: &mut tarnik_ast::WatModule, feedback: &Bo
     for id in ids {
         let global = format!("$fs_external_code_{id}");
         module.globals.insert(global.clone().into(), Global { name: global.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(-1)] });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::units::testing;
+
+    #[test]
+    fn pair_cells_are_disjoint_from_every_other_cell_state() {
+        for address in [0usize, 8, 0x1_0000, 0x7fff_fff8, 0xffff_fff8] {
+            let cell = PAIR_TAG | (address >> 3) as u32;
+            assert_eq!(pair_address(cell), Some(address));
+            assert!(native_code(cell).is_none() && !wasm_source(cell) && cell != u32::MAX);
+            assert!(cell >= 0x8000_0000, "never a source descriptor address");
+        }
+        for raw in [0, 1, 0x7fff_ffff, 0x8000_0000, 0x8000_1234, PAIR_TAG - 1, WASM_SOURCE_MIN, u32::MAX] {
+            assert!(pair_address(raw).is_none(), "{raw:#x}");
+        }
+        assert_eq!(native_code(0x8000_1234), Some(0x1234));
+        assert_eq!(PAIR_KEYS, 0xc000_0000, "two key bits above every real offset");
+    }
+
+    /// A site that sees two targets before tier-up snapshots both, the
+    /// compiler calls both directly, and a third target, another closure or
+    /// a non-callable value afterwards takes the ordinary call. Mirrors
+    /// dynamic::background's monomorphic test.
+    #[test]
+    fn bimorphic_sites_snapshot_both_targets_and_get_a_two_target_dispatch() {
+        let options = crate::JavascriptOptions::default();
+        let source = concat!("var __bgHarness = true;\n", include_str!("../tests/js/tier0-background.js"));
+        let artifact = crate::units::on_compiler_thread(|| {
+            crate::units::runtime(crate::units::Variant::Script, options)?.compile_lazy_program(
+                &[source, "__fsDrain();"],
+                &crate::lazy::LazyOptions { tier_threshold: Some(2), batch_bytes: 1, ..Default::default() },
+            )
+        }).unwrap();
+        let (mut store, _, result) = testing::start(options, &artifact.wasm, true);
+        assert_eq!(result.unwrap(), 0);
+        crate::dynamic::enable_background_tier_up(&mut store, 64).unwrap();
+        let source = "function pairInc(x) { return x + 1; }
+function pairDbl(x) { return x * 2; }
+function pairNeg(x) { return -x; }
+function pairCaller(f, x) { return f(x); }
+var pairTotal = 0;
+for (var i = 0; i < 30; i++) pairTotal += pairCaller(i & 1 ? pairInc : pairDbl, i);";
+        // A threshold of at most 64 records from the first call until the
+        // threshold's entry: i = 0 (pairDbl), 1 (pairInc) and 2.
+        let policy = crate::lazy::LazyOptions { tier_threshold: Some(4), batch_bytes: 4096, ..Default::default() };
+        let unit = crate::embedding::compile_lazy_script_unit(&mut store, source, 1, &policy).unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.unit.wasm).unwrap();
+        let entry = crate::embedding::link_lazy_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        let requests = crate::dynamic::take_tier_up_requests(&mut store).unwrap();
+        assert!(!requests.is_empty());
+        let mut saw_pair = false;
+        for request in requests {
+            let compiled = request.compile(testing::engine(), |engine, wasm, full| {
+                let wat = wasmprinter::print_bytes(wasm)?;
+                saw_pair |= wat.split("\n  (func ").any(|body|
+                    body.lines().next().is_some_and(|name| name.contains("pairCaller"))
+                        && body.matches("call $fs_scalar_body_").count() >= 2);
+                crate::units::script_module(engine, wasm, full)
+            }).unwrap();
+            assert!(crate::dynamic::install_tier_up(&mut store, compiled).unwrap());
+        }
+        assert!(saw_pair, "a bimorphic site calls both of its targets directly");
+        let unit = crate::dynamic::compile_script_unit(&mut store,
+            "var checks = [pairCaller(pairInc, 4), pairCaller(pairDbl, 4), pairCaller(pairNeg, 4), pairCaller(function (x) { return x + 'z'; }, 4)];
+             var thrown = ''; try { pairCaller(7, 1); } catch (e) { thrown = e.constructor.name; }
+             print(checks.join() + ' ' + thrown + ' ' + pairTotal);").unwrap();
+        let module = crate::units::quick_module(testing::engine(), &unit.wasm).unwrap();
+        let entry = crate::dynamic::link_script_unit(&mut store, &unit, &module).unwrap();
+        entry.call(&mut store, &[], &mut [wasmtime::Val::AnyRef(None)]).unwrap();
+        assert_eq!(String::from_utf8_lossy(&store.data().stdout), "5,8,-4,4z TypeError 660\n");
     }
 }

@@ -2080,6 +2080,9 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // when it returns, so a stack trace knows where each interpreted frame
     // is calling from.
     let entry = "global.get $fs_tier0_side local.get $base local.get $record i32.load i32.add i32.const 4 i32.shl i32.add";
+    if function_tables && crate::call_feedback::collecting() {
+        install_call_pairs(module);
+    }
     // Call, TailCall, Construct, CallSpread, ConstructSpread, SuperCall,
     // SuperCallSpread and their lexical forms.
     for op in super::CALL_HANDLERS {
@@ -2087,6 +2090,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         let clear = "local.get $site_entry i32.const 0 i32.store offset=12";
         let handler = handlers[opcode].replace("br $dispatch", &format!("{clear} br $dispatch"));
         let feedback = if function_tables && crate::call_feedback::collecting() {
+            // A hit on the cell's (first) target writes nothing. Ordinary
+            // calls keep a second target out of line; every other miss of
+            // theirs is left to that helper, outside this large function.
+            let (changed, record) = if super::ordinary_feedback_call(op.primary()) {
+                ("", "local.get $pc local.get $feedback_target local.get $feedback_source call $fs_tier0_call_feedback_miss")
+            } else {
+                ("local.get $feedback_source i32.eqz i32.or",
+                 "local.get $pc
+                  local.get $feedback_target i32.eqz local.get $feedback_source i32.eqz i32.eqz i32.and
+                  if (result i32) local.get $feedback_source else i32.const -1 end
+                  i32.store offset=8")
+            };
             format!("local.get $pc i32.load offset=8 local.tee $feedback_target i32.const -1 i32.ne
               if
                 {callee} local.tee $lhs ref.test (ref $Function)
@@ -2096,13 +2111,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                   else local.get $lhs ref.cast (ref $Function) struct.get $Function $func i32.const -2147483648 i32.or end
                 else i32.const -1 end
                 local.tee $feedback_source
-                local.get $feedback_target i32.ne local.get $feedback_source i32.eqz i32.or
-                if
-                  local.get $pc
-                  local.get $feedback_target i32.eqz local.get $feedback_source i32.eqz i32.eqz i32.and
-                  if (result i32) local.get $feedback_source else i32.const -1 end
-                  i32.store offset=8
-                end
+                local.get $feedback_target i32.ne {changed}
+                if {record} end
               end ref.null any local.set $lhs", callee = get(1))
         } else { String::new() };
         let set_site = format!("{entry} local.tee $site_entry local.get $pc i32.store offset=12");
@@ -3047,4 +3057,58 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     super::expressions::install(module)?;
     super::suspension::install(module)?;
     Ok(())
+}
+
+/// The out-of-line half of an ordinary call's feedback cell (src/call_feedback.rs).
+/// A cell's first miss records the target; a second distinct pair of source
+/// descriptors moves both into an 8-byte pair from a bounded pool and tags
+/// the cell with its address. A bimorphic hit writes nothing. A third target,
+/// a source-less or non-callable value, or an exhausted pool saturates the cell.
+/// Pool pages are taken one at a time, only by sites that become bimorphic
+/// while recording, and never reused: a pair lives as long as the Store.
+fn install_call_pairs(module: &mut WatModule) {
+    use crate::call_feedback::{PAIR_MASK, PAIR_PAGES, PAIR_TAG};
+    for name in ["$fs_tier0_call_pairs", "$fs_tier0_call_pair_pages"] {
+        module.globals.insert(name.into(), Global { name: name.into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] });
+    }
+    crate::ecmascript::raw(module, "fs_tier0_call_feedback_miss",
+        &[("$pc", T::I32), ("$cell", T::I32), ("$source", T::I32)], None, &[("$pair", T::I32)],
+        &format!("block $done
+           local.get $cell i32.eqz
+           if
+             local.get $pc
+             local.get $source i32.const {mask} i32.and i32.const {tag} i32.eq
+             if (result i32) i32.const -1 else local.get $source end
+             i32.store offset=8 br $done
+           end
+           local.get $cell i32.const {mask} i32.and i32.const {tag} i32.eq
+           if
+             local.get $cell i32.const 3 i32.shl local.tee $pair i32.load
+             local.get $source i32.eq br_if $done
+             local.get $pair i32.load offset=4 local.get $source i32.eq br_if $done
+           else
+             local.get $cell local.get $source i32.or i32.const 0 i32.ge_s
+             if
+               global.get $fs_tier0_call_pairs local.tee $pair i32.const 65535 i32.and i32.eqz
+               if
+                 global.get $fs_tier0_call_pair_pages i32.const {pages} i32.lt_u
+                 if
+                   global.get $fs_tier0_call_pair_pages i32.const 1 i32.add global.set $fs_tier0_call_pair_pages
+                   i32.const 1 memory.grow local.tee $pair i32.const -1 i32.eq
+                   if i32.const {pages} global.set $fs_tier0_call_pair_pages i32.const 0 local.set $pair
+                   else local.get $pair i32.const 16 i32.shl local.set $pair end
+                 else i32.const 0 local.set $pair end
+               end
+               local.get $pair
+               if
+                 local.get $pair i32.const 8 i32.add global.set $fs_tier0_call_pairs
+                 local.get $pair local.get $cell i32.store
+                 local.get $pair local.get $source i32.store offset=4
+                 local.get $pc local.get $pair i32.const 3 i32.shr_u i32.const {tag} i32.or i32.store offset=8
+                 br $done
+               end
+             end
+           end
+           local.get $pc i32.const -1 i32.store offset=8
+         end", mask = PAIR_MASK as i32, tag = PAIR_TAG as i32, pages = PAIR_PAGES));
 }
