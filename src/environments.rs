@@ -162,6 +162,9 @@ pub(crate) enum Kind {
     PutReference,
     Arguments,
     Function,
+    /// Private module-level `let`/`var` cached read helper (`$fs_module_var_*_read`).
+    /// Its binding key is guaranteed unique across the module (never shadowed locally).
+    ModuleVarRead,
     /// Any other numbered call: kept as it is.
     Keep,
 }
@@ -184,35 +187,40 @@ pub(crate) struct Op {
     pub straight: bool,
 }
 
+fn is_module_var_read(name: &str) -> bool {
+    name.starts_with(crate::module_sites::VAR_PREFIX) && name.ends_with("_read")
+}
+
 /// The binding and scope calls this pass numbers, in walk order (each
 /// instruction before the lists nested in it), and so rewrites.
 pub(crate) fn numbered(name: &str) -> bool {
-    matches!(
-        name,
-        "$new_scope"
-            | "$extract_parent_scope"
-            | "$get_variable"
-            | "$get_variable_for_typeof"
-            | "$assign_variable"
-            | "$declare_variable"
-            | "$fs_predeclare_lexical"
-            | "$fs_predeclare_parameter"
-            | "$fs_predeclare_local_lexical"
-            | "$fs_declare_body_var"
-            | "$fs_resolve_binding"
-            | "$fs_get_binding_reference"
-            | "$fs_put_binding_reference"
-            | "$fs_delete_identifier"
-            | "$declare_arguments"
-            | "$new_function"
-            | "$fs_private_environment_at"
-            | "$fs_install_private_environment"
-            | "$fs_init_mapped_arguments"
-            // Implicit class constructors: a closure whose body reads no
-            // binding (oxc_native::eager_class_defaults).
-            | "$fs_tier0_default_base_function"
-            | "$fs_tier0_default_derived_function"
-    )
+    is_module_var_read(name)
+        || matches!(
+            name,
+            "$new_scope"
+                | "$extract_parent_scope"
+                | "$get_variable"
+                | "$get_variable_for_typeof"
+                | "$assign_variable"
+                | "$declare_variable"
+                | "$fs_predeclare_lexical"
+                | "$fs_predeclare_parameter"
+                | "$fs_predeclare_local_lexical"
+                | "$fs_declare_body_var"
+                | "$fs_resolve_binding"
+                | "$fs_get_binding_reference"
+                | "$fs_put_binding_reference"
+                | "$fs_delete_identifier"
+                | "$declare_arguments"
+                | "$new_function"
+                | "$fs_private_environment_at"
+                | "$fs_install_private_environment"
+                | "$fs_init_mapped_arguments"
+                // Implicit class constructors: a closure whose body reads no
+                // binding (oxc_native::eager_class_defaults).
+                | "$fs_tier0_default_base_function"
+                | "$fs_tier0_default_derived_function"
+        )
 }
 
 /// Calls a prologue may contain besides its declarations: none runs user
@@ -314,10 +322,16 @@ pub(crate) struct Analysis {
     pub root: Option<usize>,
     /// Root bindings kept in Wasm locals.
     pub localized: BTreeSet<i32>,
+    /// Uncaptured non-root node bindings promoted into per-node Wasm locals.
+    pub node_locals: BTreeMap<(usize, i32), Binding>,
     /// Resolves whose references are all rewritten with them.
     pub static_references: BTreeSet<usize>,
     /// Resolves whose reference something else reads.
     pub shared_references: BTreeSet<usize>,
+    /// Scope value and initialized-binding facts at every `$new_function` site.
+    func_facts: Vec<(Value, Facts)>,
+    /// Nodes passed directly as `$parentScope` to a static field initializer.
+    direct_child_nodes: BTreeSet<usize>,
 }
 
 /// What a numbered call's arguments are, as far as the walk is concerned.
@@ -384,6 +398,11 @@ struct Walker<'m> {
     summaries: Vec<Summary>,
     pending: Vec<((usize, usize), String)>,
     consumed: BTreeSet<(usize, usize)>,
+    /// Parent scope value passed on the stack from `$extract_parent_scope`
+    /// directly into an immediately following `$new_scope` (per-iteration loop copy).
+    pending_parent: Option<Value>,
+    func_facts: Vec<(Value, Facts)>,
+    direct_child_nodes: BTreeSet<usize>,
 }
 
 impl Walker<'_> {
@@ -454,6 +473,9 @@ impl Walker<'_> {
         let mut straight: Option<usize> = None;
         for at in 0..list.len() {
             let instruction = &list[at];
+            if !matches!(instruction, W::Call(name) if name == "$new_scope") {
+                self.pending_parent = None;
+            }
             let was_open = window;
             if straight.is_some() && !straight_safe(instruction) {
                 straight = None;
@@ -723,6 +745,12 @@ impl Walker<'_> {
             self.consumed.insert((list.as_ptr() as usize, at - args.iter().map(|arg| arg.len()).sum::<usize>()));
         }
         let value = self.value_of(local, scope);
+        match &value {
+            Some(nodes) => self.direct_child_nodes.extend(nodes.iter().copied()),
+            None => {
+                self.direct_child_nodes.insert(OUTER);
+            }
+        }
         let entry = self.children.entry(name.trim_start_matches('$').to_owned()).or_insert_with(bottom);
         join(entry, &value);
     }
@@ -768,11 +796,22 @@ impl Walker<'_> {
         };
         // `local.get $scope local.tee $saved call $new_scope` (the cursor may
         // list the two in either order); the get was counted with the tee.
-        if name == "$new_scope"
+        if matches!(name, "$new_scope" | "$extract_parent_scope")
             && let First::Saved(local) = &summary.first
             && self.scope_locals.contains(tarnik_ast::NameText::new(local))
         {
             operand = Some(local.clone());
+        }
+        let chained_parent = if name == "$new_scope" { self.pending_parent.take() } else { None };
+        let module_var_read = is_module_var_read(name);
+        if module_var_read
+            && operand.is_none()
+            && matches!(&summary.first, First::Local(local) if self.reference_locals.contains(local.as_str()))
+        {
+            // Reference read of a module-level variable: `$reference` is kept
+            // at runtime (we intentionally do not increment `reference_uses` so
+            // its resolve remains in `shared_references`).
+            operand = Some("$scope".to_owned());
         }
         let mut reference = None;
         if matches!(name, "$fs_get_binding_reference" | "$fs_put_binding_reference") {
@@ -785,15 +824,17 @@ impl Walker<'_> {
             // Relative to `$scope` where the reference is used.
             operand = Some("$scope".to_owned());
         }
-        let value = match &operand {
+        let mut value = match &operand {
             Some(local) => self.value_of(local, scope),
             None => None,
         };
-        let id = constant(1);
+        let id = if module_var_read { None } else { constant(1) };
         let mut created = None;
         let kind = match name {
             "$new_scope" => {
-                if operand.is_none() {
+                if let Some(parent) = chained_parent {
+                    value = parent;
+                } else if operand.is_none() {
                     self.fail("new_scope operand");
                 }
                 let site = self.ops.len();
@@ -842,6 +883,9 @@ impl Walker<'_> {
                         let target = target.clone();
                         self.assign(&target, parent, scope);
                     }
+                    Some(W::Call(next)) if next == "$new_scope" => {
+                        self.pending_parent = Some(parent);
+                    }
                     _ => self.fail("extract_parent_scope result"),
                 }
                 Kind::ExtractParent
@@ -877,6 +921,7 @@ impl Walker<'_> {
                     let entry = self.children.entry(child.clone()).or_insert_with(bottom);
                     join(entry, &value);
                 }
+                self.func_facts.push((value.clone(), self.facts.clone()));
                 Kind::Function
             }
             "$fs_install_private_environment" => {
@@ -891,9 +936,10 @@ impl Walker<'_> {
                 self.mapped = true;
                 Kind::Keep
             }
+            _ if module_var_read => Kind::ModuleVarRead,
             _ => Kind::Keep,
         };
-        if operand.is_none() {
+        if operand.is_none() && !matches!(kind, Kind::NewScope { .. }) {
             self.fail(format!("{name} operand"));
         }
         // A declaration through `$scope` into the node whose prologue is open.
@@ -1048,6 +1094,9 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
         summaries: Vec::new(),
         pending: Vec::new(),
         consumed: BTreeSet::new(),
+        pending_parent: None,
+        func_facts: Vec::new(),
+        direct_child_nodes: BTreeSet::new(),
     };
     let body = function.body.clone();
     for _ in 0..16 {
@@ -1066,6 +1115,9 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
         walker.root = None;
         walker.pending.clear();
         walker.consumed.clear();
+        walker.pending_parent = None;
+        walker.func_facts.clear();
+        walker.direct_child_nodes.clear();
         walker.facts = Some(BTreeSet::new());
         walker.walk(&body, bottom());
         if let Some(failure) = walker.failure.take() {
@@ -1107,8 +1159,11 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
                 mapped: walker.mapped,
                 root: walker.root,
                 localized: BTreeSet::new(),
+                node_locals: BTreeMap::new(),
                 static_references: BTreeSet::new(),
                 shared_references: shared,
+                func_facts: walker.func_facts,
+                direct_child_nodes: walker.direct_child_nodes,
             };
             analysis.layout()?;
             // The previous version's order of a large environment, when the
@@ -1136,6 +1191,28 @@ pub(crate) fn analyze(module: &WatModule, name: &str) -> Result<Analysis, String
         }
     }
     Err("no fixed point".into())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExactResolved {
+    Slot { node: usize, hops: usize, slot: usize, binding: Binding },
+    Outer,
+    Dynamic { hops: usize },
+    RootLocal,
+    NodeLocal { node: usize, binding: Binding },
+    Unknown,
+}
+
+impl ExactResolved {
+    fn public(self) -> Resolved {
+        match self {
+            ExactResolved::Slot { node, hops, slot, binding } => Resolved::Slot { node, hops, slot, binding },
+            ExactResolved::Outer => Resolved::Outer,
+            ExactResolved::Dynamic { hops } => Resolved::Dynamic { hops },
+            ExactResolved::RootLocal | ExactResolved::NodeLocal { .. } => Resolved::Local,
+            ExactResolved::Unknown => Resolved::Unknown,
+        }
+    }
 }
 
 /// How a reference resolves within one function.
@@ -1243,9 +1320,250 @@ impl Analysis {
         node.slots = node.layout.iter().enumerate().map(|(slot, binding)| (binding.id, slot)).collect();
     }
 
+    /// Promote uncaptured non-root environments' bindings into per-node Wasm
+    /// locals so `elide()` can drop their `$Scope` and `$EntriesArray`
+    /// allocations entirely (catch clauses, uncaptured block scopes, etc.).
+    fn localize_non_root(&mut self) {
+        const MAX_NODE_LOCALS: usize = 64;
+        if self.ops.iter().any(|op| op.value.is_none()) {
+            return;
+        }
+        // Mark every node reachable from any closure or runtime `Keep` / `BodyVar` op.
+        let mut observed = BTreeSet::new();
+        let mut mark_ancestors = |value: &Value| -> bool {
+            let Some(nodes) = value else { return false };
+            let mut stack: Vec<usize> = nodes.iter().copied().collect();
+            while let Some(node) = stack.pop() {
+                if node == OUTER || !observed.insert(node) {
+                    continue;
+                }
+                match &self.nodes[node].parent {
+                    Some(parents) => stack.extend(parents.iter().copied()),
+                    None => return false,
+                }
+            }
+            true
+        };
+        for value in self.children.values() {
+            if !mark_ancestors(value) {
+                return;
+            }
+        }
+        for op in &self.ops {
+            if matches!(op.kind, Kind::Function | Kind::Keep | Kind::BodyVar) && !mark_ancestors(&op.value) {
+                return;
+            }
+        }
+
+        for n in 1..self.nodes.len() {
+            if Some(n) == self.root
+                || observed.contains(&n)
+                || self.nodes[n].layout.is_empty()
+                || !self.nodes[n].late.is_empty()
+                || self.nodes[n].appended
+                || self.nodes[n].pinned
+            {
+                continue;
+            }
+            if self.node_locals.len() + self.nodes[n].layout.len() > MAX_NODE_LOCALS {
+                continue;
+            }
+            if self.nodes[n].layout.iter().any(|b| b.id == ARGUMENTS || !writable(b)) {
+                continue;
+            }
+            let mut ok = true;
+            'ops: for (index, op) in self.ops.iter().enumerate() {
+                let Some(id) = op.id else { continue };
+                if !self.nodes[n].slots.contains_key(&id) {
+                    continue;
+                }
+                let nodes = op.value.as_ref().unwrap();
+                let mut hits_n = false;
+                let mut hits_other = false;
+                for &m in nodes {
+                    match self.resolve_exact(&single(m), id) {
+                        ExactResolved::Slot { node, .. } if node == n => hits_n = true,
+                        _ => hits_other = true,
+                    }
+                }
+                if !hits_n {
+                    continue;
+                }
+                // Reject if any op can mix `n` with another node (e.g. loop
+                // first/per-iteration copies or try/catch scope joins).
+                if hits_other {
+                    ok = false;
+                    break 'ops;
+                }
+                let _binding = self.nodes[n].layout[self.nodes[n].slots[&id]];
+                let supported = match op.kind {
+                    Kind::Read | Kind::Typeof | Kind::Write => true,
+                    Kind::Resolve => self.static_references.contains(&index),
+                    Kind::GetReference | Kind::PutReference => {
+                        op.reference.is_some_and(|r| self.static_references.contains(&r))
+                    }
+                    Kind::Declare { flags } => matches!(flags, Some(1 | 2 | 4 | 8 | 16 | 17)),
+                    Kind::Predeclare { .. } | Kind::PredeclareParameter | Kind::LocalLexical { .. } => {
+                        op.prologue == Some(n)
+                    }
+                    _ => false,
+                };
+                if !supported {
+                    ok = false;
+                    break 'ops;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            for binding in self.nodes[n].layout.drain(..) {
+                self.node_locals.insert((n, binding.id), binding);
+            }
+            self.nodes[n].slots.clear();
+        }
+    }
+
+    /// Clear `binding.tdz` on any lexical binding proven to be initialized
+    /// before every internal read/write AND before every closure creation that
+    /// can reach its node. That removes inline TDZ checks inside closures
+    /// (`OuterBinding::Slot`) as well as in the declaring function itself.
+    fn clear_proven_tdz(&mut self) {
+        if self.ops.iter().any(|op| op.value.is_none()) || self.direct_child_nodes.contains(&OUTER) {
+            return;
+        }
+        let ancestors = |nodes_ref: &[Node], start: usize| -> Option<BTreeSet<usize>> {
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![start];
+            while let Some(node) = stack.pop() {
+                if node == OUTER || !seen.insert(node) {
+                    continue;
+                }
+                match &nodes_ref[node].parent {
+                    Some(parents) => stack.extend(parents.iter().copied()),
+                    None => return None,
+                }
+            }
+            Some(seen)
+        };
+        let mut reachable: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); self.nodes.len()];
+        for n in 1..self.nodes.len() {
+            let Some(anc) = ancestors(&self.nodes, n) else { return };
+            reachable[n] = anc;
+        }
+        let mut blocked = BTreeSet::new();
+        for &n in &self.direct_child_nodes {
+            if n < reachable.len() {
+                blocked.extend(reachable[n].iter().copied());
+            }
+        }
+        for op in &self.ops {
+            if matches!(op.kind, Kind::Keep)
+                && let Some(nodes) = &op.value
+            {
+                for &m in nodes {
+                    if m < reachable.len() {
+                        blocked.extend(reachable[m].iter().copied());
+                    }
+                }
+            }
+            if matches!(op.kind, Kind::LocalLexical { .. })
+                && let Some(nodes) = &op.value
+            {
+                for &m in nodes {
+                    if op.prologue != Some(m) {
+                        blocked.insert(m);
+                    }
+                }
+            }
+        }
+        for n in 1..self.nodes.len() {
+            if blocked.contains(&n) || self.nodes[n].appended || !self.nodes[n].late.is_empty() {
+                continue;
+            }
+            let count = self.nodes[n].layout.len();
+            for slot in 0..count {
+                let binding = self.nodes[n].layout[slot];
+                if !binding.tdz {
+                    continue;
+                }
+                let id = binding.id;
+                let mut has_declare = false;
+                let mut safe = true;
+                // 1. Every closure created with `n` in its scope chain must be
+                //    created after `(n, id)` is initialized on a single path.
+                for (fn_val, fn_facts) in &self.func_facts {
+                    let Some(nodes) = fn_val else {
+                        safe = false;
+                        break;
+                    };
+                    let mut touches_n = false;
+                    for &m in nodes {
+                        if m < reachable.len() && reachable[m].contains(&n) {
+                            touches_n = true;
+                            if !self.single_path(m, n) {
+                                safe = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !safe {
+                        break;
+                    }
+                    if touches_n && !fn_facts.as_ref().is_some_and(|f| f.contains(&(n, id))) {
+                        safe = false;
+                        break;
+                    }
+                }
+                if !safe {
+                    continue;
+                }
+                // 2. Every internal read/write/reference resolving to `(n, id)`
+                //    must occur after initialization on a single path.
+                for (index, op) in self.ops.iter().enumerate() {
+                    if op.id != Some(id) {
+                        continue;
+                    }
+                    if matches!(op.kind, Kind::Declare { .. })
+                        && op.value.as_ref().is_some_and(|nodes| nodes.contains(&n))
+                    {
+                        has_declare = true;
+                        continue;
+                    }
+                    if !matches!(
+                        op.kind,
+                        Kind::Read | Kind::Typeof | Kind::Write | Kind::GetReference | Kind::PutReference
+                    ) {
+                        continue;
+                    }
+                    let nodes = op.value.as_ref().unwrap();
+                    let resolves_n = matches!(
+                        self.resolution_exact(index),
+                        ExactResolved::Slot { node, .. } if node == n
+                    ) || nodes.iter().any(|&m| {
+                        matches!(self.resolve_exact(&single(m), id), ExactResolved::Slot { node, .. } if node == n)
+                    });
+                    if resolves_n {
+                        let single_ok = nodes
+                            .iter()
+                            .all(|&m| !(m < reachable.len() && reachable[m].contains(&n)) || self.single_path(m, n));
+                        if !op.initialized.contains(&n) || !single_ok {
+                            safe = false;
+                            break;
+                        }
+                    }
+                }
+                if safe && has_declare {
+                    self.nodes[n].layout[slot].tdz = false;
+                }
+            }
+        }
+    }
+
     /// Environments with no binding are not created. An `extract_parent_scope`
     /// must leave either only created or only skipped nodes.
     pub(crate) fn elide(&mut self) {
+        self.clear_proven_tdz();
+        self.localize_non_root();
         for node in self.nodes.iter_mut().skip(1) {
             node.elided = node.layout.is_empty() && node.late.is_empty() && !node.appended && !node.pinned;
         }
@@ -1273,56 +1591,67 @@ impl Analysis {
 
     /// `None` when `node` adds nothing: it closes a cycle of skipped
     /// environments (a scope a loop leaves one level deeper each iteration).
-    fn resolve_node(&self, node: usize, id: i32, hops: usize, path: &mut Vec<usize>) -> Option<Resolved> {
+    fn resolve_exact_node(&self, node: usize, id: i32, hops: usize, path: &mut Vec<usize>) -> Option<ExactResolved> {
         if node == OUTER {
-            return Some(Resolved::Outer);
+            return Some(ExactResolved::Outer);
         }
         if let Some(at) = path.iter().position(|n| *n == node) {
-            return if path[at..].iter().all(|n| self.nodes[*n].elided) { None } else { Some(Resolved::Unknown) };
+            return if path[at..].iter().all(|n| self.nodes[*n].elided) {
+                None
+            } else {
+                Some(ExactResolved::Unknown)
+            };
         }
         let this = &self.nodes[node];
         if Some(node) == self.root && self.localized.contains(&id) {
-            return Some(Resolved::Local);
+            return Some(ExactResolved::RootLocal);
+        }
+        if let Some(&binding) = self.node_locals.get(&(node, id)) {
+            return Some(ExactResolved::NodeLocal { node, binding });
         }
         if let Some(&slot) = this.slots.get(&id) {
-            return Some(Resolved::Slot { node, hops, slot, binding: this.layout[slot] });
+            return Some(ExactResolved::Slot { node, hops, slot, binding: this.layout[slot] });
         }
         if this.late.contains(&id) {
-            return Some(Resolved::Dynamic { hops });
+            return Some(ExactResolved::Dynamic { hops });
         }
         let hops = hops + usize::from(!this.elided);
         path.push(node);
-        let resolved = self.resolve_value(&this.parent, id, hops, path);
+        let resolved = self.resolve_exact_value(&this.parent, id, hops, path);
         path.pop();
         resolved
     }
 
-    fn resolve_value(&self, value: &Value, id: i32, hops: usize, path: &mut Vec<usize>) -> Option<Resolved> {
-        let Some(nodes) = value else { return Some(Resolved::Unknown) };
+    fn resolve_exact_value(&self, value: &Value, id: i32, hops: usize, path: &mut Vec<usize>) -> Option<ExactResolved> {
+        let Some(nodes) = value else { return Some(ExactResolved::Unknown) };
         let mut result = None;
         for &node in nodes {
-            let Some(resolved) = self.resolve_node(node, id, hops, path) else { continue };
+            let Some(resolved) = self.resolve_exact_node(node, id, hops, path) else { continue };
             match (&mut result, resolved) {
-                (_, Resolved::Unknown) => return Some(Resolved::Unknown),
+                (_, ExactResolved::Unknown) => return Some(ExactResolved::Unknown),
                 (None, _) => result = Some(resolved),
                 // The same slot of equivalent environments (a loop's first and
                 // per-iteration copies): one may start uninitialized.
                 (
-                    Some(Resolved::Slot { hops: h, slot: s, binding: b, .. }),
-                    Resolved::Slot { hops, slot, binding, .. },
+                    Some(ExactResolved::Slot { hops: h, slot: s, binding: b, .. }),
+                    ExactResolved::Slot { hops, slot, binding, .. },
                 ) if (*h, *s, b.id, b.flags) == (hops, slot, binding.id, binding.flags) => {
                     b.tdz |= binding.tdz;
                 }
                 (Some(previous), resolved) if *previous == resolved => {}
-                _ => return Some(Resolved::Unknown),
+                _ => return Some(ExactResolved::Unknown),
             }
         }
         result
     }
 
+    fn resolve_exact(&self, value: &Value, id: i32) -> ExactResolved {
+        self.resolve_exact_value(value, id, 0, &mut Vec::new()).unwrap_or(ExactResolved::Unknown)
+    }
+
     /// How `id` resolves from `value`.
     pub(crate) fn resolve(&self, value: &Value, id: i32) -> Resolved {
-        self.resolve_value(value, id, 0, &mut Vec::new()).unwrap_or(Resolved::Unknown)
+        self.resolve_exact(value, id).public()
     }
 
     /// The number of created environments from `value` to the function's
@@ -1384,17 +1713,23 @@ impl Analysis {
 
     /// The resolution each op uses: references use their resolve's, when
     /// it and all its references are rewritten (`check_references`).
-    pub(crate) fn resolution(&self, index: usize) -> Resolved {
+    fn resolution_exact(&self, index: usize) -> ExactResolved {
         let op = &self.ops[index];
-        let Some(id) = op.id else { return Resolved::Unknown };
+        let Some(id) = op.id else { return ExactResolved::Unknown };
         match op.kind {
-            Kind::Resolve if !self.static_references.contains(&index) => Resolved::Unknown,
+            Kind::Resolve if !self.static_references.contains(&index) => ExactResolved::Unknown,
             Kind::GetReference | Kind::PutReference => match op.reference {
-                Some(resolve) if self.static_references.contains(&resolve) => self.resolve(&self.ops[resolve].value, id),
-                _ => Resolved::Unknown,
+                Some(resolve) if self.static_references.contains(&resolve) => {
+                    self.resolve_exact(&self.ops[resolve].value, id)
+                }
+                _ => ExactResolved::Unknown,
             },
-            _ => self.resolve(&op.value, id),
+            _ => self.resolve_exact(&op.value, id),
         }
+    }
+
+    pub(crate) fn resolution(&self, index: usize) -> Resolved {
+        self.resolution_exact(index).public()
     }
 
     /// Which resolves can be rewritten: each stores its reference in a local
@@ -1422,11 +1757,11 @@ impl Analysis {
                 continue;
             }
             let Some(id) = op.id else { continue };
-            let made = self.resolve(&op.value, id);
+            let made = self.resolve_exact(&op.value, id);
             let resolvable = match made {
-                Resolved::Slot { binding, .. } => writable(&binding),
-                Resolved::Local => true,
-                Resolved::Outer => outer_static(id),
+                ExactResolved::Slot { binding, .. } | ExactResolved::NodeLocal { binding, .. } => writable(&binding),
+                ExactResolved::RootLocal => true,
+                ExactResolved::Outer => outer_static(id),
                 _ => false,
             };
             // A resolve whose reference is consumed some other way, or never
@@ -1436,7 +1771,7 @@ impl Analysis {
             }
             let consistent = users[&index]
                 .iter()
-                .all(|&user| self.ops[user].id == Some(id) && self.resolve(&self.ops[user].value, id) == made);
+                .all(|&user| self.ops[user].id == Some(id) && self.resolve_exact(&self.ops[user].value, id) == made);
             if consistent {
                 self.static_references.insert(index);
             }
@@ -1570,6 +1905,10 @@ pub(crate) fn owner(local: &str, hops: usize) -> InstructionsList {
 
 pub(crate) fn binding_local(id: i32) -> String {
     format!("$fs_binding_{id}")
+}
+
+fn node_binding_local(node: usize, id: i32) -> String {
+    format!("$fs_node_{node}_{id}")
 }
 
 
@@ -1746,9 +2085,69 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
         stats.slots += node.layout.len();
     }
     let large = analysis.nodes.iter().any(|node| node.layout.len() * 2 > 1000);
+    // Determine which node-local bindings need an initial marker / null reset
+    // when their node is entered.
+    let mut node_resets: BTreeMap<usize, InstructionsList> = BTreeMap::new();
+    if !analysis.node_locals.is_empty() {
+        let mut tdz_observed = BTreeSet::new();
+        let mut prologue_declared = BTreeSet::new();
+        let mut has_var_declare = BTreeSet::new();
+        for (index, op) in analysis.ops.iter().enumerate() {
+            let ExactResolved::NodeLocal { node, binding } = analysis.resolution_exact(index) else {
+                continue;
+            };
+            let key = (node, binding.id);
+            let known = op.initialized.contains(&node)
+                && op
+                    .value
+                    .as_ref()
+                    .filter(|nodes| nodes.len() == 1)
+                    .is_some_and(|nodes| analysis.single_path(*nodes.iter().next().unwrap(), node));
+            match op.kind {
+                Kind::Read | Kind::Typeof | Kind::GetReference => {
+                    if binding.tdz && !known {
+                        tdz_observed.insert(key);
+                    }
+                }
+                Kind::Write | Kind::PutReference => {
+                    if binding.flags & VARIABLE_CONST != 0 || (binding.tdz && !known) {
+                        tdz_observed.insert(key);
+                    }
+                }
+                Kind::Declare { flags } => {
+                    if op.prologue == Some(node) {
+                        prologue_declared.insert(key);
+                    }
+                    if flags.is_some_and(|f| f & VARIABLE_VAR != 0) {
+                        has_var_declare.insert(key);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (&(node, id), binding) in &analysis.node_locals {
+            let local = node_binding_local(node, id);
+            if binding.tdz {
+                if tdz_observed.contains(&(node, id)) {
+                    node_resets
+                        .entry(node)
+                        .or_default()
+                        .extend([W::i32_const(4), W::RefI31, W::local_set(local)]);
+                }
+            } else if !prologue_declared.contains(&(node, id)) || has_var_declare.contains(&(node, id)) {
+                node_resets
+                    .entry(node)
+                    .or_default()
+                    .extend([W::ref_null_any(), W::local_set(local)]);
+            }
+        }
+    }
     let function = module.get_function_mut(name).unwrap();
     for id in &analysis.localized {
         function.add_local_exact(binding_local(*id), WasmType::Anyref);
+    }
+    for &(node, id) in analysis.node_locals.keys() {
+        function.add_local_exact(node_binding_local(node, id), WasmType::Anyref);
     }
     let depths: BTreeSet<usize> = plan
         .outer
@@ -1766,7 +2165,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
     if large {
         function.add_local_exact("$fs_environment_entries", WasmType::ref_null("$EntriesArray"));
     }
-    stats.locals += analysis.localized.len();
+    stats.locals += analysis.localized.len() + analysis.node_locals.len();
     let prologue = load_outer_entries(&depths);
     let body = function.body.clone();
     let mut seq = 0;
@@ -1784,9 +2183,17 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
         };
         match &op.kind {
             Kind::NewScope { node } => {
+                let resets = node_resets.get(node);
                 if analysis.nodes[*node].elided {
-                    rewriter.extend([W::Nop]);
+                    if let Some(resets) = resets {
+                        rewriter.extend(resets.iter().cloned());
+                    } else {
+                        rewriter.extend([W::Nop]);
+                    }
                     return None;
+                }
+                if let Some(resets) = resets {
+                    rewriter.extend(resets.iter().cloned());
                 }
                 if let Some(code) = constructors.get(node) {
                     // The parent stays on the stack.
@@ -1804,9 +2211,11 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     rewriter.extend([W::Nop]);
                     return None;
                 }
-                return Some(instruction);
+                // Inline `$extract_parent_scope`: `struct.get $Scope $parent; ref.cast (ref $Scope)`.
+                rewriter.extend([W::struct_get("$Scope", "$parent"), W::ref_cast(WasmType::r#ref("$Scope"))]);
+                return None;
             }
-            Kind::Function | Kind::Keep => return Some(instruction),
+            Kind::Function | Kind::Keep | Kind::ModuleVarRead => return Some(instruction),
             _ => {}
         }
         // Only writes and declarations need their operands.
@@ -1819,7 +2228,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
             Vec::new()
         };
         let operand = op.operand.as_deref().unwrap_or("$scope");
-        let resolved = analysis.resolution(index);
+        let resolved = analysis.resolution_exact(index);
         let id = op.id;
         // The identity proves which slot is read. The exception needs the
         // destination Store's name. Keep the operand even on the cold edge.
@@ -1846,8 +2255,20 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
         let reading = |stats: &mut Stats| -> Option<InstructionsList> {
             let id = id?;
             Some(match resolved {
-                Resolved::Local => vec![W::local_get(binding_local(id))],
-                Resolved::Slot { node, hops, slot, mut binding } => {
+                ExactResolved::RootLocal => vec![W::local_get(binding_local(id))],
+                ExactResolved::NodeLocal { node, mut binding } => {
+                    let mut code = vec![W::local_get(node_binding_local(node, id))];
+                    if known(node) && binding.tdz {
+                        binding.tdz = false;
+                        stats.unchecked += 1;
+                    }
+                    if binding.tdz {
+                        code.extend(check(name_operand()));
+                        stats.checked += 1;
+                    }
+                    code
+                }
+                ExactResolved::Slot { node, hops, slot, mut binding } => {
                     stats.slot_reads += 1;
                     if known(node) && binding.tdz {
                         binding.tdz = false;
@@ -1855,7 +2276,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     }
                     read(Owner::Scope(owner(operand, hops)), slot, &binding, name_operand(), stats)
                 }
-                Resolved::Outer => match plan.outer.get(&id)? {
+                ExactResolved::Outer => match plan.outer.get(&id)? {
                     OuterBinding::Slot { depth, slot, binding, fixed } => {
                         stats.slot_reads += 1;
                         read(outer_slot_owner(*depth, *fixed), *slot, binding, name_operand(), stats)
@@ -1868,12 +2289,34 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
         let writing = |value: InstructionsList, stats: &mut Stats| -> Option<InstructionsList> {
             let id = id?;
             Some(match resolved {
-                Resolved::Local => {
+                ExactResolved::RootLocal => {
                     let mut code = value;
                     code.push(W::local_set(binding_local(id)));
                     code
                 }
-                Resolved::Slot { node, hops, slot, mut binding } if writable(&binding) => {
+                ExactResolved::NodeLocal { node, mut binding } if writable(&binding) => {
+                    let local = node_binding_local(node, id);
+                    if binding.flags & VARIABLE_CONST != 0 {
+                        let mut code = value;
+                        code.extend([W::local_get(local), name_operand().clone(), W::call("$fs_const_write"), W::Drop]);
+                        return Some(code);
+                    }
+                    if known(node) {
+                        binding.tdz = false;
+                    }
+                    let mut code = value;
+                    if binding.tdz {
+                        code.push(W::local_set(VALUE));
+                        code.push(W::local_get(local.clone()));
+                        code.extend(check(name_operand()));
+                        code.push(W::Drop);
+                        code.push(W::local_get(VALUE));
+                        stats.checked += 1;
+                    }
+                    code.push(W::local_set(local));
+                    code
+                }
+                ExactResolved::Slot { node, hops, slot, mut binding } if writable(&binding) => {
                     stats.slot_writes += 1;
                     let stale = !analysis.nodes[node].late.is_empty() || analysis.nodes[node].appended;
                     if known(node) {
@@ -1881,7 +2324,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     }
                     write(Owner::Scope(owner(operand, hops)), slot, &binding, name_operand(), value, stale, stats)
                 }
-                Resolved::Outer => match plan.outer.get(&id)? {
+                ExactResolved::Outer => match plan.outer.get(&id)? {
                     OuterBinding::Slot { depth, slot, binding, fixed } if writable(binding) => {
                         stats.slot_writes += 1;
                         write(outer_slot_owner(*depth, *fixed), *slot, binding, name_operand(), value, !*fixed, stats)
@@ -1898,8 +2341,10 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     // Start the lookup past the environments that cannot hold
                     // the name.
                     let start = match (resolved, id.and_then(|id| plan.outer.get(&id))) {
-                        (Resolved::Dynamic { hops }, _) if hops > 0 => Some(owner(operand, hops)),
-                        (Resolved::Outer, Some(OuterBinding::Dynamic { depth })) => Some(owner("$parentScope", *depth)),
+                        (ExactResolved::Dynamic { hops }, _) if hops > 0 => Some(owner(operand, hops)),
+                        (ExactResolved::Outer, Some(OuterBinding::Dynamic { depth })) => {
+                            Some(owner("$parentScope", *depth))
+                        }
                         _ => None,
                     };
                     start.map(|mut code| {
@@ -1937,7 +2382,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                 match resolved {
                     // A declaration names its own node: the binding is there,
                     // or it is late and the runtime appends it.
-                    Resolved::Local if simple => {
+                    ExactResolved::RootLocal if simple => {
                         stats.declarations += 1;
                         let mut code = if hoisted {
                             vec![W::Nop]
@@ -1949,7 +2394,19 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                         code.extend(after);
                         Some(code)
                     }
-                    Resolved::Slot { hops: 0, slot, .. } if simple => {
+                    ExactResolved::NodeLocal { node, .. } if simple => {
+                        stats.declarations += 1;
+                        let mut code = if hoisted {
+                            vec![W::Nop]
+                        } else {
+                            let mut code = value.clone();
+                            code.push(W::local_set(node_binding_local(node, id.unwrap())));
+                            code
+                        };
+                        code.extend(after);
+                        Some(code)
+                    }
+                    ExactResolved::Slot { hops: 0, slot, .. } if simple => {
                         stats.declarations += 1;
                         let mut code =
                             if hoisted { vec![W::Nop] } else { initialize(Owner::Scope(owner(operand, 0)), slot, value.clone()) };
@@ -1962,7 +2419,7 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
             // A body var starts with the value of the parameter of its name
             // in the parameter environment, which is the body's parent.
             Kind::BodyVar => match resolved {
-                Resolved::Slot { node, hops: 0, slot, .. } if op.prologue.is_some() => {
+                ExactResolved::Slot { node, hops: 0, slot, .. } if op.prologue.is_some() => {
                     let parent = analysis.nodes[node].parent.as_ref().filter(|nodes| nodes.len() == 1);
                     let parent = parent.and_then(|nodes| nodes.iter().next().copied()).filter(|p| *p != OUTER);
                     let id = id.unwrap();
@@ -1988,7 +2445,11 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                 _ => None,
             },
             Kind::Predeclare { .. } | Kind::PredeclareParameter | Kind::LocalLexical { .. } => match resolved {
-                Resolved::Slot { hops: 0, binding, .. } if binding.tdz && op.prologue.is_some() => {
+                ExactResolved::Slot { node, hops: 0, .. } if op.prologue == Some(node) => {
+                    stats.declarations += 1;
+                    Some(vec![W::Nop])
+                }
+                ExactResolved::NodeLocal { node, .. } if op.prologue == Some(node) => {
                     stats.declarations += 1;
                     Some(vec![W::Nop])
                 }
@@ -2002,11 +2463,11 @@ pub(crate) fn rewrite(module: &mut WatModule, name: &str, plan: &Plan<'_>, stats
                     value.extend(args[2].clone());
                     value.push(W::call("$fs_arguments_object"));
                     match resolved {
-                        Resolved::Local => {
+                        ExactResolved::RootLocal => {
                             value.push(W::local_set(binding_local(plan.arguments_id.unwrap())));
                             Some(value)
                         }
-                        Resolved::Slot { hops: 0, slot, .. } => Some(initialize(Owner::Scope(owner(operand, 0)), slot, value)),
+                        ExactResolved::Slot { hops: 0, slot, .. } => Some(initialize(Owner::Scope(owner(operand, 0)), slot, value)),
                         _ => None,
                     }
                 }
