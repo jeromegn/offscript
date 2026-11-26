@@ -5,8 +5,9 @@
 //! immediately after the record's `scope_keys` table (zero GC roots, zero
 //! allocations). Snapshots carry `ParamKind` across tier-up requests,
 //! per-origin `TierUpHistory`, and `ScriptSnapshot` whole-script precompiles.
-//! Today's only consumer emits guarded numeric typed entries (and typed-array
-//! element hints on functions that also have a monomorphic numeric parameter);
+//! Today's only consumer emits guarded typed entries for always-Number
+//! parameters and for parameters that only ever held Number-element typed
+//! arrays (with or without a Number parameter beside them);
 //! the stored format carries all observed kinds so later consumers (object/null
 //! checks, strings, single-shape objects) need no format or history change.
 use std::collections::{BTreeMap, HashMap};
@@ -84,9 +85,11 @@ pub type Snapshot = BTreeMap<u32, Vec<ParamKind>>;
 /// `TierUpHistory` and `ScriptSnapshot`).
 pub type ScriptTable = BTreeMap<(u32, u32), Vec<ParamKind>>;
 
+/// Parameters that give their function a typed entry: always-Number ones and
+/// Number-element typed arrays (`function_hint`).
 pub(crate) fn numeric_hint_count(table: &ScriptTable) -> u32 {
     if !enabled() { return 0; }
-    table.values().flatten().filter(|kind| kind.is_number()).count() as u32
+    table.values().flatten().filter(|kind| kind.is_number() || kind.is_number_elements()).count() as u32
 }
 
 pub(crate) fn enabled() -> bool {
@@ -242,8 +245,8 @@ fn fact_tag(fact: Option<Fact>) -> u8 {
 }
 
 /// Canonical digest of the code-affecting specialization hints in a batch
-/// `Snapshot`. Returns `[0; 32]` when no function has numeric feedback so
-/// non-numeric batches share one cache key.
+/// `Snapshot`. Returns `[0; 32]` when no function has a hint (`function_hint`)
+/// so unhinted batches share one cache key.
 pub(crate) fn hint_digest_snapshot(snapshot: &Snapshot) -> [u8; 32] {
     if !enabled() || snapshot.is_empty() {
         return [0; 32];
@@ -268,7 +271,7 @@ pub(crate) fn hint_digest_snapshot(snapshot: &Snapshot) -> [u8; 32] {
 }
 
 /// Canonical digest of the code-affecting specialization hints in a
-/// `ScriptTable`. Returns `[0; 32]` when no function has numeric feedback.
+/// `ScriptTable`. Returns `[0; 32]` when no function has a hint.
 pub(crate) fn hint_digest_table(table: &ScriptTable) -> [u8; 32] {
     if !enabled() || table.is_empty() {
         return [0; 32];
@@ -295,10 +298,13 @@ pub(crate) fn hint_digest_table(table: &ScriptTable) -> [u8; 32] {
 
 /// Convert observed parameter kinds into a `FunctionHint` for the numeric
 /// specialization pass. Only functions with at least one always-Number
-/// parameter are specialized; everything else returns `None`.
+/// parameter or one parameter that only held Number-element typed arrays get
+/// a hint; everything else returns `None`. A typed-array fact alone takes
+/// effect only where `numeric_locals` finds element accesses to rewrite (in a
+/// loop, or enough of them), under the same guard and growth caps.
 pub(crate) fn function_hint(params: &[ParamKind], constructor: bool) -> Option<FunctionHint> {
     let params = &params[..params.len().min(MAX_PARAMS)];
-    if !enabled() || !params.iter().any(|p| p.is_number()) {
+    if !enabled() || !params.iter().any(|p| p.is_number() || p.is_number_elements()) {
         return None;
     }
     let facts: Vec<Option<Fact>> = params
@@ -430,12 +436,26 @@ mod tests {
     }
 
     #[test]
-    fn numeric_hint_requires_at_least_one_monomorphic_number_param() {
+    fn numeric_hint_requires_a_number_or_number_elements_param() {
         let non_num = [
-            ParamKind { kinds: KIND_TYPED_ARRAY, shape: 0 },
+            ParamKind { kinds: KIND_TYPED_ARRAY | KIND_ARRAY, shape: 0 },
             ParamKind { kinds: KIND_OBJECT | KIND_NULL, shape: 5 },
+            ParamKind { kinds: KIND_STRING, shape: 0 },
         ];
         assert!(function_hint(&non_num, false).is_none());
+
+        let elements_only = [
+            ParamKind { kinds: KIND_OBJECT, shape: 5 },
+            ParamKind { kinds: KIND_TYPED_ARRAY, shape: 0 },
+        ];
+        let hint = function_hint(&elements_only, false).expect("typed-array hint");
+        assert!(hint.speculative);
+        assert_eq!(hint.facts, vec![None, Some(Fact::NumberElements)]);
+        let mut table = ScriptTable::new();
+        table.insert((0, 10), elements_only.to_vec());
+        table.insert((20, 30), non_num.to_vec());
+        assert_eq!(numeric_hint_count(&table), 1);
+        assert_ne!(hint_digest_table(&table), [0; 32]);
 
         let with_num = [
             ParamKind { kinds: KIND_TYPED_ARRAY, shape: 0 },
