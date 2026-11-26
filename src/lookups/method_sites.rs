@@ -199,26 +199,55 @@ fn other_entry(length: Option<i32>) -> WatFunction {
     f
 }
 
+// A watched prototype holder (fs_record_read_layout: the anchor's identity
+// in word 26 above the receiver word, and epoch:25 | second link:1 | slot:6
+// in word 28) holds for any compact receiver that lacks `name`. The recorded
+// receiver shape proves that; another shape's immutable key filter can too.
+// With `name` None, the caller has already proven it. The anchor identity is
+// tested first: a polymorphic site whose receivers have other prototypes
+// leaves after three loads. Wide and marked receiver words (61440 and above)
+// match only exactly.
+pub(super) fn compact_watched_primary(shape_word: &str, name: Option<&str>, stale: &str) -> String {
+    let absence = name.map_or(String::new(), |name| format!(
+        "local.get $shape struct.get $PropertyShape $filter {} i64.and i64.const 0 i64.ne br_if $proto_miss",
+        inline_key_bit(name)));
+    format!("(block $proto_miss
+      local.get $site i32.load16_s offset=26 local.tee $hint i32.const 0 i32.le_s br_if $proto_miss
+      (block $held (result (ref $Object))
+        (block $anchor (result (ref $Object))
+          local.get $object struct.get $Object $own_prototype
+          br_on_cast $anchor anyref (ref $Object) drop br $proto_miss)
+        local.tee $holder struct.get $PropertyMap $identity i32.const 536870911 i32.and
+        local.get $hint i32.ne br_if $proto_miss
+        local.get $site i32.load16_u offset=24 local.tee $key {shape_word} i32.ne
+        if
+          local.get $key i32.const 61440 i32.ge_u br_if $proto_miss
+          {absence}
+        end
+        local.get $site i32.load offset=28 local.tee $entry i32.const 7 i32.shr_u global.get $fs_watch_epoch i32.ne
+        if {stale} end
+        local.get $holder local.get $entry i32.const 64 i32.and i32.eqz br_if $held
+        struct.get $Object $own_prototype br_on_cast $held anyref (ref $Object) drop br $proto_miss)
+      struct.get $PropertyMap $values local.get $entry i32.const 63 i32.and array.get $PropertyValuesArray return)")
+}
+
+// The 64-bit key filter bit of `fs_property_key_bit(name)`, inline.
+pub(super) fn inline_key_bit(name: &str) -> String {
+    format!("i64.const 1 local.get {name} i32.const -1028477387 i32.mul i32.const 26 i32.shr_u i64.extend_i32_u i64.shl")
+}
+
+// A compact receiver keeps its immutable shape across invalidation. After
+// clearing the hints, each secondary still checks the actual holder slot
+// or its own epoch and anchor. A dictionary restarts at the receiver. A
+// receiver whose own slot the cell records reads it in the caller's `own` test.
+pub(super) const PRIMARY_STALE: &str =
+    "local.get $site i32.const 0 i32.store offset=24 local.get $site i32.const 0 i32.store offset=8 br $proto_miss";
+
 // The host-independent entry is also used by units whose own and
 // method hints have already missed. Preserve the typed receiver and the
 // decoded shape across a primary miss in the shared reader.
 pub(super) fn compact_primary() -> String {
-    // A compact receiver keeps its immutable shape across invalidation. After
-    // clearing the hints, each secondary still checks the actual holder slot
-    // or its own epoch and anchor. A dictionary restarts at the receiver.
-    let watched = watched_holder("$holder", "local.get $hint", "local.get $entry",
-        "local.get $site i32.const 0 i32.store offset=24 local.get $site i32.const 0 i32.store offset=8 br $miss");
-    format!("(block $miss
-      local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-      local.get $site i32.load16_u offset=24 i32.ne br_if $miss
-      local.get $site i32.load offset=28 local.set $entry
-      (block $held (result (ref $Object))
-        local.get $object local.get $site i32.load16_s offset=26 local.tee $hint i32.eqz br_if $held
-        struct.get $Object $own_prototype
-        (block $anchor (param anyref) (result (ref $Object))
-          br_on_cast $anchor anyref (ref $Object) drop br $miss)
-        {watched})
-      struct.get $PropertyMap $values local.get $entry i32.const 63 i32.and array.get $PropertyValuesArray return)")
+    compact_watched_primary("local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add", Some("$name"), PRIMARY_STALE)
 }
 
 pub(super) fn install_helpers(module: &mut WatModule) {

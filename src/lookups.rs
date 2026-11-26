@@ -609,6 +609,7 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     let native_lengths = crate::native_ops::enabled("LENGTH");
     let native_strings = crate::native_ops::enabled("STRING");
     let (mut local_entry, mut local_store, mut local_split, mut local_method) = (false, false, false, false);
+    let (mut local_length_read, mut local_length_split) = (false, false);
     for function in module.functions_mut() {
         let function_lengths = local_loop_lengths(&mut function.body.borrow_mut(), false);
         lengths |= function_lengths;
@@ -640,11 +641,14 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
         }
         if small && local_reads {
             local_dense_calls(&mut function.body.borrow_mut(), &mut dense);
-            let (reads, stores, split, methods) = local_site_calls(&mut function.body.borrow_mut(), local_splits, true);
+            let (reads, stores, split, methods, len_read, len_split) =
+                local_site_calls(&mut function.body.borrow_mut(), local_splits, true, true);
             local_entry |= reads;
             local_store |= stores;
             local_split |= split;
             local_method |= methods;
+            local_length_read |= len_read;
+            local_length_split |= len_split;
         }
     }
     use crate::element_reads::{self, Index};
@@ -666,6 +670,8 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
             module.add_function(local_store_other_shape());
         }
     }
+    if local_length_read { module.add_function(local_length_entry(LOCAL_LENGTH_READ, LENGTH_READ_AT, false)); }
+    if local_length_split { module.add_function(local_length_entry(LOCAL_LENGTH_SPLIT, LENGTH_SPLIT_AT, true)); }
     if lengths { local_length_helpers(module); }
     if hoisted_lengths { module.add_function(crate::native_ops::length_probe()); }
     if local_string_methods {
@@ -742,19 +748,9 @@ fn local_length_helpers(module: &mut WatModule) {
     }
 }
 
-fn length_typed_case(typed: &str) -> String {
-    format!("(block $not_typed
-               (block $object_case (result (ref $Object))
-                 local.get $target
-                 br_on_cast $object_case anyref (ref $Object)
-                 drop br $not_typed)
-               struct.get $Object $value ref.test (ref $Uint8ArrayRecord) i32.eqz br_if $not_typed
-               local.get $target local.get $name local.get $site
-               return_call {typed})")
-}
-
 // Preserve the decoded receiver for a compact object's length. The split
 // still handles arbitrary getter results, including undefined and objects.
+// An unmodified arguments object's length is its count.
 fn length_split_entry(name: &str, typed: &str) -> tarnik_ast::WatFunction {
     use tarnik_ast::WatFunction;
     let mut f = WatFunction::new(name.trim_start_matches('$'));
@@ -765,6 +761,7 @@ fn length_split_entry(name: &str, typed: &str) -> tarnik_ast::WatFunction {
     f.add_local_exact("$value", WasmType::Anyref);
     f.add_local_exact("$object", WasmType::r#ref("$Object"));
     f.add_local_exact("$shape", WasmType::r#ref("$PropertyShape"));
+    f.add_local_exact("$args", WasmType::r#ref("$ArgumentsObject"));
     f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "(block $other
            (block $array_case (result (ref $Array))
@@ -788,7 +785,12 @@ fn length_split_entry(name: &str, typed: &str) -> tarnik_ast::WatFunction {
            (block $other_object
              (block $object_case (result (ref $Object))
                local.get $target br_on_cast $object_case anyref (ref $Object)
-               drop br $other_object)
+               drop
+               (block $args_case (result (ref $ArgumentsObject))
+                 local.get $target br_on_cast $args_case anyref (ref $ArgumentsObject)
+                 drop br $other_object)
+               local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $other_object
+               local.get $args struct.get $ArgumentsObject $values array.len f64.convert_i32_s ref.null any return)
              local.tee $object struct.get $Object $value
              local.tee $value ref.is_null
              if
@@ -852,13 +854,21 @@ fn length_typed_entry(name: &str, split: bool) -> tarnik_ast::WatFunction {
 
 const LOCAL_READ: &str = "$fs_unit_read_at";
 const LOCAL_METHOD: &str = "$fs_unit_method_at";
+const LOCAL_LENGTH_READ: &str = "$fs_unit_length_read_at";
+const LOCAL_LENGTH_SPLIT: &str = "$fs_unit_length_split_at";
 
 /// Calls of the runtime's read and store entries in `list` call the unit's
 /// own (`local_read_entry`, `local_store_entry`) instead, and with
-/// `splits`, its split reads (`local_split_entry`; `o.length` sites call
-/// their own entry, LENGTH_SPLIT_AT). Whether any did, per entry.
-fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool, stores_enabled: bool) -> (bool, bool, bool, bool) {
-    let (mut reads, mut stores, mut split, mut methods) = (false, false, false, false);
+/// `splits`, its split reads (`local_split_entry`), plus tiny unit-local
+/// Array/String length entries when `lengths_enabled`. Whether any did, per entry.
+fn local_site_calls(
+    list: &mut tarnik_ast::InstructionsList,
+    splits: bool,
+    stores_enabled: bool,
+    lengths_enabled: bool,
+) -> (bool, bool, bool, bool, bool, bool) {
+    let (mut reads, mut stores, mut split, mut methods, mut len_read, mut len_split) =
+        (false, false, false, false, false, false);
     for instruction in list.iter_mut() {
         match instruction {
             W::Call(callee) if callee == "$fs_read_named_property_at" => {
@@ -877,19 +887,72 @@ fn local_site_calls(list: &mut tarnik_ast::InstructionsList, splits: bool, store
                 *instruction = W::call(LOCAL_SPLIT);
                 split = true;
             }
+            W::Call(callee) if lengths_enabled && callee == LENGTH_READ_AT => {
+                *instruction = W::call(LOCAL_LENGTH_READ);
+                len_read = true;
+            }
+            W::Call(callee) if lengths_enabled && callee == LENGTH_SPLIT_AT => {
+                *instruction = W::call(LOCAL_LENGTH_SPLIT);
+                len_split = true;
+            }
             // An inline hit's miss (`inline_split_at`, `inline_store_at`)
             // already failed the local entry's test.
             W::Block { label, .. } if label.as_str() == "$fs_split_done" || label.as_str() == "$fs_store_done" => {}
             _ => crate::late_cleanup::for_each_list(instruction, |nested| {
-                let (r, s, p, m) = local_site_calls(nested, splits, stores_enabled);
+                let (r, s, p, m, lr, ls) = local_site_calls(nested, splits, stores_enabled, lengths_enabled);
                 reads |= r;
                 stores |= s;
                 split |= p;
                 methods |= m;
+                len_read |= lr;
+                len_split |= ls;
             }),
         }
     }
-    (reads, stores, split, methods)
+    (reads, stores, split, methods, len_read, len_split)
+}
+
+/// Tiny unit-local `o.length` entry for small functions: fast Array / String /
+/// StaticString length without a cross-module call; Objects, ArgumentsObject,
+/// and TypedArrays tail-call the shared runtime length entry.
+fn local_length_entry(name: &str, fallback: &str, split: bool) -> tarnik_ast::WatFunction {
+    use tarnik_ast::WatFunction;
+    let mut f = WatFunction::new(name.trim_start_matches('$'));
+    f.add_param("$target", &WasmType::Anyref);
+    f.add_param("$name", &WasmType::I32);
+    f.add_param("$site", &WasmType::I32);
+    if split {
+        f.results = vec![WasmType::F64, WasmType::Anyref];
+    } else {
+        f.add_result(WasmType::Anyref);
+    }
+    let finish = if split { "ref.null any return" } else { "struct.new $Number return" };
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "(block $other
+           (block $array_case (result (ref $Array))
+             local.get $target br_on_cast $array_case anyref (ref $Array)
+             drop br $other)
+           struct.get $Array $length f64.convert_i32_s {finish})
+         (block $not_string
+           (block $string_case (result (ref $String))
+             local.get $target br_on_cast $string_case anyref (ref $String)
+             drop br $not_string)
+           struct.get $String $length f64.convert_i32_s {finish})
+         (block $not_static
+           (block $static_case (result (ref $StaticString))
+             local.get $target br_on_cast $static_case anyref (ref $StaticString)
+             drop br $not_static)
+           struct.get $StaticString $length f64.convert_i32_s {finish})"
+    ))));
+    for instruction in [
+        W::local_get("$target"),
+        W::local_get("$name"),
+        W::local_get("$site"),
+        W::return_call(fallback),
+    ] {
+        f.add_instruction(instruction);
+    }
+    f
 }
 
 const LOCAL_STORE: &str = "$fs_unit_store_at";
@@ -1053,7 +1116,7 @@ fn local_read_entry(method: bool, typed_miss: bool) -> tarnik_ast::WatFunction {
 pub(crate) fn localize_linked_reads(module: &mut WatModule) {
     let (mut reads, mut methods) = (false, false);
     for f in module.functions_mut() {
-        let (r, _, _, m) = local_site_calls(&mut f.body.borrow_mut(), false, false);
+        let (r, _, _, m, _, _) = local_site_calls(&mut f.body.borrow_mut(), false, false, false);
         reads |= r;
         methods |= m;
     }
@@ -1639,7 +1702,12 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
     // (set_property_value_miss): an extensible receiver whose watched chain
     // holds (fs_watched_chain_holds) gets the shape's last transition, if it
     // is by `name`, and the value in the next slot of its values array,
-    // which grows as in fs_compact_append; anything else misses.
+    // which grows as in fs_compact_append; anything else misses. The chain
+    // record does not depend on the receiver's layout, so another shape whose
+    // immutable key filter proves that it lacks `name` uses it too, as does a
+    // receiver without a prototype. Intrinsic receivers take the miss, which
+    // invalidates the indexed-prototype cell.
+    let key_bit_name = method_sites::inline_key_bit("$name");
     let grown_capacity = crate::allocator::flat_body(
         "local.tee $slot i32.const 8 i32.eq
          if i32.const 6 local.set $slot end
@@ -1652,22 +1720,10 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            array.copy $PropertyValuesArray $PropertyValuesArray
          end",
     );
-    let add = format!(
-        "local.get $site i32.load offset=8
-         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
-         i32.ne br_if $miss
-         local.get $site i32.load offset=20 i32.const 512 i32.lt_s br_if $miss
-         local.get $map struct.get $PropertyMap $identity i32.const 0 i32.lt_s br_if $miss
-         local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $miss
-         (block $first_case (result (ref $Object))
-           local.get $object struct.get $Object $own_prototype
-           br_on_cast $first_case anyref (ref $Object)
-           drop br $miss)
-         struct.get $PropertyMap $identity
-         i32.const {mask} i32.and
-         local.get $site i32.load offset=12 i32.const {watched} i32.or
-         i32.ne br_if $miss
-         (block $next_found (result (ref $PropertyShape))
+    // The site entry keeps the recorded shape's add inline; the unit entries' add
+    // path (fs_set_property_add_at) also takes the shared chain records.
+    let add_tail = format!(
+        "(block $next_found (result (ref $PropertyShape))
            (block $probe
              local.get $shape struct.get $PropertyShape $transition local.tee $walk br_on_null $probe
              struct.get $PropertyShape $key local.get $name i32.ne br_if $probe
@@ -1718,9 +1774,72 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
            call $fs_watch_bump
          end
          return",
-        mask = 0x7fff_ffff,
         watched = 1 << 30,
         keys = 64,
+    );
+    let add_exact = format!(
+        "local.get $site i32.load offset=8
+         local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+         i32.ne br_if $miss
+         local.get $site i32.load offset=20 i32.const 512 i32.lt_s br_if $miss
+         local.get $map struct.get $PropertyMap $identity i32.const 0 i32.lt_s br_if $miss
+         local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $miss
+         (block $first_case (result (ref $Object))
+           local.get $object struct.get $Object $own_prototype
+           br_on_cast $first_case anyref (ref $Object)
+           drop br $miss)
+         struct.get $PropertyMap $identity
+         i32.const {mask} i32.and
+         local.get $site i32.load offset=12 i32.const {watched} i32.or
+         i32.ne br_if $miss
+         {add_tail}",
+        mask = 0x7fff_ffff,
+        watched = 1 << 30,
+    );
+    let add = format!(
+        "local.get $map struct.get $PropertyMap $identity i32.const {closed} i32.and br_if $miss
+         (block $chain_ok
+           (block $first_case (result (ref $Object))
+             local.get $object struct.get $Object $own_prototype
+             br_on_cast $first_case anyref (ref $Object)
+             (block $no_prototype (param anyref)
+               br_on_null $no_prototype
+               (block $null_case (param anyref) (result (ref i31))
+                 br_on_cast $null_case anyref (ref i31) drop br $miss)
+               i31.get_u i32.const 2 i32.ne br_if $miss)
+             local.get $name i32.const 0 i32.le_s br_if $miss
+             local.get $shape struct.get $PropertyShape $filter
+             {key_bit_name} i64.and i64.const 0 i64.ne br_if $miss
+             br $chain_ok)
+           struct.get $PropertyMap $identity
+           i32.const {mask} i32.and
+           local.get $site i32.load offset=12 i32.const {watched} i32.or
+           i32.ne br_if $miss
+           local.get $site i32.load offset=20 i32.const 512 i32.lt_s br_if $miss
+           local.get $site i32.load offset=16 global.get $fs_watch_epoch i32.ne br_if $miss
+           local.get $site i32.load offset=8
+           local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add
+           i32.ne
+           if
+             local.get $name i32.const 0 i32.le_s br_if $miss
+             local.get $shape struct.get $PropertyShape $filter
+             {key_bit_name} i64.and i64.const 0 i64.ne br_if $miss
+           end
+         )
+         {add_tail}",
+        mask = 0x7fff_ffff,
+        watched = 1 << 30,
+        // Non-extensible (bit 31) or an intrinsic prototype (FS_MAP_INTRINSIC).
+        closed = i32::MIN | 1 << 29,
+    );
+    // Another layout or no prototype at a site entry: the shared-record add
+    // when the key filter proves that the receiver lacks `name`.
+    let general_add = format!(
+        "local.get $shape struct.get $PropertyShape $filter {key_bit_name} i64.and i64.eqz
+         if
+           local.get $object local.get $shape local.get $name local.get $value local.get $site
+           return_call $fs_set_property_add_general
+         end"
     );
     // A direct compact data holder is cheaper than a validity-table probe:
     // the receiver shape proves absence and the holder shape fixes slot/flags.
@@ -1769,7 +1888,18 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
          end
          local.get $site local.get $held_word i32.store offset=16
          local.get $compact_value return";
-    let direct_holder = format!("(block $direct_miss {different_shape} br_if $direct_miss {direct_slot})");
+    // The direct holder is the receiver's own prototype: another receiver
+    // shape whose key filter proves that it lacks `name` reads it too.
+    let direct_holder = format!(
+        "(block $direct_miss
+           local.get $site i32.load offset=8 local.tee $key i32.const 0 i32.le_s br_if $direct_miss
+           local.get $key local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add i32.ne
+           if
+             local.get $shape struct.get $PropertyShape $filter
+             {key_bit_name} i64.and i64.const 0 i64.ne br_if $direct_miss
+           end
+           {direct_slot})"
+    );
     // A name the site found missing on this receiver shape's whole chain
     // (mode 512 + levels, fs_read_inherited_fill): undefined while the
     // watched chain holds (fs_watched_chain_holds), without the general
@@ -1826,6 +1956,10 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         f.add_param("$name", &WasmType::I32);
         f.add_param("$site", &WasmType::I32);
         f.add_result(WasmType::Anyref);
+        f.add_local_exact("$object", reference("$Object"));
+        f.add_local_exact("$shape", reference("$PropertyShape"));
+        f.add_local_exact("$args", reference("$ArgumentsObject"));
+        f.add_local_exact("$value", WasmType::Anyref);
         f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
             "(block $other
                (block $array_case (result (ref $Array))
@@ -1833,14 +1967,48 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
                  br_on_cast $array_case anyref (ref $Array)
                  drop br $other)
                struct.get $Array $length f64.convert_i32_s
-               return_call $new_number)
-             local.get $target ref.test (ref $String)
-             local.get $target ref.test (ref $StaticString) i32.or
-             (if (then local.get $target return_call $fs_primitive_string_length))
-             {}
+               struct.new $Number return)
+             (block $not_string
+               (block $string_case (result (ref $String))
+                 local.get $target br_on_cast $string_case anyref (ref $String)
+                 drop br $not_string)
+               struct.get $String $length f64.convert_i32_s
+               struct.new $Number return)
+             (block $not_static
+               (block $static_case (result (ref $StaticString))
+                 local.get $target br_on_cast $static_case anyref (ref $StaticString)
+                 drop br $not_static)
+               struct.get $StaticString $length f64.convert_i32_s
+               struct.new $Number return)
+             (block $other_object
+               (block $object_case (result (ref $Object))
+                 local.get $target br_on_cast $object_case anyref (ref $Object)
+                 drop
+                 (block $args_case (result (ref $ArgumentsObject))
+                   local.get $target br_on_cast $args_case anyref (ref $ArgumentsObject)
+                   drop br $other_object)
+                 local.tee $args struct.get $ArgumentsObject $properties ref.is_null i32.eqz br_if $other_object
+                 local.get $args struct.get $ArgumentsObject $values array.len f64.convert_i32_s
+                 struct.new $Number return)
+               local.tee $object struct.get $Object $value
+               local.tee $value ref.is_null
+               if
+                 local.get $object struct.get $PropertyMap $shape br_on_null $other_object
+                 local.tee $shape struct.get $PropertyShape $id i32.const 1 i32.add
+                 local.get $site i32.load offset=24 i32.eq
+                 if
+                   local.get $object struct.get $PropertyMap $values
+                   local.get $site i32.load offset=28 array.get $PropertyValuesArray return
+                 end
+                 local.get $object local.get $shape local.get $name local.get $site
+                 return_call $fs_read_compact_miss
+               end
+               local.get $value ref.test (ref $Uint8ArrayRecord) i32.eqz br_if $other_object
+               local.get $target local.get $name local.get $site
+               return_call {typed})
              local.get $target local.get $name local.get $site
              return_call $fs_read_named_property_at",
-            length_typed_case(LENGTH_TYPED_READ),
+            typed = LENGTH_TYPED_READ,
         ))));
         module.add_function(f);
         module.add_function(length_split_entry(LENGTH_SPLIT_AT, LENGTH_TYPED_SPLIT));
@@ -1871,15 +2039,18 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
         // The holder cache first: sites that read through it pay nothing
         // for the missing-name fragment, which runs only when it fails.
         let holder = holder_slot.replace("br_if $miss", "br_if $holder_miss").replace("br $miss", "br $holder_miss").replace("br_on_null $miss", "br_on_null $holder_miss");
-        // An absent prototype chain is shared even by different receiver
-        // layouts. A negative bit in the immutable shape filter proves the
-        // receiver has no own key. A positive bit can be a collision.
-        let other_layout = crate::allocator::flat_body(
+        // An absent prototype chain, a direct prototype holder (mode 1) and a
+        // watched holder (word 26) are shared even by different receiver
+        // layouts. A clear bit in the immutable shape filter proves the
+        // receiver has no own key. A set bit can be a collision.
+        let other_layout = crate::allocator::flat_body(&format!(
             "local.get $record_word i32.const 0 i32.le_s br_if $miss
-             local.get $site i32.load offset=20 i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $miss
-             local.get $shape struct.get $PropertyShape $filter local.get $name call $fs_property_key_bit
-             i64.and i64.const 0 i64.ne br_if $miss br $negative",
-        );
+             local.get $shape struct.get $PropertyShape $filter {key_bit_name}
+             i64.and i64.const 0 i64.ne br_if $miss
+             local.get $site i32.load offset=20 local.tee $slot i32.const 1 i32.eq br_if $inherited
+             local.get $site i32.load16_s offset=26 i32.const 0 i32.gt_s br_if $inherited
+             local.get $slot i32.const 512 i32.sub i32.const 512 i32.ge_u br_if $miss br $negative"
+        ));
         let pic = method_sites::probe_compact_pic();
         // The validated hint can prove a second layout at the same slot.
         // Train it while the cell has room, then leave crowded sites on
@@ -1893,13 +2064,12 @@ fn site_paths(module: &mut WatModule, inline_own: bool) -> Result<()> {
                  local.get $site local.get $shape_word local.get $slot call $fs_cache_read_shape
                end",
         );
-        // A matching chain record proves the receiver shape lacks this name.
-        // Go straight to the holder or negative lookup, preserving the live
-        // holder checks. Mixed shapes may still need the own-slot hint.
-        let inherited_primary = primary.replace(
-            "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add",
-            "local.get $shape_word",
-        );
+        // A matching chain record, or the filter test above, proves that the
+        // receiver lacks this name. Go straight to the holder or negative
+        // lookup, preserving the live holder checks. This body runs for every
+        // own-PIC hit too: keep the extra paths after the PIC small.
+        let inherited_primary = crate::allocator::flat_body(&method_sites::compact_watched_primary(
+            "local.get $shape_word", None, method_sites::PRIMARY_STALE));
         f.add_instruction(W::Identifier(format!("
 local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add local.set $shape_word
 local.get $object local.set $target
@@ -2012,12 +2182,13 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
                      local.get $map struct.get $PropertyMap $values local.get $slot
                      local.get $value array.set $PropertyValuesArray return)
                    (block $miss {add_after_shape})
+                   {general_add}
                    local.get $object local.get $shape local.get $name local.get $value local.get $site
                    return_call $fs_set_compact_miss
                  )
                  local.get $target local.get $name local.get $value local.get $site
                  return_call $set_property_value_miss",
-                add_after_shape = add.replacen(
+                add_after_shape = add_exact.replacen(
                     "local.get $shape struct.get $PropertyShape $id i32.const 1 i32.add",
                     "local.get $shape_word", 1,
                 ),
@@ -2183,9 +2354,11 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
         )));
         module.add_function(function);
     }
-    // The add path after a unit's own receiver test (`local_store_entry`).
-    if let Some(stub) = module.get_function_mut("fs_set_property_add_at") {
-        let mut function = WatFunction::new("fs_set_property_add_at");
+    // The add path after a unit's own receiver test (`local_store_entry`):
+    // the recorded shape's add, then the shared-record add for a receiver
+    // whose key filter proves that it lacks `name`.
+    let add_function = |name: &str, body: &str, fallback: &str| {
+        let mut function = WatFunction::new(name);
         function.add_param("$object", &reference("$Object"));
         function.add_param("$shape", &reference("$PropertyShape"));
         function.add_param("$name", &WasmType::I32);
@@ -2205,10 +2378,18 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
         }
         function.add_instruction(W::Identifier(format!(
             "local.get $object local.set $map
-             (block $miss {add})
+             (block $miss {body})
+             {fallback}
              local.get $object local.get $shape local.get $name local.get $value local.get $site
              return_call $fs_set_compact_miss"
         )));
+        function
+    };
+    if module.get_function("fs_set_property_add_general").is_none() {
+        module.add_function(add_function("fs_set_property_add_general", &add, ""));
+    }
+    if let Some(stub) = module.get_function_mut("fs_set_property_add_at") {
+        let function = add_function("fs_set_property_add_at", &add_exact, &general_add);
         ensure!(stub.params.len() == function.params.len(), "add site signature changed");
         stub.replace(function);
     }
@@ -2258,6 +2439,219 @@ local.get $object local.get $shape local.get $name local.get $site return_call $
         ensure!(stub.params.len() == function.params.len(), "property site signature changed");
         stub.replace(function);
     }
+    install_compact_runtime_paths(module)
+}
+
+/// Runtime paths behind computed reads and compact stores, replaced after
+/// the site entries.
+fn install_compact_runtime_paths(module: &mut WatModule) -> Result<()> {
+    use tarnik_ast::{Nullable, WatFunction};
+    let reference = |name: &str| WasmType::Ref(name.into(), Nullable::False);
+    let nullable = |name: &str| WasmType::Ref(name.into(), Nullable::True);
+    let key_bit = method_sites::inline_key_bit("$key");
+    let key_bit_offset = method_sites::inline_key_bit("$key_offset");
+    // fs_compact_store (literals, constructors, computed stores): when the
+    // recent transition is not by `key`, a clear filter bit proves the key
+    // absent without fs_compact_slot, and the transition table's first two
+    // probes run here before fs_property_transition's general search.
+    if let Some(stub) = module.get_function_mut("fs_compact_store") {
+        let mut f = WatFunction::new("fs_compact_store");
+        f.add_param("$map", &reference("$PropertyMap"));
+        f.add_param("$key", &WasmType::I32);
+        f.add_param("$value", &WasmType::Anyref);
+        f.add_result(WasmType::I32);
+        for (local, ty) in [
+            ("$shape", reference("$PropertyShape")),
+            ("$next", reference("$PropertyShape")),
+            ("$walk", nullable("$PropertyShape")),
+            ("$hints", reference("$PropertyShapes")),
+            ("$values", reference("$PropertyValuesArray")),
+            ("$grown", reference("$PropertyValuesArray")),
+            ("$size", WasmType::I32),
+            ("$slot", WasmType::I32),
+            ("$mask", WasmType::I32),
+        ] {
+            f.add_local_exact(local, ty);
+        }
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "(block $fail
+               local.get $key i32.const 0 i32.le_s br_if $fail
+               local.get $map struct.get $PropertyMap $shape br_on_null $fail local.set $shape
+               local.get $value ref.test (ref $AccessorMethod) br_if $fail
+               (block $append (result (ref $PropertyShape))
+                 (block $trans_miss
+                   local.get $shape struct.get $PropertyShape $transition local.tee $walk br_on_null $trans_miss
+                   struct.get $PropertyShape $key local.get $key i32.ne br_if $trans_miss
+                   local.get $walk struct.get $PropertyShape $count i32.const 7 i32.shr_s i32.const 7 i32.ne br_if $trans_miss
+                   local.get $walk ref.as_non_null br $append)
+                 (block $absent
+                   local.get $shape struct.get $PropertyShape $filter
+                   {key_bit} i64.and i64.eqz br_if $absent
+                   local.get $map local.get $key call $fs_compact_slot local.tee $slot
+                   i32.const 0 i32.lt_s br_if $absent
+                   local.get $shape struct.get $PropertyShape $attributes ref.is_null i32.eqz
+                   if
+                     local.get $map local.get $key local.get $value i32.const 7
+                     return_call $fs_compact_define
+                   end
+                   local.get $map struct.get $PropertyMap $values local.get $slot local.get $value
+                   array.set $PropertyValuesArray
+                   i32.const 1 return)
+                 (block $probe_miss
+                   global.get $fs_property_shape_hints local.tee $hints array.len local.tee $mask i32.eqz br_if $probe_miss
+                   local.get $mask i32.const 1 i32.sub local.set $mask
+                   local.get $key local.get $key i32.const 10 i32.shr_s i32.xor
+                   local.get $shape struct.get $PropertyShape $id i32.const 131 i32.mul i32.xor
+                   local.get $mask i32.and local.set $slot
+                   (block $probe2
+                     local.get $hints local.get $slot array.get $PropertyShapes local.tee $walk br_on_null $probe_miss
+                     struct.get $PropertyShape $key local.get $key i32.ne br_if $probe2
+                     local.get $walk struct.get $PropertyShape $parent local.get $shape ref.eq i32.eqz br_if $probe2
+                     local.get $walk struct.get $PropertyShape $count i32.const 7 i32.shr_s i32.const 7 i32.ne br_if $probe2
+                     local.get $shape local.get $walk struct.set $PropertyShape $transition
+                     local.get $walk ref.as_non_null br $append)
+                   local.get $hints local.get $slot i32.const 1 i32.add local.get $mask i32.and
+                   array.get $PropertyShapes local.tee $walk br_on_null $probe_miss
+                   struct.get $PropertyShape $key local.get $key i32.ne br_if $probe_miss
+                   local.get $walk struct.get $PropertyShape $parent local.get $shape ref.eq i32.eqz br_if $probe_miss
+                   local.get $walk struct.get $PropertyShape $count i32.const 7 i32.shr_s i32.const 7 i32.ne br_if $probe_miss
+                   local.get $shape local.get $walk struct.set $PropertyShape $transition
+                   local.get $walk ref.as_non_null br $append)
+                 local.get $shape local.get $key call $fs_property_transition br_on_null $fail)
+               local.set $next
+               local.get $map struct.get $PropertyMap $values local.tee $values array.len
+               local.get $map struct.get $PropertyMap $size local.tee $size
+               i32.le_u
+               if
+                 local.get $values array.len local.tee $slot i32.eqz
+                 if
+                   i32.const 4 local.set $slot
+                 else
+                   local.get $slot i32.const 1 i32.shl local.tee $slot i32.const 8 i32.eq
+                   if
+                     i32.const 6 local.set $slot
+                   else
+                     local.get $slot i32.const 64 i32.gt_u
+                     if i32.const 64 local.set $slot end
+                   end
+                 end
+                 local.get $slot array.new_default $PropertyValuesArray local.set $grown
+                 local.get $size
+                 if
+                   local.get $grown i32.const 0 local.get $values i32.const 0 local.get $size
+                   array.copy $PropertyValuesArray $PropertyValuesArray
+                 end
+                 local.get $map local.get $grown struct.set $PropertyMap $values
+                 local.get $grown local.set $values
+               end
+               local.get $values local.get $size local.get $value array.set $PropertyValuesArray
+               local.get $map local.get $next struct.set $PropertyMap $shape
+               local.get $map local.get $size i32.const 1 i32.add struct.set $PropertyMap $size
+               local.get $map struct.get $PropertyMap $identity i32.const 1073741824 i32.and
+               if call $fs_watch_bump end
+               i32.const 1 return)
+             i32.const 0"
+        ))));
+        ensure!(stub.params.len() == f.params.len(), "fs_compact_store signature changed");
+        stub.replace(f);
+    }
+
+    // fs_get_property_or_array_value_general (`o[k]` with a string key) for a
+    // plain Object: its own data slot through the key filter, then the
+    // inherited lookup; other receivers and keys take the original, kept as
+    // fs_get_property_or_array_value_slow.
+    if module.get_function("fs_get_property_or_array_value_slow").is_none()
+        && let Some(orig) = module.get_function("fs_get_property_or_array_value_general").cloned()
+    {
+        let mut slow = orig;
+        slow.name = "fs_get_property_or_array_value_slow".into();
+        module.add_function(slow);
+        let mut f = WatFunction::new("fs_get_property_or_array_value_general");
+        f.add_param("$target", &WasmType::Anyref);
+        f.add_param("$prop_name", &WasmType::Anyref);
+        f.add_result(WasmType::Anyref);
+        for (local, ty) in [
+            ("$object", reference("$Object")),
+            ("$shape", reference("$PropertyShape")),
+            ("$prop", nullable("$Property")),
+            ("$parent", WasmType::Anyref),
+            ("$key_offset", WasmType::I32),
+            ("$slot", WasmType::I32),
+        ] {
+            f.add_local_exact(local, ty);
+        }
+        f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            "(block $slow
+               (block $obj (result (ref $Object))
+                 local.get $target br_on_cast $obj anyref (ref $Object)
+                 drop br $slow)
+               local.tee $object struct.get $Object $value ref.is_null i32.eqz br_if $slow
+               (block $resolved (result i32)
+                 (block $not_static
+                   (block $static_key (result (ref $StaticString))
+                     local.get $prop_name br_on_cast $static_key anyref (ref $StaticString)
+                     drop br $not_static)
+                   call $get_data_offset_static_str br $resolved)
+                 (block $str_key (result (ref $String))
+                   local.get $prop_name br_on_cast $str_key anyref (ref $String)
+                   drop br $slow)
+                 local.get $object struct.get $PropertyMap $shape ref.is_null
+                 local.get $object struct.get $PropertyMap $interner ref.is_null i32.eqz i32.and
+                 if
+                   local.get $object local.get $prop_name ref.cast (ref $String)
+                   call $fs_own_string_entry local.tee $prop
+                   ref.is_null i32.eqz
+                   if
+                     local.get $prop local.get $target return_call $get_value_of_property
+                   end
+                 end
+                 call $get_data_offset_str)
+               local.tee $key_offset i32.const 0 i32.gt_s
+               if
+                 (block $dict
+                   local.get $object struct.get $PropertyMap $shape br_on_null $dict local.set $shape
+                   local.get $shape struct.get $PropertyShape $filter
+                   {key_bit_offset} i64.and i64.const 0 i64.ne
+                   if
+                     local.get $object local.get $key_offset call $fs_compact_slot local.tee $slot
+                     i32.const 0 i32.ge_s
+                     if
+                       local.get $shape struct.get $PropertyShape $attributes ref.is_null
+                       if
+                         local.get $object struct.get $PropertyMap $values local.get $slot array.get $PropertyValuesArray return
+                       end
+                       local.get $object local.get $slot local.get $target return_call $fs_compact_value
+                     end
+                   end
+                   local.get $object struct.get $Object $own_prototype local.tee $parent
+                   local.get $key_offset call $fs_chain_lacks
+                   if ref.null any return end
+                   local.get $target local.get $key_offset local.get $parent i32.const 0
+                   return_call $fs_get_property_value_walk)
+                 local.get $object local.get $key_offset call $propertymap_get local.tee $prop
+                 ref.is_null i32.eqz
+                 if
+                   local.get $prop local.get $target return_call $get_value_of_property
+                 end
+                 local.get $object struct.get $Object $own_prototype local.tee $parent
+                 local.get $key_offset call $fs_chain_lacks
+                 if ref.null any return end
+                 local.get $target local.get $key_offset local.get $parent i32.const 0
+                 return_call $fs_get_property_value_walk
+               end
+               local.get $object struct.get $PropertyMap $shape ref.is_null i32.eqz
+               if
+                 local.get $object struct.get $Object $own_prototype call $fs_chain_has_no_interners
+                 if ref.null any return end
+               end )
+             local.get $target local.get $prop_name
+             return_call $fs_get_property_or_array_value_slow"
+        ))));
+        let stub = module.get_function_mut("fs_get_property_or_array_value_general").unwrap();
+        ensure!(stub.params.len() == f.params.len(), "fs_get_property_or_array_value_general signature changed");
+        stub.replace(f);
+    }
+
     Ok(())
 }
 
