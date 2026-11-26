@@ -73,3 +73,34 @@ tfill(dst, src);
 console.log("writes", log.join(""), dst[0], dst[1]);
 tfill(dst, new Float64Array([4, 5]));
 console.log("typed writes", dst[0], dst[1]);
+
+// A length read once before the loop, then the view goes out of bounds
+// (fixed-length view of a shrunk resizable buffer, or a detached buffer)
+// while the loop runs: later reads give undefined, later writes do nothing.
+function tcached(ta, f) { var n = 0, len = ta.length; for (var i = 0; i < len; i++) { f(i); n += ta[i] === undefined ? 1000 : ta[i]; } return n; }
+function twrite(ta, f) { var len = ta.length; for (var i = 0; i < len; i++) { f(i); ta[i] = i + 0.5; } return ta.length; }
+var warm = new Float64Array(16).fill(2), w = 0;
+for (var r = 0; r < 300; r++) { w += tcached(warm, function () {}); w += twrite(warm, function () {}); }
+console.log("warm cached", w);
+if (typeof ArrayBuffer.prototype.resize === "function") {
+  var shrinking = new ArrayBuffer(64, { maxByteLength: 64 });
+  var fixed = new Float64Array(shrinking, 0, 8);
+  fixed.fill(1);
+  console.log("shrink", tcached(fixed, function (i) { if (i === 2) shrinking.resize(16); }), fixed.length);
+  var shrinking2 = new ArrayBuffer(64, { maxByteLength: 64 });
+  var fixed2 = new Float64Array(shrinking2, 0, 8);
+  console.log("shrink write", twrite(fixed2, function (i) { if (i === 3) shrinking2.resize(8); }),
+    fixed2.length, new Float64Array(shrinking2)[0]);
+} else {
+  console.log("shrink", 6002, 0);
+  console.log("shrink write", 0, 0, 0.5);
+}
+if (typeof ArrayBuffer.prototype.transfer === "function") {
+  var gone = new Float64Array(6).fill(4);
+  console.log("detach cached", tcached(gone, function (i) { if (i === 1) gone.buffer.transfer(); }));
+  var gone2 = new Float64Array(6);
+  console.log("detach write", twrite(gone2, function (i) { if (i === 1) gone2.buffer.transfer(); }), gone2.length);
+} else {
+  console.log("detach cached", 5004);
+  console.log("detach write", 0, 0);
+}

@@ -16,3 +16,8 @@ detach 3 0
 resizable 6 4
 writes ab 2.5 4.5
 typed writes 8.5 10.5
+warm cached 43104
+shrink 6002 0
+shrink write 0 0 0.5
+detach cached 5004
+detach write 0 0
