@@ -1,0 +1,243 @@
+== object
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== objectOrNull
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== array
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== arrayOrUndefined
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== function
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== string
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== stringOrNull
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+== boolean
+undefined: F true false 0 1 aO true false true true 0 false false true false false false false false false false true
+null: F true false 0 1 aO true false true true 0 false false true false false false false false false true false
+0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+-0: F true false 0 1 aO true false true true 0 false false true false false false false false true false false
+1: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+NaN: F true false 0 1 aO false true false false 0 false false true false false false false false false false false
+1.5: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+2**40: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+'': F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+'abc': T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+built: T false true 1 0 Ao true false true true 2 false false true false false false true true false false false
+'0': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+true: T false true 1 0 Ao true false true true 2 false false true false true false false false false false false
+false: F true false 0 1 aO true false true true 0 false false true false false true false false false false false
+[]: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+arr: T false true 1 0 Ao true false true true 2 false false false false false false false false false false false
+{}: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+obj: T false true 1 0 Ao true false true true 2 true true true false false false false false false false false
+fn: T false true 1 0 Ao true false true true 2 false false true true false false false false false false false
+proxy: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+revoked: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+symbol: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+0n: F true false 0 1 aO true false true true 0 false false true false false false false false false false false
+1n: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed false: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+boxed '': T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+typed: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+date: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+regexp: T false true 1 0 Ao true false true true 2 false false true false false false false false false false false
+identity true false true true false
+mixed false false true false false
+strings true false false true true

@@ -1,0 +1,23 @@
+warm 4780562
+array 6 11
+string 0123
+object 11
+bigint 0
+bigint mix true
+null true
+undefined true
+mixed NaN 5
+dataview 0
+own length 3
+subclass length 7
+proto length 3
+reads undefined undefined undefined 0.75 undefined
+detach 3 0
+resizable 6 4
+writes ab 2.5 4.5
+typed writes 8.5 10.5
+warm cached 43104
+shrink 6002 0
+shrink write 0 0 0.5
+detach cached 5004
+detach write 0 0

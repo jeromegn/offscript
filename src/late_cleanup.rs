@@ -312,6 +312,10 @@ pub(crate) fn comparison(name: &str) -> Option<Option<&'static str>> {
         )
         .then_some(None);
     }
+    // A value-kind strict equality (`numeric_locals::value_kind_sites`).
+    if crate::numeric_locals::is_value_equal(name) {
+        return Some(None);
+    }
     let base = name.strip_prefix("$fs_unboxed_").and_then(|rest| rest.rsplit_once('_')).map_or(name, |(op, _)| op);
     let base = base.strip_prefix('$').unwrap_or(base);
     Some(match base {
@@ -339,7 +343,8 @@ fn boolean_i32(w: &W) -> bool {
         W::Call(name) => matches!(name.as_str().trim_start_matches('$').strip_prefix("fs_local_")
             .unwrap_or_else(|| name.trim_start_matches('$')),
             "fs_typeof_is" | "fs_equal_literal" | "fs_is_immediate" | "fs_loose_nullish"
-            | "is_string" | "cast_ref_to_i32_bool"),
+            | "is_string" | "cast_ref_to_i32_bool")
+            || crate::numeric_locals::is_value_truthy(name),
         _ => false,
     }
 }

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
-pub(crate) use jawsm::type_hints::{Fact, FunctionHint};
+pub(crate) use jawsm::type_hints::{Fact, FunctionHint, ValueKind};
 use tarnik_ast::{
     InstructionsList, InstructionsListWrapped, WasmType, WatFunction, WatInstruction as W,
 };
@@ -674,6 +674,19 @@ fn parameter_read(window: &[W]) -> Option<(usize, &tarnik_ast::Name)> {
     None
 }
 
+/// The locals the generic prologue (before `$arguments_declared`) reads
+/// each formal parameter into, by parameter index.
+pub(crate) fn parameter_locals(body: &[W]) -> Vec<(usize, tarnik_ast::Name)> {
+    let Some(entry) = body.iter().position(|w| *w == W::call("$arguments_declared")) else {
+        return Vec::new();
+    };
+    body[..entry]
+        .windows(4)
+        .filter_map(parameter_read)
+        .map(|(index, local)| (index, local.clone()))
+        .collect()
+}
+
 fn slot(index: usize, read: &str) -> [W; 3] {
     [
         W::local_get(slot_number(index)),
@@ -723,7 +736,7 @@ pub(crate) fn specialize(
                 match fact {
                     Some(Fact::Number) => parameters.push((index, local.clone())),
                     Some(Fact::NumberElements) => arrays.push((index, local.clone())),
-                    None => {}
+                    Some(Fact::Value(_) | Fact::ValueOrNullish(_)) | None => {}
                 }
             }
         }
@@ -754,6 +767,8 @@ pub(crate) fn specialize(
                 match fact {
                     Fact::Number => parameters.push((usize::MAX, local.clone())),
                     Fact::NumberElements => arrays.push((usize::MAX, local.clone())),
+                    // TypeScript `const` facts are numeric only.
+                    Fact::Value(_) | Fact::ValueOrNullish(_) => continue,
                 }
                 split = at + 1;
             }

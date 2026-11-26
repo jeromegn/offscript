@@ -13,6 +13,30 @@ pub enum Fact {
     /// `Float64Array` (not the BigInt kinds). Its element reads yield a
     /// Number or `undefined` and run no user code.
     NumberElements,
+    /// Runtime parameter feedback only (never from TypeScript types): the
+    /// parameter only held values of one non-numeric kind.
+    Value(ValueKind),
+    /// Runtime parameter feedback only: the parameter held values of one
+    /// non-numeric kind, and sometimes `null` or `undefined`.
+    ValueOrNullish(ValueKind),
+}
+
+/// A non-numeric value kind that runtime parameter feedback observed. Each
+/// is a store-independent Wasm-GC representation test, never an object
+/// shape: shape ids are not portable across Stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueKind {
+    /// A JS Boolean (`i31` 0 or 1).
+    Boolean,
+    /// A string (`$String` or `$StaticString`).
+    String,
+    /// An Array (`$Array`).
+    Array,
+    /// An ordinary object (`$Object`, typed arrays and other exotic
+    /// objects included): never null or undefined, always truthy.
+    Object,
+    /// A function (`$Function`).
+    Function,
 }
 
 /// The facts for one function with a body, in the order of its emitted
