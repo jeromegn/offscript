@@ -123,7 +123,7 @@ fn local_returns(module: &mut WatModule) {
 fn numeric_box(name: &str) -> Option<&'static str> {
     match name {
         "$new_number" | "$fs_box_number" => Some("$fs_return_number"),
-        "$fs_pair_local_box" => Some("$fs_return_sum"),
+        "$fs_pair_local_box" | "$fs_local_fs_pair_local_box" => Some("$fs_return_sum"),
         _ => None,
     }
 }
@@ -132,7 +132,19 @@ fn numeric_box(name: &str) -> Option<&'static str> {
 /// (`$fs_pair_add_sn_value` -> `$fs_pair_add_sn_split`), when the module has
 /// it: returning its pair through `$fs_return_sum` skips the box.
 fn split_pair(module: &WatModule, name: &str) -> Option<String> {
-    let base = name.strip_prefix("$fs_pair_")?.strip_suffix("_value")?;
+    let (local, rest) = match name.strip_prefix("$fs_local_fs_pair_") {
+        Some(r) => (true, r),
+        None => (false, name.strip_prefix("$fs_pair_")?),
+    };
+    let base = rest.strip_suffix("_value")?;
+    if local {
+        let local_split = format!("fs_local_fs_pair_{base}_split");
+        if let Some(function) = module.get_function(&local_split)
+            && function.results == [T::F64, T::Anyref]
+        {
+            return Some(format!("${local_split}"));
+        }
+    }
     let split = format!("fs_pair_{base}_split");
     let function = module.get_function(&split)?;
     (function.results == [T::F64, T::Anyref]).then(|| format!("${split}"))
@@ -150,8 +162,9 @@ fn eligible(module: &WatModule, list: &[W], found: &mut bool) -> bool {
         {
             return false;
         }
-        if matches!(w, W::Call(n) if numeric_box(n).is_some() || split_pair(module, n).is_some())
-            && list.get(i + 1) == Some(&W::Return)
+        if list.get(i + 1) == Some(&W::Return)
+            && (matches!(w, W::StructNew(ty) if ty == "$Number")
+                || matches!(w, W::Call(n) if numeric_box(n).is_some() || split_pair(module, n).is_some()))
         {
             *found = true;
         }
@@ -177,15 +190,21 @@ fn rewrite(module: &WatModule, list: &tarnik_ast::InstructionsListWrapped, local
     let mut list = list.borrow_mut();
     let mut i = 0;
     while i < list.len() {
-        if list.get(i + 1) == Some(&W::Return)
-            && let W::Call(name) = &list[i]
-        {
-            if let Some(boxed) = numeric_box(name) {
-                list[i] = W::call(returned(boxed));
-            } else if let Some(split) = split_pair(module, name) {
-                list[i] = W::call(split);
-                list.insert(i + 1, W::call(returned("$fs_return_sum")));
-                i += 1;
+        if list.get(i + 1) == Some(&W::Return) {
+            match &list[i] {
+                W::StructNew(ty) if ty == "$Number" => {
+                    list[i] = W::call(returned("$fs_return_number"));
+                }
+                W::Call(name) => {
+                    if let Some(boxed) = numeric_box(name) {
+                        list[i] = W::call(returned(boxed));
+                    } else if let Some(split) = split_pair(module, name) {
+                        list[i] = W::call(split);
+                        list.insert(i + 1, W::call(returned("$fs_return_sum")));
+                        i += 1;
+                    }
+                }
+                _ => {}
             }
         }
         for child in tarnik_ast::rewrite::nested_lists(&list[i]) {

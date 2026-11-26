@@ -31,7 +31,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::addition_pairs::{Helper as PairHelper, Repr};
+use crate::addition_pairs::{Helper as PairHelper, Repr, UnaryHelper};
 use anyhow::{Result, bail, ensure};
 use tarnik_ast::{
     InstructionsList, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule,
@@ -87,6 +87,7 @@ struct Value {
     number: bool,
     producer: usize,
     addition: Option<(&'static str, [Repr; 2])>,
+    unary: Option<(&'static str, Repr)>,
     /// The name id of the binding or property this value was read from,
     /// when it could be a function a typed call reaches.
     callee: Option<i32>,
@@ -109,9 +110,13 @@ struct Value {
     /// An i32 known to be 1: a type test of a proven Number, or a local
     /// just set to one.
     known_true: bool,
-    /// A dynamic arithmetic result (`$add`, `$sub`, `$mul` or `$div` of
-    /// values not all proven Numbers): a Number, String or BigInt.
+    /// A dynamic arithmetic result (`$add`, `$sub`, `$mul`, `$div`,
+    /// `$increment_number`, `$decrement_number`, or `$ToNumeric` of values
+    /// not all proven Numbers): a Number, String or BigInt.
     arithmetic: bool,
+    /// Whether this dynamic arithmetic result allocates a fresh box when
+    /// numeric (excludes `$ToNumeric`, which preserves an existing box).
+    allocating_arith: bool,
     /// A read of a pair local, which an arithmetic consumer takes unboxed.
     pair: bool,
     /// A Number literal's box (which later passes pool).
@@ -321,6 +326,7 @@ struct Pass<'a> {
     needed: BTreeSet<(String, u8)>,
     needed_bitwise: BTreeSet<(String, u8)>,
     needed_pairs: BTreeSet<PairHelper>,
+    needed_unaries: BTreeSet<UnaryHelper>,
     needed_elements: BTreeSet<&'static str>,
     additions: bool,
     stats: Stats,
@@ -742,6 +748,17 @@ impl Pass<'_> {
             self.needed_pairs.insert(helper);
             self.stats.unboxed_sums += 1;
             Repr::Sum
+        } else if let Some((operation, input)) = value.unary {
+            let helper = UnaryHelper {
+                operation: operation.into(),
+                input,
+                split_result: true,
+            };
+            assert!(matches!(groups[value.producer].as_ref(), [W::Call(_)]));
+            groups[value.producer] = vec![W::call(helper.name())].into();
+            self.needed_unaries.insert(helper);
+            self.stats.unboxed_sums += 1;
+            Repr::Sum
         } else if value.tagged {
             // The call's single consumer takes the tagged pair itself.
             let [W::Call(name)] = groups[value.producer].as_ref() else {
@@ -801,6 +818,7 @@ impl Pass<'_> {
                 number: false,
                 producer: groups.len(),
                 addition: None,
+                unary: None,
                 callee: None,
                 tagged: false,
                 element: false,
@@ -809,6 +827,7 @@ impl Pass<'_> {
                 read: None,
                 known_true: false,
                 arithmetic: false,
+                allocating_arith: false,
                 pair: false,
                 literal: false,
             });
@@ -1063,11 +1082,13 @@ impl Pass<'_> {
             };
             let mut number = false;
             let mut addition = None;
+            let mut unary = None;
             let mut tagged = false;
             let mut undefined = false;
             let mut read = None;
             let mut known_true = false;
             let mut arithmetic_result = false;
+            let mut allocating_arith = false;
             let mut pair = false;
             let literal = matches!(w, W::Call(name) if name == "$new_number")
                 && matches!(groups[args[0].producer].as_ref(), [W::F64Const(_)]);
@@ -1166,7 +1187,7 @@ impl Pass<'_> {
                         } else if let Some(source) = source {
                             self.pair_copies.insert((source.clone(), name.clone(), self.depth));
                         } else if (number && !args[0].literal)
-                            || args[0].arithmetic
+                            || args[0].allocating_arith
                             || args[0].tagged
                         {
                             let deepest = self.lazy_gains.entry(name.clone()).or_default();
@@ -1265,7 +1286,14 @@ impl Pass<'_> {
                     if !self.rewrite && self.boxed.is_some() {
                         let numeric_args: &[Value] = if operation(name).is_some()
                             || bitwise(name).is_some()
-                            || matches!(name.as_str(), "$mod_op" | "$fs_bit_not")
+                            || matches!(
+                                name.as_str(),
+                                "$mod_op"
+                                    | "$fs_bit_not"
+                                    | "$ToNumeric"
+                                    | "$increment_number"
+                                    | "$decrement_number"
+                            )
                         {
                             &args
                         } else if name == "$set_property_or_array_value" && args.len() == 3 {
@@ -1292,8 +1320,19 @@ impl Pass<'_> {
                             && args[0].number)
                         || bitwise_number(name, &args);
                     // The results the rewrite below can split into a pair.
-                    arithmetic_result =
-                        self.additions && !number && matches!(name.as_str(), "$add" | "$sub" | "$mul" | "$div");
+                    arithmetic_result = self.additions
+                        && !number
+                        && matches!(
+                            name.as_str(),
+                            "$add"
+                                | "$sub"
+                                | "$mul"
+                                | "$div"
+                                | "$increment_number"
+                                | "$decrement_number"
+                                | "$ToNumeric"
+                        );
+                    allocating_arith = arithmetic_result && name != "$ToNumeric";
                     if self.rewrite && name == "$ToNumeric" && args[0].undefined {
                         // NaN for `undefined`: a Number now.
                         self.unbox(args[0], &mut groups);
@@ -1304,6 +1343,18 @@ impl Pass<'_> {
                         // eliminate the input box as it did before updates.
                         code = Cow::Borrowed(&[]);
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite && self.additions && name == "$ToNumeric" {
+                        let repr = self.representation(args[0], &mut groups, false);
+                        if matches!(repr, Repr::Sum | Repr::Lazy | Repr::Tagged) {
+                            let helper = UnaryHelper {
+                                operation: "$ToNumeric".into(),
+                                input: repr,
+                                split_result: false,
+                            };
+                            code = vec![W::call(helper.name())].into();
+                            self.needed_unaries.insert(helper);
+                        }
+                        unary = Some(("$ToNumeric", repr));
                     } else if self.rewrite
                         && name == "$fs_bit_or"
                         && args[0].element
@@ -1358,7 +1409,7 @@ impl Pass<'_> {
                                     debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
                                     mask |= 4 << index;
                                     self.stats.removed_boxes += 1;
-                                } else if !value.number && value.addition.is_some() {
+                                } else if !value.number && (value.addition.is_some() || value.unary.is_some()) {
                                     // An arithmetic result, as its split pair:
                                     // (number, null), or (0, a String or BigInt),
                                     // which the slow path takes as itself.
@@ -1528,6 +1579,31 @@ impl Pass<'_> {
                         ].into();
                         self.stats.arithmetic += 1;
                         self.stats.direct += 1;
+                    } else if self.rewrite
+                        && self.additions
+                        && !number
+                        && matches!(name.as_str(), "$increment_number" | "$decrement_number")
+                    {
+                        let op: &'static str = if name == "$increment_number" {
+                            "$increment_number"
+                        } else {
+                            "$decrement_number"
+                        };
+                        let repr = self.representation(args[0], &mut groups, false);
+                        if matches!(repr, Repr::Sum | Repr::Lazy | Repr::Tagged) {
+                            let helper = UnaryHelper {
+                                operation: op.into(),
+                                input: repr,
+                                split_result: false,
+                            };
+                            code = vec![W::call(helper.name())].into();
+                            self.needed_unaries.insert(helper);
+                            self.stats.arithmetic += 1;
+                            if self.depth > 0 {
+                                self.stats.loop_ops_weighted += self.depth.min(3);
+                            }
+                        }
+                        unary = Some((op, repr));
                     } else if self.rewrite
                         && self.typed_calls
                         && name == "$fs_call_scalar"
@@ -1715,6 +1791,7 @@ impl Pass<'_> {
                     number,
                     producer,
                     addition,
+                    unary,
                     callee,
                     tagged,
                     element,
@@ -1723,6 +1800,7 @@ impl Pass<'_> {
                     read,
                     known_true,
                     arithmetic: arithmetic_result,
+                    allocating_arith,
                     pair,
                     literal,
                 });
@@ -2137,14 +2215,15 @@ struct Outcome<O = InstructionsList> {
     needed: BTreeSet<(String, u8)>,
     needed_bitwise: BTreeSet<(String, u8)>,
     needed_pairs: BTreeSet<PairHelper>,
+    needed_unaries: BTreeSet<UnaryHelper>,
     needed_elements: BTreeSet<&'static str>,
     needed_calls: BTreeSet<u8>,
 }
 
 impl<O> Outcome<O> {
     fn map_output<P>(self, map: impl FnOnce(O) -> P) -> Outcome<P> {
-        let Self { output, numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls } = self;
-        Outcome { output: map(output), numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls }
+        let Self { output, numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_unaries, needed_elements, needed_calls } = self;
+        Outcome { output: map(output), numbers, unboxed, pairs, needed_pair_box, stats, needed, needed_bitwise, needed_pairs, needed_unaries, needed_elements, needed_calls }
     }
 }
 
@@ -2199,6 +2278,7 @@ impl Context<'_> {
             needed: Default::default(),
             needed_bitwise: Default::default(),
             needed_pairs: Default::default(),
+            needed_unaries: Default::default(),
             needed_elements: Default::default(),
             additions: self.additions,
             stats: Stats::default(),
@@ -2410,7 +2490,7 @@ impl Context<'_> {
                 pairs.extend(lazy.iter().cloned());
             }
         }
-        let (output, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls, needed_pair_box) = {
+        let (output, stats, needed, needed_bitwise, needed_pairs, needed_unaries, needed_elements, needed_calls, needed_pair_box) = {
             let mut rewrite = self.pass(
                 &numbers,
                 &unboxed,
@@ -2435,6 +2515,7 @@ impl Context<'_> {
                 rewrite.needed,
                 rewrite.needed_bitwise,
                 rewrite.needed_pairs,
+                rewrite.needed_unaries,
                 rewrite.needed_elements,
                 rewrite.needed_calls,
                 rewrite.needed_pair_box,
@@ -2450,6 +2531,7 @@ impl Context<'_> {
             needed,
             needed_bitwise,
             needed_pairs,
+            needed_unaries,
             needed_elements,
             needed_calls,
         })
@@ -2536,6 +2618,7 @@ pub(crate) fn optimize(
     let mut needed = BTreeSet::new();
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
+    let mut needed_unaries = BTreeSet::new();
     let mut needed_elements = BTreeSet::new();
     // The data offsets of hinted `const` names: their locals are named
     // after them (`type_hints::lexical_name`).
@@ -2842,6 +2925,7 @@ pub(crate) fn optimize(
                     needed.extend(specialized.needed);
                     needed_bitwise.extend(specialized.needed_bitwise);
                     needed_pairs.extend(specialized.needed_pairs);
+                    needed_unaries.extend(specialized.needed_unaries);
                     needed_elements.extend(specialized.needed_elements);
                     needed_calls.extend(specialized.needed_calls);
                     separate = Some(typed_function);
@@ -2955,11 +3039,21 @@ pub(crate) fn optimize(
             stats.inline_pair_calls +=
                 inline_pair_calls(function, &outcome.needed_pairs, true, false, None);
             function.add_local_exact(crate::lookups::INLINE_SITE, T::I32);
+        } else if !outcome.needed_pairs.is_empty()
+            && crate::type_hints::contains_loop(&function.body.borrow())
+            && estimated_wasm_bytes(&function.body.borrow()) >= LARGE_CALLER_INLINE_BYTES
+        {
+            // Large looping JS functions exceed Cranelift's caller+callee
+            // inlining sum ceiling (2000 CLIF ops), so inline only in-loop
+            // arithmetic/box pair fast paths within a tight byte budget.
+            stats.inline_pair_calls +=
+                inline_large_loop_pairs(function, &outcome.needed_pairs, LARGE_LOOP_INLINE_BUDGET);
         }
         needed_pair_box |= outcome.needed_pair_box;
         needed.extend(outcome.needed);
         needed_bitwise.extend(outcome.needed_bitwise);
         needed_pairs.extend(outcome.needed_pairs);
+        needed_unaries.extend(outcome.needed_unaries);
         needed_elements.extend(outcome.needed_elements);
         needed_calls.extend(outcome.needed_calls);
     }
@@ -2990,7 +3084,14 @@ pub(crate) fn optimize(
         add(module, helper(&name, mask));
     }
     for helper in needed_pairs {
-        add(module, helper.function());
+        let (fast, slow) = helper.function_pair();
+        add(module, fast);
+        add(module, slow);
+    }
+    for helper in needed_unaries {
+        let (fast, slow) = helper.function_pair();
+        add(module, fast);
+        add(module, slow);
     }
     for name in needed_elements {
         // Intrinsics' split variants are the runtime's (src/intrinsics.rs).
@@ -3011,6 +3112,11 @@ pub(crate) fn optimize(
 /// Bodies of up to this many instructions take the fast paths inline in a
 /// program with type hints, whether or not they loop.
 const SMALL_INLINE_BODY: usize = 300;
+/// Unhinted looping functions at or above this estimated Wasm byte size
+/// commonly exceed Cranelift's 2000-CLIF-op caller+callee inlining threshold;
+/// inline their in-loop arithmetic/box pair helpers within a tight budget.
+const LARGE_CALLER_INLINE_BYTES: usize = 500;
+const LARGE_LOOP_INLINE_BUDGET: usize = 320;
 
 /// Whether a function of a typed program without a typed copy takes the
 /// hinted fast paths inline: it loops, or it is small.
@@ -3189,6 +3295,31 @@ fn inline_pair_calls(
         inline_splits,
         crate::type_hints::TYPED_COPY,
         budget.as_mut(),
+    );
+    if let Some(body) = rewritten {
+        function.set_body(body);
+        for (name, ty) in locals {
+            function.add_local_exact(name, ty);
+        }
+    }
+    count
+}
+
+fn inline_large_loop_pairs(
+    function: &mut WatFunction,
+    helpers: &BTreeSet<PairHelper>,
+    mut budget: usize,
+) -> usize {
+    let helpers: std::collections::BTreeMap<String, PairHelper> =
+        helpers.iter().map(|helper| (helper.name(), helper.clone())).collect();
+    let mut locals = std::collections::BTreeMap::new();
+    let mut count = 0;
+    let rewritten = crate::addition_pairs::inline_loop_small(
+        &function.body.borrow(),
+        &helpers,
+        &mut locals,
+        &mut count,
+        &mut budget,
     );
     if let Some(body) = rewritten {
         function.set_body(body);
@@ -3521,6 +3652,14 @@ fn local_copy(module: &WatModule, name: &str, optimized_strings: bool) -> Option
         crate::string_lengths::equal_literal()
     } else if let Some(predicate) = crate::equality::unit_predicate(bare) {
         predicate
+    } else if matches!(
+        bare,
+        "fs_pair_local_box" | "fs_lazy_box" | "fs_lazy_value" | "fs_lazy_number" | "fs_lazy_tagged"
+    ) {
+        let tagged = bare == "fs_lazy_tagged";
+        pair_helpers(tagged)
+            .into_iter()
+            .find(|f| f.name == bare)?
     } else if let Some(rest) = bare.strip_prefix("fs_unboxed_") {
         let (operation_name, mask) = rest.rsplit_once('_')?;
         let mask: u8 = mask.parse().ok()?;
@@ -3533,24 +3672,59 @@ fn local_copy(module: &WatModule, name: &str, optimized_strings: bool) -> Option
             return None;
         }
     } else {
-        // Comparisons of split reads and lazy locals are as small as the
-        // unboxed-operand helpers; their imported ABI can cost more than
-        // their guarded numeric fast path.
-        let rest = bare.strip_prefix("fs_pair_")?.strip_suffix("_value")?;
+        // Localize arithmetic, unary-numeric, and comparison pair helpers as
+        // tiny fast-path wrappers tail-calling the slow path so Cranelift
+        // inlines the fast numeric check without crossing instances.
+        let rest = bare.strip_prefix("fs_pair_")?;
+        let (rest, split_result) = if let Some(r) = rest.strip_suffix("_value") {
+            (r, false)
+        } else if let Some(r) = rest.strip_suffix("_split") {
+            (r, true)
+        } else {
+            return None;
+        };
         let (op, inputs) = rest.rsplit_once('_')?;
         let operation_name = format!("${op}");
-        if !matches!(operation(&operation_name),
-            Some(W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge))
-        {
-            return None;
-        }
         let repr = |code| Some(match code {
             b'r' => Repr::Boxed, b'n' => Repr::Number, b's' => Repr::Sum,
             b't' => Repr::Tagged, b'e' => Repr::Element, b'l' => Repr::Lazy,
             _ => return None,
         });
-        let [a, b] = inputs.as_bytes() else { return None; };
-        PairHelper { operation: operation_name, inputs: [repr(*a)?, repr(*b)?], split_result: false }.function()
+        let slow_bare = format!("{bare}_slow");
+        let fallback = if module.get_function(&slow_bare).is_some() {
+            format!("${slow_bare}")
+        } else {
+            name.to_owned()
+        };
+        match inputs.as_bytes() {
+            [a] => {
+                if !matches!(
+                    operation_name.as_str(),
+                    "$ToNumeric" | "$increment_number" | "$decrement_number"
+                ) {
+                    return None;
+                }
+                UnaryHelper { operation: operation_name, input: repr(*a)?, split_result }
+                    .fast_wrapper(&fallback)
+            }
+            [a, b] => {
+                let is_comparison = matches!(
+                    operation(&operation_name),
+                    Some(W::F64Eq | W::F64Ne | W::F64Lt | W::F64Le | W::F64Gt | W::F64Ge)
+                );
+                let is_arithmetic = matches!(operation_name.as_str(), "$add" | "$sub" | "$mul" | "$div");
+                if split_result {
+                    if !is_arithmetic {
+                        return None;
+                    }
+                } else if !(is_comparison || is_arithmetic) {
+                    return None;
+                }
+                PairHelper { operation: operation_name, inputs: [repr(*a)?, repr(*b)?], split_result }
+                    .fast_wrapper(&fallback)
+            }
+            _ => return None,
+        }
     };
     let generated = format!("${}", function.name);
     if generated != name {
@@ -3566,14 +3740,47 @@ fn local_copy(module: &WatModule, name: &str, optimized_strings: bool) -> Option
     Some(function)
 }
 
+/// Preserve `$fs_pair_local_box` and `$fs_lazy_box` names when they build an
+/// argument to a scalar call so `call_protocol::duplicable` still recognizes
+/// them for guarded direct calls.
+fn feeds_scalar_call(list: &[W], at: usize) -> bool {
+    for w in &list[at + 1..] {
+        match w {
+            W::Call(c) if c == "$fs_call_scalar" || c == crate::numeric_returns::CALL => return true,
+            W::LocalGet(_)
+            | W::GlobalGet(_)
+            | W::RefNull(_)
+            | W::I32Const(_)
+            | W::F64Const(_)
+            | W::LocalSet(_) => {}
+            W::Call(c)
+                if matches!(
+                    c.as_str(),
+                    "$new_number" | "$fs_box_number" | "$fs_pair_local_box" | "$fs_lazy_box"
+                ) => {}
+            W::StructNew(ty) if ty == "$Number" => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn rename_calls(list: &tarnik_ast::InstructionsListWrapped, names: &HashMap<Name, String>) {
-    for instruction in list.borrow_mut().iter_mut() {
-        if let W::Call(name) = instruction {
+    let mut borrowed = list.borrow_mut();
+    for at in 0..borrowed.len() {
+        let keep_for_call_protocol = matches!(
+            &borrowed[at],
+            W::Call(name) if name == SUM_BOX || name == PAIR_BOX
+        ) && feeds_scalar_call(&borrowed, at);
+        if keep_for_call_protocol {
+            continue;
+        }
+        if let W::Call(name) = &mut borrowed[at] {
             if let Some(local) = names.get(name) {
                 *name = local.clone().into();
             }
         } else {
-            for nested in tarnik_ast::rewrite::nested_lists(instruction) {
+            for nested in tarnik_ast::rewrite::nested_lists(&borrowed[at]) {
                 rename_calls(&nested, names);
             }
         }
@@ -3674,8 +3881,12 @@ fn collect_calls(list: &tarnik_ast::InstructionsListWrapped, calls: &mut NameSet
 /// Returns the number of helpers copied.
 pub(crate) fn localize(module: &mut WatModule, optimized_strings: bool) -> usize {
     let own: Vec<Name> = module.functions().iter().map(|f| f.name.clone()).collect();
+    let is_runtime_pair_slow = |name: &str| name.starts_with("fs_pair_") && name.ends_with("_slow");
     let mut calls = Default::default();
     for name in &own {
+        if is_runtime_pair_slow(name) {
+            continue;
+        }
         let body = module.get_function(name).unwrap().body.clone();
         collect_calls(&body, &mut calls);
     }
@@ -3706,7 +3917,10 @@ pub(crate) fn localize(module: &mut WatModule, optimized_strings: bool) -> usize
     for name in &own {
         // The pass's own definitions under the runtime's names stay as they
         // are: the unit imports those (or drops them when nothing calls them).
-        if names.contains_key(tarnik_ast::NameText::new((&format!("${name}")).as_str())) || name == "fs_number_to_int32" {
+        if names.contains_key(tarnik_ast::NameText::new((&format!("${name}")).as_str()))
+            || name == "fs_number_to_int32"
+            || is_runtime_pair_slow(name)
+        {
             continue;
         }
         let body = module.get_function(name).unwrap().body.clone();

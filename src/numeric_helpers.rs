@@ -13,7 +13,59 @@ pub(crate) struct Stats {
     pub updates: usize,
 }
 
-fn rewrite(cursor: &mut InstructionsCursor<'_>, temp: &mut Option<tarnik_ast::Name>, stats: &mut Stats) {
+fn inline_raw_new_number(body: &str) -> Option<String> {
+    if !body.contains("$new_number") {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len() + 16);
+    let mut from = 0;
+    let mut changed = false;
+    let mut cursor = 0;
+    while let Some(rel) = body[cursor..].find("$new_number") {
+        let name_at = cursor + rel;
+        let after = name_at + "$new_number".len();
+        cursor = after;
+        // Must end at token boundary.
+        if after < bytes.len() && !matches!(bytes[after], b' ' | b'\t' | b'\n' | b'\r' | b')') {
+            continue;
+        }
+        // Skip whitespace before `$new_number` to find preceding opcode token.
+        let mut op_end = name_at;
+        while op_end > from && matches!(bytes[op_end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+            op_end -= 1;
+        }
+        let mut op_start = op_end;
+        while op_start > from && !matches!(bytes[op_start - 1], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')') {
+            op_start -= 1;
+        }
+        // Do not rewrite folded s-expressions like `(call $new_number ...)`.
+        if op_start > 0 && bytes[op_start - 1] == b'(' {
+            continue;
+        }
+        let replacement = match &body[op_start..op_end] {
+            "call" => "struct.new $Number",
+            "return_call" => "struct.new $Number\nreturn",
+            _ => continue,
+        };
+        out.push_str(&body[from..op_start]);
+        out.push_str(replacement);
+        from = after;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&body[from..]);
+    Some(out)
+}
+
+fn rewrite(
+    cursor: &mut InstructionsCursor<'_>,
+    temp: &mut Option<tarnik_ast::Name>,
+    inline_raw: bool,
+    stats: &mut Stats,
+) {
     while let Some(instruction) = cursor.next() {
         if let W::Call(name) = &instruction {
             if name == "$new_number" {
@@ -52,13 +104,19 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, temp: &mut Option<tarnik_ast::Na
                 ]);
                 stats.updates += 1;
             }
+        } else if inline_raw
+            && let W::Identifier(body) = &instruction
+            && let Some(rewritten) = inline_raw_new_number(body)
+        {
+            cursor.replace_current(vec![W::Identifier(rewritten)]);
+            stats.constructors += 1;
         }
         // Visit only the original blocks. The inserted slow-path update call
         // must remain a call, rather than recursively expanding itself.
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                rewrite(cursor, temp, stats);
+                rewrite(cursor, temp, inline_raw, stats);
             }
             cursor.exit_block();
         }
@@ -92,12 +150,14 @@ pub(crate) fn inline(module: &mut WatModule) -> Result<Stats> {
             compact_truthiness_guard(function);
         }
     }
+    let inline_raw = crate::constant_numbers::immediate_integers();
     let keys = module.function_keys();
     let mut cursor = module.cursor();
     let mut stats = Stats::default();
     for key in keys {
         cursor.set_current_function_by_key(key)?;
-        rewrite(&mut cursor, &mut None, &mut stats);
+        let is_constructor = cursor.current_function().name == "new_number";
+        rewrite(&mut cursor, &mut None, inline_raw && !is_constructor, &mut stats);
     }
     Ok(stats)
 }
@@ -180,24 +240,24 @@ pub(crate) fn outline_add_fallback(module: &mut WatModule) {
     }
     let Some(function) = module.get_function("add") else { return; };
     let body = function.body.borrow();
-    let guard = |arg: &str, list: &[W]| {
-        list.len() >= 3 && list[0] == W::local_get(arg)
-            && list[1] == W::ref_test(T::r#ref("$Number"))
-    };
-    if !guard("$arg1", &body) { return; }
-    let W::If { then, r#else: None } = &body[2] else { return; };
-    let left = then.borrow();
-    if left.len() != 3 || !guard("$arg2", &left) { return; }
-    let W::If { then, r#else: None } = &left[2] else { return; };
-    if !then.borrow().ends_with(&[W::StructNew("$Number".into()), W::Return]) { return; }
-    // Retain primitive string concatenation as well. Keeping this useful
-    // dispatch here prevents the wrapper from becoming an inlining candidate
-    // in arithmetic pair helpers that already have their own Number fast path.
+    // Retain primitive Number and string dispatch in `add` while outlining
+    // ToPrimitive/ToString/ToNumeric/BigInt coercion so the hot entry stays
+    // compact and register-light. Verify a Number fast return precedes coercion.
+    fn has_number_return(list: &[W]) -> bool {
+        list.windows(2).any(|pair| {
+            matches!(pair, [W::StructNew(ty), W::Return] if ty == "$Number")
+                || matches!(pair, [W::Call(name), W::Return] if name == "$new_number")
+        }) || list.iter().any(|w| {
+            tarnik_ast::rewrite::nested_lists(w)
+                .iter()
+                .any(|child| has_number_return(&child.borrow()))
+        })
+    }
     let conversion = [W::local_get("$arg1"), W::I32Const(0), W::call("$ToPrimitive"), W::local_set("$arg1")];
     let Some(at) = body.windows(conversion.len()).position(|part| part == conversion) else { return; };
+    if at == 0 || !has_number_return(&body[..at]) { return; }
     let fast = body[..at].to_vec();
     let slow = body[at..].to_vec();
-    drop(left);
     drop(body);
     let mut fallback = function.clone();
     fallback.name = "fs_add_general".into();
