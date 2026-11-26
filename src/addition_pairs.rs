@@ -151,27 +151,15 @@ impl Helper {
         )
     }
 
-    pub fn function(&self) -> WatFunction {
-        let mut function = WatFunction::new(self.name().trim_start_matches('$'));
-        for (repr, name) in self.inputs.into_iter().zip(["$a", "$b"]) {
-            repr.add_params(&mut function, name);
-        }
+    pub fn slow_name(&self) -> String {
+        format!("{}_slow", self.name())
+    }
+
+    fn fast_body(&self, function: &mut WatFunction) {
         let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
         let dynamic_arithmetic =
             matches!(self.operation.as_str(), "$add" | "$sub" | "$mul" | "$div");
         let guaranteed_number = numeric && self.inputs.contains(&Repr::Number);
-        assert!(!self.split_result || dynamic_arithmetic);
-        function.results = if self.split_result {
-            vec![T::F64, T::Anyref]
-        } else if guaranteed_number {
-            vec![T::F64]
-        } else if dynamic_arithmetic {
-            vec![T::Anyref]
-        } else {
-            vec![T::I31Ref]
-        };
-        function.add_local_exact("$boxed", T::Anyref);
-        function.add_local_exact("$result", T::Anyref);
         let mut fast = Vec::new();
         for (repr, name) in self.inputs.into_iter().zip(["$a", "$b"]) {
             if repr == Repr::Boxed {
@@ -211,6 +199,12 @@ impl Helper {
             }
             guarded.extend(fast);
             function.add_instruction(W::block("$fs_pair_miss", Default::default(), guarded));
+        } else if self.inputs[0] == Repr::Number {
+            function.add_instructions(self.inputs[1].check("$b"));
+            function.add_instruction(W::r#if(fast, None));
+        } else if self.inputs[1] == Repr::Number {
+            function.add_instructions(self.inputs[0].check("$a"));
+            function.add_instruction(W::r#if(fast, None));
         } else {
             let mut condition = self.inputs[0].check("$a");
             condition.extend(self.inputs[1].check("$b"));
@@ -218,7 +212,37 @@ impl Helper {
             function.add_instructions(condition);
             function.add_instruction(W::r#if(fast, None));
         }
+    }
 
+    fn init_signature(&self, name: &str) -> WatFunction {
+        let mut function = WatFunction::new(name.trim_start_matches('$'));
+        for (repr, param) in self.inputs.into_iter().zip(["$a", "$b"]) {
+            repr.add_params(&mut function, param);
+        }
+        let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
+        let dynamic_arithmetic =
+            matches!(self.operation.as_str(), "$add" | "$sub" | "$mul" | "$div");
+        let guaranteed_number = numeric && self.inputs.contains(&Repr::Number);
+        assert!(!self.split_result || dynamic_arithmetic);
+        function.results = if self.split_result {
+            vec![T::F64, T::Anyref]
+        } else if guaranteed_number {
+            vec![T::F64]
+        } else if dynamic_arithmetic {
+            vec![T::Anyref]
+        } else {
+            vec![T::I31Ref]
+        };
+        function
+    }
+
+    fn slow_body(&self, function: &mut WatFunction) {
+        let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
+        let guaranteed_number = numeric && self.inputs.contains(&Repr::Number);
+        function.add_local_exact("$boxed", T::Anyref);
+        if self.split_result {
+            function.add_local_exact("$result", T::Anyref);
+        }
         // Materializing a Number has no JS effects. The original helper still
         // performs all observable conversions in its original order.
         function.add_instructions(self.inputs[0].boxed("$a"));
@@ -248,7 +272,155 @@ impl Helper {
             ]);
         }
         function.add_instruction(W::Return);
+    }
+
+    /// Compact fast-path wrapper that tail-calls `fallback` on a non-numeric
+    /// miss, small enough for Cranelift to inline into callers.
+    pub fn fast_wrapper(&self, fallback: &str) -> WatFunction {
+        let mut function = self.init_signature(&self.name());
+        self.fast_body(&mut function);
+        let args: Vec<_> = function
+            .params
+            .iter()
+            .map(|(n, _)| W::local_get(n.as_ref().unwrap()))
+            .collect();
+        function.add_instructions(args);
+        function.add_instruction(W::return_call(fallback));
         function
+    }
+
+    /// Cold coercion fallback paired with `fast_wrapper`.
+    pub fn slow_function(&self) -> WatFunction {
+        let mut function = self.init_signature(&self.slow_name());
+        self.slow_body(&mut function);
+        function
+    }
+
+    /// Split fast-path entry + cold slow path so Cranelift inlines the hot
+    /// numeric check in both whole-module and linked builds.
+    pub fn function_pair(&self) -> (WatFunction, WatFunction) {
+        (self.fast_wrapper(&self.slow_name()), self.slow_function())
+    }
+}
+
+/// Split representation helper for unary numeric operations (`$ToNumeric`,
+/// `$increment_number`, `$decrement_number`), whose result is always a
+/// nonnull Number or BigInt (`Repr::Sum`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct UnaryHelper {
+    pub operation: String,
+    pub input: Repr,
+    pub split_result: bool,
+}
+
+impl UnaryHelper {
+    pub fn name(&self) -> String {
+        format!(
+            "$fs_pair_{}_{}_{}",
+            self.operation.trim_start_matches('$'),
+            self.input.code(),
+            if self.split_result { "split" } else { "value" }
+        )
+    }
+
+    pub fn slow_name(&self) -> String {
+        format!("{}_slow", self.name())
+    }
+
+    fn init_signature(&self, name: &str) -> WatFunction {
+        let mut function = WatFunction::new(name.trim_start_matches('$'));
+        self.input.add_params(&mut function, "$a");
+        function.results = if self.split_result {
+            vec![T::F64, T::Anyref]
+        } else {
+            vec![T::Anyref]
+        };
+        function
+    }
+
+    fn fast_body(&self, function: &mut WatFunction) {
+        let mut fast = if self.input == Repr::Boxed {
+            vec![W::local_get("$a_number")]
+        } else {
+            self.input.number("$a")
+        };
+        match self.operation.as_str() {
+            "$ToNumeric" => {}
+            "$increment_number" => fast.extend([W::F64Const(1.0), W::F64Add]),
+            "$decrement_number" => fast.extend([W::F64Const(1.0), W::F64Sub]),
+            other => panic!("unsupported unary numeric pair helper {other}"),
+        }
+        if self.split_result {
+            fast.push(W::ref_null_any());
+        } else {
+            fast.push(W::call("$new_number"));
+        }
+        fast.push(W::Return);
+        if self.input == Repr::Boxed {
+            function.add_local_exact("$a_number", T::F64);
+            let mut guarded = vec![W::Identifier(crate::allocator::flat_body(
+                "block $a_number_case (result (ref $Number))
+                   local.get $a br_on_cast $a_number_case anyref (ref $Number)
+                   drop br $fs_pair_miss
+                 end struct.get $Number $value local.set $a_number",
+            ))];
+            guarded.extend(fast);
+            function.add_instruction(W::block("$fs_pair_miss", Default::default(), guarded));
+        } else {
+            function.add_instructions(self.input.check("$a"));
+            function.add_instruction(W::r#if(fast, None));
+        }
+    }
+
+    fn slow_body(&self, function: &mut WatFunction) {
+        function.add_local_exact("$boxed", T::Anyref);
+        if self.split_result {
+            function.add_local_exact("$result", T::Anyref);
+        }
+        function.add_instructions(self.input.boxed("$a"));
+        function.add_instruction(W::call(&self.operation));
+        if self.split_result {
+            function.add_instructions(vec![
+                W::local_tee("$result"),
+                W::ref_test(T::r#ref("$Number")),
+                W::r#if(
+                    vec![
+                        W::local_get("$result"),
+                        W::ref_cast(T::r#ref("$Number")),
+                        W::struct_get("$Number", "$value"),
+                        W::ref_null_any(),
+                        W::Return,
+                    ],
+                    None,
+                ),
+                W::F64Const(0.0),
+                W::local_get("$result"),
+            ]);
+        }
+        function.add_instruction(W::Return);
+    }
+
+    pub fn fast_wrapper(&self, fallback: &str) -> WatFunction {
+        let mut function = self.init_signature(&self.name());
+        self.fast_body(&mut function);
+        let args: Vec<_> = function
+            .params
+            .iter()
+            .map(|(n, _)| W::local_get(n.as_ref().unwrap()))
+            .collect();
+        function.add_instructions(args);
+        function.add_instruction(W::return_call(fallback));
+        function
+    }
+
+    pub fn slow_function(&self) -> WatFunction {
+        let mut function = self.init_signature(&self.slow_name());
+        self.slow_body(&mut function);
+        function
+    }
+
+    pub fn function_pair(&self) -> (WatFunction, WatFunction) {
+        (self.fast_wrapper(&self.slow_name()), self.slow_function())
     }
 }
 
@@ -297,9 +469,15 @@ impl Helper {
         }
         let mut code: InstructionsList =
             params.iter().rev().map(|(name, _)| W::local_set(name.as_str())).collect();
-        code.extend(self.inputs[0].check(&names[0]));
-        code.extend(self.inputs[1].check(&names[1]));
-        code.push(W::I32And);
+        if self.inputs[0] == Repr::Number {
+            code.extend(self.inputs[1].check(&names[1]));
+        } else if self.inputs[1] == Repr::Number {
+            code.extend(self.inputs[0].check(&names[0]));
+        } else {
+            code.extend(self.inputs[0].check(&names[0]));
+            code.extend(self.inputs[1].check(&names[1]));
+            code.push(W::I32And);
+        }
         let mut fast = self.inputs[0].number(&names[0]);
         fast.extend(self.inputs[1].number(&names[1]));
         fast.push(crate::numeric_locals::operation(&self.operation).unwrap());
@@ -310,7 +488,7 @@ impl Helper {
         }
         let mut slow: InstructionsList =
             params.iter().map(|(name, _)| W::local_get(name.as_str())).collect();
-        slow.push(W::call(self.name()));
+        slow.push(W::call(self.slow_name()));
         for (name, _) in results.iter().rev() {
             fast.push(W::local_set(name.as_str()));
             slow.push(W::local_set(name.as_str()));
@@ -587,8 +765,47 @@ fn inline_element_split(locals: &mut std::collections::BTreeMap<String, T>) -> I
 enum InlinePhase {
     All,
     Small,
+    LoopSmall,
     Splits,
     Elements,
+}
+
+/// Inline only in-loop arithmetic/box pair calls inside large unhinted
+/// functions whose size exceeds Cranelift's caller+callee inlining ceiling.
+pub(crate) fn inline_loop_small(
+    list: &[W],
+    helpers: &std::collections::BTreeMap<String, Helper>,
+    locals: &mut std::collections::BTreeMap<String, T>,
+    count: &mut usize,
+    budget: &mut usize,
+) -> Option<InstructionsList> {
+    let max_depth = max_loop_depth(list, true, 0, "");
+    if max_depth == 0 || *budget == 0 {
+        return None;
+    }
+    let mut current: Option<InstructionsList> = None;
+    for target in (1..=max_depth).rev() {
+        if *budget == 0 {
+            break;
+        }
+        let source = current.as_deref().unwrap_or(list);
+        if let Some(next) = inline_calls_depth(
+            source,
+            helpers,
+            locals,
+            count,
+            true,
+            0,
+            Some(target),
+            InlinePhase::LoopSmall,
+            false,
+            "",
+            Some(budget),
+        ) {
+            current = Some(next);
+        }
+    }
+    current
 }
 
 /// Replaces calls to `helpers` in `list` and its blocks with their inline
@@ -720,8 +937,10 @@ fn inline_calls_depth(
             W::Call(name) if call => {
                 let mut site_locals = std::collections::BTreeMap::new();
                 let candidate = match phase {
-                    InlinePhase::Small => {
-                        if name == "$fs_pair_local_box" || name == "$fs_lazy_box" {
+                    InlinePhase::Small | InlinePhase::LoopSmall => {
+                        if phase == InlinePhase::LoopSmall && !in_loop {
+                            None
+                        } else if name == "$fs_pair_local_box" || name == "$fs_lazy_box" {
                             Some(inline_box(name.as_str(), &mut site_locals))
                         } else {
                             helpers.get(name.as_str()).and_then(|helper| helper.inline(&mut site_locals))

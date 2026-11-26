@@ -14,20 +14,54 @@ use tarnik_ast::{
 
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
+// Portable mode (FERROSCRIPT_SMALL_INTEGERS=0): pool [0..1024) at indices 0..1024
+// (preserving 0..256 direct indexing for intrinsics) plus [-16..0) at 1024..1040.
+const PORTABLE_POS_INTEGERS: u32 = 1024;
+const PORTABLE_NEG_INTEGERS: u32 = 16;
+const INLINE_FLOAT_BOX_MAX_INSNS: usize = 160;
+const INLINE_FLOAT_BOX_MAX_SITES: usize = 8;
 
-/// Measurement variant: Numbers made from an `f64` that is not a converted
-/// `i32` call the helper; integer sources stay inline.
-fn computed_floats(list: &InstructionsListWrapped) {
-    let mut list = list.borrow_mut();
+fn count_float_boxes(list: &InstructionsListWrapped) -> usize {
+    let list = list.borrow();
+    let mut count = 0;
     for at in 0..list.len() {
         if matches!(&list[at], W::StructNew(name) if name == "$Number") {
             let integer = at > 0 && matches!(list[at - 1], W::F64ConvertI32S | W::F64ConvertI32U);
             if !integer {
+                count += 1;
+            }
+        } else {
+            for nested in nested_lists(&list[at]) {
+                count += count_float_boxes(&nested);
+            }
+        }
+    }
+    count
+}
+
+/// Keep computed `struct.new $Number` inline in small/medium bodies when
+/// immediate small integers are enabled, avoiding cross-instance `$fs_box_number`
+/// calls while preserving `[local.get, call $fs_box_number]` (used by
+/// `call_protocol` numeric arguments) and `[call $fs_box_number, return]` (used
+/// by `numeric_returns`). Large bodies keep calling `$fs_box_number` to avoid
+/// inflating register pressure in float loops.
+fn computed_floats(list: &InstructionsListWrapped, keep_inline: bool) {
+    let mut list = list.borrow_mut();
+    let len = list.len();
+    for at in 0..len {
+        if matches!(&list[at], W::StructNew(name) if name == "$Number") {
+            let integer = at > 0 && matches!(list[at - 1], W::F64ConvertI32S | W::F64ConvertI32U);
+            if integer {
+                continue;
+            }
+            let pattern_call = (at > 0 && matches!(list[at - 1], W::LocalGet(_)))
+                || (at + 1 < len && list[at + 1] == W::Return);
+            if !keep_inline || pattern_call {
                 list[at] = W::call("$fs_box_number");
             }
         } else {
             for nested in nested_lists(&list[at]) {
-                computed_floats(&nested);
+                computed_floats(&nested, keep_inline);
             }
         }
     }
@@ -108,11 +142,24 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         let inline = std::env::var("FERROSCRIPT_INLINE_BOXES");
         if immediate_integers() && inline.as_deref() != Ok("0") {
             integers = 3;
-            // Integer sources stay inline and other values call the helper;
-            // `1` inlines every creation (measurement).
+            // Integer sources stay inline and small/medium bodies keep computed
+            // `struct.new $Number` inline (except call_protocol/numeric_returns
+            // patterns); `1` inlines every creation (measurement).
             if inline.as_deref() != Ok("1") {
+                // Keep `struct.new $Number` inline inside unit-local and fast
+                // pair helpers so Cranelift inlines them without crossing back
+                // into the runtime's `$fs_box_number`.
+                let keep_all_inline = function.name.starts_with("fs_local_")
+                    || (function.name.starts_with("fs_pair_") && !function.name.ends_with("_slow"))
+                    || matches!(function.name.as_str(), "fs_lazy_box" | "add");
+                if keep_all_inline {
+                    continue;
+                }
                 let body = function.body.clone();
-                computed_floats(&body);
+                let keep_inline = tarnik_ast::instruction_count(&body.borrow())
+                    <= INLINE_FLOAT_BOX_MAX_INSNS
+                    && count_float_boxes(&body) <= INLINE_FLOAT_BOX_MAX_SITES;
+                computed_floats(&body, keep_inline);
             }
             continue;
         }
@@ -127,15 +174,26 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         },
     );
     let mut init = Vec::new();
-    for i in 0..SMALL_INTEGERS {
-        let value = f64::from(i);
-        // Global declarations are unordered in the AST. Keep this initializer
-        // self-contained rather than referencing a possibly later global.
-        init.extend([W::F64Const(value), W::StructNew("$Number".into())]);
-    }
+    let table_len: u32 = if immediate_integers() {
+        for i in 0..SMALL_INTEGERS {
+            let value = f64::from(i);
+            // Global declarations are unordered in the AST. Keep this initializer
+            // self-contained rather than referencing a possibly later global.
+            init.extend([W::F64Const(value), W::StructNew("$Number".into())]);
+        }
+        SMALL_INTEGERS
+    } else {
+        for i in 0..PORTABLE_POS_INTEGERS {
+            init.extend([W::F64Const(f64::from(i)), W::StructNew("$Number".into())]);
+        }
+        for i in -(PORTABLE_NEG_INTEGERS as i32)..0 {
+            init.extend([W::F64Const(f64::from(i)), W::StructNew("$Number".into())]);
+        }
+        PORTABLE_POS_INTEGERS + PORTABLE_NEG_INTEGERS
+    };
     init.push(W::ArrayNewFixed(
         "$fs_small_numbers".into(),
-        SMALL_INTEGERS as u16,
+        table_len as u16,
     ));
     module.globals.insert(
         "$fs_small_numbers".into(),
@@ -197,20 +255,36 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
     helper.add_result(T::r#ref("$Number"));
     helper.add_local_exact("$index", T::I32);
     helper.add_local_exact("$bits", T::I64);
-    helper.add_instruction(W::Identifier(crate::allocator::flat_body(
+    // Portable pool: [0, 1024) at indices 0..1024, [-16, -1] at indices 1024..1040.
+    // IEEE bits of 1024.0 = 0x4090_0000_0000_0000 (4652218415073722368).
+    // Negative IEEE bits of [-16.0, -1.0]: -1.0 is 0xBFF0_0000_0000_0000, -16.0 is 0xC030_0000_0000_0000.
+    // -0.0 has bits 0x8000_0000_0000_0000, outside both ranges, so it always allocates fresh.
+    let pos_limit_bits = (PORTABLE_POS_INTEGERS as f64).to_bits() as i64;
+    let neg_start_bits = (-1.0_f64).to_bits() as i64;
+    let neg_span_bits = ((-(PORTABLE_NEG_INTEGERS as f64)).to_bits() - (-1.0_f64).to_bits()) as i64;
+    let neg_base = (PORTABLE_POS_INTEGERS + PORTABLE_NEG_INTEGERS) as i32;
+    helper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         r#"
         local.get $value i64.reinterpret_f64 local.tee $bits
-        i64.const 4643211215818981376 i64.lt_u
+        i64.const {pos_limit_bits} i64.lt_u
         if
             local.get $bits i64.eqz
             if global.get $fs_constant_number_0000000000000000 return end
             local.get $value i32.trunc_sat_f64_s local.tee $index
             f64.convert_i32_s i64.reinterpret_f64 local.get $bits i64.eq
             if global.get $fs_small_numbers local.get $index array.get $fs_small_numbers return end
+        else
+            local.get $bits i64.const {neg_start_bits} i64.sub
+            i64.const {neg_span_bits} i64.le_u
+            if
+                local.get $value i32.trunc_sat_f64_s local.tee $index
+                f64.convert_i32_s i64.reinterpret_f64 local.get $bits i64.eq
+                if global.get $fs_small_numbers local.get $index i32.const {neg_base} i32.add array.get $fs_small_numbers return end
+            end
         end
         local.get $value struct.new $Number
-    "#,
-    )));
+    "#
+    ))));
     module.add_function(helper);
     for (flag, name, convert) in [
         (1, "fs_box_int32", "f64.convert_i32_s"),
@@ -222,13 +296,22 @@ fn small_integers(module: &mut WatModule) -> Result<()> {
         let mut helper = WatFunction::new(name);
         helper.add_param("$value", &T::I32);
         helper.add_result(T::r#ref("$Number"));
+        let negative_arm = if flag == 1 {
+            format!(
+                "local.get $value i32.const {PORTABLE_NEG_INTEGERS} i32.add i32.const {PORTABLE_NEG_INTEGERS} i32.lt_u
+                 if global.get $fs_small_numbers local.get $value i32.const {neg_base} i32.add array.get $fs_small_numbers return end"
+            )
+        } else {
+            String::new()
+        };
         helper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-            "local.get $value i32.const 256 i32.lt_u
+            "local.get $value i32.const {PORTABLE_POS_INTEGERS} i32.lt_u
              if
                  local.get $value i32.eqz
                  if global.get $fs_constant_number_0000000000000000 return end
                  global.get $fs_small_numbers local.get $value array.get $fs_small_numbers return
              end
+             {negative_arm}
              local.get $value {convert} struct.new $Number"
         ))));
         module.add_function(helper);

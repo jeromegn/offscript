@@ -11,6 +11,8 @@
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 // Small integer boxes also compare by value in a portable engine.
+// When `$arg1` is a nonzero small integer and `$arg2` is not a small integer,
+// strict equality is guaranteed false (only `+0` can equal heap `-0.0`).
 const SMALL_INTEGERS: &str = "local.get $arg1 call $fs_is_small_integer
   if
     local.get $arg2 call $fs_is_small_integer
@@ -19,6 +21,8 @@ const SMALL_INTEGERS: &str = "local.get $arg1 call $fs_is_small_integer
       local.get $arg2 call $fs_small_integer_value
       i32.eq ref.i31 return
     end
+    local.get $arg1 call $fs_small_integer_value
+    if i32.const 0 ref.i31 return end
   end";
 
 pub(crate) fn install(module: &mut WatModule) {
@@ -44,6 +48,8 @@ pub(crate) fn install(module: &mut WatModule) {
     equal.add_local_exact("$same_number", T::F64);
     equal.add_local_exact("$text", T::r#ref("$String"));
     equal.add_local_exact("$other_text", T::r#ref("$String"));
+    equal.add_local_exact("$lit1", T::r#ref("$StaticString"));
+    equal.add_local_exact("$lit2", T::r#ref("$StaticString"));
     // Not flattened: the text keeps its comments and block types.
     equal.add_instruction(W::Identifier(
         r#"
@@ -63,6 +69,10 @@ pub(crate) fn install(module: &mut WatModule) {
         ref.null any
       end
       drop
+      ;; Distinct references: undefined (null) and i31 immediates (null/booleans)
+      ;; never strictly equal any different reference.
+      local.get $arg1 ref.test i31ref if i32.const 0 ref.i31 return end
+      local.get $arg2 ref.test i31ref if i32.const 0 ref.i31 return end
       block $mismatch (result anyref)
         block $not_object (result anyref)
           local.get $arg1 br_on_cast_fail $not_object anyref (ref $Object)
@@ -85,56 +95,59 @@ pub(crate) fn install(module: &mut WatModule) {
           local.get $text local.get $other_text call $fs_string_equals ref.i31 return
         end
         drop
-        local.get $arg2 ref.test (ref $StaticString)
-        if
-          local.get $text local.get $arg2 ref.cast (ref $StaticString) call $compare_string_and_static_string ref.i31 return
+        block $not_rhs_static (result anyref)
+          local.get $arg2 br_on_cast_fail $not_rhs_static anyref (ref $StaticString)
+          local.set $lit2
+          local.get $text local.get $lit2 call $compare_string_and_static_string ref.i31 return
         end
+        drop
         i32.const 0 ref.i31 return
       end
       drop
-      local.get $arg1
-      ref.test (ref $StaticString)
-      if
-        local.get $arg2
-        ref.test (ref $StaticString)
-        if
+      block $not_static (result anyref)
+        local.get $arg1 br_on_cast_fail $not_static anyref (ref $StaticString)
+        local.set $lit1
+        block $not_static2 (result anyref)
+          local.get $arg2 br_on_cast_fail $not_static2 anyref (ref $StaticString)
+          local.set $lit2
           ;; Literals: one text at one offset, or different lengths, decide.
-          local.get $arg1 ref.cast (ref $StaticString) struct.get $StaticString $length
-          local.get $arg2 ref.cast (ref $StaticString) struct.get $StaticString $length
+          local.get $lit1 struct.get $StaticString $length
+          local.get $lit2 struct.get $StaticString $length
           i32.ne
           if
             i32.const 0
             ref.i31
             return
           end
-          local.get $arg1 ref.cast (ref $StaticString) struct.get $StaticString $offset
-          local.get $arg2 ref.cast (ref $StaticString) struct.get $StaticString $offset
+          local.get $lit1 struct.get $StaticString $offset
+          local.get $lit2 struct.get $StaticString $offset
           i32.eq
           if
             i32.const 1
             ref.i31
             return
           end
-          local.get $arg1 ref.cast (ref $StaticString) struct.get $StaticString $offset
-          local.get $arg2 ref.cast (ref $StaticString) struct.get $StaticString $offset
-          local.get $arg1 ref.cast (ref $StaticString) struct.get $StaticString $length
+          local.get $lit1 struct.get $StaticString $offset
+          local.get $lit2 struct.get $StaticString $offset
+          local.get $lit1 struct.get $StaticString $length
           call $fs_memory_equals
           ref.i31
           return
         end
-        local.get $arg2
-        ref.test (ref $String)
-        if
-          local.get $arg2 ref.cast (ref $String)
-          local.get $arg1 ref.cast (ref $StaticString)
+        drop
+        block $not_rhs_str (result anyref)
+          local.get $arg2 br_on_cast_fail $not_rhs_str anyref (ref $String)
+          local.get $lit1
           call $compare_string_and_static_string
           ref.i31
           return
         end
+        drop
         i32.const 0
         ref.i31
         return
       end
+      drop
       ;; BigInts compare by digits.
       local.get $arg1
       ref.test (ref $BigInt)
@@ -170,7 +183,6 @@ pub(crate) fn install_linked(module: &mut WatModule) {
         &[("$a", T::Anyref), ("$b", T::Anyref)], Some(T::I31Ref),
         &[("$text", T::r#ref("$String")), ("$literal", T::r#ref("$StaticString"))],
         "block $mismatch (result anyref)
-         block $general (result anyref)
            block $not_dynamic (result anyref)
              local.get $a br_on_cast_fail $not_dynamic anyref (ref $String) local.set $text
              block $not_pair (result anyref)
@@ -180,18 +192,26 @@ pub(crate) fn install_linked(module: &mut WatModule) {
              br_on_cast_fail $mismatch anyref (ref $StaticString) local.set $literal
              local.get $text local.get $literal call $compare_string_and_static_string ref.i31 return
            end
-           br_on_cast_fail $general anyref (ref $StaticString) local.set $literal
-           local.get $b local.get $literal struct.get $StaticString $offset
-           local.get $literal struct.get $StaticString $length call $fs_equal_literal ref.i31 return
-         end drop local.get $a local.get $b return_call $strict_equal
+           block $not_static (param anyref) (result anyref)
+             br_on_cast_fail $not_static anyref (ref $StaticString) local.set $literal
+             local.get $b local.get $literal struct.get $StaticString $offset
+             local.get $literal struct.get $StaticString $length call $fs_equal_literal ref.i31 return
+           end
+           block $not_number (param anyref) (result anyref)
+             br_on_cast_fail $not_number anyref (ref $Number)
+             struct.get $Number $value
+             local.get $b br_on_cast_fail $mismatch anyref (ref $Number)
+             struct.get $Number $value f64.eq ref.i31 return
+           end
+           ref.test (ref $BigInt)
+           if
+             local.get $a local.get $b return_call $fs_strict_equal_general
+           end
+           ref.null any
          end drop i32.const 0 ref.i31");
     let arg = &[("$arg", T::Anyref)];
     crate::ecmascript::raw(module, "fs_bool_remaining", &[("$value", T::Anyref)], Some(T::I32), &[],
-        "block $not_number (result anyref)
-             local.get $value br_on_cast_fail $not_number anyref (ref $Number)
-             struct.get $Number $value f64.abs f64.const 0 f64.gt return
-         end drop
-         block $other (result anyref)
+        "block $other (result anyref)
              local.get $value br_on_cast_fail $other anyref (ref $BigInt)
              struct.get $BigInt $digits array.len i32.const 0 i32.ne return
          end drop i32.const 1");
@@ -228,18 +248,44 @@ const LOCAL_EQUAL: &str = "local.get $a call $fs_is_small_integer
              if local.get $b call $fs_is_small_integer
                 if local.get $a call $fs_small_integer_value local.get $b call $fs_small_integer_value
                    i32.eq ref.i31 return end
+                local.get $a call $fs_small_integer_value
+                if i32.const 0 ref.i31 return end
              end
              block $general (result anyref)
                local.get $a br_on_cast_fail $general anyref (ref null eq)
                local.get $b br_on_cast_fail $general anyref (ref null eq)
                ref.eq
                if
-                 local.get $a ref.test (ref $Number) i32.eqz
-                 if i32.const 1 ref.i31 return end
-               else
-                 local.get $a ref.test (ref $Object) if i32.const 0 ref.i31 return end
-               end ref.null any
+                 block $non_number (result anyref)
+                   local.get $a br_on_cast_fail $non_number anyref (ref $Number)
+                   struct.get $Number $value local.tee $n local.get $n f64.eq ref.i31 return
+                 end
+                 drop i32.const 1 ref.i31 return
+               end
+               local.get $a ref.test i31ref if i32.const 0 ref.i31 return end
+               local.get $b ref.test i31ref if i32.const 0 ref.i31 return end
+               local.get $a ref.test (ref $Object) if i32.const 0 ref.i31 return end
+               local.get $b ref.test (ref $Object) if i32.const 0 ref.i31 return end
+               ref.null any
              end drop local.get $a local.get $b return_call $fs_equal_remaining";
+
+/// Number and Boolean operands compare numerically under loose equality.
+/// A miss leaves the original operands for the runtime's coercion and host hooks.
+fn loose_numeric_arm(operand: &str) -> String {
+    format!("block ${operand}_value (result f64)
+        block ${operand}_not_number (result anyref)
+          local.get ${operand} br_on_cast_fail ${operand}_not_number anyref (ref $Number)
+          struct.get $Number $value br ${operand}_value
+        end
+        block ${operand}_not_boolean (param anyref) (result anyref)
+          br_on_cast_fail ${operand}_not_boolean anyref (ref i31)
+          i31.get_u local.tee $boolean
+          i32.const 1 i32.gt_u br_if $general
+          local.get $boolean f64.convert_i32_u br ${operand}_value
+        end
+        drop br $general
+      end")
+}
 
 /// The runtime's general predicates are imported calls in a linked script.
 /// Keep the common cases local to units that call them. The cold arms still
@@ -247,7 +293,7 @@ const LOCAL_EQUAL: &str = "local.get $a call $fs_is_small_integer
 pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
     let binary = &[("$a", T::Anyref), ("$b", T::Anyref)][..];
     let unary = &[("$value", T::Anyref)][..];
-    let (params, result, body) = match name {
+    let (params, result, locals, body): (&[(&str, T)], T, &[(&str, T)], &str) = match name {
         "strict_not_equal" => {
             let mut f = WatFunction::new(name);
             for (param, ty) in binary { f.add_param(*param, ty); }
@@ -259,7 +305,24 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
             ]);
             return Some(f);
         }
-        "strict_equal" => (binary, T::I31Ref, LOCAL_EQUAL),
+        "strict_equal" => (binary, T::I31Ref, &[("$n", T::F64)], LOCAL_EQUAL),
+        "loose_equal" => {
+            let mut f = WatFunction::new(name);
+            f.add_param("$arg1", &T::Anyref);
+            f.add_param("$arg2", &T::Anyref);
+            f.add_result(T::I31Ref);
+            f.add_local_exact("$boolean", T::I32);
+            f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+                "block $general
+                   {} {}
+                   f64.eq ref.i31 return
+                 end
+                 local.get $arg1 local.get $arg2 return_call $loose_equal",
+                loose_numeric_arm("arg1"),
+                loose_numeric_arm("arg2"),
+            ))));
+            return Some(f);
+        }
         "ToBoolean" | "logical_not" => {
             let mut f = WatFunction::new(name);
             f.add_param("$value", &T::Anyref);
@@ -271,7 +334,7 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
         }
         // Immediates (`true`, `false`, `null`, small ints) skip all five heap
         // header comparisons when checked right after `undefined` (`null`).
-        "cast_ref_to_i32_bool" => (unary, T::I32,
+        "cast_ref_to_i32_bool" => (unary, T::I32, &[],
             "local.get $value ref.is_null if i32.const 0 return end
              block $heap (result anyref)
                local.get $value br_on_cast_fail $heap anyref (ref i31)
@@ -280,6 +343,10 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
              local.get $value call $fs_is_small_integer
              if local.get $value call $fs_small_integer_value i32.const 0 i32.ne return end
              local.get $value ref.test (ref $Object) if i32.const 1 return end
+             block $not_number (result anyref)
+               local.get $value br_on_cast_fail $not_number anyref (ref $Number)
+               struct.get $Number $value f64.abs f64.const 0 f64.gt return
+             end drop
              local.get $value ref.test (ref $Array) if i32.const 1 return end
              block $not_function (result anyref)
                local.get $value br_on_cast_fail $not_function anyref (ref $Function)
@@ -296,25 +363,25 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
                struct.get $StaticString $length i32.const 0 i32.ne return
              end drop
              local.get $value return_call $fs_bool_remaining"),
-        "fs_is_immediate" => (&[("$value", T::Anyref), ("$immediate", T::I32)][..], T::I32,
+        "fs_is_immediate" => (&[("$value", T::Anyref), ("$immediate", T::I32)][..], T::I32, &[],
             "block $other (result anyref)
                local.get $value br_on_cast_fail $other anyref (ref i31)
                i31.get_u local.get $immediate i32.eq return
              end drop i32.const 0"),
-        "fs_loose_nullish" => (unary, T::I32,
+        "fs_loose_nullish" => (unary, T::I32, &[],
             "local.get $value ref.is_null if i32.const 1 return end
              block $heap (result anyref)
                local.get $value br_on_cast_fail $heap anyref (ref i31)
                i31.get_u i32.const 2 i32.eq return
              end ref.test (ref $Function)
              if local.get $value return_call $fs_loose_nullish end i32.const 0"),
-        "is_null_or_undefined" => (unary, T::I32,
+        "is_null_or_undefined" => (unary, T::I32, &[],
             "local.get $value ref.is_null if i32.const 1 return end
              block $heap (result anyref)
                local.get $value br_on_cast_fail $heap anyref (ref i31)
                i31.get_u i32.const 2 i32.eq return
              end drop i32.const 0"),
-        "fs_typeof_is" => (&[("$value", T::Anyref), ("$kind", T::I32)][..], T::I32,
+        "fs_typeof_is" => (&[("$value", T::Anyref), ("$kind", T::I32)][..], T::I32, &[],
             "local.get $kind i32.const 5 i32.eq if
                block $other (result anyref)
                  local.get $value br_on_cast_fail $other anyref (ref $Function)
@@ -325,7 +392,7 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
              local.get $value ref.test (ref $Object) if local.get $kind i32.const 1 i32.eq return end
              local.get $value ref.is_null if local.get $kind i32.eqz return end
              local.get $value local.get $kind return_call $fs_typeof_is"),
-        "is_string" => (unary, T::I32,
+        "is_string" => (unary, T::I32, &[],
             "local.get $value ref.test (ref $String) if i32.const 1 return end
              local.get $value ref.test (ref $StaticString)"),
         _ => return None,
@@ -333,6 +400,7 @@ pub(crate) fn unit_predicate(name: &str) -> Option<WatFunction> {
     let mut f = WatFunction::new(name);
     for (param, ty) in params { f.add_param(*param, ty); }
     f.add_result(result);
+    for (local, ty) in locals { f.add_local_exact(*local, ty.clone()); }
     f.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
     Some(f)
 }
@@ -345,6 +413,7 @@ pub(crate) fn branch_helper(module: &tarnik_ast::WatModule, original: &str) -> O
         let mut f = WatFunction::new("");
         f.add_param("$a", &T::Anyref);
         f.add_param("$b", &T::Anyref);
+        f.add_local_exact("$n", T::F64);
         f.add_instruction(W::Identifier(crate::allocator::flat_body(&LOCAL_EQUAL
             .replace("ref.i31 return", "return")
             .replace("return_call $fs_equal_remaining", "call $fs_equal_remaining i31.get_u"))));
