@@ -1119,15 +1119,17 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         end", left=get(1), same=u8::from(!negate), different=u8::from(negate),
         invert_result=if negate { "i31.get_u i32.eqz ref.i31" } else { "" })
     };
+    let immediate_ints = crate::constant_numbers::immediate_integers();
+    let box_number = if immediate_ints { "struct.new $Number" } else { "call $new_number" };
     for (helper, fast) in [
-        ("add", Some("f64.add call $new_number")),
-        ("sub", Some("f64.sub call $new_number")),
-        ("mul", Some("f64.mul call $new_number")),
+        ("add", Some("f64.add")),
+        ("sub", Some("f64.sub")),
+        ("mul", Some("f64.mul")),
         ("div", None),
         ("mod_op", None),
     ] {
         handlers.push(match fast {
-            Some(fast) => numbers(&format!("fp_{helper}"), get(1), fast, helper),
+            Some(op) => numbers(&format!("fp_{helper}"), get(1), &format!("{op} {box_number}"), helper),
             None => format!("{} local.get $acc call ${helper} local.set $acc", get(1)),
         });
     }
@@ -1152,13 +1154,29 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                     end
                   end
                   br $dispatch", window=heat_window("$index", "local.get $count"));
-    // A successful cast supplies the non-null immediate. Only false (0)
-    // and null (2) have no bit set after clearing bit one.
-    let truthy = "(block $truth (result i32)
-        (block $heap (result anyref)
-            local.get $acc br_on_cast_fail $heap anyref (ref i31)
-            i31.get_u i32.const -3 i32.and br $truth)
-        call $cast_ref_to_i32_bool)";
+    // Fast inline ToBoolean: undefined (ref.null), false/true/null (i31),
+    // immediate small integers, and Objects/Arrays avoid calling out.
+    let truthy = if immediate_ints {
+        "(block $truth (result i32)
+            local.get $acc ref.is_null if i32.const 0 br $truth end
+            (block $heap (result anyref)
+                local.get $acc br_on_cast_fail $heap anyref (ref i31)
+                i31.get_u i32.const -3 i32.and br $truth)
+            drop
+            local.get $acc call $fs_is_small_integer
+            if local.get $acc call $fs_small_integer_value br $truth end
+            local.get $acc ref.test (ref $Object) if i32.const 1 br $truth end
+            local.get $acc call $cast_ref_to_i32_bool)"
+    } else {
+        "(block $truth (result i32)
+            local.get $acc ref.is_null if i32.const 0 br $truth end
+            (block $heap (result anyref)
+                local.get $acc br_on_cast_fail $heap anyref (ref i31)
+                i31.get_u i32.const -3 i32.and br $truth)
+            drop
+            local.get $acc ref.test (ref $Object) if i32.const 1 br $truth end
+            local.get $acc call $cast_ref_to_i32_bool)"
+    };
     handlers.extend([
         branch.clone(),
         format!("{truthy} i32.eqz if {branch} end"),
@@ -1171,7 +1189,53 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         ("greater_than", "f64.gt ref.i31"),
         ("greater_than_or_equal", "f64.ge ref.i31"),
     ] {
-        compare.insert(helper, numbers(&format!("fp_{helper}"), get(1), fast, helper));
+        let mut body = numbers(&format!("fp_{helper}"), get(1), fast, helper);
+        if immediate_ints && helper == "less_than" {
+            body = format!(
+                "block $si_{helper}_done
+                   {left} local.tee $lhs call $fs_is_small_integer
+                   if local.get $acc call $fs_is_small_integer
+                     if
+                       local.get $lhs call $fs_small_integer_value
+                       local.get $acc call $fs_small_integer_value
+                       i32.lt_s ref.i31 local.set $acc br $si_{helper}_done
+                     end
+                   end
+                   {body}
+                 end",
+                left = get(1)
+            );
+        }
+        compare.insert(helper, body);
+    }
+    if immediate_ints {
+        for (helper, int_op, convert) in [
+            ("fs_bit_and", "i32.and", "f64.convert_i32_s"),
+            ("fs_bit_or", "i32.or", "f64.convert_i32_s"),
+            ("fs_bit_xor", "i32.xor", "f64.convert_i32_s"),
+            ("fs_bit_shl", "i32.shl", "f64.convert_i32_s"),
+            ("fs_bit_shr", "i32.shr_s", "f64.convert_i32_s"),
+            ("fs_bit_ushr", "i32.shr_u", "f64.convert_i32_u"),
+        ] {
+            compare.insert(
+                helper,
+                format!(
+                    "block $si_{helper}_done
+                       {left} local.tee $lhs call $fs_is_small_integer
+                       if local.get $acc call $fs_is_small_integer
+                         if
+                           local.get $lhs call $fs_small_integer_value
+                           local.get $acc call $fs_small_integer_value
+                           {int_op} {convert} struct.new $Number local.set $acc
+                           br $si_{helper}_done
+                         end
+                       end
+                       local.get $lhs local.get $acc call ${helper} local.set $acc
+                     end",
+                    left = get(1)
+                ),
+            );
+        }
     }
     compare.insert("strict_not_equal", equal(true));
     for helper in [
@@ -1201,21 +1265,57 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
         "fs_bit_not",
         "type_of",
     ] {
-        handlers.push(format!("local.get $acc call ${helper} local.set $acc"));
+        let body = if immediate_ints && helper == "op_minus" {
+            "block $si_neg_done
+               local.get $acc call $fs_is_small_integer
+               if local.get $acc call $fs_small_integer_value local.tee $index
+                 if i32.const 0 local.get $index i32.sub f64.convert_i32_s struct.new $Number local.set $acc br $si_neg_done end
+               end
+               local.get $acc call $op_minus local.set $acc
+             end".to_string()
+        } else if immediate_ints && helper == "fs_bit_not" {
+            "block $si_bnot_done
+               local.get $acc call $fs_is_small_integer
+               if local.get $acc call $fs_small_integer_value i32.const -1 i32.xor
+                  f64.convert_i32_s struct.new $Number local.set $acc br $si_bnot_done end
+               local.get $acc call $fs_bit_not local.set $acc
+             end".to_string()
+        } else {
+            format!("local.get $acc call ${helper} local.set $acc")
+        };
+        handlers.push(body);
     }
     // !!x consumes one ToBoolean. Preserve the existing bytecode format
     // and leave a jump to the second Not independently executable.
-    handlers[super::Op::Not as usize] = format!("local.get $acc call $cast_ref_to_i32_bool
+    handlers[super::Op::Not as usize] = format!("{truthy}
         local.get $pc i32.load8_u offset=1 i32.const {not} i32.eq
-        if (param i32) (result i32) local.get $pc i32.const 1 i32.add local.set $pc
+        if (param i32) (result i32) i32.eqz i32.eqz local.get $pc i32.const 1 i32.add local.set $pc
         else i32.eqz end ref.i31 local.set $acc", not=super::Op::Not.primary());
     handlers.push("local.get $scope local.get $pc i32.load offset=1 call $get_variable_for_typeof local.set $acc".into());
-    for (helper, fast) in [
-        ("increment_number", "f64.const 1 f64.add call $new_number local.set $acc"),
-        ("decrement_number", "f64.const 1 f64.sub call $new_number local.set $acc"),
-        ("ToNumeric", "drop"),
+    for (helper, float_op, int_op) in [
+        ("increment_number", "f64.add", Some("i32.add")),
+        ("decrement_number", "f64.sub", Some("i32.sub")),
+        ("ToNumeric", "", None),
     ] {
+        let fast = if int_op.is_some() {
+            format!("f64.const 1 {float_op} {box_number} local.set $acc")
+        } else {
+            "drop".into()
+        };
+        let int_prefix = if immediate_ints {
+            match int_op {
+                Some(op) => format!(
+                    "local.get $acc call $fs_is_small_integer
+                     if local.get $acc call $fs_small_integer_value i32.const 1 {op}
+                        f64.convert_i32_s struct.new $Number local.set $acc br $fp_{helper}_done end "
+                ),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
         handlers.push(format!("block $fp_{helper}_done
+            {int_prefix}
             block $fp_{helper}_number (result (ref $Number))
               local.get $acc br_on_cast $fp_{helper}_number anyref (ref $Number)
               call ${helper} local.set $acc br $fp_{helper}_done
@@ -1579,7 +1679,18 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
     // The Number path needs no zero box or temporary register. Other values
     // retain the ordinary ToNumeric order and mixed-BigInt exception.
     for (kind, sign, fallback) in [("int32", "s", "or"), ("uint32", "u", "ushr")] {
+        let small_int_fast = if immediate_ints {
+            if sign == "s" {
+                "local.get $acc call $fs_is_small_integer br_if $int32_done "
+            } else {
+                "local.get $acc call $fs_is_small_integer
+                 if local.get $acc call $fs_small_integer_value i32.const 0 i32.ge_s br_if $uint32_done end "
+            }
+        } else {
+            ""
+        };
         handlers.push(format!("block ${kind}_done
+            {small_int_fast}
             block ${kind}_number (result (ref $Number))
               local.get $acc br_on_cast ${kind}_number anyref (ref $Number)
               drop
@@ -2333,19 +2444,8 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
           first=rd(8), saved=rd(1), store=super::Op::Store.primary());
         (format!("local.get $pc i32.const {} i32.store8 {store_callee}", super::Op::ProbeCallee.primary()), probe)
     } else { (store_callee.clone(), store_callee) };
-    // A true comparison falls straight through the following JumpFalse.
-    let less = super::Op::Less as usize;
-    if crate::constant_numbers::immediate_integers() {
-        handlers[less] = format!("block $compared block $generic
-            {} local.tee $lhs call $fs_is_small_integer i32.eqz br_if $generic
-            local.get $acc call $fs_is_small_integer i32.eqz br_if $generic
-            local.get $lhs call $fs_small_integer_value local.get $acc call $fs_small_integer_value
-            i32.lt_s ref.i31 local.set $acc br $compared
-            end {} end", get(1), handlers[less]);
-    }
-    handlers[less].push_str(&format!(" local.get $pc i32.load8_u offset=3 i32.const {} i32.eq
-        if local.get $acc ref.cast (ref i31) i31.get_u
-           if local.get $pc i32.const 5 i32.add local.set $pc end end", super::Op::JumpFalse.primary()));
+    // All four relational comparisons route through `$after_predicate`, so
+    // `Op::Less` no longer needs a duplicate small-int or JumpFalse suffix here.
     debug_assert_eq!(handlers.len(), super::Op::ApplyLiteral as usize);
     // The following instruction is the original Call or TailCall, including
     // its feedback cell. On a miss fill its last argument and let it run.
@@ -2630,6 +2730,7 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
                 if ![tail, global, Op::Jump as usize, Op::SkipToReadSlot as usize, Op::LoadForLess as usize].contains(&i) {
                     let next = match Op::ALL[i] {
                         Op::Equal | Op::NotEqual | Op::LooseEqual | Op::LooseNotEqual |
+                        Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual |
                         Op::Not | Op::TypeofLiteral | Op::TestNamedFunction => "$after_predicate",
                         _ => "$dispatch",
                     };
