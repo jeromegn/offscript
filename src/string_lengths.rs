@@ -451,6 +451,87 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             "#,
         )));
     }
+    // Cache resolved canonical name offsets directly in `$String.$length_box`
+    // as `(offset << 6) | 63` (compatible with every i31 hint consumer, which
+    // validates `slot < size && shape.keys[slot] == offset`) when `length_box`
+    // is still null. Also check the negative miss table inline before entering
+    // `fs_find_static_string_slow`.
+    if !module.is_frozen("fs_find_static_string") {
+        let function = module.get_function_mut("fs_find_static_string").unwrap();
+        function.add_local_exact("$fs_hash", T::I32);
+        function.add_local_exact("$fs_recent", T::I32);
+        function.add_local_exact("$fs_slot", T::I32);
+        function.add_local_exact("$fs_offset", T::I32);
+        function.add_local_exact("$fs_table", T::I32);
+        function.add_local_exact("$fs_count", T::I32);
+        function.add_local_exact("$fs_strings", T::r#ref("$StringArray"));
+        function.add_local_exact("$fs_state", T::r#ref("$I32Array"));
+        function.body.borrow_mut().clear();
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(
+            r#"
+            block $no_hint (result anyref)
+                local.get $str struct.get $String $length_box
+                br_on_cast_fail $no_hint anyref (ref i31)
+                i31.get_u i32.const 6 i32.shr_u return
+            end drop
+            local.get $str struct.get $String $hash local.tee $fs_hash
+            i32.eqz if
+                local.get $str local.get $str call $fs_string_hash_units local.tee $fs_hash
+                struct.set $String $hash
+            end
+            local.get $fs_hash local.get $fs_hash i32.const 11 i32.shr_s i32.xor
+            i32.const 2047 i32.and local.set $fs_recent
+            global.get $fs_name_lookup_strings local.tee $fs_strings array.len i32.const 2048 i32.eq
+            if
+                local.get $fs_strings local.get $fs_recent array.get $StringArray
+                local.get $str ref.eq
+                if
+                    local.get $fs_recent local.tee $fs_slot i32.const 1024 i32.ge_s
+                    if local.get $fs_slot i32.const 256 i32.add local.set $fs_slot end
+                    global.get $fs_name_lookup_offsets local.get $fs_slot array.get $I32Array local.tee $fs_offset
+                    i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+                    if
+                        local.get $str struct.get $String $length_box ref.is_null
+                        if
+                            local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
+                            ref.i31 struct.set $String $length_box
+                        end
+                    end
+                    local.get $fs_offset return
+                end
+            end
+            global.get $fs_name_miss_strings local.tee $fs_strings array.len i32.const 1024 i32.eq
+            if
+                global.get $fs_name_miss_state local.tee $fs_state array.len i32.const 2 i32.eq
+                if
+                    global.get $fs_unit_names local.tee $fs_table
+                    local.get $fs_state i32.const 0 array.get $I32Array i32.eq
+                    if
+                        i32.const 0 local.set $fs_count
+                        local.get $fs_table if local.get $fs_table i32.load local.set $fs_count end
+                        local.get $fs_count local.get $fs_state i32.const 1 array.get $I32Array i32.eq
+                        if
+                            local.get $fs_strings
+                            local.get $fs_hash local.get $fs_hash i32.const 10 i32.shr_s i32.xor i32.const 1023 i32.and
+                            array.get $StringArray local.get $str ref.eq
+                            if i32.const 0 return end
+                        end
+                    end
+                end
+            end
+            local.get $str local.get $fs_hash local.get $fs_recent call $fs_find_static_string_slow local.tee $fs_offset
+            i32.const 1 i32.sub i32.const 33554431 i32.lt_u
+            if
+                local.get $str struct.get $String $length_box ref.is_null
+                if
+                    local.get $str local.get $fs_offset i32.const 6 i32.shl i32.const 63 i32.or
+                    ref.i31 struct.set $String $length_box
+                end
+            end
+            local.get $fs_offset
+            "#,
+        )));
+    }
     Ok(())
 }
 
