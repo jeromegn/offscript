@@ -76,6 +76,9 @@ pub(crate) struct Stats {
     pub element_accesses: usize,
     /// In-loop typed-array element reads/writes, weighted by loop nesting depth.
     pub loop_element_accesses_weighted: usize,
+    /// Truthiness and strict-equality tests of value-kind parameters given a
+    /// kind-first helper (`value_kind_sites`).
+    pub value_kind_sites: usize,
 }
 
 // Most producer groups stay unchanged during analysis and rewriting. Borrow
@@ -2591,7 +2594,7 @@ pub(crate) fn optimize(
     // units supply runtime arities but cannot extend that parallel table;
     // rewriting their calls would always take the boxing fallback. Keep
     // guarded inline hints there instead of generating unreachable entries.
-    let typed_calls = runtime.is_none() && !hints.is_empty()
+    let typed_calls = runtime.is_none() && hints.values().any(has_numeric_facts)
         && module.get_function("fs_call_scalar").is_some()
         && install_tagged_helpers(module);
     let readers = if typed_calls {
@@ -2798,7 +2801,9 @@ pub(crate) fn optimize(
         use tarnik_ast::owned::ExclusiveInstructions as Owned;
         let mut jobs = Vec::new();
         for name in names {
-            if hints.contains_key(name) {
+            // Value-kind facts alone rewrite the analyzed output
+            // (`value_kind_sites`); only numeric facts specialize the input.
+            if hints.get(name).is_some_and(|hint| has_numeric_facts(hint)) {
                 continue;
             }
             if let Some(function) = module.get_function_mut(name) {
@@ -2835,6 +2840,8 @@ pub(crate) fn optimize(
     let mut typed_entries: Vec<(String, String, u8)> = Vec::new();
     // Whether an accepted typed entry tests for typed arrays.
     let mut number_elements = false;
+    // Kind-first helpers that value-kind sites call (`value_kind_sites`).
+    let mut value_helpers = BTreeSet::new();
     let mut needed_calls = BTreeSet::new();
     let mut needed_pair_box = false;
     let ts_program = hints.values().any(|hint| !hint.speculative);
@@ -2870,7 +2877,7 @@ pub(crate) fn optimize(
         let mut hinted = false;
         let mut hinted_speculative = false;
         let mut speculative_insn_limit = None;
-        if let Some(hint) = hints.get(name)
+        if let Some(hint) = hints.get(name).filter(|hint| has_numeric_facts(hint))
             && let Some(typed) =
                 crate::type_hints::specialize(
                     function,
@@ -3010,6 +3017,11 @@ pub(crate) fn optimize(
         for name in &outcome.unboxed {
             function.locals.insert(name.clone(), T::F64);
         }
+        if let Some(hint) = hints.get(name)
+            && hint.speculative
+        {
+            stats.value_kind_sites += value_kind_sites(function, hint, &mut value_helpers);
+        }
         for name in &outcome.pairs {
             function.locals.insert(name.clone(), T::F64);
             function.add_local_exact(pair_companion(name), T::Anyref);
@@ -3062,6 +3074,13 @@ pub(crate) fn optimize(
     }
     if number_elements {
         module.add_function(number_elements_test());
+    }
+    for helper in value_helpers {
+        if module.get_function(helper.trim_start_matches('$')).is_none()
+            && let Some(function) = value_helper_function(&helper)
+        {
+            module.add_function(function);
+        }
     }
     for mask in needed_calls {
         module.add_function(typed_call(false, mask));
@@ -3397,6 +3416,335 @@ fn number_elements_test() -> WatFunction {
         i32.const 0",
     )));
     function
+}
+
+/// Unit-local tests for parameters with a value-kind fact
+/// (`param_feedback::ParamKind::value_kind`): tier 0 only saw the parameter
+/// hold one non-numeric kind (sometimes with `null` or `undefined`). The
+/// general truthiness and strict-equality predicates
+/// (`equality::unit_predicate`) reach objects, Arrays, functions, strings and
+/// Booleans only after asking the runtime whether a value is a small integer,
+/// an imported call into the runtime's instance. These helpers test the
+/// observed kind first and pass every other value to the general predicate,
+/// so each value keeps its exact result.
+///
+/// Truthiness (`anyref -> i32`, 0 or 1): `$fs_value_truthy_{kind}`.
+const VALUE_TRUTHY_PREFIX: &str = "$fs_value_truthy_";
+/// Strict equality (`anyref anyref -> i31ref`) with the observed kind on the
+/// first or second operand: `$fs_value_equal_{kind}_{a|b}`. Objects, Arrays,
+/// functions and Booleans (`i31`s) are strictly equal exactly when they are
+/// the same reference.
+const VALUE_EQUAL_PREFIX: &str = "$fs_value_equal_";
+
+/// Whether `name` is a value-kind truthiness helper (0 or 1).
+pub(crate) fn is_value_truthy(name: &str) -> bool {
+    name.starts_with(VALUE_TRUTHY_PREFIX)
+}
+
+/// Whether `name` is a value-kind strict-equality helper (an i31 Boolean).
+pub(crate) fn is_value_equal(name: &str) -> bool {
+    name.starts_with(VALUE_EQUAL_PREFIX)
+}
+
+/// The bit of `$Function.$builtin` that marks an `[[IsHTMLDDA]]` function,
+/// which is falsy (the general predicate's `$not_function` arm).
+const HTMLDDA_BIT: i32 = 1 << 29;
+
+fn kind_name(kind: crate::type_hints::ValueKind) -> &'static str {
+    use crate::type_hints::ValueKind as K;
+    match kind {
+        K::Boolean => "boolean",
+        K::String => "string",
+        K::Array => "array",
+        K::Object => "object",
+        K::Function => "function",
+    }
+}
+
+fn kind_from_name(name: &str) -> Option<crate::type_hints::ValueKind> {
+    use crate::type_hints::ValueKind as K;
+    Some(match name {
+        "boolean" => K::Boolean,
+        "string" => K::String,
+        "array" => K::Array,
+        "object" => K::Object,
+        "function" => K::Function,
+        _ => return None,
+    })
+}
+
+/// The kind's representation test: a final GC struct type, or `i31`.
+fn kind_type(kind: crate::type_hints::ValueKind) -> T {
+    use crate::type_hints::ValueKind as K;
+    match kind {
+        K::Boolean => T::r#ref("i31"),
+        K::Array => T::r#ref("$Array"),
+        K::Object => T::r#ref("$Object"),
+        K::Function => T::r#ref("$Function"),
+        K::String => unreachable!("strings have two representations"),
+    }
+}
+
+/// Whether a truthiness site gains from testing `kind` first. The general
+/// predicate tests `i31` Booleans right after `undefined`, before any call
+/// (a Boolean-first helper measured no gain).
+fn truthy_gains(kind: crate::type_hints::ValueKind) -> bool {
+    kind != crate::type_hints::ValueKind::Boolean
+}
+
+/// Whether strict equality gains from testing `kind` first: the kinds
+/// compared by identity alone.
+fn equal_gains(kind: crate::type_hints::ValueKind) -> bool {
+    kind != crate::type_hints::ValueKind::String
+}
+
+/// A helper `value_kind_sites` named, built from its name.
+fn value_helper_function(name: &str) -> Option<WatFunction> {
+    if let Some(kind) = name.strip_prefix(VALUE_TRUTHY_PREFIX).and_then(kind_from_name) {
+        return truthy_gains(kind).then(|| value_truthy_function(name, kind));
+    }
+    let rest = name.strip_prefix(VALUE_EQUAL_PREFIX)?;
+    let (kind, side) = rest.rsplit_once('_')?;
+    let kind = kind_from_name(kind)?;
+    Some(value_equal_function(name, kind, side == "b"))
+}
+
+/// Truthiness: `anyref -> i32`, 0 or 1. The general arm is a plain call, so
+/// `localize` gives it the unit's own copy of the predicate.
+fn value_truthy_function(name: &str, kind: crate::type_hints::ValueKind) -> WatFunction {
+    use crate::type_hints::ValueKind as K;
+    let mut function = WatFunction::new(name.trim_start_matches('$'));
+    function.add_param("$value", &T::Anyref);
+    function.add_result(T::I32);
+    let value = || W::local_get("$value");
+    let mut body = Vec::new();
+    let length_test = |ty: &str, body: &mut Vec<W>| {
+        body.extend([
+            value(),
+            W::ref_test(T::r#ref(ty)),
+            W::r#if(
+                vec![
+                    value(),
+                    W::ref_cast(T::r#ref(ty)),
+                    W::struct_get(ty, "$length"),
+                    W::I32Const(0),
+                    W::I32Ne,
+                    W::Return,
+                ],
+                None,
+            ),
+        ]);
+    };
+    match kind {
+        K::Object | K::Array => body.extend([
+            value(),
+            W::ref_test(kind_type(kind)),
+            W::r#if(vec![W::I32Const(1), W::Return], None),
+        ]),
+        K::Function => body.extend([
+            value(),
+            W::ref_test(T::r#ref("$Function")),
+            W::r#if(
+                vec![
+                    value(),
+                    W::ref_cast(T::r#ref("$Function")),
+                    W::struct_get("$Function", "$builtin"),
+                    W::I32Const(HTMLDDA_BIT),
+                    W::I32And,
+                    W::I32Eqz,
+                    W::r#if(vec![W::I32Const(1), W::Return], None),
+                ],
+                None,
+            ),
+        ]),
+        K::String => {
+            length_test("$String", &mut body);
+            length_test("$StaticString", &mut body);
+        }
+        K::Boolean => unreachable!("Booleans keep the general predicate"),
+    }
+    body.extend([value(), W::call("$cast_ref_to_i32_bool")]);
+    function.set_body(body);
+    function
+}
+
+/// Whether a hint has a fact `type_hints::specialize` can use (a Number or a
+/// typed array with Number elements, for a parameter or a `const`).
+fn has_numeric_facts(hint: &crate::type_hints::FunctionHint) -> bool {
+    use crate::type_hints::Fact;
+    hint.facts.iter().flatten().chain(hint.locals.iter().map(|(_, fact)| fact))
+        .any(|fact| matches!(fact, Fact::Number | Fact::NumberElements))
+}
+
+/// Strict equality with `kind` tested on the first operand (or the second,
+/// with `second`): such a value equals exactly the same reference. Any other
+/// operands go to the general `$strict_equal`.
+fn value_equal_function(name: &str, kind: crate::type_hints::ValueKind, second: bool) -> WatFunction {
+    let mut function = WatFunction::new(name.trim_start_matches('$'));
+    function.add_param("$a", &T::Anyref);
+    function.add_param("$b", &T::Anyref);
+    function.add_result(T::I31Ref);
+    let (known, other) = if second { ("$b", "$a") } else { ("$a", "$b") };
+    let eq = T::ref_null("eq");
+    function.set_body(vec![
+        W::local_get(known),
+        W::ref_test(kind_type(kind)),
+        W::r#if(
+            vec![
+                // Values outside the `eq` hierarchy (host references) are
+                // never the same reference as a GC value.
+                W::local_get(other),
+                W::ref_test(eq.clone()),
+                W::r#if(
+                    vec![
+                        W::local_get("$a"),
+                        W::ref_cast(eq.clone()),
+                        W::local_get("$b"),
+                        W::ref_cast(eq),
+                        W::RefEq,
+                        W::RefI31,
+                        W::Return,
+                    ],
+                    None,
+                ),
+                W::I32Const(0),
+                W::RefI31,
+                W::Return,
+            ],
+            None,
+        ),
+        W::local_get("$a"),
+        W::local_get("$b"),
+        W::call("$strict_equal"),
+    ]);
+    function
+}
+
+/// Point the truthiness and strict-equality tests of a hinted function's
+/// value-kind parameters at the helpers for the kind tier 0 observed: a
+/// parameter's read followed by the general truthiness predicate,
+/// `ToBoolean` or `logical_not`, or a parameter's read and one other read
+/// followed by `strict_equal` or `strict_not_equal`. Copies of a parameter
+/// into other locals (an inline typed entry's renamed locals) test the same
+/// kind first. Any value still gets its exact result, so a reassigned
+/// parameter or a wrong hint only costs one type test. Returns the number
+/// of sites; `used` collects the helpers to add.
+pub(crate) fn value_kind_sites(
+    function: &WatFunction,
+    hint: &crate::type_hints::FunctionHint,
+    used: &mut BTreeSet<String>,
+) -> usize {
+    use crate::type_hints::Fact;
+    let mut kinds: NameMap<crate::type_hints::ValueKind> = NameMap::new();
+    for (index, local) in crate::type_hints::parameter_locals(&function.body.borrow()) {
+        let Some(Fact::Value(kind) | Fact::ValueOrNullish(kind)) =
+            hint.facts.get(index).copied().flatten()
+        else {
+            continue;
+        };
+        if function.locals.get(&local) == Some(&T::Anyref) {
+            kinds.insert(local, kind);
+        }
+    }
+    if kinds.is_empty() {
+        return 0;
+    }
+    let mut copies = Vec::new();
+    value_kind_copies(&function.body.borrow(), &kinds, &mut copies);
+    for (local, kind) in copies {
+        if function.locals.get(&local) == Some(&T::Anyref) && !kinds.contains_key(&local) {
+            kinds.insert(local, kind);
+        }
+    }
+    rewrite_value_sites(&function.body, &kinds, used)
+}
+
+fn value_kind_copies(
+    list: &[W],
+    kinds: &NameMap<crate::type_hints::ValueKind>,
+    out: &mut Vec<(Name, crate::type_hints::ValueKind)>,
+) {
+    for (at, w) in list.iter().enumerate() {
+        if let W::LocalSet(target) = w
+            && let Some(W::LocalGet(source)) = at.checked_sub(1).map(|i| &list[i])
+            && let Some(&kind) = kinds.get(source)
+        {
+            out.push((target.clone(), kind));
+        }
+        for nested in tarnik_ast::rewrite::nested_lists(w) {
+            value_kind_copies(&nested.borrow(), kinds, out);
+        }
+    }
+}
+
+fn rewrite_value_sites(
+    list: &tarnik_ast::InstructionsListWrapped,
+    kinds: &NameMap<crate::type_hints::ValueKind>,
+    used: &mut BTreeSet<String>,
+) -> usize {
+    let mut count = 0;
+    let input = std::mem::take(&mut *list.borrow_mut());
+    let mut out: Vec<W> = Vec::with_capacity(input.len());
+    let kind_of = |w: Option<&W>| match w {
+        Some(W::LocalGet(local)) => kinds.get(local).copied(),
+        _ => None,
+    };
+    // One pure read: the other operand of a strict comparison.
+    let pure = |w: Option<&W>| matches!(w, Some(W::LocalGet(_) | W::GlobalGet(_)));
+    for w in input {
+        for nested in tarnik_ast::rewrite::nested_lists(&w) {
+            count += rewrite_value_sites(&nested, kinds, used);
+        }
+        let W::Call(name) = &w else {
+            out.push(w);
+            continue;
+        };
+        let truthy = match name.as_str() {
+            "$cast_ref_to_i32_bool" | "$fs_local_cast_ref_to_i32_bool" => Some(&[][..]),
+            "$logical_not" | "$fs_local_logical_not" => Some(&[W::I32Eqz, W::RefI31][..]),
+            "$ToBoolean" | "$fs_local_ToBoolean" => Some(&[W::RefI31][..]),
+            _ => None,
+        };
+        if let Some(tail) = truthy
+            && let Some(kind) = kind_of(out.last()).filter(|&kind| truthy_gains(kind))
+        {
+            let helper = format!("{VALUE_TRUTHY_PREFIX}{}", kind_name(kind));
+            out.push(W::call(&helper));
+            out.extend(tail.iter().cloned());
+            used.insert(helper);
+            count += 1;
+            continue;
+        }
+        let negated = match name.as_str() {
+            "$strict_equal" | "$fs_local_strict_equal" => Some(false),
+            "$strict_not_equal" | "$fs_local_strict_not_equal" => Some(true),
+            _ => None,
+        };
+        if let Some(negated) = negated
+            && out.len() >= 2
+        {
+            let first = out.get(out.len() - 2);
+            let second = out.last();
+            let side = match (kind_of(first), kind_of(second)) {
+                (Some(kind), _) if equal_gains(kind) && pure(second) => Some((kind, "a")),
+                (_, Some(kind)) if equal_gains(kind) && pure(first) => Some((kind, "b")),
+                _ => None,
+            };
+            if let Some((kind, side)) = side {
+                let helper = format!("{VALUE_EQUAL_PREFIX}{}_{side}", kind_name(kind));
+                out.push(W::call(&helper));
+                if negated {
+                    out.extend([W::I31GetU, W::I32Eqz, W::RefI31]);
+                }
+                used.insert(helper);
+                count += 1;
+                continue;
+            }
+        }
+        out.push(w);
+    }
+    *list.borrow_mut() = out;
+    count
 }
 
 /// After the prologue of a function with a typed function: when the
@@ -3941,6 +4289,131 @@ pub(crate) fn localize(module: &mut WatModule, optimized_strings: bool) -> usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_kind_sites_test_the_observed_kind_first() {
+        use crate::type_hints::{Fact, FunctionHint, ValueKind as K};
+        let mut function = WatFunction::new("f");
+        function.add_param("$arguments", &T::r#ref("$JSArgs"));
+        for local in ["$o", "$a", "$s", "$b", "$x", "$t"] {
+            function.add_local_exact(local, T::Anyref);
+        }
+        let read = |index: i32, local: &str| {
+            [W::local_get("$arguments"), W::I32Const(index), W::call("$get_arguments_element"), W::local_set(local)]
+        };
+        let mut body: Vec<W> = Vec::new();
+        for (index, local) in ["$o", "$a", "$s", "$b"].into_iter().enumerate() {
+            body.extend(read(index as i32, local));
+        }
+        body.push(W::call("$arguments_declared"));
+        body.extend([
+            W::local_get("$o"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::r#if(vec![W::local_get("$o"), W::call("$logical_not"), W::Drop], None),
+            W::local_get("$x"),
+            W::local_get("$a"),
+            W::call("$strict_not_equal"),
+            W::Drop,
+            W::local_get("$b"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            W::local_get("$s"),
+            W::local_get("$x"),
+            W::call("$strict_equal"),
+            W::Drop,
+            W::local_get("$s"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            W::local_get("$b"),
+            W::local_get("$x"),
+            W::call("$strict_equal"),
+            W::Drop,
+            W::local_get("$o"),
+            W::local_set("$t"),
+            W::local_get("$t"),
+            W::call("$ToBoolean"),
+            W::Drop,
+            // Not a single pure read: left alone.
+            W::local_get("$o"),
+            W::local_get("$x"),
+            W::call("$fs_box_number"),
+            W::call("$strict_equal"),
+            W::Drop,
+        ]);
+        function.set_body(body);
+        let hint = FunctionHint {
+            parameters: vec![None; 4],
+            facts: vec![
+                Some(Fact::Value(K::Object)),
+                Some(Fact::ValueOrNullish(K::Array)),
+                Some(Fact::Value(K::String)),
+                Some(Fact::Value(K::Boolean)),
+            ],
+            speculative: true,
+            ..Default::default()
+        };
+        let mut used = BTreeSet::new();
+        assert_eq!(value_kind_sites(&function, &hint, &mut used), 6);
+        let body = function.body.borrow();
+        let entry = body.iter().position(|w| *w == W::call("$arguments_declared")).unwrap() + 1;
+        let expected = vec![
+            W::local_get("$o"),
+            W::call("$fs_value_truthy_object"),
+            W::r#if(vec![
+                W::local_get("$o"), W::call("$fs_value_truthy_object"), W::I32Eqz, W::RefI31, W::Drop,
+            ], None),
+            W::local_get("$x"),
+            W::local_get("$a"),
+            W::call("$fs_value_equal_array_b"),
+            W::I31GetU, W::I32Eqz, W::RefI31,
+            W::Drop,
+            // The general predicate already tests Booleans before any call.
+            W::local_get("$b"),
+            W::call("$cast_ref_to_i32_bool"),
+            W::Drop,
+            // Strings compare by content.
+            W::local_get("$s"),
+            W::local_get("$x"),
+            W::call("$strict_equal"),
+            W::Drop,
+            W::local_get("$s"),
+            W::call("$fs_value_truthy_string"),
+            W::Drop,
+            W::local_get("$b"),
+            W::local_get("$x"),
+            W::call("$fs_value_equal_boolean_a"),
+            W::Drop,
+            W::local_get("$o"),
+            W::local_set("$t"),
+            W::local_get("$t"),
+            W::call("$fs_value_truthy_object"),
+            W::RefI31,
+            W::Drop,
+            W::local_get("$o"),
+            W::local_get("$x"),
+            W::call("$fs_box_number"),
+            W::call("$strict_equal"),
+            W::Drop,
+        ];
+        assert_eq!(body[entry..].to_vec(), expected);
+        assert_eq!(
+            used.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["$fs_value_equal_array_b", "$fs_value_equal_boolean_a", "$fs_value_truthy_object", "$fs_value_truthy_string"]
+        );
+        for name in &used {
+            let helper = value_helper_function(name).expect("known helper");
+            assert_eq!(format!("${}", helper.name), *name);
+            // The general arm is a plain call, so `localize` renames it.
+            let general = if is_value_truthy(name) { "$cast_ref_to_i32_bool" } else { "$strict_equal" };
+            assert_eq!(helper.body.borrow().last(), Some(&W::call(general)));
+        }
+        assert!(value_helper_function("$fs_value_truthy_symbol").is_none());
+        assert!(value_helper_function("$fs_value_truthy_boolean").is_none());
+
+        // No value-kind fact: nothing changes.
+        let numeric = FunctionHint { facts: vec![Some(Fact::Number)], speculative: true, ..Default::default() };
+        assert_eq!(value_kind_sites(&function, &numeric, &mut BTreeSet::new()), 0);
+    }
 
     #[test]
     fn estimated_wasm_bytes_counts_identifier_opcodes_and_gc_widths() {

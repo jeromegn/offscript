@@ -5,14 +5,19 @@
 //! immediately after the record's `scope_keys` table (zero GC roots, zero
 //! allocations). Snapshots carry `ParamKind` across tier-up requests,
 //! per-origin `TierUpHistory`, and `ScriptSnapshot` whole-script precompiles.
-//! Today's only consumer emits guarded typed entries for always-Number
-//! parameters and for parameters that only ever held Number-element typed
-//! arrays (with or without a Number parameter beside them);
-//! the stored format carries all observed kinds so later consumers (object/null
-//! checks, strings, single-shape objects) need no format or history change.
+//! Consumers emit guarded typed entries for always-Number parameters and for
+//! parameters that only ever held Number-element typed arrays (with or
+//! without a Number parameter beside them), and value-kind facts
+//! (`Fact::Value`, `Fact::ValueOrNullish`) for parameters that only held
+//! Booleans, Arrays, ordinary objects or functions (strings are opt-in,
+//! `string_facts`), alone or with `null`/`undefined`: their truthiness and
+//! strict-equality tests try that kind first, with the general predicate
+//! for every other value (`numeric_locals::value_kind_sites`). Facts use
+//! only store-independent value kinds, never raw shape ids, which are not
+//! portable across Stores.
 use std::collections::{BTreeMap, HashMap};
 
-use jawsm::type_hints::{Fact, FunctionHint};
+use jawsm::type_hints::{Fact, FunctionHint, ValueKind};
 use sha2::{Digest, Sha256};
 
 /// Maximum number of leading formal parameters recorded per function.
@@ -76,6 +81,61 @@ impl ParamKind {
     pub fn is_number_elements(self) -> bool {
         self.kinds == KIND_TYPED_ARRAY
     }
+
+    /// The one non-numeric value kind this position held, with whether it
+    /// also held `null` or `undefined`. Objects include typed arrays (both
+    /// are `$Object`s); anything else mixed in (`KIND_OTHER`: symbols,
+    /// BigInts, host references) gives no fact.
+    pub fn value_kind(self) -> Option<(ValueKind, bool)> {
+        let nullish = KIND_NULL | KIND_UNDEFINED;
+        let kinds = self.kinds & !nullish;
+        let kind = match kinds {
+            KIND_BOOLEAN => ValueKind::Boolean,
+            KIND_STRING => ValueKind::String,
+            KIND_ARRAY => ValueKind::Array,
+            KIND_FUNCTION => ValueKind::Function,
+            k if k == KIND_OBJECT || k == KIND_OBJECT | KIND_TYPED_ARRAY => ValueKind::Object,
+            _ => return None,
+        };
+        Some((kind, self.kinds & nullish != 0))
+    }
+
+    /// The fact this position gives its function, if any.
+    pub fn fact(self) -> Option<Fact> {
+        if self.is_number() {
+            Some(Fact::Number)
+        } else if self.is_number_elements() {
+            Some(Fact::NumberElements)
+        } else if !value_facts() {
+            None
+        } else {
+            match self.value_kind()? {
+                (ValueKind::String, _) if !string_facts() => None,
+                (kind, false) => Some(Fact::Value(kind)),
+                (kind, true) => Some(Fact::ValueOrNullish(kind)),
+            }
+        }
+    }
+}
+
+/// String facts (kind-first string truthiness, -0.8% instructions on a
+/// string-parameter microbenchmark) are opt-in with
+/// `FERROSCRIPT_PARAM_STRING_FACTS=1`: `dynamic`'s snapshot test still pins
+/// string-only feedback to the plain cache bucket (non-code-affecting).
+pub(crate) fn string_facts() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("FERROSCRIPT_PARAM_STRING_FACTS").is_some_and(|v| v == "1")
+    })
+}
+
+/// `FERROSCRIPT_PARAM_VALUE_FACTS=0` keeps only the numeric facts (for
+/// measurements); the hint digests then match a build without them.
+pub(crate) fn value_facts() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("FERROSCRIPT_PARAM_VALUE_FACTS").is_none_or(|v| v != "0")
+    })
 }
 
 /// Namespace-local function id -> observed parameter kinds (for `LazyRequest`).
@@ -85,11 +145,16 @@ pub type Snapshot = BTreeMap<u32, Vec<ParamKind>>;
 /// `TierUpHistory` and `ScriptSnapshot`).
 pub type ScriptTable = BTreeMap<(u32, u32), Vec<ParamKind>>;
 
-/// Parameters that give their function a typed entry: always-Number ones and
-/// Number-element typed arrays (`function_hint`).
+/// Parameters that give their function a code-affecting fact
+/// (`function_hint`): always-Number ones, Number-element typed arrays and
+/// the value-kind facts. Embedders refresh a whole-script compile when this
+/// count grows.
 pub(crate) fn numeric_hint_count(table: &ScriptTable) -> u32 {
     if !enabled() { return 0; }
-    table.values().flatten().filter(|kind| kind.is_number() || kind.is_number_elements()).count() as u32
+    table.values()
+        .flat_map(|params| &params[..params.len().min(MAX_PARAMS)])
+        .filter(|kind| kind.fact().is_some())
+        .count() as u32
 }
 
 pub(crate) fn enabled() -> bool {
@@ -237,10 +302,19 @@ pub(crate) fn snapshot(
 }
 
 fn fact_tag(fact: Option<Fact>) -> u8 {
+    let kind = |kind| match kind {
+        ValueKind::Boolean => 0,
+        ValueKind::String => 1,
+        ValueKind::Array => 2,
+        ValueKind::Object => 3,
+        ValueKind::Function => 4,
+    };
     match fact {
         None => 0,
         Some(Fact::Number) => 1,
         Some(Fact::NumberElements) => 2,
+        Some(Fact::Value(k)) => 0x10 | kind(k),
+        Some(Fact::ValueOrNullish(k)) => 0x20 | kind(k),
     }
 }
 
@@ -297,28 +371,21 @@ pub(crate) fn hint_digest_table(table: &ScriptTable) -> [u8; 32] {
 }
 
 /// Convert observed parameter kinds into a `FunctionHint` for the numeric
-/// specialization pass. Only functions with at least one always-Number
-/// parameter or one parameter that only held Number-element typed arrays get
-/// a hint; everything else returns `None`. A typed-array fact alone takes
-/// effect only where `numeric_locals` finds element accesses to rewrite (in a
-/// loop, or enough of them), under the same guard and growth caps.
+/// specialization pass. Only functions with at least one parameter that has
+/// a fact (`ParamKind::fact`) get a hint; everything else returns `None`. A
+/// typed-array fact alone takes effect only where `numeric_locals` finds
+/// element accesses to rewrite (in a loop, or enough of them), under the
+/// same guard and growth caps; a value-kind fact only where the body tests
+/// that parameter.
 pub(crate) fn function_hint(params: &[ParamKind], constructor: bool) -> Option<FunctionHint> {
     let params = &params[..params.len().min(MAX_PARAMS)];
-    if !enabled() || !params.iter().any(|p| p.is_number() || p.is_number_elements()) {
+    if !enabled() {
         return None;
     }
-    let facts: Vec<Option<Fact>> = params
-        .iter()
-        .map(|p| {
-            if p.is_number() {
-                Some(Fact::Number)
-            } else if p.is_number_elements() {
-                Some(Fact::NumberElements)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let facts: Vec<Option<Fact>> = params.iter().map(|p| p.fact()).collect();
+    if facts.iter().all(Option::is_none) {
+        return None;
+    }
     Some(FunctionHint {
         parameters: vec![None; facts.len()],
         facts,
@@ -439,13 +506,13 @@ mod tests {
     fn numeric_hint_requires_a_number_or_number_elements_param() {
         let non_num = [
             ParamKind { kinds: KIND_TYPED_ARRAY | KIND_ARRAY, shape: 0 },
-            ParamKind { kinds: KIND_OBJECT | KIND_NULL, shape: 5 },
-            ParamKind { kinds: KIND_STRING, shape: 0 },
+            ParamKind { kinds: KIND_OBJECT | KIND_STRING, shape: 5 },
+            ParamKind { kinds: KIND_STRING | KIND_OTHER, shape: 0 },
         ];
         assert!(function_hint(&non_num, false).is_none());
 
         let elements_only = [
-            ParamKind { kinds: KIND_OBJECT, shape: 5 },
+            ParamKind { kinds: KIND_OBJECT | KIND_ARRAY, shape: 5 },
             ParamKind { kinds: KIND_TYPED_ARRAY, shape: 0 },
         ];
         let hint = function_hint(&elements_only, false).expect("typed-array hint");
@@ -468,6 +535,57 @@ mod tests {
     }
 
     #[test]
+    fn value_kinds_give_store_independent_facts() {
+        use jawsm::type_hints::ValueKind as K;
+        let kind = |kinds, shape| ParamKind { kinds, shape };
+        assert_eq!(kind(KIND_OBJECT, 7).fact(), Some(Fact::Value(K::Object)));
+        assert_eq!(kind(KIND_OBJECT | KIND_TYPED_ARRAY, SHAPE_MULTI).fact(), Some(Fact::Value(K::Object)));
+        assert_eq!(kind(KIND_OBJECT | KIND_NULL, 7).fact(), Some(Fact::ValueOrNullish(K::Object)));
+        assert_eq!(kind(KIND_ARRAY | KIND_UNDEFINED, 0).fact(), Some(Fact::ValueOrNullish(K::Array)));
+        assert_eq!(kind(KIND_STRING, 0).value_kind(), Some((K::String, false)));
+        assert_eq!(kind(KIND_STRING | KIND_NULL, 0).value_kind(), Some((K::String, true)));
+        let string_fact = string_facts().then_some(Fact::Value(K::String));
+        assert_eq!(kind(KIND_STRING, 0).fact(), string_fact);
+        assert_eq!(kind(KIND_BOOLEAN, 0).fact(), Some(Fact::Value(K::Boolean)));
+        assert_eq!(kind(KIND_FUNCTION | KIND_NULL | KIND_UNDEFINED, 0).fact(), Some(Fact::ValueOrNullish(K::Function)));
+        // Mixed kinds, `KIND_OTHER`, and only nullish values give no fact.
+        for kinds in [KIND_OBJECT | KIND_ARRAY, KIND_STRING | KIND_BOOLEAN, KIND_OBJECT | KIND_OTHER,
+            KIND_OTHER, KIND_NULL, KIND_NULL | KIND_UNDEFINED, KIND_FUNCTION | KIND_SMALL_INT, 0]
+        {
+            assert_eq!(kind(kinds, 0).fact(), None, "kinds {kinds:#x}");
+        }
+        // Numeric facts keep precedence.
+        assert_eq!(kind(KIND_SMALL_INT | KIND_NUMBER, 0).fact(), Some(Fact::Number));
+        assert_eq!(kind(KIND_TYPED_ARRAY, 0).fact(), Some(Fact::NumberElements));
+
+        // A value-kind parameter alone gives a speculative hint.
+        let hint = function_hint(&[kind(KIND_NUMBER | KIND_STRING, 0), kind(KIND_OBJECT, 3)], false)
+            .expect("object hint");
+        assert!(hint.speculative);
+        assert_eq!(hint.facts, vec![None, Some(Fact::Value(K::Object))]);
+
+        // Raw shape ids are not portable across Stores: they never reach a
+        // digest. Different kinds do.
+        let digest = |params: Vec<ParamKind>| {
+            let mut table = ScriptTable::new();
+            table.insert((0, 10), params);
+            hint_digest_table(&table)
+        };
+        assert_eq!(digest(vec![kind(KIND_OBJECT, 3)]), digest(vec![kind(KIND_OBJECT, 9)]));
+        assert_ne!(digest(vec![kind(KIND_OBJECT, 3)]), [0; 32]);
+        assert_ne!(digest(vec![kind(KIND_OBJECT, 3)]), digest(vec![kind(KIND_OBJECT | KIND_NULL, 3)]));
+        assert_ne!(digest(vec![kind(KIND_OBJECT, 0)]), digest(vec![kind(KIND_ARRAY, 0)]));
+        assert_ne!(digest(vec![kind(KIND_FUNCTION, 0)]), digest(vec![kind(KIND_BOOLEAN, 0)]));
+        assert_eq!(digest(vec![kind(KIND_OBJECT | KIND_ARRAY, 3)]), [0; 32]);
+
+        // Embedders refresh when hinted parameters grow: value kinds count.
+        let mut table = ScriptTable::new();
+        table.insert((0, 10), vec![kind(KIND_OBJECT, 0), kind(KIND_SMALL_INT, 0), kind(KIND_OTHER, 0)]);
+        table.insert((20, 30), vec![kind(KIND_ARRAY | KIND_NULL, 0)]);
+        assert_eq!(numeric_hint_count(&table), 3);
+    }
+
+    #[test]
     fn attach_oxc_spans_matches_functions_methods_and_arrows() {
         let source = "function add(a, b) { return a + b; }\n\
             const o = { m(x) { return x + 1; } };\n\
@@ -487,7 +605,7 @@ mod tests {
             ParamKind { kinds: KIND_SMALL_INT, shape: SHAPE_NONE },
             ParamKind { kinds: KIND_NUMBER, shape: SHAPE_NONE },
         ];
-        let str_only = vec![ParamKind { kinds: KIND_STRING, shape: SHAPE_NONE }];
+        let str_only = vec![ParamKind { kinds: KIND_STRING | KIND_SMALL_INT, shape: SHAPE_NONE }];
         let mut table = ScriptTable::new();
         let add_start = source.find("function add").unwrap() as u32;
         let add_end = add_start + "function add(a, b) { return a + b; }".len() as u32;
@@ -630,9 +748,9 @@ mod tests {
     }
 
     #[test]
-    fn hint_digest_ignores_non_numeric_and_distinguishes_numeric() {
+    fn hint_digest_ignores_unhinted_and_distinguishes_numeric() {
         let mut non_num = Snapshot::new();
-        non_num.insert(0, vec![ParamKind { kinds: KIND_STRING, shape: SHAPE_NONE }]);
+        non_num.insert(0, vec![ParamKind { kinds: KIND_STRING | KIND_SMALL_INT, shape: SHAPE_NONE }]);
         assert_eq!(hint_digest_snapshot(&non_num), [0; 32]);
 
         let mut numeric = Snapshot::new();
