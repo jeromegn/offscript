@@ -964,17 +964,20 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
 /// binding, in a 4-byte cell of the unit's data (zero until the site first
 /// runs). The cell holds `(hops + 1) << 16 | slot` for a binding `hops`
 /// Scopes above the site's scope operand, or -1 when the walk reached the
-/// global Scope: the site then always takes the by-name path. As the
-/// interpreter's cached sites do (src/tier0/runtime.rs), every use checks
-/// that the slot is inside the Scope and that its metadata names the
-/// binding; an uninitialized binding (TDZ), a `const` or import binding
-/// written, an import binding read (`$ModuleImport`, which the by-name read
-/// follows) and anything else take the by-name path, which fills the cell
-/// again. Module code is strict and has no `with`, so nothing adds a
+/// global Scope. Module code is strict and has no `with`, and each Scope
+/// between a site and the global one holds its bindings (TDZ included)
+/// from its creation, so such a site always reads the global environment
+/// (`fs_global_get`). As the interpreter's cached sites do
+/// (src/tier0/runtime.rs), every use checks that the slot is inside the
+/// Scope and that its metadata names the binding. An import binding's read
+/// follows its `$ModuleImport` (`fs_scope_read`, through the import's own
+/// cached slot); an uninitialized binding (TDZ), a `const` or import
+/// binding written and anything else take the by-name path, which fills
+/// the cell again. Module code is strict and has no `with`, so nothing adds a
 /// binding between a site and the binding it found.
 fn module_variable_sites(module: &mut WatModule) {
     let locals = crate::module_sites::locals();
-    let walk = crate::module_sites::WALK;
+    let walk = crate::module_sites::walk_boxed();
     // Where `scope`'s chain holds `name`, into the cell.
     crate::ecmascript::raw(module, "fs_module_site",
         &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], None,
@@ -999,7 +1002,7 @@ fn module_variable_sites(module: &mut WatModule) {
         &format!("block $slow
            local.get $cell i32.load local.tee $cache i32.eqz br_if $slow
            local.get $cache i32.const -1 i32.eq
-           if local.get $scope local.get $name call $get_variable return end
+           if local.get $name call $fs_global_get return end
            {walk}
            local.get $uninitialized br_if $slow
            local.get $value ref.test (ref $ModuleImport)
@@ -1065,6 +1068,10 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
         T::Struct(vec![
             tarnik_ast::StructField { name: Some("$scope".into()), ty: T::r#ref("$Scope"), mutable: false },
             tarnik_ast::StructField { name: Some("$key".into()), ty: T::I32, mutable: false },
+            // Where the exporter's environment holds `$key`, once a read
+            // found it (-1 before): environments only append bindings, and
+            // every use checks the slot still names the key.
+            tarnik_ast::StructField { name: Some("$slot".into()), ty: T::I32, mutable: true },
         ]),
     );
     global(module, "$fs_module_environment", T::Anyref, true, W::ref_null_any());
@@ -1136,16 +1143,38 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     wrapper.add_result(T::Anyref);
     wrapper.add_local_exact("$value", T::Anyref);
     wrapper.add_local_exact("$import", T::ref_null("$ModuleImport"));
+    wrapper.add_local_exact("$target", T::ref_null("$Scope"));
+    wrapper.add_local_exact("$entries", T::ref_null("$EntriesArray"));
+    wrapper.add_local_exact("$at", T::I32);
     let scope = original.params[0].0.clone().context("scope parameter")?;
     let slot = original.params[1].0.clone().context("slot parameter")?;
+    // The import's cached slot answers an initialized, ordinary exporter
+    // binding without a lookup by name; anything else (a TDZ marker, a
+    // moved or unknown slot, a Wasm export's getter, key -1) takes the
+    // lookup, which fills the slot again.
     wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "local.get {scope} struct.get $Scope $entries local.get {slot} i32.const 1 i32.shl i32.const 1 i32.add
          array.get $EntriesArray local.tee $value ref.test (ref $ModuleImport)
          if
-           local.get $value ref.cast (ref $ModuleImport) local.set $import
-           local.get $import struct.get $ModuleImport $scope
-           local.get $import struct.get $ModuleImport $scope local.get $import struct.get $ModuleImport $key
-           call $fs_module_slot call $fs_scope_read return
+           local.get $value ref.cast (ref $ModuleImport) local.tee $import struct.get $ModuleImport $scope local.set $target
+           block $miss
+             local.get $import struct.get $ModuleImport $slot local.tee $at
+             local.get $target ref.as_non_null struct.get $Scope $size i32.ge_u br_if $miss
+             local.get $target ref.as_non_null struct.get $Scope $entries local.tee $entries
+             local.get $at i32.const 1 i32.shl array.get $EntriesArray local.tee $value
+             ref.test (ref i31) i32.eqz br_if $miss
+             local.get $value ref.cast (ref i31) i31.get_u i32.const 5 i32.shr_u
+             local.get $import struct.get $ModuleImport $key i32.ne br_if $miss
+             local.get $entries ref.as_non_null local.get $at i32.const 1 i32.shl i32.const 1 i32.add
+             array.get $EntriesArray local.tee $value ref.test (ref i31)
+             if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq br_if $miss end
+             local.get $value ref.test (ref $ModuleImport) br_if $miss
+             local.get $value return
+           end
+           local.get $target ref.as_non_null local.get $import struct.get $ModuleImport $key call $fs_module_slot local.set $at
+           local.get $import struct.get $ModuleImport $key i32.const -1 i32.ne
+           if local.get $import local.get $at struct.set $ModuleImport $slot end
+           local.get $target ref.as_non_null local.get $at return_call $fs_scope_read
          end
          local.get {scope} local.get {slot} call $fs_scope_read_binding"
     ))));
@@ -1166,12 +1195,17 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     let env = |index: i32| {
         format!("local.get $arguments i32.const {index} call $get_arguments_element ref.cast (ref $Scope)")
     };
-    let bind = |value: &str| {
+    // An import binding (`live`) has the boxed metadata form, which the
+    // cached sites of modules and tier 0 never take as an ordinary binding:
+    // its `$ModuleImport` value is followed, not returned.
+    let bind = |value: &str, live: bool| {
+        let metadata = if live { "global.get $VARIABLE_CONST local.get $key struct.new $BindingMetadata" }
+            else { "local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata" };
         format!(
             "{env1} local.set $env {key2} local.set $key
              local.get $env ref.as_non_null local.get $key call $fs_module_slot local.set $slot
              local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl
-             local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata array.set $EntriesArray
+             {metadata} array.set $EntriesArray
              local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl i32.const 1 i32.add
              {value} array.set $EntriesArray
              ref.null any return",
@@ -1179,7 +1213,7 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
             key2 = number(2),
         )
     };
-    let import_value = format!("{} {} struct.new $ModuleImport", env(3), number(4));
+    let import_value = format!("{} {} i32.const -1 struct.new $ModuleImport", env(3), number(4));
     let bound_value = "local.get $arguments i32.const 3 call $get_arguments_element".to_string();
     let (source_imports_name, _) = module.add_data(utf16("sourceImports"));
     crate::ecmascript::raw(
@@ -1265,9 +1299,9 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
              end
              ref.null any",
             op = number(0),
-            import = bind(&import_value),
-            bound = bind(&bound_value),
-            getter = bind("ref.null $Scope local.get $arguments i32.const 3 call $get_arguments_element ref.null any local.get $arguments i32.const 4 call $get_arguments_element array.new_fixed $EntriesArray 3 i32.const 0 ref.null $I32Array struct.new $Scope i32.const -1 struct.new $ModuleImport"),
+            import = bind(&import_value, true),
+            bound = bind(&bound_value, false),
+            getter = bind("ref.null $Scope local.get $arguments i32.const 3 call $get_arguments_element ref.null any local.get $arguments i32.const 4 call $get_arguments_element array.new_fixed $EntriesArray 3 i32.const 0 ref.null $I32Array struct.new $Scope i32.const -1 i32.const -1 struct.new $ModuleImport", true),
             env1 = env(1),
             key2 = number(2),
         ),

@@ -29,7 +29,10 @@ pub(crate) fn locals() -> [(&'static str, T); 9] {
 /// the binding's Scope in `$current`, its slot in `$slot`, its metadata
 /// flags in `$flags`, its value in `$value`, and whether it is
 /// uninitialized in `$uninitialized`; a branch to `$slow` when the cell
-/// does not describe a binding of `$name`.
+/// does not describe a binding of `$name` or its metadata is boxed (an
+/// import binding's, `dynamic::install_module_runtime`, or one whose key or
+/// flags do not fit an i31). The unit-local hits stay this small, so that
+/// Wasmtime inlines them; the runtime's entries take `walk_boxed`.
 pub(crate) const WALK: &str = "local.get $scope local.set $current
          local.get $cache i32.const 16 i32.shr_u i32.const 1 i32.sub local.set $hops
          block $found loop $up
@@ -48,10 +51,27 @@ pub(crate) const WALK: &str = "local.get $scope local.set $current
          local.get $value ref.test (ref i31)
          if local.get $value ref.cast (ref i31) i31.get_u i32.const 4 i32.eq local.set $uninitialized end";
 
+/// `WALK` that also takes boxed metadata (an import binding's): its flags
+/// in `$flags`, as an i31's low bits are.
+pub(crate) fn walk_boxed() -> String {
+    let boxed = WALK.replacen("ref.test (ref i31) i32.eqz br_if $slow
+         local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow",
+        "ref.test (ref i31)
+         if
+           local.get $meta ref.cast (ref i31) i31.get_u local.tee $flags i32.const 5 i32.shr_u local.get $name i32.ne br_if $slow
+         else
+           local.get $meta ref.test (ref $BindingMetadata) i32.eqz br_if $slow
+           local.get $meta ref.cast (ref $BindingMetadata) struct.get $BindingMetadata $key local.get $name i32.ne br_if $slow
+           local.get $meta ref.cast (ref $BindingMetadata) struct.get $BindingMetadata $flags local.set $flags
+         end", 1);
+    debug_assert_ne!(boxed, WALK);
+    boxed
+}
+
 /// The unit's own entries for the hits, which Wasmtime can inline into
 /// the sites (a unit's call into the runtime is never inlined): each
 /// tail-calls the runtime's entry on anything else.
-fn local_entries(module: &mut WatModule, used: [bool; 2]) {
+fn local_entries(module: &mut WatModule, used: [bool; 4]) {
     let entry = |name: &str, params: &[(&str, T)], result: Option<T>, extra: &[(&str, T)], pre: &str, hit: &str, miss: &str| {
         let mut function = WatFunction::new(name);
         for (param, ty) in params { function.add_param(*param, ty); }
@@ -83,6 +103,20 @@ fn local_entries(module: &mut WatModule, used: [bool; 2]) {
              local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add local.get $store array.set $EntriesArray
              return",
             "local.get $reference local.get $name local.get $store local.get $cell return_call $fs_module_reference_put_at"));
+    }
+    // A compound assignment's resolution, then its read of the binding
+    // it resolved to (`(0 + 1) << 16 | slot` from there).
+    if used[2] {
+        module.add_function(entry(&LOCAL_RESOLVE[1..], &[("$scope", T::r#ref("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::ref_null("$Scope")), &[],
+            "", "local.get $current return",
+            "local.get $scope local.get $name local.get $cell return_call $fs_module_resolve_at"));
+    }
+    if used[3] {
+        module.add_function(entry(&LOCAL_REFERENCE_GET[1..], &[("$reference", T::ref_null("$Scope")), ("$name", T::I32), ("$cell", T::I32)], Some(T::Anyref),
+            &[("$scope", T::ref_null("$Scope"))],
+            "local.get $reference ref.is_null br_if $slow local.get $reference local.set $scope",
+            "local.get $value ref.test (ref $ModuleImport) br_if $slow local.get $value return",
+            "local.get $reference local.get $name local.get $cell return_call $fs_module_reference_get_at"));
     }
 }
 
@@ -146,11 +180,21 @@ fn constant_entry(module: &mut WatModule, key: i32) {
     module.add_function(function);
 }
 const LOCAL_PUT: &str = "$fs_local_module_reference_put_at";
+const LOCAL_RESOLVE: &str = "$fs_local_module_resolve_at";
+const LOCAL_REFERENCE_GET: &str = "$fs_local_module_reference_get_at";
 
-fn cached(name: &str) -> Option<&'static str> {
+/// The cached entry of a name-keyed operation. A compound assignment's
+/// resolution and read take unit-local entries in tiered batches only
+/// (`compound`): in an eager unit they would change which of a function's
+/// callees Wasmtime inlines, and so the frames an import write's TypeError
+/// shows (tests/cli.rs, revtiermod-stack-tiers), and the eager unit keeps
+/// a module's mutable top-level bindings in globals anyway (`private_var`).
+fn cached(name: &str, compound: bool) -> Option<&'static str> {
     Some(match name {
         "$get_variable" => LOCAL_READ,
+        "$fs_resolve_binding" if compound => LOCAL_RESOLVE,
         "$fs_resolve_binding" => "$fs_module_resolve_at",
+        "$fs_get_binding_reference" if compound => LOCAL_REFERENCE_GET,
         "$fs_get_binding_reference" => "$fs_module_reference_get_at",
         "$fs_put_binding_reference" => LOCAL_PUT,
         _ => return None,
@@ -161,24 +205,29 @@ fn cached(name: &str) -> Option<&'static str> {
 /// from `start` (4-aligned) on. Reads of `constants` (keys of bindings
 /// whose value never changes once initialized, `WasmTranslator::
 /// module_constants`) keep the value in a global of the unit once a read
-/// returns it: the unit's instance belongs to one module record. Returns
-/// the end of the cells.
+/// returns it: the unit's instance belongs to one module record. Reads of
+/// `imports` (import bindings' keys) call the runtime's entry, which
+/// follows the import through its cached slot (`fs_scope_read`): an import
+/// binding's boxed metadata never hits the unit-local entry, which stays
+/// small enough for Wasmtime to inline. A tiered batch (`compound`) also
+/// resolves and reads through unit-local entries (`cached`). Returns the
+/// end of the cells.
 pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
-    constants: &std::collections::BTreeSet<i32>) -> Result<usize> {
+    constants: &std::collections::BTreeSet<i32>, imports: &std::collections::BTreeSet<i32>, compound: bool) -> Result<usize> {
     ensure!(start % 4 == 0, "module variable sites must be aligned");
     if module.get_function("fs_module_read_at").is_none() {
         return Ok(start);
     }
     let relocatable = module.unit_data_base.is_some();
     let mut next = start;
-    let mut used = [false; 2];
+    let mut used = [false; 4];
     let mut read = std::collections::BTreeSet::new();
     let mut cursor = module.cursor();
     for name in functions {
         if cursor.set_current_function(name).is_err() {
             continue;
         }
-        rewrite(&mut cursor, &mut next, relocatable, &mut used, constants, &mut read)?;
+        rewrite(&mut cursor, &mut next, relocatable, &mut used, (constants, imports), &mut read, compound)?;
     }
     drop(cursor);
     used[0] |= !read.is_empty();
@@ -195,10 +244,12 @@ pub(crate) fn place(module: &mut WatModule, functions: &[String], start: usize,
     Ok(next)
 }
 
-fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: bool, used: &mut [bool; 2],
-    constants: &std::collections::BTreeSet<i32>, read: &mut std::collections::BTreeSet<i32>) -> Result<()> {
+type Names<'a> = (&'a std::collections::BTreeSet<i32>, &'a std::collections::BTreeSet<i32>);
+
+fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: bool, used: &mut [bool; 4],
+    (constants, imports): Names<'_>, read: &mut std::collections::BTreeSet<i32>, compound: bool) -> Result<()> {
     while let Some((target, block)) = cursor.next_with(|instruction| {
-        let target = match instruction { W::Call(name) => cached(name), _ => None };
+        let target = match instruction { W::Call(name) => cached(name, compound), _ => None };
         (target, instruction.is_block_type())
     }) {
         if let Some(target) = target {
@@ -209,10 +260,14 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
                 if let Some(key) = key.filter(|key| constants.contains(key)) {
                     read.insert(key);
                     target = format!("{CONSTANT_PREFIX}{key}");
+                } else if key.is_some_and(|key| imports.contains(&key)) {
+                    target = "$fs_module_read_at".to_owned();
                 }
             }
             used[0] |= target == LOCAL_READ;
             used[1] |= target == LOCAL_PUT;
+            used[2] |= target == LOCAL_RESOLVE;
+            used[3] |= target == LOCAL_REFERENCE_GET;
             let address = if relocatable { W::global_get(format!("$fs_unit_data_{next}")) } else { W::I32Const(i32::try_from(*next)?) };
             cursor.replace_current(vec![address, W::call(target)]);
             *next += CELL_BYTES;
@@ -220,10 +275,79 @@ fn rewrite(cursor: &mut InstructionsCursor<'_>, next: &mut usize, relocatable: b
         if block {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
-                rewrite(cursor, next, relocatable, used, constants, read)?;
+                rewrite(cursor, next, relocatable, used, (constants, imports), read, compound)?;
             }
             cursor.exit_block();
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::embedding::{ModuleAnswer, ModuleEntry};
+    use crate::units::testing;
+    use std::collections::HashMap;
+
+    const BASE: &str = "https://example.test/w5/";
+
+    /// `entry`'s output, its graph answered from `sources` (by URL under
+    /// `BASE`); eager without a threshold, else tiered with one-function
+    /// batches.
+    fn run(sources: &HashMap<String, String>, entry: &str, threshold: Option<u32>) -> String {
+        let options = crate::JavascriptOptions::default();
+        let unit = testing::units(crate::units::Variant::Script, options, &[""]).remove(0);
+        let (mut store, runtime, result) = testing::start(options, &unit, true);
+        assert_eq!(result.unwrap(), 0);
+        let sources = sources.clone();
+        let host = store.data_mut();
+        host.module_cache = Some(false);
+        host.module_lazy = threshold.map(|threshold| std::sync::Arc::new(crate::lazy::LazyOptions {
+            tier_threshold: Some(threshold), batch_bytes: 1, ..Default::default()
+        }));
+        host.module_loader = Some(Box::new(move |_, referrer: &str, specifier: &str, _| {
+            let base = if referrer.is_empty() { BASE } else { &referrer[..referrer.rfind('/').unwrap() + 1] };
+            let url = format!("{base}{}", specifier.trim_start_matches("./"));
+            match sources.get(&url) {
+                Some(source) => ModuleAnswer::Ready { key: url.clone(), url, source: source.clone() },
+                None => ModuleAnswer::Failed(format!("Failed to fetch {url}")),
+            }
+        }));
+        let entry = crate::embedding::import_module(&mut store, runtime, entry).unwrap();
+        let output = String::from_utf8_lossy(&store.data().stdout).into_owned();
+        assert_eq!(entry, ModuleEntry::Evaluated, "{output}");
+        output
+    }
+
+    fn sources(files: &[(&str, &str)]) -> HashMap<String, String> {
+        files.iter().map(|(name, source)| (format!("{BASE}{name}"), (*source).to_owned())).collect()
+    }
+
+    /// The tests/js/w5-module-sites-* script and graph, whose expected
+    /// output Node 24 printed, as modules in every tier: eager (the module's
+    /// own cells and constants), interpreted (tier 0's cached sites) and
+    /// promoted at once or after a call (the batches' cells, constants and
+    /// global reads).
+    #[test]
+    fn module_sites_match_node_in_every_tier() {
+        let graph = sources(&[
+            ("main.js", include_str!("../tests/js/w5-module-sites-graph/main.js")),
+            ("lib.js", include_str!("../tests/js/w5-module-sites-graph/lib.js")),
+            ("mid.js", include_str!("../tests/js/w5-module-sites-graph/mid.js")),
+            ("cycle-a.js", include_str!("../tests/js/w5-module-sites-graph/cycle-a.js")),
+            ("cycle-b.js", include_str!("../tests/js/w5-module-sites-graph/cycle-b.js")),
+            ("twin-a.js", include_str!("../tests/js/w5-module-sites-graph/twin-a.js")),
+            ("twin-b.js", include_str!("../tests/js/w5-module-sites-graph/twin-b.js")),
+        ]);
+        // Whole-program compiles have no direct eval: that case is a module only.
+        let single = sources(&[
+            ("bindings.js", include_str!("../tests/js/w5-module-sites-bindings.js")),
+            ("eval.js", include_str!("../tests/js/w5-module-sites-graph/eval.js")),
+        ]);
+        for threshold in [None, Some(u32::MAX), Some(1), Some(2)] {
+            assert_eq!(run(&graph, "./main.js", threshold), include_str!("../tests/js/w5-module-sites-graph/main.stdout"), "graph, threshold {threshold:?}");
+            assert_eq!(run(&single, "./bindings.js", threshold), include_str!("../tests/js/w5-module-sites-bindings.stdout"), "bindings, threshold {threshold:?}");
+            assert_eq!(run(&single, "./eval.js", threshold), include_str!("../tests/js/w5-module-sites-graph/eval.stdout"), "eval, threshold {threshold:?}");
+        }
+    }
 }

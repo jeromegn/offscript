@@ -1826,16 +1826,35 @@ pub(super) fn install(module: &mut WatModule, scalar: bool, function_tables: boo
            struct.get $Property $value local.tee $value ref.test (ref $AccessorMethod) br_if $refill
            local.get $value return
          end local.get $pc local.get $name return_call $fs_tier0_read_global");
+    // A module's import binding has boxed metadata (`dynamic::
+    // install_module_runtime`), so no hit returns its `$ModuleImport`: the
+    // miss follows it to the exporter's binding through the import's
+    // cached slot (`fs_scope_read`), with the exporter's TDZ. Ordinary
+    // bindings' hits do no extra work.
+    let imports = module.get_type_by_name("$ModuleImport").is_some();
+    let foreign = if imports {
+        "local.get $meta ref.test (ref $BindingMetadata) i32.eqz br_if $slow
+         local.get $meta ref.cast (ref $BindingMetadata) struct.get $BindingMetadata $key local.get $name i32.ne br_if $slow
+         local.get $entries ref.as_non_null local.get $slot i32.const 1 i32.shl i32.const 1 i32.add array.get $EntriesArray
+         ref.test (ref $ModuleImport) i32.eqz br_if $slow
+         local.get $current ref.as_non_null local.get $slot return_call $fs_scope_read"
+    } else { "br $slow" };
+    let read_walk = walk("$cache");
+    debug_assert_eq!(read_walk.matches("ref.test (ref i31) i32.eqz br_if $slow").count(), 1);
+    let read_walk = read_walk.replacen("ref.test (ref i31) i32.eqz br_if $slow", "ref.test (ref i31) i32.eqz br_if $foreign", 1);
     crate::ecmascript::raw(module, "fs_tier0_read_cached_scope",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$site", T::I32)], Some(T::Anyref), &cache_locals,
         &format!("local.get $pc i32.load offset=1 local.set $name
          block $slow
-           local.get $site local.tee $cache i32.eqz br_if $slow
-           {}
-           local.get $uninitialized br_if $slow
-           local.get $value return
+           block $foreign
+             local.get $site local.tee $cache i32.eqz br_if $slow
+             {read_walk}
+             local.get $uninitialized br_if $slow
+             local.get $value return
+           end
+           {foreign}
          end
-         local.get $scope local.get $pc return_call $fs_tier0_read_fill", walk("$cache")));
+         local.get $scope local.get $pc return_call $fs_tier0_read_fill"));
     crate::ecmascript::raw(module, "fs_tier0_write_cached",
         &[("$scope", T::r#ref("$Scope")), ("$pc", T::I32), ("$store", T::Anyref)], None, &cache_locals,
         &format!("local.get $pc i32.load offset=1 local.set $name

@@ -2311,6 +2311,8 @@ fn lazy_program(
             }
         };
         let (undefined_constant, nested) = script_facts[index];
+        // A module's selection decides (oxc_module::global_free_names).
+        let nested = if module_scope { selection.nested.first().copied().unwrap_or(false) } else { nested };
         scripts.push(crate::lazy::ProgramScript { text, identity, undefined_constant, nested, module: module_scope });
     }
     let contexts = stubs.iter().filter_map(|stub| {
@@ -4717,7 +4719,8 @@ fn compile_dynamic_unit(
     };
     // A module's name-keyed variable operations: cells after the sites'.
     let (sites_end, site_bytes) = if request.kind == DynamicKind::Module && options.optimize_lookups {
-        let end = crate::module_sites::place(&mut module, &site_functions, sites_end, &translator.module_constants)?;
+        let imports = held_keys(&translator, crate::oxc_module::import_names(text.parsed).iter());
+        let end = crate::module_sites::place(&mut module, &site_functions, sites_end, &translator.module_constants, &imports, false)?;
         (end, site_bytes + (end - sites_end))
     } else { (sites_end, site_bytes) };
     module.data_offset = sites_end;
@@ -4988,6 +4991,14 @@ fn store_name(names: &[(u32, Vec<u8>)], offset: i32) -> Option<String> {
 /// thread holds (the runtime's names and the request's), if exactly one
 /// spelling has that key. Free-name tables name few keys, and only those the
 /// request's linked names lack come here.
+/// The keys of `names` that `translator` has given identifiers, without
+/// adding any.
+fn held_keys<'a>(translator: &WasmTranslator, names: impl Iterator<Item = &'a String>) -> BTreeSet<i32> {
+    names.filter_map(|name| translator.interner.get(name.as_str()))
+        .filter_map(|symbol| translator.identifiers_map.get(&(symbol.get() as i32)).copied())
+        .collect()
+}
+
 fn held_name(module: &tarnik_ast::WatModule, offset: i32) -> Option<String> {
     let offset = usize::try_from(offset).ok()?;
     let mut found = module.shared_data_offsets.iter()
@@ -5230,6 +5241,9 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
                         None => spelled.unresolved.push(key),
                     }
                 }
+                // The module wrapper's own bindings for `import.meta` and
+                // `import()`, which no reference in the source names.
+                if script.module { spelled.names.extend(["*import.meta*", "*referrer*"].map(String::from)); }
                 spelled
             });
             if crate::oxc_native::stats() {
@@ -5326,7 +5340,15 @@ fn compile_lazy_bodies(runtime: &Runtime, request: &crate::lazy::LazyRequest, tr
     module.data_offset = if module_batch && runtime.options.optimize_lookups {
         // These cells cache a Scope position. The helper still follows
         // ModuleImport through fs_scope_read and honors TDZ/write flags.
-        crate::module_sites::place(&mut module, &site_functions, sites_end, &BTreeSet::new())?
+        // The module's never-written bindings and imports, by this unit's
+        // keys: only names the batch already holds can be read by it.
+        let (mut constants, mut imports) = (BTreeSet::new(), BTreeSet::new());
+        for script in &program.scripts {
+            let names = crate::oxc_module::module_names(&script.text, script.identity);
+            constants.extend(held_keys(&translator, names.constants.iter()));
+            imports.extend(held_keys(&translator, names.imports.iter()));
+        }
+        crate::module_sites::place(&mut module, &site_functions, sites_end, &constants, &imports, true)?
     } else { sites_end };
     // Scalar argument lowering moves these bodies into fs_scalar_body_* and
     // leaves adapters under the original names. Install the sites first,

@@ -1,0 +1,8 @@
+tdz 120
+after 2800
+constants 705250 true 4
+const 300 10
+mutable 3000 10500 7 251440
+loop var 0,10,20
+shadow paramtopclosuretop;paramblockclosuretop;changed closure
+closures 1761041 713 2997

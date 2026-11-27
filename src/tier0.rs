@@ -3918,7 +3918,9 @@ fn cached_names(fields: &islands::Captures, scope: Option<oxc_syntax::scope::Sco
     if !*ENABLED.get_or_init(|| std::env::var_os("FERROSCRIPT_TIER0_CACHED_NAMES").is_none_or(|value| value != "0")) {
         return false;
     }
-    if fields.eval_code || fields.module_code { return false; }
+    // Module code is strict and has no `with`; an import binding's boxed
+    // metadata keeps its cached sites on the runtime's import path.
+    if fields.eval_code { return false; }
     let Some(mut current) = scope.map(|id| id.index() as u32) else { return false };
     loop {
         let Some(fact) = fields.scopes.get(current as usize) else { return false };

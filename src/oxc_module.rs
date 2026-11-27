@@ -128,6 +128,124 @@ impl<'a> Visit<'a> for PrivateWrites {
     }
 }
 
+/// Module code is strict and has no `with`: a reference that resolves to no
+/// binding of the module resolves in the global environment, as the
+/// wrapper's own references do (`non_global` in `with_module`). Keep only
+/// the deferred bodies' free names that some binding of the module (or of
+/// an enclosing function) holds, and give the module the nested-name set:
+/// a promoted body then reads `Math` or `Object` with `fs_global_get`
+/// rather than walking each Scope up to the global one by name. A direct
+/// eval anywhere in the module keeps every body by name.
+fn global_free_names(catalog: &crate::function_catalog::FunctionCatalog, translator: &mut jawsm::WasmTranslator,
+    selection: &mut crate::lazy::Selection) {
+    if catalog.functions.iter().any(|function| function.direct_eval) { return; }
+    for function in &catalog.functions {
+        let Some(candidate) = translator.oxc_lazy_candidates.get_mut(&function.start.byte)
+            .filter(|candidate| candidate.end == function.end.utf16) else { continue };
+        let mut free: Vec<_> = catalog.captures[function.captures.start as usize..function.captures.end as usize].iter()
+            .filter(|capture| capture.scope().is_some() || catalog.name(capture.name) == "arguments")
+            .map(|capture| translator.interner.get_or_intern(catalog.name(capture.name))).collect();
+        free.sort_unstable();
+        free.dedup();
+        candidate.candidate.free = free;
+    }
+    if let Some(nested) = selection.nested.last_mut() { *nested = true; }
+}
+
+/// How many bindings of the module (in any scope) have each name.
+fn name_counts(catalog: &crate::function_catalog::FunctionCatalog) -> std::collections::HashMap<u32, usize> {
+    let mut names = std::collections::HashMap::<u32, usize>::new();
+    for binding in &catalog.bindings {
+        *names.entry(binding.name).or_default() += 1;
+    }
+    // Oxc reuses a class declaration's outer symbol for its inner
+    // immutable name (see FunctionCatalog::non_global_names). They
+    // are different runtime bindings: a static initializer can read
+    // the inner name while the outer binding is still in its TDZ.
+    for name in catalog.class_inner_names() {
+        *names.entry(name).or_default() += 1;
+    }
+    names
+}
+
+/// The never-written top-level bindings of a module without direct eval
+/// (`with_module`), by symbol.
+fn constant_symbols(catalog: &crate::function_catalog::FunctionCatalog, scoping: &oxc_semantic::Scoping,
+    names: &std::collections::HashMap<u32, usize>) -> Vec<u32> {
+    scoping.symbol_ids().filter(|&symbol| {
+        let binding = &catalog.bindings[symbol.index()];
+        binding.scope == 0
+            && names[&binding.name] == 1
+            && !scoping.symbol_flags(symbol).is_import()
+            // A var initializer (including for-in/of bindings) can
+            // execute repeatedly inside a top-level loop without a
+            // write reference in oxc's mutation analysis.
+            && !scoping.symbol_flags(symbol).is_function_scoped_declaration()
+            && scoping.symbol_redeclarations(symbol).is_empty()
+            && !scoping.symbol_is_mutated(symbol)
+    }).map(|symbol| symbol.index() as u32).collect()
+}
+
+/// The top-level names of a module that its cached sites treat apart
+/// (`module_sites::place`): never-written bindings, whose value a unit may
+/// keep, and import bindings, whose reads follow the import.
+#[derive(Default)]
+pub(crate) struct ModuleNames {
+    pub constants: Box<[String]>,
+    pub imports: Box<[String]>,
+}
+
+/// Modules whose names a promoted batch looked up, by source identity;
+/// bounded, and cleared whole when full.
+static MODULE_NAMES: std::sync::Mutex<Option<std::collections::HashMap<(u64, u32), std::sync::Arc<ModuleNames>>>> =
+    std::sync::Mutex::new(None);
+const MODULE_NAME_ENTRIES: usize = 64;
+
+/// The local names of a module's imports, from its syntax alone (an eager
+/// unit's compile has the constants already); none when it does not parse.
+pub(crate) fn import_names(source: &str) -> Box<[String]> {
+    let arena = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs()).parse();
+    if !parsed.diagnostics.is_empty() { return Box::default(); }
+    parsed.module_record.import_entries.iter().map(|entry| entry.local_name.name.as_str().to_owned()).collect()
+}
+
+/// A module's names for a tiered batch of its functions: its never-written
+/// top-level bindings as the eager module compiles them
+/// (`WasmTranslator::module_constants`; none with a direct eval), whose
+/// value the batch keeps in a global of its instance, which belongs to one
+/// module record (each record has its own lazy namespace), and its
+/// imports. Computed from the module's text once per identity; none when
+/// the text does not check.
+pub(crate) fn module_names(source: &str, identity: (u64, u32)) -> std::sync::Arc<ModuleNames> {
+    if let Some(names) = MODULE_NAMES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|cache| cache.get(&identity)) {
+        return names.clone();
+    }
+    let names = std::sync::Arc::new(crate::timings::time("module names", || {
+        let arena = oxc_allocator::Allocator::default();
+        let context = crate::early_errors::Context::default();
+        let parsed = oxc_parser::Parser::new(&arena, source, oxc_span::SourceType::mjs())
+            .with_options(crate::early_errors::options(context))
+            .parse();
+        if !parsed.diagnostics.is_empty() { return ModuleNames::default(); }
+        let checked = crate::early_errors::semantics(context).build(&parsed.program);
+        if !checked.diagnostics.is_empty() { return ModuleNames::default(); }
+        let imports = parsed.module_record.import_entries.iter().map(|entry| entry.local_name.name.as_str().to_owned()).collect();
+        let scoping = checked.semantic.scoping();
+        let catalog = crate::function_catalog::FunctionCatalog::build(source, &parsed.program, scoping);
+        if catalog.functions.iter().any(|function| function.direct_eval) { return ModuleNames { constants: Box::default(), imports }; }
+        let names = name_counts(&catalog);
+        let constants = constant_symbols(&catalog, scoping, &names).into_iter()
+            .map(|symbol| catalog.name(catalog.bindings[symbol as usize].name).to_owned()).collect();
+        ModuleNames { constants, imports }
+    }));
+    let mut guard = MODULE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = guard.get_or_insert_with(Default::default);
+    if cache.len() >= MODULE_NAME_ENTRIES { cache.clear(); }
+    cache.insert(identity, names.clone());
+    names
+}
+
 pub(crate) fn with_module<T>(
     source: &str,
     key: &str,
@@ -161,17 +279,7 @@ pub(crate) fn with_module<T>(
         Vec::new()
     } else {
         let scoping = checked.semantic.scoping();
-        let mut names = std::collections::HashMap::<u32, usize>::new();
-        for binding in &catalog.bindings {
-            *names.entry(binding.name).or_default() += 1;
-        }
-        // Oxc reuses a class declaration's outer symbol for its inner
-        // immutable name (see FunctionCatalog::non_global_names). They
-        // are different runtime bindings: a static initializer can read
-        // the inner name while the outer binding is still in its TDZ.
-        for name in catalog.class_inner_names() {
-            *names.entry(name).or_default() += 1;
-        }
+        let names = name_counts(&catalog);
         if lazy.is_none() {
             let mut writes = PrivateWrites::default();
             writes.visit_program(&parsed.program);
@@ -196,18 +304,7 @@ pub(crate) fn with_module<T>(
                 }
             }
         }
-        scoping.symbol_ids().filter(|&symbol| {
-            let binding = &catalog.bindings[symbol.index()];
-            binding.scope == 0
-                && names[&binding.name] == 1
-                && !scoping.symbol_flags(symbol).is_import()
-                // A var initializer (including for-in/of bindings) can
-                // execute repeatedly inside a top-level loop without a
-                // write reference in oxc's mutation analysis.
-                && !scoping.symbol_flags(symbol).is_function_scoped_declaration()
-                && scoping.symbol_redeclarations(symbol).is_empty()
-                && !scoping.symbol_is_mutated(symbol)
-        }).map(|symbol| symbol.index() as u32).collect()
+        constant_symbols(&catalog, scoping, &names)
     };
     // Prepare interpreter recipes against the original module grammar and
     // scopes, before the wrapper takes ownership of its declarations.
@@ -463,6 +560,7 @@ pub(crate) fn with_module<T>(
                 translator.oxc_lazy_candidates = crate::lazy::oxc::select_eval(
                     &catalog, bodies, source, identity, policy, &mut translator.interner, selection,
                 );
+                global_free_names(&catalog, translator, selection);
             } else if policy.tier_threshold.is_none() {
                 // The wrapper owns the transformed statements. Select from its
                 // body without manufacturing an extra program or scope.
@@ -533,6 +631,39 @@ pub(crate) fn with_module<T>(
 #[cfg(test)]
 mod tests {
     use crate::conformance::{Request, compile, execute};
+
+    /// A tiered batch caches exactly the bindings the eager module does,
+    /// and knows its imports.
+    #[test]
+    fn module_names_are_unique_never_written_bindings_and_imports() {
+        let names = |source: &str| {
+            let mut names = super::module_names(source, jawsm::script_identity(source)).constants.to_vec();
+            names.sort();
+            names
+        };
+        assert_eq!(names(r#"
+            import { imported } from "./dep.js";
+            export function f() { return g() + k + C.name + imported; }
+            function g() { return written + loop + shadowed; }
+            const k = 1;
+            class C {} // its inner name is a second binding of `C`
+            let written = 0; written++;
+            var loop = 1;
+            let shadowed = 2;
+            function inner(shadowed) { return shadowed; }
+            function reassigned() {}
+            reassigned = null;
+        "#), ["f", "g", "inner", "k"]);
+        // A direct eval anywhere could write any of them.
+        assert!(names("const k = 1; export function f() { return eval('k'); }").is_empty());
+        // Text that does not check has none, rather than an error.
+        assert!(names("const = ;").is_empty());
+        let source = "import a, { b as c } from './x.js'; import * as d from './y.js'; export const e = c;";
+        let mut imports = super::module_names(source, jawsm::script_identity(source)).imports.to_vec();
+        imports.sort();
+        assert_eq!(imports, ["a", "c", "d"]);
+        assert_eq!(super::import_names(source).len(), 3);
+    }
 
     fn run(directory: &std::path::Path, files: &[(&str, &str)]) -> crate::conformance::Outcome {
         for (name, source) in files {
