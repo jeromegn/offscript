@@ -21,7 +21,10 @@
 //! read of an unboxed Number allocates its box and keeps it in the companion,
 //! so such a local allocates at most one box per Number write, as the boxed
 //! local would; the loop rule keeps its extra tests off straight-line code
-//! where a write would rarely be boxed.
+//! where a write would rarely be boxed. A local written from an element read
+//! in a loop (`var c = cost[k]; total = c + d;`) is one too when arithmetic,
+//! comparisons, bitwise operators or element stores read it: the read
+//! leaves its split pair (src/element_reads.rs) instead of a Number's box.
 use crate::name_collections::{NameMap, NameSet};
 use tarnik_ast::Name;
 use std::{
@@ -99,7 +102,8 @@ struct Value {
     tagged: bool,
     /// An element read, whose producer can return a split pair instead.
     element: bool,
-    /// A `$get_property_or_array_value` call (not a property or scalar call).
+    /// A `$get_property_or_array_value` call (not a property or scalar
+    /// call); in a plain body, only one whose key is a proven Number.
     array_element: bool,
     /// With `number`: a Number or `undefined` (an element of a hinted typed
     /// array, possibly out of bounds), held as a Number with `undefined` as
@@ -310,9 +314,9 @@ struct Pass<'a> {
     /// Lazy pair candidates: the deepest loop of a write the boxed local
     /// would allocate a box for (a computed Number or arithmetic result).
     lazy_gains: NameMap< usize>,
-    /// Lazy pair candidates written from `$get_property_or_array_value` in a
-    /// typed entry: `(shallowest, deepest)` loop depth. Folded into
-    /// `lazy_gains` when read by arithmetic, else into `lazy_others`.
+    /// Lazy pair candidates written from `$get_property_or_array_value`:
+    /// `(shallowest, deepest)` loop depth. Folded into `lazy_gains` when read
+    /// by arithmetic, else into `lazy_others`.
     lazy_element_gains: NameMap<(usize, usize)>,
     /// Locals read directly by an arithmetic, comparison, bitwise, or
     /// element-store consumer (for filtering `lazy_element_gains`).
@@ -335,6 +339,10 @@ struct Pass<'a> {
     stats: Stats,
     returns: usize,
     sharing: Sharing,
+    /// Locals written from element reads in loops may be lazy pairs
+    /// (`lazy_element_gains`): typed entries, and plain bodies unless
+    /// `Context::plain_elements` is off.
+    lazy_elements: bool,
     /// Hinted parameters of a typed entry, held as `(ref $Number)`. Their
     /// presence also lets a successful `ref.cast (ref $Number)` prove a
     /// Number; only typed entries introduce such casts into a body.
@@ -1057,15 +1065,17 @@ impl Pass<'_> {
                     W::Call(name)
                         if matches!(
                             name.as_str(),
-                            "$set_property_or_array_value"
-                                | "$set_property"
+                            "$set_property"
                                 | "$set_property_value"
-                        // A Number stored by element is always rewritten to
-                        // an unboxed store (ELEMENT_SET, NUMBER_SET or
-                        // NUMBER_KEY_SET below), which boxes it itself when
-                        // the receiver needs a box: a shared box would only
-                        // be unboxed again.
-                        ) && !(name == "$set_property_or_array_value" && args[2].number) =>
+                        // A value stored by element needs no shared box: a
+                        // Number is always rewritten to an unboxed store
+                        // (ELEMENT_SET, NUMBER_SET or NUMBER_KEY_SET below)
+                        // and a pair local's value to a pair store
+                        // (PAIR_SET, PAIR_KEY_SET), each of which boxes it
+                        // itself when the receiver needs a box. A shared
+                        // box would only be unboxed again, and it would keep
+                        // the assignment's temporary from being a pair.
+                        ) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -1195,7 +1205,7 @@ impl Pass<'_> {
                         {
                             let deepest = self.lazy_gains.entry(name.clone()).or_default();
                             *deepest = (*deepest).max(self.depth);
-                        } else if self.boxed.is_some() && args[0].array_element {
+                        } else if self.lazy_elements && args[0].array_element {
                             let entry = self
                                 .lazy_element_gains
                                 .entry(name.clone())
@@ -1286,7 +1296,7 @@ impl Pass<'_> {
                     }
                 }
                 W::Call(name) => {
-                    if !self.rewrite && self.boxed.is_some() {
+                    if !self.rewrite && self.lazy_elements {
                         let numeric_args: &[Value] = if operation(name).is_some()
                             || bitwise(name).is_some()
                             || matches!(
@@ -1711,6 +1721,27 @@ impl Pass<'_> {
                         code = vec![W::call(if numeric_key { PAIR_SET } else { PAIR_KEY_SET })].into();
                         self.stats.removed_boxes += 1;
                     } else if self.rewrite
+                        && name == "$set_property_or_array_value"
+                        && !args[2].number
+                        && args[2].pair
+                        && self.view(&args[0], &groups, &assigned).is_none()
+                    {
+                        // A pair local's value stored as it is (`a[i] =
+                        // total`, through the assignment's temporary): a
+                        // Number reaches a numeric Array or typed array
+                        // without a box. Either pair's companion is null for
+                        // a Number and otherwise the value (a lazy pair's
+                        // possibly the Number's box, undefined as the
+                        // element marker), as PAIR_SET expects.
+                        let representation = self.representation(args[2], &mut groups, false);
+                        debug_assert!(matches!(representation, Repr::Sum | Repr::Lazy));
+                        let numeric_key = args[1].number;
+                        if numeric_key {
+                            self.unbox(args[1], &mut groups);
+                        }
+                        code = vec![W::call(if numeric_key { PAIR_SET } else { PAIR_KEY_SET })].into();
+                        self.stats.removed_boxes += 1;
+                    } else if self.rewrite
                         && matches!(
                             name.as_str(),
                             "$get_property_or_array_value" | "$set_property_or_array_value"
@@ -1798,7 +1829,12 @@ impl Pass<'_> {
                     callee,
                     tagged,
                     element,
-                    array_element,
+                    // A lazy pair candidate when written to a local: in a
+                    // plain body only an element at a proven Number index;
+                    // a computed name's read (`o[key]`) mostly feeds generic
+                    // consumers, which would box it again.
+                    array_element: array_element
+                        && (self.boxed.is_some() || args.get(1).is_some_and(|key| key.number)),
                     undefined: number && undefined,
                     read,
                     known_true,
@@ -2238,11 +2274,19 @@ impl Outcome {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Context<'a> {
     calls: &'a Calls<'a>,
     structs: &'a NameMap< usize>,
     additions: bool,
     typed_names: &'a BTreeSet<i32>,
+    /// Plain bodies make lazy pairs of element reads (`Pass::lazy_elements`).
+    /// Off where TypeScript typed entries are decided and analyzed, which
+    /// keep the plain analysis they were tuned against. Speculative copies
+    /// are accepted against plain bodies that have them: a copy gains
+    /// nothing for reads both unbox (Perf-Dashboard's segmentation loop then
+    /// keeps its plain body and the direct calls of its call feedback).
+    plain_elements: bool,
 }
 
 impl Context<'_> {
@@ -2287,6 +2331,7 @@ impl Context<'_> {
             stats: Stats::default(),
             returns,
             sharing: Sharing::default(),
+            lazy_elements: self.plain_elements || boxed.is_some(),
             boxed,
             typed_calls,
             track_callees: typed_calls || self.calls.get(&Name::from(crate::numeric_returns::CALL)).is_some(),
@@ -2660,6 +2705,7 @@ pub(crate) fn optimize(
             structs: &structs,
             additions,
             typed_names: &Default::default(),
+            plain_elements: false,
         };
         for name in names {
             let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
@@ -2717,6 +2763,7 @@ pub(crate) fn optimize(
             structs: &structs,
             additions,
             typed_names: &Default::default(),
+            plain_elements: false,
         };
         for name in names {
             let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
@@ -2781,7 +2828,10 @@ pub(crate) fn optimize(
         structs: &structs,
         additions,
         typed_names: &typed_names,
+        plain_elements: true,
     };
+    // TypeScript typed entries keep the plain analysis they had.
+    let hinted_context = Context { plain_elements: false, ..context };
     // Ordinary JavaScript has no typed-entry decisions. Each function can
     // analyze against the same immutable arities and struct facts. Detach
     // ownership first: only recursively exclusive trees may cross threads.
@@ -2893,7 +2943,7 @@ pub(crate) fn optimize(
             if let Some(entry) = &typed.separate {
                 // The function keeps its body; the typed function is
                 // another entry to the same code.
-                if let Ok(specialized) = context.analyze(
+                if let Ok(specialized) = hinted_context.analyze(
                     &function.locals,
                     function.results.len(),
                     &typed.body,

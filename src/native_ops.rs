@@ -408,7 +408,7 @@ fn byte_store(unboxed: bool) -> WatFunction {
     f.add_param("$value", &if unboxed { T::F64 } else { T::Anyref });
     for (name, ty) in [("$view", T::r#ref("$Uint8ArrayRecord")),
         ("$owner", T::r#ref("$ArrayBufferRecord")), ("$storage", T::Anyref),
-        ("$bits", T::I32), ("$i", T::I32), ("$number", T::F64)] {
+        ("$bits", T::I32), ("$i", T::I32), ("$number", T::F64), ("$flags", T::I32), ("$base", T::I32)] {
         f.add_local_exact(name, ty);
     }
     for (name, ty) in [("$array", T::r#ref("$Array")), ("$numbers", T::r#ref("$F64Array")),
@@ -416,17 +416,26 @@ fn byte_store(unboxed: bool) -> WatFunction {
     // Preserve the ordinary Array hit before adding a typed-array guard.
     // These are exactly the existing dense-store predicates; holes, flags,
     // coercions and growth retain the original helper.
-    let array_store = if unboxed { r#"
-        local.get $array struct.get $Array $numbers br_on_null $miss local.set $numbers
-        local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $miss
-        local.get $numbers local.get $i array.get $F64Array i64.reinterpret_f64
-        i64.const 9219994337134247937 i64.eq br_if $miss
-        local.get $value local.get $value f64.ne
-        if
-          local.get $value call $fs_number_cell local.set $value
+    // An Array whose elements are already cells (`new Array(n)` filled with
+    // Numbers and other values) stores the Number's box in a populated,
+    // writable cell, as fs_set_numeric_number's general path would.
+    let array_store = if unboxed { format!(r#"
+        block $cells
+          local.get $array struct.get $Array $numbers br_on_null $cells local.set $numbers
+          local.get $array struct.get $Array $length_writable i32.const 26 i32.and br_if $miss
+          local.get $numbers local.get $i array.get $F64Array i64.reinterpret_f64
+          i64.const 9219994337134247937 i64.eq br_if $miss
+          local.get $value local.get $value f64.ne
+          if
+            local.get $value call $fs_number_cell local.set $value
+          end
+          local.get $numbers local.get $i local.get $value array.set $F64Array return
         end
-        local.get $numbers local.get $i local.get $value array.set $F64Array return
-    "#.to_owned() } else { format!(r#"
+        local.get $array struct.get $Array $length_writable i32.const 2 i32.and br_if $miss
+        local.get $array struct.get $Array $array local.tee $data local.get $i array.get $AnyrefArray
+        {} br_if $miss
+        local.get $data local.get $i local.get $value struct.new $Number array.set $AnyrefArray return
+    "#, crate::linear_buffers::BOXED_HOLE_TEST) } else { format!(r#"
         local.get $array struct.get $Array $numbers ref.is_null i32.eqz br_if $miss
         local.get $array struct.get $Array $length_writable i32.const 2 i32.and br_if $miss
         local.get $array struct.get $Array $array local.tee $data local.get $i array.get $AnyrefArray
@@ -449,7 +458,8 @@ fn byte_store(unboxed: bool) -> WatFunction {
     let number = if unboxed { "local.get $value local.set $number" } else { r#"
         local.get $value call $fs_is_small_integer
         if
-          local.get $value call $fs_small_integer_value local.set $bits
+          local.get $value call $fs_small_integer_value
+          f64.convert_i32_s local.set $number
           br $converted
         end
         block $number_case (result (ref $Number))
@@ -470,7 +480,7 @@ fn byte_store(unboxed: bool) -> WatFunction {
           br_on_cast $view_case anyref (ref $Uint8ArrayRecord)
           drop br $miss
         end
-        local.tee $view struct.get $Uint8ArrayRecord $length_tracking br_if $miss
+        local.tee $view struct.get $Uint8ArrayRecord $length_tracking local.set $flags
         local.get $view struct.get $Uint8ArrayRecord $owner br_on_null $miss local.set $owner
         local.get $owner struct.get $ArrayBufferRecord $resizable
         local.get $owner struct.get $ArrayBufferRecord $detached i32.or br_if $miss
@@ -478,14 +488,90 @@ fn byte_store(unboxed: bool) -> WatFunction {
         f64.convert_i32_s local.get $index f64.ne br_if $miss
         block $converted
           {number}
-          local.get $number f64.abs f64.const 9223372036854775808 f64.lt i32.eqz br_if $miss
-          local.get $number i64.trunc_f64_s i32.wrap_i64 local.set $bits
         end
-        local.get $i local.get $view struct.get $Uint8ArrayRecord $byte_length i32.ge_u
+        {typed}
+      end
+      local.get $target local.get $index local.get $value return_call {original}
+    "#, typed = typed_store_body()))));
+    f
+}
+
+/// A Number already in `$number` stored into the fixed, attached view
+/// `$view` (flags `$flags`, record `$owner`) at the exact signed index `$i`.
+/// Runtime-owned GC and linear storages of the 1-, 4- and 8-byte non-BigInt
+/// kinds store in line (`fs_typedarray_set_f64_fast`'s encodings: little
+/// endian, `f32.demote_f64` for Float32Array, ToUint8Clamp's ties-to-even
+/// and integer truncation below 2^63). An in-range integer index outside
+/// the view is a no-op, as TypedArraySetElement specifies. Everything else
+/// (two-byte, BigInt and DataView kinds, external storage, integer values
+/// at or above 2^63, NaN and infinities for integer kinds) branches to
+/// `$miss`. Requires `$storage` (anyref) and i32 `$bits` and `$base`.
+pub(crate) fn typed_store_body() -> String {
+    // Integer kinds: |v| < 2^63 truncates to its low 32 bits like ToInt32.
+    let integer = "local.get $number f64.abs f64.const 9223372036854775808 f64.lt i32.eqz br_if $miss
+        local.get $number i64.trunc_f64_s i32.wrap_i64 local.set $bits";
+    format!(r#"
+        local.get $flags i32.const 2047 i32.and local.set $base
+        local.get $i local.get $view struct.get $Uint8ArrayRecord $byte_length
+        local.get $flags i32.const 12 i32.shr_u i32.shr_u i32.ge_u
         if
+          local.get $base i32.const 1816 i32.and br_if $miss
           return
         end
         local.get $owner struct.get $ArrayBufferRecord $storage local.set $storage
+        local.get $base i32.const 96 i32.and
+        if
+          local.get $base i32.const 64 i32.eq
+          if
+            local.get $number f32.demote_f64 i32.reinterpret_f32 local.set $bits
+          else
+            local.get $base i32.const -3 i32.and i32.const 32 i32.ne br_if $miss
+            {integer}
+          end
+          block $not_quads
+            block $quads (result (ref $I32Array))
+              local.get $storage br_on_cast $quads anyref (ref $I32Array)
+              drop br $not_quads
+            end
+            local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.const 2 i32.shr_u
+            local.get $i i32.add local.get $bits array.set $I32Array return
+          end
+          block $quad_linear (result (ref $LinearBytes))
+            local.get $storage br_on_cast $quad_linear anyref (ref $LinearBytes)
+            drop br $miss
+          end
+          struct.get $LinearBytes $address
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add
+          local.get $i i32.const 2 i32.shl i32.add local.get $bits i32.store return
+        end
+        local.get $base i32.const 128 i32.eq
+        if
+          block $not_words
+            block $words (result (ref $I64Array))
+              local.get $storage br_on_cast $words anyref (ref $I64Array)
+              drop br $not_words
+            end
+            local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.const 3 i32.shr_u
+            local.get $i i32.add local.get $number i64.reinterpret_f64 array.set $I64Array return
+          end
+          block $word_linear (result (ref $LinearBytes))
+            local.get $storage br_on_cast $word_linear anyref (ref $LinearBytes)
+            drop br $miss
+          end
+          struct.get $LinearBytes $address
+          local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add
+          local.get $i i32.const 3 i32.shl i32.add local.get $number f64.store return
+        end
+        local.get $base i32.const 2041 i32.and br_if $miss
+        local.get $base i32.const 4 i32.and
+        if
+          local.get $number f64.const 255 f64.ge
+          if (result i32) i32.const 255
+          else local.get $number f64.nearest i32.trunc_sat_f64_u end
+          local.set $bits
+        else
+          {integer}
+        end
         block $not_linear
           block $linear (result (ref $LinearBytes))
             local.get $storage br_on_cast $linear anyref (ref $LinearBytes)
@@ -501,15 +587,28 @@ fn byte_store(unboxed: bool) -> WatFunction {
         end
         local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $i i32.add
         local.get $bits array.set $ArrayBufferBytes return
-      end
-      local.get $target local.get $index local.get $value return_call {original}
-    "#))));
+    "#)
+}
+
+/// The store of a numeric pair (`fs_set_numeric_pair`, src/numeric_locals.rs):
+/// a Number (null companion) takes the unit's unboxed store, any other value
+/// the runtime's pair store, which materializes it.
+fn pair_store() -> WatFunction {
+    let mut f = WatFunction::new("fs_unit_byte_store_pair");
+    f.add_param("$target", &T::Anyref); f.add_param("$index", &T::F64);
+    f.add_param("$number", &T::F64); f.add_param("$other", &T::Anyref);
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $other ref.is_null
+         if
+           local.get $target local.get $index local.get $number return_call $fs_unit_byte_store_number
+         end
+         local.get $target local.get $index local.get $number local.get $other return_call $fs_set_numeric_pair")));
     f
 }
 
 pub(crate) fn localize_byte_stores(module: &mut tarnik_ast::WatModule) {
     if !enabled("STORE") { return; }
-    fn visit(list: &mut Vec<W>, looping: bool, used: &mut [bool; 2]) {
+    fn visit(list: &mut Vec<W>, looping: bool, used: &mut [bool; 3]) {
         for w in list {
             match w {
                 W::Call(n) if looping && n == "$fs_set_numeric_index" => {
@@ -517,6 +616,9 @@ pub(crate) fn localize_byte_stores(module: &mut tarnik_ast::WatModule) {
                 }
                 W::Call(n) if looping && n == "$fs_set_numeric_number" => {
                     *w = W::call("$fs_unit_byte_store_number"); used[1] = true;
+                }
+                W::Call(n) if looping && n == "$fs_set_numeric_pair" => {
+                    *w = W::call("$fs_unit_byte_store_pair"); used[1] = true; used[2] = true;
                 }
                 _ => {
                     let looping = looping || matches!(w, W::Loop { .. });
@@ -534,9 +636,12 @@ pub(crate) fn localize_byte_stores(module: &mut tarnik_ast::WatModule) {
             _ => tarnik_ast::rewrite::nested_lists(w).iter().any(|l| reads_length(&l.borrow())),
         })
     }
-    let mut used = [false; 2];
+    let mut used = [false; 3];
     for f in module.functions_mut() {
         if reads_length(&f.body.borrow()) { visit(&mut f.body.borrow_mut(), false, &mut used); }
     }
-    for (unboxed, used) in used.into_iter().enumerate() { if used { module.add_function(byte_store(unboxed != 0)); } }
+    let [boxed, unboxed, pair] = used;
+    if boxed { module.add_function(byte_store(false)); }
+    if unboxed { module.add_function(byte_store(true)); }
+    if pair { module.add_function(pair_store()); }
 }

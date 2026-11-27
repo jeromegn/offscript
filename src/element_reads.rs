@@ -27,53 +27,87 @@ impl Index {
     }
 }
 
-/// A numeric view load and a hit flag, so a stored NaN is a hit.
-/// No call can detach the buffer
-/// between reading its current storage and loading from it. Detachment
-/// replaces storage with empty ArrayBufferBytes, which fails both casts.
-pub(crate) fn typed_probe(module: &mut tarnik_ast::WatModule) {
-    let mut f = WatFunction::new("fs_unit_typed_number");
-    f.add_param("$target", &T::Anyref);
-    f.add_param("$i", &T::I32);
-    f.results = vec![T::F64, T::I32];
-    for (name, ty) in [("$view", T::r#ref("$Uint8ArrayRecord")),
-        ("$owner", T::r#ref("$ArrayBufferRecord")), ("$kind", T::I32),
-        ("$shift", T::I32), ("$at", T::I32)] { f.add_local_exact(name, ty); }
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(
-        "block $miss
-           block $object (result (ref $Object))
-             local.get $target br_on_cast $object anyref (ref $Object) drop br $miss
-           end
-           struct.get $Object $value
-           block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
-             br_on_cast $view_case anyref (ref $Uint8ArrayRecord) drop br $miss
-           end
-           local.tee $view struct.get $Uint8ArrayRecord $owner br_on_null $miss
-           local.tee $owner struct.get $ArrayBufferRecord $resizable br_if $miss
-           local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $kind
-           i32.const 12 i32.shr_u local.set $shift
-           local.get $i local.get $view struct.get $Uint8ArrayRecord $byte_length
-           local.get $shift i32.shr_u i32.ge_u br_if $miss
-           local.get $kind i32.const 2047 i32.and local.set $kind
-           block $linear (result (ref $LinearBytes))
-             local.get $owner struct.get $ArrayBufferRecord $storage
+/// The typed-array half of the unit's split element read: a Number element
+/// of `$target` at the signed index `$i`, without a box, then `hit` (which
+/// consumes the f64 and leaves the reader); anything else falls through.
+/// A stored NaN is a hit. No call can detach the buffer between reading its
+/// current storage and loading from it. Only fixed-length buffers hold wide
+/// (I32Array, I64Array) or linear storage, and detachment replaces storage
+/// with the empty ArrayBufferBytes, which fails those casts: one proves a
+/// fixed, attached buffer. Each storage is read only by views of its own
+/// element width, tested by kind: a view of another width (a Uint8Array of
+/// a Float64Array's buffer) converts the storage to bytes when it first
+/// needs them, so until then it can see wide storage, which its index does
+/// not address. 4-byte words belong to Float32Array (64), Int32Array (34)
+/// or Uint32Array (32); 8-byte words are Float64Array's (128) only after an
+/// exact test, since BigInt kinds share the width. Byte storage serves the
+/// 1-byte kinds of an attached fixed-length buffer; a resizable buffer can
+/// shrink below a view.
+/// Two-byte, BigInt and DataView kinds, shared and external storage fall
+/// through to the original read. The reader is never small enough to
+/// inline, so this body adds no call of its own. Uses i32 locals `$kind`,
+/// `$shift` and `$at` and a `(ref $Uint8ArrayRecord)` local `$view`.
+fn typed_body(hit: &str) -> String {
+    format!("block $fs_typed_miss
+       block $fs_typed_byte
+       block $fs_word (result i32)
+         block $object (result (ref $Object))
+           local.get $target br_on_cast $object anyref (ref $Object) drop br $fs_typed_miss
+         end
+         struct.get $Object $value
+         block $view_case (param anyref) (result (ref $Uint8ArrayRecord))
+           br_on_cast $view_case anyref (ref $Uint8ArrayRecord) drop br $fs_typed_miss
+         end
+         local.tee $view struct.get $Uint8ArrayRecord $owner br_on_null $fs_typed_miss
+         struct.get $ArrayBufferRecord $storage
+         local.get $view struct.get $Uint8ArrayRecord $length_tracking local.tee $kind
+         i32.const 12 i32.shr_u local.set $shift
+         local.get $i local.get $view struct.get $Uint8ArrayRecord $byte_length
+         local.get $shift i32.shr_u i32.ge_u br_if $fs_typed_miss
+         local.get $kind i32.const 2047 i32.and local.set $kind
+         block $quads (param anyref) (result (ref $I32Array))
+           br_on_cast $quads anyref (ref $I32Array)
+           block $linear (param anyref) (result (ref $LinearBytes))
              br_on_cast $linear anyref (ref $LinearBytes)
-             block $quads (param anyref) (result (ref $I32Array))
-               br_on_cast $quads anyref (ref $I32Array) drop br $miss
+             block $words (param anyref) (result (ref $I64Array))
+               br_on_cast $words anyref (ref $I64Array)
+               local.get $kind i32.const 2041 i32.and br_if $fs_typed_miss
+               local.get $view struct.get $Uint8ArrayRecord $owner ref.as_non_null
+               struct.get $ArrayBufferRecord $resizable br_if $fs_typed_miss
+               local.get $view struct.get $Uint8ArrayRecord $owner ref.as_non_null
+               struct.get $ArrayBufferRecord $detached br_if $fs_typed_miss
+               block $bytes (param anyref) (result (ref $ArrayBufferBytes))
+                 br_on_cast $bytes anyref (ref $ArrayBufferBytes) drop br $fs_typed_miss
+               end
+               local.get $view struct.get $Uint8ArrayRecord $byte_offset local.get $i i32.add
+               array.get_u $ArrayBufferBytes local.set $at
+               br $fs_typed_byte
              end
-             local.get $kind i32.const 64 i32.ne br_if $miss
-             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.const 2 i32.shr_u
-             local.get $i i32.add array.get $I32Array f32.reinterpret_i32 f64.promote_f32 i32.const 1 return
+             local.get $kind i32.const 128 i32.ne br_if $fs_typed_miss
+             local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.const 3 i32.shr_u
+             local.get $i i32.add array.get $I64Array f64.reinterpret_i64 {hit}
            end
            struct.get $LinearBytes $address local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.add
            local.get $i local.get $shift i32.shl i32.add local.set $at
-           local.get $kind i32.const 64 i32.eq if local.get $at f32.load f64.promote_f32 i32.const 1 return end
-           local.get $kind i32.const 128 i32.eq if local.get $at f64.load i32.const 1 return end
-           local.get $kind i32.const 34 i32.eq if local.get $at i32.load f64.convert_i32_s i32.const 1 return end
-           local.get $kind br_if $miss
-           local.get $at i32.load8_u f64.convert_i32_u i32.const 1 return
-         end f64.const 0 i32.const 0")));
-    module.add_function(f);
+           local.get $kind i32.const 128 i32.eq if local.get $at f64.load {hit} end
+           local.get $kind i32.const 96 i32.and if local.get $at i32.load br $fs_word end
+           local.get $kind i32.const 2041 i32.and br_if $fs_typed_miss
+           local.get $at i32.load8_u local.set $at
+           br $fs_typed_byte
+         end
+         local.get $kind i32.const 96 i32.and i32.eqz br_if $fs_typed_miss
+         local.get $view struct.get $Uint8ArrayRecord $byte_offset i32.const 2 i32.shr_u
+         local.get $i i32.add array.get $I32Array br $fs_word
+       end
+       local.set $at
+       local.get $kind i32.const 64 i32.eq
+       if local.get $at f32.reinterpret_i32 f64.promote_f32 {hit} end
+       local.get $at f64.convert_i32_s local.get $at f64.convert_i32_u local.get $kind i32.const 2 i32.and select {hit}
+       end
+       local.get $kind i32.const 2 i32.and
+       if local.get $at i32.const 24 i32.shl i32.const 24 i32.shr_s local.set $at end
+       local.get $at f64.convert_i32_s {hit}
+     end")
 }
 
 // The same realm and prototype check as fs_array_plain_hole_safe. The
@@ -136,13 +170,18 @@ fn local_key_checked(module: &mut WatModule) {
 
 /// Localize computed stores in linked JS. A populated dense cell is an own
 /// data property. Holes, sparse properties, growth and rejection still take
-/// the original entry, as do custom key conversions and typed-array stores.
+/// the original entry, as do custom key conversions and typed-array stores
+/// (src/native_ops.rs keeps those in loops that read a length; elsewhere a
+/// typed-array path would add its larger helper to every unit with a store).
+/// A numeric pair (`Pair`, src/numeric_locals.rs) stores a Number through the
+/// unboxed index store and any other value through the original.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Store {
     Key,
     Index,
     NumberKey,
     NumberIndex,
+    Pair,
 }
 
 impl Store {
@@ -152,6 +191,7 @@ impl Store {
             Self::Index => "$fs_set_numeric_index",
             Self::NumberKey => "$fs_set_number_key",
             Self::NumberIndex => "$fs_set_numeric_number",
+            Self::Pair => "$fs_set_numeric_pair",
         }
     }
 
@@ -161,10 +201,21 @@ impl Store {
             Self::Index => "$fs_unit_dense_store_index",
             Self::NumberKey => "$fs_unit_dense_store_number_key",
             Self::NumberIndex => "$fs_unit_dense_store_number_index",
+            Self::Pair => "$fs_unit_dense_store_pair",
         }
     }
 
     fn install(self, module: &mut WatModule) {
+        if self == Self::Pair {
+            crate::ecmascript::raw(module, &self.local()[1..],
+                &[("$target", T::Anyref), ("$key", T::F64), ("$number", T::F64), ("$other", T::Anyref)],
+                None, &[],
+                &format!("local.get $other ref.is_null
+                   if local.get $target local.get $key local.get $number return_call {number} end
+                   local.get $target local.get $key local.get $number local.get $other return_call {original}",
+                   number=Self::NumberIndex.local(), original=self.original()));
+            return;
+        }
         let keyed = matches!(self, Self::Key | Self::NumberKey);
         let number = matches!(self, Self::NumberKey | Self::NumberIndex);
         let index = if keyed {
@@ -213,7 +264,7 @@ impl Store {
 pub(crate) fn localize_stores(module: &mut WatModule) {
     if !module.is_frozen("get_property_or_array_value") { return; }
 
-    const STORES: [Store; 4] = [Store::Key, Store::Index, Store::NumberKey, Store::NumberIndex];
+    const STORES: [Store; 5] = [Store::Key, Store::Index, Store::NumberKey, Store::NumberIndex, Store::Pair];
     fn rewrite(list: &mut [W], stores: &mut std::collections::BTreeSet<Store>, key_read: &mut bool) {
         for at in 0..list.len() {
             let direct_operands = at >= 2 && matches!(&list[at - 2..at], [W::LocalGet(_), W::LocalGet(_)]);
@@ -243,6 +294,8 @@ pub(crate) fn localize_stores(module: &mut WatModule) {
             rewrite(&mut function.body.borrow_mut(), &mut stores, &mut key_read);
         }
     }
+    // A pair's Number takes the unboxed index store.
+    if stores.contains(&Store::Pair) { stores.insert(Store::NumberIndex); }
     for store in stores { store.install(module); }
     if key_read && module.get_function("fs_unit_dense_key").is_none() { local_key_checked(module); }
 }
@@ -276,6 +329,10 @@ pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, split: bool) {
     for (local, ty) in [("$a", T::r#ref("$Array")), ("$n", T::F64), ("$value", T::Anyref)] {
         f.add_local_exact(local, ty);
     }
+    if split {
+        for (local, ty) in [("$view", T::r#ref("$Uint8ArrayRecord")), ("$kind", T::I32),
+            ("$shift", T::I32), ("$at", T::I32)] { f.add_local_exact(local, ty); }
+    }
     // Keep allocation and multi-value calls outside the boxed reference-cell
     // path. Its inline hit is just a bounds check, cell load and hole test.
     let array = if split { format!(
@@ -285,9 +342,9 @@ pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, split: bool) {
            local.get $n ref.null any return
          end") } else { "local.get $a struct.get $Array $numbers ref.is_null i32.eqz br_if $cold".to_owned() };
     let cell = if split { split_value() } else { "" };
-    let cold = if split {
-        "call $fs_unit_typed_number if (param f64) ref.null any return else drop end"
-    } else { "return_call $fs_unit_box_i32" };
+    let cold = if split { typed_body("ref.null any return") } else {
+        "local.get $target local.get $i return_call $fs_unit_box_i32".to_owned()
+    };
     let miss = if !split { "return_call $fs_get_numeric_index".into() }
         else if module.get_function("fs_element_split_index").is_some() {
             "return_call $fs_element_split_index".into()
@@ -305,7 +362,7 @@ pub(crate) fn local_dense(module: &mut tarnik_ast::WatModule, split: bool) {
              {array}
              local.get $a struct.get $Array $array local.get $i array.get $AnyrefArray
              local.tee $value {hole} br_if $slow local.get $value {cell} return
-           end local.get $target local.get $i {cold}
+           end {cold}
          end local.get $target local.get $i f64.convert_i32_s {miss}",
          hole=crate::linear_buffers::BOXED_HOLE_TEST))));
     module.add_function(f);

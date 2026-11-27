@@ -654,7 +654,6 @@ pub(crate) fn inline_loop_reads_with_policy(module: &mut WatModule, local_reads:
     use crate::element_reads::{self, Index};
     if dense.remove(&(Index::Key, false)) { element_reads::local_key(module); }
     if !dense.is_empty() {
-        element_reads::typed_probe(module);
         element_reads::local_dense(module, true);
         if dense.iter().any(|(_, split)| !split) { element_reads::local_dense(module, false); }
         for (index, split) in dense {
